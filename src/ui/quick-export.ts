@@ -6,6 +6,7 @@ import { writeFileCopy } from '@/io/write-artwork'
 import { exportArtboardToPDF } from '@/io/pdf-export'
 
 const STORAGE_KEY = 'crossdraw:export-settings'
+let sessionPrinter: File | undefined
 
 export type ExportFormatType = 'png' | 'tiff' | 'jpeg' | 'svg' | 'pdf' | 'webp'
 export type ExportRegion = 'artboard' | 'selection' | 'all-artboards'
@@ -16,6 +17,8 @@ export interface ExportSettings {
   quality: number
   transparent: boolean
   embedICC: boolean
+  printCMYK?: boolean
+  printer?: File
   profile?: 'document' | 'srgb' | 'adobe-rgb' | 'p3'
   svgOutlineFonts?: boolean
   progressive: boolean
@@ -52,14 +55,19 @@ export function loadExportSettings(): ExportSettings {
   try {
     const stored = localStorage.getItem(STORAGE_KEY)
     if (!stored) return { ...DEFAULT_EXPORT_SETTINGS }
-    return { ...DEFAULT_EXPORT_SETTINGS, ...JSON.parse(stored) }
+    const settings = { ...DEFAULT_EXPORT_SETTINGS, ...JSON.parse(stored) }
+    if (settings.printCMYK) settings.printer = sessionPrinter
+    return settings
   } catch {
     return { ...DEFAULT_EXPORT_SETTINGS }
   }
 }
 
 export function saveExportSettings(settings: ExportSettings) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(settings))
+  const { printer, ...stored } = settings
+  // Printer profiles are user-supplied files. Re-select one after a restart.
+  sessionPrinter = printer
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(stored))
 }
 
 function getExportFilename(title: string, settings: ExportSettings): string {
@@ -75,10 +83,18 @@ function getExportFilename(title: string, settings: ExportSettings): string {
   return `${title || 'Untitled'}${scaleSuffix}.${extMap[settings.format]}`
 }
 
+export async function printerBytes(settings: ExportSettings) {
+  if (!settings.printCMYK || (settings.format !== 'pdf' && settings.format !== 'tiff')) return
+  if (!settings.printer) throw new Error('Choose a CMYK printer ICC profile in Export.')
+  if (settings.printer.size > 16 * 1024 * 1024) throw new Error('Printer profiles must be 16 MB or less.')
+  return new Uint8Array(await settings.printer.arrayBuffer())
+}
+
 export async function performExport(settings: ExportSettings, artboardId?: string): Promise<Blob> {
   const store = useEditorStore.getState()
+  const printerProfile = await printerBytes(settings)
   const doc =
-    settings.embedICC && settings.profile && settings.profile !== 'document'
+    !printerProfile && settings.embedICC && settings.profile && settings.profile !== 'document'
       ? {
           ...store.document,
           metadata: { ...store.document.metadata, iccProfile: undefined, colorspace: settings.profile },
@@ -91,7 +107,13 @@ export async function performExport(settings: ExportSettings, artboardId?: strin
     case 'tiff':
       return exportArtboardToBlob(
         doc,
-        { format: settings.format, scale: settings.scale, opaque: !settings.transparent, embedICC: settings.embedICC },
+        {
+          format: settings.format,
+          scale: settings.scale,
+          opaque: !settings.transparent,
+          embedICC: settings.embedICC,
+          printerProfile,
+        },
         targetArtboardId,
       )
     case 'jpeg': {
@@ -132,6 +154,7 @@ export async function performExport(settings: ExportSettings, artboardId?: strin
         allArtboards: settings.region === 'all-artboards',
         embedICC: settings.embedICC,
         dpi: settings.pdfDPI,
+        printerProfile,
       })
     }
     default:

@@ -10,7 +10,7 @@ import { renderMeshGradient } from '@/render/mesh-gradient'
 import { renderVariableStroke } from '@/render/variable-stroke'
 import { needsPathRendering, getPathText, ensurePathTextReady } from '@/fonts/glyph-paths'
 import { encodeGIF } from '@/io/gif-encoder'
-import { workingProfile } from '@/io/rgb-profile'
+import { convertForPrint, workingProfile } from '@/io/rgb-profile'
 import { embedPNGProfile } from '@/io/icc-profile'
 import { encodeTIFF } from '@/io/tiff-encoder'
 import type { DesignDocument, Layer, VectorLayer, RasterLayer, GroupLayer, Artboard, TextLayer } from '@/types'
@@ -20,6 +20,7 @@ export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'tiff'
 export interface ExportOptions {
   format: ExportFormat
   embedICC?: boolean
+  printerProfile?: Uint8Array
   opaque?: boolean
   quality?: number // 0-1, for JPEG
   scale?: number // 1x, 2x (retina), etc.
@@ -58,6 +59,24 @@ export function renderArtboardPixels(artboard: Artboard, scale = 1) {
   return canvas
 }
 
+export async function printSheet(
+  doc: DesignDocument,
+  board: Artboard,
+  scale: number,
+  printer: Uint8Array,
+  proof = false,
+) {
+  const canvas = await renderArtboardCanvas(board, scale)
+  const { width, height } = canvas
+  const ctx = canvas.getContext('2d')!
+  ctx.globalCompositeOperation = 'destination-over'
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, width, height)
+  const pixels = ctx.getImageData(0, 0, width, height)
+  const inks = await convertForPrint(pixels, workingProfile(doc.metadata).data, printer, proof)
+  return { width, height, inks }
+}
+
 export async function exportArtboardToBlob(
   doc: DesignDocument,
   options: ExportOptions,
@@ -67,6 +86,21 @@ export async function exportArtboardToBlob(
 
   if (!artboard) throw new Error('No artboard found')
 
+  if (options.printerProfile) {
+    if (options.format !== 'tiff' && options.format !== 'png')
+      throw new Error('Use TIFF for CMYK output or PNG to proof.')
+    const scale = options.scale ?? 1
+    const sheet = await printSheet(doc, artboard, scale, options.printerProfile, options.format === 'png')
+    if (options.format === 'tiff') {
+      const bytes = encodeTIFF(sheet, options.printerProfile, (doc.metadata.dpi ?? 72) * scale)
+      return new Blob([bytes.buffer as ArrayBuffer], { type: 'image/tiff' })
+    }
+    const preview = new OffscreenCanvas(sheet.width, sheet.height)
+    preview
+      .getContext('2d')!
+      .putImageData(new ImageData(new Uint8ClampedArray(sheet.inks.buffer), sheet.width, sheet.height), 0, 0)
+    return preview.convertToBlob({ type: 'image/png' })
+  }
   const canvas = await renderArtboardCanvas(artboard, options.scale)
   const ctx = canvas.getContext('2d')!
 

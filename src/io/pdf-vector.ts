@@ -35,9 +35,13 @@ import {
   stroke,
   translate,
   type PDFFont,
-} from 'pdf-lib'
+} from 'pdf-lib/es'
+import { svgPathToOperators } from 'pdf-lib/es/api/svgPath'
+import { hasActiveEffects } from '@/effects/render-effects'
+import { rasterizeSmartObject } from '@/layers/smart-object'
+import { segmentsToSVGPath } from '@/math/path'
 import { checkGlyphs, fontBytes, fontKey } from '@/io/export-fonts'
-import { renderArtboardCanvas } from '@/io/raster-export'
+import { printSheet, renderArtboardCanvas } from '@/io/raster-export'
 import { workingProfile } from '@/io/rgb-profile'
 import { imageDataToBase64PNG } from '@/io/svg-export'
 import { getPathBBox, mergeBBox } from '@/math/bbox'
@@ -54,11 +58,16 @@ function rgb(hex: string): [number, number, number] {
 
 function pathOps(path: Path) {
   let x = 0,
-    y = 0
+    y = 0,
+    startX = 0,
+    startY = 0
   const ops: PDFOperator[] = []
   for (const s of path.segments) {
-    if (s.type === 'move') ops.push(moveTo(s.x, s.y))
-    else if (s.type === 'line') ops.push(lineTo(s.x, s.y))
+    if (s.type === 'move') {
+      startX = s.x
+      startY = s.y
+      ops.push(moveTo(s.x, s.y))
+    } else if (s.type === 'line') ops.push(lineTo(s.x, s.y))
     else if (s.type === 'quadratic')
       ops.push(
         appendBezierCurve(
@@ -71,8 +80,18 @@ function pathOps(path: Path) {
         ),
       )
     else if (s.type === 'cubic') ops.push(appendBezierCurve(s.cp1x, s.cp1y, s.cp2x, s.cp2y, s.x, s.y))
-    else if (s.type === 'close') ops.push(closePath())
-    else throw new Error('Convert arcs to curves before vector PDF export.')
+    else if (s.type === 'close') {
+      x = startX
+      y = startY
+      ops.push(closePath())
+    } else if (x !== s.x || y !== s.y) {
+      if (!s.rx || !s.ry) ops.push(lineTo(s.x, s.y))
+      else {
+        // Only the cubic operators belong in the existing subpath.
+        const arc = segmentsToSVGPath([{ type: 'move', x, y }, s])
+        ops.push(...svgPathToOperators(arc).slice(1))
+      }
+    }
     if ('x' in s) {
       x = s.x
       y = s.y
@@ -82,41 +101,74 @@ function pathOps(path: Path) {
   return ops
 }
 
+function needsBackdrop(layer: Layer): boolean {
+  return (
+    layer.visible &&
+    (layer.type === 'adjustment' ||
+      layer.type === 'filter' ||
+      (layer.blendMode !== 'normal' && layer.blendMode !== 'pass-through') ||
+      (layer.type === 'group' && layer.blendMode === 'pass-through' && layer.children.some(needsBackdrop)))
+  )
+}
+
 function needsComposite(layers: Layer[]): boolean {
   return layers.some(
     (layer) =>
       layer.visible &&
       ((layer.type === 'text' && layer.pathReference) ||
         layer.clipToBelow ||
-        layer.mask ||
-        layer.type === 'adjustment' ||
-        layer.type === 'filter' ||
-        (layer.blendMode !== 'normal' && layer.blendMode !== 'pass-through') ||
+        layer.mask?.visible ||
+        (layer.effects && hasActiveEffects(layer.effects)) ||
+        (layer.type === 'fill' && layer.fillType === 'pattern') ||
+        needsBackdrop(layer) ||
         (layer.type === 'group' && (layer.opacity !== 1 || needsComposite(layer.children))) ||
         (layer.type === 'vector' &&
           (layer.stroke?.widthProfile?.length ||
-            layer.paths.some((p) => p.segments.some((s) => s.type === 'arc')) ||
             (layer.fill?.gradient &&
               (!['radial', 'linear'].includes(layer.fill.gradient.type) ||
                 layer.fill.gradient.stops.some((s) => s.opacity !== 1)))))),
   )
 }
 
-export async function vectorPDF(doc: DesignDocument, boards: Artboard[], embedICC: boolean, dpi: number) {
+export async function vectorPDF(
+  doc: DesignDocument,
+  boards: Artboard[],
+  embedICC: boolean,
+  dpi: number,
+  printerProfile?: Uint8Array,
+) {
   const pdf = await PDFDocument.create()
   const context = pdf.context
   pdf.setTitle(doc.metadata.title)
   pdf.registerFontkit(fontkit)
   const fonts = new Map<string, { font: PDFFont; source: fontkit.Font }>()
-  const profile = embedICC
-    ? context.register(context.flateStream(workingProfile(doc.metadata).data, { N: 3, Alternate: 'DeviceRGB' }))
+  const printer = printerProfile
+    ? context.register(context.flateStream(printerProfile, { N: 4, Alternate: 'DeviceCMYK' }))
     : undefined
+  const profile =
+    embedICC && !printer
+      ? context.register(context.flateStream(workingProfile(doc.metadata).data, { N: 3, Alternate: 'DeviceRGB' }))
+      : undefined
 
   const resolution = doc.metadata.dpi ?? 96
   const pt = 72 / resolution
   for (const board of boards) {
     if (board.isInfinite) throw new Error('Choose finite artboards for PDF export.')
     const page = pdf.addPage([board.width * pt, board.height * pt])
+    if (printer && printerProfile) {
+      const sheet = await printSheet(doc, board, dpi / resolution, printerProfile)
+      const image = context.flateStream(sheet.inks, {
+        Type: 'XObject',
+        Subtype: 'Image',
+        Width: sheet.width,
+        Height: sheet.height,
+        ColorSpace: ['ICCBased', printer],
+        BitsPerComponent: 8,
+      })
+      const key = page.node.newXObject('Print', context.register(image))
+      page.pushOperators(scale(board.width * pt, board.height * pt), drawObject(key))
+      continue
+    }
     const resources = page.node.normalizedEntries().Resources
     if (profile) resources.set(PDFName.of('ColorSpace'), context.obj({ DefaultRGB: ['ICCBased', profile] }))
     const shadings = context.obj({})
@@ -252,6 +304,10 @@ export async function vectorPDF(doc: DesignDocument, boards: Artboard[], embedIC
           page.pushOperators(setTextMatrix(1, 0, 0, -1, run.x, y), showText(font.encodeText(run.text)))
         }
         page.pushOperators(endText())
+      } else if (layer.type === 'smart-object') {
+        const image = rasterizeSmartObject(layer)
+        if (!image) throw new Error(`Missing pixels in “${layer.name}”`)
+        await drawPixels(image, layer.cachedWidth, layer.cachedHeight)
       } else if (layer.type === 'raster') {
         const image = getRasterData(layer.imageChunkId)
         if (!image) throw new Error(`Missing pixels in “${layer.name}”`)
@@ -262,21 +318,44 @@ export async function vectorPDF(doc: DesignDocument, boards: Artboard[], embedIC
       page.pushOperators(restore())
     }
 
-    if (needsComposite(board.layers)) {
-      const canvas = await renderArtboardCanvas(board, dpi / resolution)
+    async function composite(first: number, end: number, backgroundColor: string) {
+      // Hidden guides still supply geometry for text on paths.
+      const layers = board.layers.map((layer, index) =>
+        index >= first && index < end ? layer : { ...layer, visible: false },
+      )
+      const canvas = await renderArtboardCanvas({ ...board, layers, backgroundColor }, dpi / resolution)
+      page.pushOperators(save())
       await drawPixels(
         canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height),
         board.width,
         board.height,
       )
-    } else {
-      if (!['transparent', '#00000000'].includes(board.backgroundColor))
-        page.pushOperators(
-          setFillingRgbColor(...rgb(board.backgroundColor)),
-          rectangle(0, 0, board.width, board.height),
-          fill(),
-        )
-      for (const layer of board.layers) await draw(layer)
+      page.pushOperators(restore())
+    }
+
+    // Backdrop-dependent layers share a render pass with all content below them.
+    // Independent masks and clipping stacks should leave nearby type and vectors editable.
+    let index = 0
+    for (const [i, layer] of board.layers.entries()) {
+      if (!layer.clipToBelow && needsBackdrop(layer)) index = i + 1
+    }
+    if (index) {
+      while (board.layers[index]?.clipToBelow) index++
+      await composite(0, index, board.backgroundColor)
+    } else if (!['transparent', '#00000000'].includes(board.backgroundColor)) {
+      page.pushOperators(
+        setFillingRgbColor(...rgb(board.backgroundColor)),
+        rectangle(0, 0, board.width, board.height),
+        fill(),
+      )
+    }
+    while (index < board.layers.length) {
+      const first = index
+      const layer = board.layers[index++]!
+      while (board.layers[index]?.clipToBelow) index++
+      if (!layer.visible || layer.clipToBelow || !layer.opacity) continue
+      if (index > first + 1 || needsComposite([layer])) await composite(first, index, 'transparent')
+      else await draw(layer)
     }
   }
   const data = await pdf.save({ useObjectStreams: false })

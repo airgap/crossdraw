@@ -76,3 +76,74 @@ export function workingProfile(
   view.setUint32(0, offset)
   return { name, data: data.slice(0, offset) }
 }
+
+let engine: ReturnType<typeof import('lcms-wasm').instantiate> | undefined
+
+export async function convertForPrint(image: ImageData, source: Uint8Array, printer: Uint8Array, proof = false) {
+  const { instantiate, TYPE_RGBA_8, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC } = await import('lcms-wasm')
+  if (!engine) {
+    const url = (await import('lcms-wasm/dist/lcms.wasm?url')).default
+    engine = instantiate(typeof window === 'undefined' ? undefined : { locateFile: () => url })
+  }
+  const cms = await engine
+  const profiles: number[] = []
+  const transforms: number[] = []
+  const bytes = Math.min(1024 * 1024, image.data.byteLength)
+  // Both layouts use four bytes per pixel. The binding's JS wrapper counts the
+  // input alpha channel again when computing the size of the CMYK output.
+  const input = cms._malloc(2 * bytes)
+  if (!input) throw new Error('Insufficient memory for print conversion')
+  const output = input + bytes
+  function open(data: Uint8Array, expected: 'RGB' | 'CMYK') {
+    if (
+      data.length < 132 ||
+      data.length > 16 * 1024 * 1024 ||
+      new DataView(data.buffer, data.byteOffset).getUint32(0) !== data.length ||
+      (expected === 'CMYK' && new TextDecoder().decode(data.subarray(12, 16)) !== 'prtr')
+    )
+      throw new Error(`Choose a valid ${expected} ICC ${expected === 'CMYK' ? 'printer ' : ''}profile.`)
+    // Large printer tables exceed Emscripten's stack-based array argument limit.
+    const address = cms._malloc(data.length)
+    if (!address) throw new Error('Insufficient memory for the ICC profile')
+    try {
+      cms.HEAPU8.set(data, address)
+      const profile = cms._cmsOpenProfileFromMem(address, data.length)
+      if (!profile) throw new Error('Unreadable ICC profile')
+      profiles.push(profile)
+      if (cms.cmsGetColorSpaceASCII(profile) !== expected) throw new Error(`Expected a ${expected} ICC profile`)
+      return profile
+    } finally {
+      cms._free(address)
+    }
+  }
+  try {
+    const rgb = open(source, 'RGB')
+    const cmyk = open(printer, 'CMYK')
+    const print = cms.cmsCreateTransform(rgb, TYPE_RGBA_8, cmyk, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC, 0)
+    if (!print) throw new Error('The printer profile does not support RGB to CMYK conversion')
+    transforms.push(print)
+    if (proof) {
+      const display = cms.cmsCreate_sRGBProfile()
+      if (!display) throw new Error('Cannot create the sRGB proof profile')
+      profiles.push(display)
+      const preview = cms.cmsCreateTransform(cmyk, TYPE_CMYK_8, display, TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, 0)
+      if (!preview) throw new Error('The printer profile does not support soft proofing')
+      transforms.push(preview)
+    }
+    const result = new Uint8Array(image.data.byteLength)
+    for (let start = 0; start < result.length; start += bytes) {
+      const chunk = image.data.subarray(start, start + bytes)
+      cms.HEAPU8.set(chunk, input)
+      cms._cmsDoTransform(print, input, output, chunk.length / 4)
+      if (proof) cms._cmsDoTransform(transforms[1]!, output, input, chunk.length / 4)
+      const pos = proof ? input : output
+      result.set(cms.HEAPU8.subarray(pos, pos + chunk.length), start)
+    }
+    if (proof) for (let i = 3; i < result.length; i += 4) result[i] = 255
+    return result
+  } finally {
+    transforms.forEach((t) => cms.cmsDeleteTransform(t))
+    profiles.forEach((p) => cms.cmsCloseProfile(p))
+    cms._free(input)
+  }
+}

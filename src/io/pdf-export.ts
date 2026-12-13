@@ -4,7 +4,7 @@ import type { DesignDocument } from '@/types'
 export async function exportArtboardToPDF(
   doc: DesignDocument,
   artboardId?: string,
-  options?: { allArtboards?: boolean; embedICC?: boolean; dpi?: number },
+  options?: { allArtboards?: boolean; embedICC?: boolean; dpi?: number; printerProfile?: Uint8Array },
 ): Promise<Blob> {
   const artboard = artboardId ? doc.artboards.find((a) => a.id === artboardId) : doc.artboards[0]
   if (!artboard) throw new Error('No artboard found')
@@ -22,6 +22,7 @@ export async function exportArtboardToPDF(
       options?.allArtboards ? doc.artboards : [artboard],
       options?.embedICC ?? false,
       options?.dpi ?? 192,
+      options?.printerProfile,
     )
   }
 

@@ -117,6 +117,19 @@ export function parseDocument(buffer: ArrayBuffer) {
   const source = raw.rasterChunks as RasterChunks | undefined
   delete raw.rasterChunks
   const document = raw as unknown as DesignDocument
+  const profile = document.metadata.iccProfile
+  if (profile?.data && !(profile.data instanceof Uint8Array)) {
+    // Earlier .crow files serialized a byte array as a numeric-keyed JSON object.
+    const values = Object.entries(profile.data)
+    if (!values.length || values.length > 16 * 1024 * 1024) throw new Error('Invalid embedded ICC profile length')
+    const bytes = new Uint8Array(values.length)
+    values.forEach(([key, byte], i) => {
+      if (key !== String(i) || typeof byte !== 'number' || !Number.isInteger(byte) || byte < 0 || byte > 255)
+        throw new Error('Invalid embedded ICC profile bytes')
+      bytes[i] = byte
+    })
+    profile.data = bytes
+  }
   for (const board of document.artboards) {
     if (!Array.isArray(board.layers)) throw new Error('Invalid artboard layer list')
     for (const size of [board.width, board.height]) {
@@ -152,8 +165,10 @@ function prepareForSerialization(doc: DesignDocument, pixels?: (id: string) => I
   // Collect raster pixel data from the external store
   const rasterChunks = collectRasterChunks(doc, pixels)
 
+  const iccProfile = doc.metadata.iccProfile
   const cleaned = JSON.parse(
     JSON.stringify(doc, (_key, value) => {
+      if (iccProfile && value === iccProfile) return undefined
       if (typeof ImageData !== 'undefined' && value instanceof ImageData) {
         return { __type: 'ImageData', width: value.width, height: value.height }
       }
@@ -161,6 +176,8 @@ function prepareForSerialization(doc: DesignDocument, pixels?: (id: string) => I
     }),
   )
 
+  // MessagePack preserves the binary ICC data without millions of numeric JSON keys.
+  if (iccProfile) cleaned.metadata.iccProfile = iccProfile
   if (Object.keys(rasterChunks).length > 0) {
     cleaned.rasterChunks = rasterChunks
   }

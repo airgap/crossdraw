@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { exportArtboardToBlob, downloadBlob } from '@/io/raster-export'
 import { downloadSVG } from '@/io/svg-export'
@@ -9,6 +9,7 @@ import {
   loadExportSettings,
   saveExportSettings,
   performExport,
+  printerBytes,
   formatFileSize,
   estimateExportDimensions,
 } from '@/ui/quick-export'
@@ -31,7 +32,8 @@ export function ExportModal() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [previewSize, setPreviewSize] = useState<number>(0)
   const [exporting, setExporting] = useState(false)
-  const previewTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [previewError, setPreviewError] = useState('')
+  const printing = settings.printCMYK && (settings.format === 'tiff' || settings.format === 'pdf')
 
   const artboard = getActiveArtboard()
   const artboardW = artboard?.width ?? 1920
@@ -65,65 +67,45 @@ export function ExportModal() {
     if (!showExportModal) return
     if (!artboard) return
 
-    // Debounce preview generation
-    if (previewTimeoutRef.current) {
-      clearTimeout(previewTimeoutRef.current)
-    }
-
-    previewTimeoutRef.current = setTimeout(async () => {
+    let active = true
+    let url: string | undefined
+    setPreviewUrl(null)
+    setPreviewSize(0)
+    setPreviewError('')
+    const timer = setTimeout(async () => {
       try {
-        // Generate a small preview
+        const printerProfile = await printerBytes(settings)
+        if (!active) return
         const previewScale = Math.min(1, 300 / Math.max(artboardW, artboardH))
-        const managed = settings.embedICC && ['png', 'pdf', 'tiff'].includes(settings.format)
+        const managed = !printerProfile && settings.embedICC && ['png', 'pdf', 'tiff'].includes(settings.format)
         const previewDoc =
           managed && settings.profile && settings.profile !== 'document'
             ? { ...doc, metadata: { ...doc.metadata, colorspace: settings.profile, iccProfile: undefined } }
             : doc
         const previewBlob = await exportArtboardToBlob(
           previewDoc,
-          { format: 'png', scale: previewScale, embedICC: managed },
+          { format: 'png', scale: previewScale, embedICC: managed, printerProfile },
           artboard.id,
         )
-
-        // Also generate actual-size blob for file size estimate
-        const actualBlob = await performExport(settings, artboard.id)
-        setPreviewSize(actualBlob.size)
-
-        // Set preview URL
-        if (previewUrl) URL.revokeObjectURL(previewUrl)
-        const url = URL.createObjectURL(previewBlob)
+        if (!active) return
+        url = URL.createObjectURL(previewBlob)
         setPreviewUrl(url)
+        // A full print run can render several high-DPI pages just to estimate the file size.
+        if (!printerProfile) {
+          const actualBlob = await performExport(settings, artboard.id)
+          if (active) setPreviewSize(actualBlob.size)
+        }
       } catch (err) {
-        console.error('Preview generation failed:', err)
+        if (active) setPreviewError(err instanceof Error ? err.message : String(err))
       }
     }, 200)
 
     return () => {
-      if (previewTimeoutRef.current) {
-        clearTimeout(previewTimeoutRef.current)
-      }
+      active = false
+      clearTimeout(timer)
+      if (url) URL.revokeObjectURL(url)
     }
-  }, [
-    showExportModal,
-    settings.format,
-    settings.scale,
-    settings.quality,
-    settings.transparent,
-    settings.webpLossless,
-    settings.pdfDPI,
-    settings.embedICC,
-    settings.profile,
-    settings.svgEmbedFonts,
-    settings.svgOutlineFonts,
-    settings.region,
-  ])
-
-  // Cleanup preview URL on unmount
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl)
-    }
-  }, [])
+  }, [showExportModal, settings, artboard, doc, artboardW, artboardH])
 
   if (!showExportModal) return null
 
@@ -131,8 +113,8 @@ export function ExportModal() {
     if (!artboard) return
     setExporting(true)
     try {
-      saveExportSettings(settings)
       const blob = await performExport(settings, artboard.id)
+      saveExportSettings(settings)
       const title = doc.metadata.title || 'Untitled'
       const scaleSuffix = settings.scale !== 1 ? `@${settings.scale}x` : ''
       const extMap: Record<ExportFormatType, string> = {
@@ -181,7 +163,7 @@ export function ExportModal() {
     }
   }
 
-  const canCopyToClipboard = settings.format !== 'svg' && settings.format !== 'pdf'
+  const canCopyToClipboard = !printing && settings.format !== 'svg' && settings.format !== 'pdf'
 
   return (
     <div style={overlayStyle} onClick={closeExportModal}>
@@ -230,7 +212,39 @@ export function ExportModal() {
               {settings.format === 'jpeg' && <JPEGOptions settings={settings} update={update} />}
               {settings.format === 'svg' && <SVGOptions settings={settings} update={update} />}
               {settings.format === 'pdf' && <PDFOptions settings={settings} update={update} />}
-              {['png', 'pdf', 'tiff'].includes(settings.format) && (
+              {(settings.format === 'pdf' || settings.format === 'tiff') && (
+                <div style={sectionStyle}>
+                  <label style={labelStyle}>
+                    <input
+                      type="checkbox"
+                      checked={!!printing}
+                      onChange={(e) => update({ printCMYK: e.target.checked })}
+                    />
+                    Convert to CMYK for print
+                  </label>
+                  {printing && (
+                    <>
+                      <label htmlFor="printer-icc" style={labelStyle}>
+                        CMYK printer ICC profile
+                      </label>
+                      <input
+                        id="printer-icc"
+                        type="file"
+                        accept=".icc,.icm"
+                        onChange={(e) => update({ printer: e.target.files?.[0] })}
+                      />
+                      <small>
+                        {settings.printer?.name} · Converts from document RGB using relative colorimetric intent. Embeds
+                        the printer profile and flattens onto white paper.
+                      </small>
+                      {settings.format === 'pdf' && (
+                        <small>Raster PDF at {settings.pdfDPI} DPI. No PDF/X certification.</small>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {!printing && ['png', 'pdf', 'tiff'].includes(settings.format) && (
                 <div style={sectionStyle}>
                   <ToggleRow
                     label="Embed ICC profile"
@@ -290,10 +304,14 @@ export function ExportModal() {
             {/* Right panel: preview */}
             <div style={rightPanelStyle}>
               <div style={previewContainerStyle}>
-                {previewUrl ? (
+                {previewError ? (
+                  <div role="alert" style={{ padding: 14 }}>
+                    {previewError}
+                  </div>
+                ) : previewUrl ? (
                   <img
                     src={previewUrl}
-                    alt="Export preview"
+                    alt={printing ? 'CMYK soft proof' : 'Export preview'}
                     style={{
                       maxWidth: '100%',
                       maxHeight: '100%',
@@ -308,6 +326,7 @@ export function ExportModal() {
 
               {/* File size estimate */}
               <div style={fileSizeStyle}>
+                {printing && previewUrl && <span>CMYK soft proof · {settings.printer?.name} → sRGB display</span>}
                 {previewSize > 0 && (
                   <>
                     <span>Estimated size: {formatFileSize(previewSize)}</span>
@@ -331,7 +350,11 @@ export function ExportModal() {
                   Copy to Clipboard
                 </button>
               )}
-              <button style={primaryButtonStyle} onClick={handleExport} disabled={exporting}>
+              <button
+                style={primaryButtonStyle}
+                onClick={handleExport}
+                disabled={exporting || !!(printing && (!previewUrl || previewError))}
+              >
                 {exporting ? 'Exporting...' : 'Export'}
               </button>
             </div>
@@ -402,9 +425,11 @@ function PNGOptions({
         </div>
       </div>
 
-      <div style={sectionStyle}>
-        <ToggleRow label="Transparency" checked={settings.transparent} onChange={(v) => update({ transparent: v })} />
-      </div>
+      {!(settings.printCMYK && settings.format === 'tiff') && (
+        <div style={sectionStyle}>
+          <ToggleRow label="Transparency" checked={settings.transparent} onChange={(v) => update({ transparent: v })} />
+        </div>
+      )}
     </>
   )
 }
@@ -489,7 +514,9 @@ function PDFOptions({ settings, update }: { settings: ExportSettings; update: (p
   return (
     <div style={sectionStyle}>
       <label style={labelStyle}>DPI for rasterized pages</label>
-      <small>Pages with masks, clipping, effects or advanced blends may be flattened. Text uses subset fonts.</small>
+      {!settings.printCMYK && (
+        <small>Pages with masks, clipping, effects or advanced blends may be flattened. Text uses subset fonts.</small>
+      )}
       <select value={settings.pdfDPI} onChange={(e) => update({ pdfDPI: Number(e.target.value) })} style={selectStyle}>
         {DPI_OPTIONS.map((d) => (
           <option key={d} value={d}>

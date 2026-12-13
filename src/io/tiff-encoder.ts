@@ -1,7 +1,7 @@
 /**
  * Minimal uncompressed TIFF writer.
  *
- * Produces a baseline TIFF (little-endian, no compression) with RGBA pixel data.
+ * Produces a baseline TIFF (little-endian, no compression) with RGBA or separated CMYK pixel data.
  */
 
 // IFD Tag IDs
@@ -25,11 +25,19 @@ const TYPE_LONG = 4 // 4 bytes
 const TYPE_RATIONAL = 5 // 8 bytes (num/denom)
 
 /**
- * Encode an ImageData as an uncompressed TIFF file (RGBA, 8 bits per channel).
+ * CMYK uses the fourth channel for black ink, so it must never carry the alpha tag.
  */
-export function encodeTIFF(imageData: ImageData, profile?: Uint8Array, dpi = 72): Uint8Array {
-  const { width, height, data } = imageData
-  const samplesPerPixel = 4 // RGBA
+export function encodeTIFF(
+  imageData: ImageData | { width: number; height: number; inks: Uint8Array },
+  profile?: Uint8Array,
+  dpi = 72,
+): Uint8Array {
+  const { width, height } = imageData
+  const cmyk = 'inks' in imageData
+  if (cmyk && (!profile || imageData.inks.length !== width * height * 4))
+    throw new Error('CMYK TIFF requires a printer profile and four ink channels')
+  const data = cmyk ? imageData.inks : imageData.data
+  const samplesPerPixel = 4
   const bitsPerSample = 8
 
   // Layout:
@@ -62,7 +70,6 @@ export function encodeTIFF(imageData: ImageData, profile?: Uint8Array, dpi = 72)
   // Strip data starts here
   const stripDataOffset = overflowOffset
 
-  // Pixel data: convert RGBA interleaved from ImageData
   const pixelByteCount = width * height * samplesPerPixel
   const totalSize = stripDataOffset + pixelByteCount
 
@@ -110,7 +117,7 @@ export function encodeTIFF(imageData: ImageData, profile?: Uint8Array, dpi = 72)
   writeEntry(TAG_IMAGE_LENGTH, TYPE_LONG, 1, height) // 257
   writeEntry(TAG_BITS_PER_SAMPLE, TYPE_SHORT, 4, bpsOffset) // 258, offset to array
   writeEntry(TAG_COMPRESSION, TYPE_SHORT, 1, 1) // 259, 1 = no compression
-  writeEntry(TAG_PHOTOMETRIC, TYPE_SHORT, 1, 2) // 262, 2 = RGB
+  writeEntry(TAG_PHOTOMETRIC, TYPE_SHORT, 1, cmyk ? 5 : 2)
   writeEntry(TAG_STRIP_OFFSETS, TYPE_LONG, 1, stripDataOffset) // 273
   writeEntry(TAG_SAMPLES_PER_PIXEL, TYPE_SHORT, 1, samplesPerPixel) // 277
   writeEntry(TAG_ROWS_PER_STRIP, TYPE_LONG, 1, height) // 278, single strip
@@ -118,7 +125,9 @@ export function encodeTIFF(imageData: ImageData, profile?: Uint8Array, dpi = 72)
   writeEntry(TAG_X_RESOLUTION, TYPE_RATIONAL, 1, xResOffset) // 282
   writeEntry(TAG_Y_RESOLUTION, TYPE_RATIONAL, 1, yResOffset) // 283
   writeEntry(TAG_RESOLUTION_UNIT, TYPE_SHORT, 1, 2) // 296, 2 = DPI
-  writeEntry(TAG_EXTRA_SAMPLES, TYPE_SHORT, 1, 2) // 338, 2 = unassociated alpha
+  if (cmyk)
+    writeEntry(332, TYPE_SHORT, 1, 1) // InkSet = CMYK
+  else writeEntry(TAG_EXTRA_SAMPLES, TYPE_SHORT, 1, 2) // 338, 2 = unassociated alpha
 
   if (profile) {
     writeEntry(34675, 7, profile.length, profileOffset)
@@ -151,7 +160,6 @@ export function encodeTIFF(imageData: ImageData, profile?: Uint8Array, dpi = 72)
   pos += 4
 
   // ── Pixel data (RGBA) ──
-  // ImageData.data is already RGBA interleaved, copy directly
   u8.set(data, stripDataOffset)
 
   return new Uint8Array(buf)
