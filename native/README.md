@@ -2,28 +2,46 @@
 
 The three apps use the same Rust drawing and history code. Each opens a white 1024 × 768 page. Use Ctrl+Z to undo, Ctrl+Y or Ctrl+Shift+Z to redo, and Ctrl+S to save. Undo during contact cancels the current stroke. Save before leaving the preview. There is no autosave or crash recovery yet.
 
-A saved project contains the visible ink strokes as editable variable-width vector layers. Reopening rebuilds undo history from those strokes. The redo branch only lives in memory. The preview refuses other project structures, including raster data, extra boards and unfamiliar properties. Keep originals in the existing editor. Browser renderers can interpolate the same width profile differently.
+Select Eraser to remove whole strokes, or press E on desktop. B returns to the brush. A single eraser gesture can remove several paths. Undo restores their order, geometry and pressure together. A missed or cancelled gesture keeps the Redo branch available.
 
-The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Undo frees capacity. Input files must be uncompressed v3 and at most 16 MiB. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
+A saved project contains the visible ink strokes as editable variable-width vector layers. Reopening rebuilds undo history from those strokes. Erase operations and the redo branch only live in memory. The preview retains up to 1,024 edits and 65,536 erased points in the undo stack. The preview refuses other project structures, including raster data, extra boards and unfamiliar properties. Keep originals in the existing editor. Browser renderers can interpolate the same width profile differently.
+
+The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Removing ink by undoing or erasing frees drawing capacity. Input files must be uncompressed v3 and at most 16 MiB. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
+
+## Engine contract 0.1.0
+
+All hosts link the `crossdraw-engine` path dependency. The API uses single-owner Rust values. Android retains the drawing across Activity recreation and releases the JNI handle on final destruction. The desktop event loops own the drawing for the window lifetime. Hosts must copy or finish reading the pixel slice before changing the drawing. The surface is opaque RGBA8, tightly packed from top left.
+
+Pass page coordinates and normalized pressure in chronological order. Begin once with `begin` or `begin_erase`, append coalesced samples with `push`, then call `end` on release or `cancel` on lost contact. Send hover and zero-pressure releases to the host UI only. A successful `end` can leave the revision unchanged on a miss. Compare `revision` only within one drawing. Undo and Redo advance that counter. Save after ending contact and validate new data before replacing the current drawing.
 
 ## Build and test
 
-Run the following from the repository root. The tested Rust version is 1.91.1. Each target has a separate lockfile. The shared engine exposes a borrowed RGBA buffer that includes the in-progress stroke. Hosts own the drawing, serialize access on their UI thread and finish or cancel contact before replacing a document.
+Use Rust and Cargo 1.91.1 from the repository root. Each host has a separate Cargo.lock. The same [pressure fixture](fixtures/pressure.crow) contains a tapered line, a dot and a bent line. Open it on desktop, erase the dot, Undo, Redo, save to a new path and reopen. Confirm that both other paths remain editable.
+
+| Host | Build inputs used for the preview | Checks |
+| --- | --- | --- |
+| Android ARM64 and x86_64 | JDK 21, Gradle 8.14.3, AGP 8.13.0, SDK 36, NDK 27.1.12297006, cargo-ndk 4.1.2 | JVM JNI and instrumented ARM64 device |
+| Linux x86_64 | Wayland, xkbcommon, Gravitas 94b4b5e4927dc044160e5b33d02d5cf003193483 | Gravitas harness and isolated GTK portal |
+| Windows x86_64 | GNU target with Zig 0.15.2 and MinGW for the cross-build, MSVC target for type checks | Portable tests and Win32 executable in Wine 11 |
+
+On Linux, set GRAVITAS_ROOT to the authorized pinned checkout described in the [Linux instructions](linux/README.md). With Python 3.11+ and a populated default Cargo registry cache, run the frozen input check. It checks local source paths, archived and extracted dependency bytes, declared crate licenses, and the Gravitas UI, XDG, root manifest and license digest. The report covers Rust inputs only. The Gravitas license restricts redistribution. Keep this build local pending release review.
 
 ```sh
+python3 native/verify-inputs.py
 cargo test --locked --manifest-path native/engine/Cargo.toml
+bun test tests/native-ink.test.ts
 ```
 
 ### Android
 
-Use JDK 21, Android SDK 36, NDK 27.1.12297006 and cargo-ndk 4.1.2. Set ANDROID_HOME and ANDROID_NDK_HOME to those installations. The Gradle wrapper is shared with the existing Android build. The preview uses Android Views and a JNI library, with an independent application ID of `app.crossdraw.inkpreview`. It keeps one manual save in the app's private storage. Each successful save replaces that slot.
+Use JDK 21, Android SDK 36, NDK 27.1.12297006 and cargo-ndk 4.1.2. Set ANDROID_HOME and ANDROID_NDK_HOME to those installations. The Gradle wrapper is shared with the existing Android build. The preview uses Android Views and a JNI library, with an independent application ID of `app.crossdraw.inkpreview`. It keeps one manual save in the app's private storage. Each successful private save replaces that slot. Ctrl+O opens a project from the system picker. Ctrl+Shift+S creates a verified provider copy and leaves the private save untouched. Imported projects must be 1024 × 768. Prefer a new destination and avoid concurrent writes. The provider controls file creation and access grants. The pen eraser tip or primary button at contact temporarily enables the stroke eraser.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
 (cd native/android && ../../android/gradlew assembleDebug assembleDebugAndroidTest lintDebug)
 ```
 
-The debug and instrumentation APKs are under `native/android/build/outputs/apk`. Run the instrumented check on an empty test install. It launches the preview and exercises synthetic stylus input. Inspect the returned bundle for PASS in each check. It does not measure physical pen latency.
+The debug and instrumentation APKs are under `native/android/build/outputs/apk`. Install both on a test device and save any edits before starting instrumentation. It launches the preview and exercises synthetic stylus input. Inspect the returned bundle for PASS in each check. It does not measure physical pen latency.
 
 ```sh
 adb -s "$ANDROID_SERIAL" shell am instrument -w app.crossdraw.inkpreview.test/app.crossdraw.inkpreview.InputProbe
@@ -31,11 +49,11 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w app.crossdraw.inkpreview.test/ap
 
 ### Linux
 
-Follow [the Wayland build instructions](linux/README.md) for the required Gravitas checkout and portal. Save Copy requires a new filename. Pass a project path on the command line to reopen it.
+Follow [the Wayland build instructions](linux/README.md) for the required Gravitas checkout and portal. Save Copy requires a new filename. Ctrl+O opens a project. A project path can also be passed on the command line.
 
 ### Windows
 
-Build on a Windows x64 development machine with the Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The Win32 host uses pointer history, GDI and native file dialogs. Ctrl+O opens an ink project. Save Copy requires a new filename.
+Build on a Windows x64 development machine with the Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The Win32 host uses pointer history, GDI and native file dialogs. Ctrl+O opens an ink project. You can also supply one project path on the command line. Save Copy requires a new filename.
 
 ```sh
 cargo test --locked --manifest-path native/windows/Cargo.toml

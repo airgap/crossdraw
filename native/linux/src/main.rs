@@ -4,7 +4,8 @@ use std::{
     cell::{Cell, RefCell},
     fs::File,
     io::{Read, Write},
-    path::Path,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -15,10 +16,10 @@ use gravitas_ui::{
     event::{Event, Key, KeyEvent, MouseButton, NamedKey},
     geometry::{Point, Rect, Size},
     paint::PaintCx,
-    portal::{FileChooser, FileFilter, SaveOptions},
+    portal::{FileChooser, FileFilter, OpenOptions, PortalError, SaveOptions},
     reactive::{Signal, signal},
     widget::{EventCx, Widget},
-    widgets::{button, column, label, row},
+    widgets::{button, column, label, row, toggle},
 };
 use tiny_skia::PixmapRef;
 use wayland_client::Connection;
@@ -27,6 +28,19 @@ use wayland_client::Connection;
 enum Input {
     Pointer,
     Pen(u32),
+    Eraser(u32),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Discard {
+    Open,
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FileAction {
+    Open,
+    Save,
 }
 
 struct Editor {
@@ -37,8 +51,9 @@ struct Editor {
     revision: Signal<u64>,
     message: Signal<String>,
     dirty: Cell<bool>,
-    saving: Signal<bool>,
-    discard: Signal<bool>,
+    busy: Signal<bool>,
+    eraser: Signal<bool>,
+    discard: Signal<Option<Discard>>,
 }
 
 impl Editor {
@@ -52,18 +67,22 @@ impl Editor {
             revision: signal(0),
             message: signal(message),
             dirty: Cell::new(false),
-            saving: signal(false),
-            discard: signal(false),
+            busy: signal(false),
+            eraser: signal(false),
+            discard: signal(None),
         })
     }
 
     fn refresh(&self) {
-        self.discard.set(false);
+        if self.discard.peek().is_some() {
+            self.discard.set(None);
+            self.message.set("Unsaved edits".into());
+        }
         self.revision.update(|n| n + 1);
     }
 
     fn sample(&self, source: Input, p: Point, pressure: f32, start: bool) {
-        if self.saving.peek() || pressure <= 0.0 {
+        if self.busy.peek() || pressure <= 0.0 {
             return;
         }
         let rect = self.paper.get();
@@ -83,7 +102,11 @@ impl Editor {
         let x = ((p.x - rect.x) * d.width() as f32 / rect.w).clamp(0., (d.width() - 1) as f32);
         let y = ((p.y - rect.y) * d.height() as f32 / rect.h).clamp(0., (d.height() - 1) as f32);
         if start {
-            d.begin(x, y, pressure);
+            if self.eraser.peek() || matches!(source, Input::Eraser(_)) {
+                d.begin_erase(x, y);
+            } else {
+                d.begin(x, y, pressure);
+            }
         } else {
             d.push(x, y, pressure);
         }
@@ -98,12 +121,16 @@ impl Editor {
         self.owner.set(None);
         if cancel {
             self.drawing.borrow_mut().cancel();
-        } else if self.drawing.borrow_mut().end() {
-            self.dirty.set(true);
-            self.message.set("Unsaved edits".into());
         } else {
-            self.message
-                .set("Drawing limit reached. Stroke discarded.".into());
+            let mut drawing = self.drawing.borrow_mut();
+            let before = drawing.revision();
+            if !drawing.end() {
+                self.message
+                    .set("Drawing limit reached. Stroke discarded.".into());
+            } else if drawing.revision() != before {
+                self.dirty.set(true);
+                self.message.set("Unsaved edits".into());
+            }
         }
         self.refresh();
     }
@@ -115,7 +142,7 @@ impl Editor {
     }
 
     fn history(&self, redo: bool) {
-        if self.saving.peek() {
+        if self.busy.peek() {
             return;
         }
         if self.owner.get().is_some() {
@@ -136,16 +163,65 @@ impl Editor {
         }
     }
 
-    fn may_close(&self) -> bool {
-        if self.saving.peek() {
+    fn may_discard(&self, intent: Discard, button: bool) -> bool {
+        if self.busy.peek() || self.owner.get().is_some() {
             return false;
         }
-        if !self.dirty.get() && self.owner.get().is_none() {
+        if !self.dirty.get() || (button && self.discard.peek() == Some(intent)) {
             return true;
         }
-        self.message.set("Save a copy or discard edits".into());
-        self.discard.set(true);
+        self.message
+            .set("Save a copy or press Esc to cancel".into());
+        self.discard.set(Some(intent));
         false
+    }
+
+    fn choose(&self, action: FileAction, button: bool, show: &dyn Fn(FileAction)) {
+        if self.busy.peek() || self.owner.get().is_some() {
+            return;
+        }
+        if action == FileAction::Open && !self.may_discard(Discard::Open, button) {
+            return;
+        }
+        self.discard.set(None);
+        self.busy.set(true);
+        show(action);
+    }
+
+    fn chosen(&self, action: FileAction, result: Result<Option<PathBuf>, PortalError>) {
+        self.busy.set(false);
+        let verb = match action {
+            FileAction::Open => "Open",
+            FileAction::Save => "Save",
+        };
+        let result = result.map_err(|e| e.to_string()).and_then(|path| {
+            let Some(path) = path else {
+                return Ok(format!("{verb} cancelled"));
+            };
+            let message = match action {
+                FileAction::Open => {
+                    let drawing = open(&path)?;
+                    let message = format!("Opened {} × {}", drawing.width(), drawing.height());
+                    self.drawing.replace(drawing);
+                    // Ignore contact until paint has computed bounds for the new page.
+                    self.paper.set(Rect::default());
+                    self.refresh();
+                    message
+                }
+                FileAction::Save => {
+                    write_copy(&path, &self.drawing.borrow())?;
+                    "Copy saved and verified".into()
+                }
+            };
+            self.dirty.set(false);
+            Ok(message)
+        });
+        let status = result.unwrap_or_else(|e| format!("{verb} failed — {e}"));
+        self.message.set(if self.dirty.get() {
+            format!("Unsaved edits · {status}")
+        } else {
+            status
+        });
     }
 }
 
@@ -227,7 +303,7 @@ impl Widget for Paper {
 
 struct Shortcuts {
     editor: Rc<Editor>,
-    save: Rc<dyn Fn()>,
+    choose: Rc<dyn Fn(FileAction)>,
 }
 
 impl Widget for Shortcuts {
@@ -241,23 +317,39 @@ impl Widget for Shortcuts {
         let m = e.modifiers;
         if e.key == Key::Named(NamedKey::Escape) {
             self.editor.cancel();
-            self.editor.discard.set(false);
+            if self.editor.discard.peek().is_some() {
+                self.editor.discard.set(None);
+                self.editor.message.set("Unsaved edits".into());
+            }
             return true;
         }
-        if !m.ctrl || m.alt || m.logo {
+        if m.alt || m.logo {
             return false;
+        }
+        if !m.ctrl {
+            match e.key {
+                Key::Char('e' | 'E') => self.editor.eraser.set(true),
+                Key::Char('b' | 'B') => self.editor.eraser.set(false),
+                _ => return false,
+            }
+            return true;
         }
         match e.key {
             Key::Char('z' | 'Z') => self.editor.history(m.shift),
             Key::Char('y' | 'Y') => self.editor.history(true),
-            Key::Char('s' | 'S') if !e.repeat => (self.save)(),
+            Key::Char('s' | 'S') if !e.repeat => {
+                self.editor.choose(FileAction::Save, false, &*self.choose)
+            }
+            Key::Char('o' | 'O') if !e.repeat => {
+                self.editor.choose(FileAction::Open, false, &*self.choose)
+            }
             _ => return false,
         }
         true
     }
 }
 
-fn view(editor: Rc<Editor>, save: Rc<dyn Fn()>, quit: impl Fn() + 'static) -> Element {
+fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 'static) -> Element {
     let history = |redo: bool| {
         let inspect = editor.clone();
         let action = editor.clone();
@@ -265,39 +357,56 @@ fn view(editor: Rc<Editor>, save: Rc<dyn Fn()>, quit: impl Fn() + 'static) -> El
             .disabled(Prop::compute(move || {
                 inspect.revision.get();
                 let d = inspect.drawing.borrow();
-                inspect.saving.get() || if redo { !d.can_redo() } else { !d.can_undo() }
+                inspect.busy.get() || if redo { !d.can_redo() } else { !d.can_undo() }
             }))
             .on_click(move || action.history(redo))
     };
-    let check = editor.clone();
+    let disabled = || {
+        let state = editor.clone();
+        Prop::compute(move || {
+            state.revision.get();
+            state.busy.get() || state.owner.get().is_some()
+        })
+    };
+    let file_button = |action| {
+        let state = editor.clone();
+        let choose = choose.clone();
+        move || state.choose(action, true, &*choose)
+    };
     let closing = editor.clone();
+    let opening = editor.discard.clone();
     let discard = editor.discard.clone();
-    let write = save.clone();
     let toolbar = row((
         history(false),
         history(true),
-        button("Save Copy…")
-            .disabled(Prop::compute(move || {
-                check.revision.get();
-                check.saving.get() || check.owner.get().is_some()
-            }))
-            .on_click(move || write()),
+        label("Eraser"),
+        toggle("Erase whole strokes", editor.eraser.clone()),
         button(Prop::compute(move || {
-            if discard.get() {
-                "Discard edits".to_owned()
+            if opening.get() == Some(Discard::Open) {
+                "Discard & Open…"
+            } else {
+                "Open…"
+            }
+            .to_owned()
+        }))
+        .disabled(disabled())
+        .on_click(file_button(FileAction::Open)),
+        button("Save Copy…")
+            .disabled(disabled())
+            .on_click(file_button(FileAction::Save)),
+        button(Prop::compute(move || {
+            if discard.get() == Some(Discard::Close) {
+                "Discard & Close".to_owned()
             } else {
                 "Close".to_owned()
             }
         }))
+        .disabled(disabled())
         .on_click(move || {
-            if closing.discard.peek() || closing.may_close() {
+            if closing.may_discard(Discard::Close, true) {
                 quit()
             }
         }),
-        label(editor.message.clone())
-            .small()
-            .single_line(true)
-            .live(accesskit::Live::Polite),
     ))
     .style(|s| {
         s.gap = taffy::Size::length(8.);
@@ -305,12 +414,16 @@ fn view(editor: Rc<Editor>, save: Rc<dyn Fn()>, quit: impl Fn() + 'static) -> El
         s.align_items = taffy::AlignItems::CENTER;
         s.flex_shrink = 0.;
     });
+    let status = label(editor.message.clone())
+        .small()
+        .single_line(true)
+        .live(accesskit::Live::Polite);
     // Window decorations can change the surface-relative origin at focus time.
     let paper = Element::new(Paper(editor.clone()))
         .autofocus()
         .style(|s| s.flex_grow = 1.);
-    Element::new(Shortcuts { editor, save })
-        .children((column((paper, toolbar)).style(|s| s.flex_grow = 1.),))
+    Element::new(Shortcuts { editor, choose })
+        .children((column((paper, toolbar, status)).style(|s| s.flex_grow = 1.),))
 }
 
 fn write_copy(path: &Path, d: &Drawing) -> Result<(), String> {
@@ -320,15 +433,35 @@ fn write_copy(path: &Path, d: &Drawing) -> Result<(), String> {
     file.write_all(&bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(|e| e.to_string())?;
+    // Publish only a complete, reopenable drawing. Never unlink a path another writer could own.
+    let saved = Drawing::decode(&read_project(file.path())?)?;
+    if saved.width() != d.width() || saved.height() != d.height() || saved.pixels() != d.pixels() {
+        return Err("Reopened copy did not match the drawing".into());
+    }
     file.persist_noclobber(path)
         .map_err(|e| e.error.to_string())?;
+    if read_project(path)? != bytes {
+        return Err("Saved copy differs from the encoded project".into());
+    }
     Ok(())
 }
 
-fn open(path: &Path) -> Result<Drawing, String> {
-    let mut bytes = Vec::new();
-    let source = File::open(path).map_err(|e| e.to_string())?;
+fn read_project(path: &Path) -> Result<Vec<u8>, String> {
+    // Opening a named pipe must not block the UI before the type check.
+    let source = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let metadata = source.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("Select a regular .crow file".into());
+    }
     const LIMIT: u64 = 16 * 1024 * 1024;
+    if metadata.len() > LIMIT {
+        return Err("Drawing exceeds the 16 MiB file limit".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
     source
         .take(LIMIT + 1)
         .read_to_end(&mut bytes)
@@ -336,7 +469,11 @@ fn open(path: &Path) -> Result<Drawing, String> {
     if bytes.len() as u64 > LIMIT {
         return Err("Drawing exceeds the 16 MiB file limit".into());
     }
-    Drawing::decode(&bytes)
+    Ok(bytes)
+}
+
+fn open(path: &Path) -> Result<Drawing, String> {
+    Drawing::decode(&read_project(path)?)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -351,47 +488,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::with_connection(conn.clone())?;
     let ui = app.ui();
     let window = Rc::new(Cell::new(None));
-    let save = Rc::new({
+    let choose = Rc::new({
         let state = editor.clone();
         let ui = ui.clone();
         let window = window.clone();
-        move || {
-            if state.saving.peek() || state.owner.get().is_some() {
-                return;
-            }
-            state.saving.set(true);
-            state.discard.set(false);
+        move |action| {
             let state = state.clone();
-            let options = SaveOptions {
-                title: "Save a new Crossdraw copy".into(),
-                current_name: Some("Drawing.crow".into()),
-                filters: vec![FileFilter {
-                    name: "Crossdraw".into(),
-                    globs: vec!["*.crow".into()],
-                    ..Default::default()
-                }],
+            let filters = vec![FileFilter {
+                name: "Crossdraw".into(),
+                globs: vec!["*.crow".into()],
                 ..Default::default()
-            };
-            FileChooser::session().save_for_window(
-                &ui,
-                window.get().expect("mounted window"),
-                options,
-                move |result| {
-                    state.saving.set(false);
-                    let status = match result {
-                        Ok(Some(path)) => match write_copy(&path, &state.drawing.borrow()) {
-                            Ok(()) => {
-                                state.dirty.set(false);
-                                "Copy saved".to_owned()
-                            }
-                            Err(error) => format!("Save failed — {error}"),
-                        },
-                        Ok(None) => return,
-                        Err(error) => format!("Save failed — {error}"),
-                    };
-                    state.message.set(status);
-                },
-            );
+            }];
+            let window = window.get().expect("mounted window");
+            let portal = FileChooser::session();
+            match action {
+                FileAction::Open => portal.open_for_window(
+                    &ui,
+                    window,
+                    OpenOptions {
+                        title: "Open a Crossdraw drawing".into(),
+                        filters,
+                        ..Default::default()
+                    },
+                    move |result| {
+                        state.chosen(
+                            action,
+                            result.and_then(|paths| match paths {
+                                Some(mut paths) if paths.len() == 1 => Ok(paths.pop()),
+                                Some(_) => Err(PortalError::Failed),
+                                None => Ok(None),
+                            }),
+                        )
+                    },
+                ),
+                FileAction::Save => portal.save_for_window(
+                    &ui,
+                    window,
+                    SaveOptions {
+                        title: "Save a new Crossdraw copy".into(),
+                        current_name: Some("Drawing.crow".into()),
+                        filters,
+                        ..Default::default()
+                    },
+                    move |result| state.chosen(action, result),
+                ),
+            }
         }
     });
     let id = ui.open_window(
@@ -407,13 +548,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             let state = editor.clone();
             let ui = ui.clone();
-            move || view(state, save, move || ui.quit())
+            move || view(state, choose, move || ui.quit())
         },
     );
     window.set(Some(id));
     ui.on_close_request(id, {
         let editor = editor.clone();
-        move || editor.may_close()
+        move || editor.may_discard(Discard::Close, false)
     });
     let activity = ui.surface_activity(id);
     let mut focused = false;
@@ -443,7 +584,7 @@ mod tests {
         let editor = Editor::new(Drawing::new(320, 240).unwrap());
         let mounted = editor.clone();
         let mut ui = Harness::new(Size { w: 800., h: 540. }, 1., move || {
-            view(mounted, Rc::new(|| panic!("unexpected save")), || {
+            view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
                 panic!("unexpected close")
             })
         });
@@ -458,7 +599,7 @@ mod tests {
         let mut ui = Harness::new(Size { w: 800., h: 600. }, 1., move || {
             column((
                 label("Window").single_line(true),
-                view(mounted, Rc::new(|| {}), || {}).style(|s| s.flex_grow = 1.),
+                view(mounted, Rc::new(|_| {}), || {}).style(|s| s.flex_grow = 1.),
             ))
         });
         ui.frame();
@@ -557,8 +698,10 @@ mod tests {
                 .args(["-ec", r#"trap '' XFSZ; ulimit -f 1; exec "$1" --exact tests::partial_write_never_publishes_an_incomplete_copy --nocapture"#, "test"])
                 .arg(std::env::current_exe().unwrap())
                 .env(BOUNDED, "1")
-                .status().unwrap();
-            assert!(child.success());
+                .output().unwrap();
+            std::io::stdout().write_all(&child.stdout).unwrap();
+            std::io::stderr().write_all(&child.stderr).unwrap();
+            assert!(child.status.success());
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -613,5 +756,162 @@ mod tests {
         assert!(loaded.undo());
         assert!(write_copy(&path, &loaded).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn native_eraser_keys_toggle_and_misses_preserve_history() {
+        let (state, mut h) = canvas();
+        let start = Point { x: 220., y: 160. };
+        let toggle = h.find("Erase whole strokes");
+        h.click(Point {
+            x: toggle.x + toggle.w / 2.,
+            y: toggle.y + toggle.h / 2.,
+        });
+        assert!(state.eraser.peek());
+        h.click(start);
+        assert!(!state.dirty.get());
+        assert!(!state.drawing.borrow().can_undo());
+
+        h.key(Key::Char('b'), Modifiers::default());
+        h.pointer_move(start);
+        h.pointer_button(MouseButton::Left, true);
+        h.pointer_move(Point { x: 500., y: 160. });
+        h.pointer_button(MouseButton::Left, false);
+        let ink = state.drawing.borrow().pixels().to_vec();
+        assert!(ink.iter().any(|&b| b < 128));
+        h.key(Key::Char('e'), Modifiers::default());
+        h.click(Point { x: 401., y: 160. });
+        assert!(state.drawing.borrow().pixels().iter().all(|&b| b == 255));
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        h.key(Key::Char('z'), ctrl);
+        assert_eq!(state.drawing.borrow().pixels(), ink);
+        h.click(Point { x: 220., y: 250. });
+        assert!(state.drawing.borrow().can_redo());
+        h.key(Key::Char('y'), ctrl);
+        assert!(state.drawing.borrow().pixels().iter().all(|&b| b == 255));
+    }
+
+    #[test]
+    fn discard_requires_confirmation_for_the_requested_action() {
+        let (state, mut h) = canvas();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        h.click(Point { x: 220., y: 160. });
+        h.key(Key::Char('o'), ctrl);
+        h.frame();
+        h.find("Discard & Open…");
+        assert!(!state.may_discard(Discard::Close, true));
+        h.frame();
+        h.find("Discard & Close");
+        h.key(Key::Char('o'), ctrl);
+        h.key(Key::Char('o'), ctrl);
+        h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        h.frame();
+        h.find("Open…");
+        assert!(state.dirty.get());
+        assert!(state.discard.peek().is_none());
+        assert!(state.drawing.borrow().can_undo());
+    }
+
+    #[test]
+    fn cancelled_or_failed_chooser_keeps_ink_and_history_until_successful_open() {
+        let editor = Editor::new(Drawing::new(320, 240).unwrap());
+        let mounted = editor.clone();
+        let request = Rc::new(Cell::new(None));
+        let seen = request.clone();
+        let mut h = Harness::new(Size { w: 640., h: 400. }, 1., move || {
+            view(
+                mounted,
+                Rc::new(move |action| seen.set(Some(action))),
+                || panic!("unexpected close"),
+            )
+        });
+        h.frame();
+        h.click(Point { x: 220., y: 160. });
+        h.click(Point { x: 280., y: 170. });
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        h.key(Key::Char('z'), ctrl);
+        let ink = editor.drawing.borrow().pixels().to_vec();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("input.crow");
+        std::fs::write(&path, b"truncated").unwrap();
+        for result in [Ok(None), Err(PortalError::Failed), Ok(Some(path.clone()))] {
+            h.key(Key::Char('o'), ctrl);
+            h.frame();
+            let confirm = h.find("Discard & Open…");
+            assert!(request.get().is_none());
+            h.click(Point {
+                x: confirm.x + confirm.w / 2.,
+                y: confirm.y + confirm.h / 2.,
+            });
+            assert!(request.take() == Some(FileAction::Open));
+            assert!(editor.busy.peek());
+            h.key(Key::Char('s'), ctrl);
+            h.key(Key::Char('z'), ctrl);
+            h.click(Point { x: 290., y: 195. });
+            assert!(!editor.may_discard(Discard::Close, true));
+            assert!(request.get().is_none());
+            editor.chosen(FileAction::Open, result);
+            assert!(!editor.busy.peek());
+            assert!(editor.dirty.get());
+            assert_eq!(editor.drawing.borrow().pixels(), ink);
+            assert!(editor.drawing.borrow().can_redo());
+            assert!(editor.drawing.borrow().can_undo());
+        }
+        assert!(editor.message.peek().contains("Open failed"));
+        for result in [Ok(None), Ok(Some(path.clone()))] {
+            h.key(Key::Char('s'), ctrl);
+            assert!(request.take() == Some(FileAction::Save));
+            editor.chosen(FileAction::Save, result);
+            assert!(editor.dirty.get());
+            assert_eq!(std::fs::read(&path).unwrap(), b"truncated");
+        }
+        let copy = tmp.path().join("copy.crow");
+        h.key(Key::Char('s'), ctrl);
+        assert!(request.take() == Some(FileAction::Save));
+        editor.chosen(FileAction::Save, Ok(Some(copy.clone())));
+        assert!(!editor.dirty.get());
+        assert!(editor.message.peek().contains("verified"));
+        assert_eq!(open(&copy).unwrap().pixels(), ink);
+
+        let other = Drawing::new(160, 100).unwrap();
+        std::fs::write(&path, other.encode().unwrap()).unwrap();
+        h.key(Key::Char('o'), ctrl);
+        assert!(request.take() == Some(FileAction::Open));
+        editor.chosen(FileAction::Open, Ok(Some(path)));
+        h.frame();
+        assert_eq!(editor.drawing.borrow().pixels(), other.pixels());
+        assert!(!editor.drawing.borrow().can_undo());
+        assert!(!editor.drawing.borrow().can_redo());
+        assert!(!editor.dirty.get());
+        assert_eq!(editor.paper.get().w / editor.paper.get().h, 1.6);
+    }
+
+    #[test]
+    fn rejects_oversize_and_nonregular_input_before_decoding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let huge = tmp.path().join("huge.crow");
+        File::create(&huge)
+            .unwrap()
+            .set_len(16 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(read_project(&huge).unwrap_err().contains("16 MiB"));
+        let pipe = tmp.path().join("pipe.crow");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(read_project(&pipe).unwrap_err().contains("regular"));
     }
 }

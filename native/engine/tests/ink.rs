@@ -182,7 +182,191 @@ fn refuse_corrupt_envelopes_and_payloads() {
         &[0x91; 32][..],
         b"\xdd\xff\xff\xff\xff",
         b"\xdb\xff\xff\xff\xff",
+        b"\x81\xdb\xff\xff\xff\xff",
     ] {
         assert!(Drawing::decode(&file(invalid)).is_err());
     }
+}
+
+fn layers(d: &Drawing) -> Value {
+    payload(&d.encode().unwrap())["artboards"][0]["layers"].take()
+}
+
+#[test]
+fn swept_erase_is_one_reversible_edit_across_save_and_reopen() {
+    let mut d = taper();
+    for (x, y) in [(95., 40.), (50., 60.), (10., 60.)] {
+        d.begin(x, y, 0.8);
+        assert!(d.end());
+    }
+    let original = layers(&d);
+    let pixels = d.pixels().to_vec();
+    let revision = d.revision();
+    d.begin_erase(50., 0.);
+    d.push(50., 80., 0.5);
+    assert!(d.encode().is_err());
+    assert!(!d.can_undo());
+    let preview = d.pixels().to_vec();
+    assert_ne!(preview, pixels);
+    assert!(d.end());
+    assert_eq!(d.revision(), revision + 1);
+    assert_eq!(d.pixels(), preview);
+    let survivors = json!([original[1], original[3]]);
+    assert_eq!(layers(&d), survivors);
+    let saved = d.encode().unwrap();
+    assert!(d.undo());
+    assert_eq!(d.pixels(), pixels);
+    assert_eq!(layers(&d), original);
+    let before = d.encode().unwrap();
+    assert!(d.redo());
+    assert_eq!(d.pixels(), preview);
+    assert_eq!(layers(&d), survivors);
+    let mut copy = Drawing::decode(&saved).unwrap();
+    assert_eq!(copy.pixels(), preview);
+    assert_eq!(layers(&copy), survivors);
+    assert_eq!(layers(&Drawing::decode(&before).unwrap()), original);
+    assert!(copy.undo());
+    assert_eq!(layers(&copy), json!([original[1]]));
+    assert!(copy.redo());
+    copy.begin(5., 6., 0.5);
+    assert!(copy.end());
+    let current = layers(&copy);
+    assert_ne!(current[2]["name"], current[0]["name"]);
+    assert_ne!(current[2]["name"], current[1]["name"]);
+}
+
+#[test]
+fn cancelled_eraser_and_miss_keep_redo_and_revision() {
+    let mut d = taper();
+    d.begin(10., 60., 1.);
+    assert!(d.end());
+    assert!(d.undo());
+    let pixels = d.pixels().to_vec();
+    let r = d.revision();
+    d.begin_erase(60., 20.);
+    assert!(d.pixels().iter().all(|v| *v == 255));
+    d.cancel();
+    assert_eq!(d.pixels(), pixels);
+    assert_eq!(r, d.revision());
+    assert!(d.can_redo());
+    d.begin_erase(60., 75.);
+    assert!(d.end());
+    assert_eq!(r, d.revision());
+    assert!(d.redo());
+    assert!(d.undo());
+    d.begin_erase(60., 20.);
+    assert!(d.end());
+    assert!(!d.can_redo());
+    assert_eq!(layers(&d), json!([]));
+    assert!(d.undo());
+    assert_eq!(d.pixels(), pixels);
+}
+
+#[test]
+fn eraser_follows_pressure_and_reuses_capacity() {
+    let mut d = taper();
+    d.begin_erase(12., 30.);
+    assert!(d.end());
+    assert_eq!(layers(&d).as_array().unwrap().len(), 1);
+    d.begin_erase(105., 30.);
+    assert!(d.end());
+    assert_eq!(layers(&d), json!([]));
+    for _ in 0..1024 {
+        d.begin(1., 1., 0.5);
+        assert!(d.end());
+    }
+    d.begin_erase(1., 1.);
+    assert!(d.end());
+    assert_eq!(layers(&d), json!([]));
+    d.begin(40., 40., 1.);
+    assert!(d.end());
+    assert!(d.undo());
+    assert!(d.undo());
+    let saved = d.encode().unwrap();
+    assert_eq!(
+        layers(&Drawing::decode(&saved).unwrap())
+            .as_array()
+            .unwrap()
+            .len(),
+        1024
+    );
+    assert!(d.redo());
+    assert!(d.redo());
+    assert_eq!(layers(&d).as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn erasing_lower_layer_keeps_upper_name_and_avoids_reusing_it() {
+    let mut d = taper();
+    d.begin(80., 70., 1.);
+    assert!(d.end());
+    let upper = layers(&d)[1].clone();
+    d.begin_erase(50., 20.);
+    assert!(d.end());
+    d.begin(20., 20., 1.);
+    assert!(d.end());
+    let current = layers(&d);
+    assert_eq!(current[0], upper);
+    assert_ne!(current[1]["name"], upper["name"]);
+}
+
+#[test]
+fn shared_pressure_fixture_matches_input_and_erase_history() {
+    let mut ink = Drawing::new(1024, 768).unwrap();
+    ink.begin(128., 200., 0.1);
+    ink.push(384.5, 200., 0.5);
+    ink.push(900., 200., 1.);
+    assert!(ink.end());
+    ink.begin(256., 400., 1.);
+    assert!(ink.end());
+    ink.begin(80.25, 700., 0.15);
+    ink.push(384., 480., 1.);
+    ink.push(924., 655., 0.45);
+    assert!(ink.end());
+    let mut file = Drawing::decode(include_bytes!("../../fixtures/pressure.crow")).unwrap();
+    assert_eq!(file.pixels(), ink.pixels());
+    let original = layers(&file);
+    file.begin_erase(256., 400.);
+    assert!(file.end());
+    let edited = Drawing::decode(&file.encode().unwrap()).unwrap();
+    assert_eq!(layers(&edited), json!([original[0], original[2]]));
+    assert_eq!(edited.pixels(), file.pixels());
+    assert!(file.undo());
+    assert_eq!(file.pixels(), ink.pixels());
+    assert_eq!(layers(&file), original);
+    assert!(file.redo());
+    assert_eq!(file.pixels(), edited.pixels());
+}
+
+#[test]
+fn live_erase_matches_full_replay_at_crossings_and_edges() {
+    let mut drawing = Drawing::new(192, 128).unwrap();
+    for x in [0., 33.25, 90., 155.5, 192.] {
+        drawing.begin(x, 0., 0.15);
+        drawing.push(x, 128., 1.);
+        assert!(drawing.end());
+    }
+    let only_vertical = drawing.pixels().to_vec();
+    for y in [0., 17.4, 40.5, 97., 128.] {
+        drawing.begin(0., y, 1.);
+        drawing.push(192., y, 0.1);
+        assert!(drawing.end());
+    }
+    let original = drawing.pixels().to_vec();
+    drawing.begin_erase(60., 0.);
+    for y in [17.4, 40.5, 97., 128.] {
+        drawing.push(60., y, 1.);
+    }
+    assert_eq!(drawing.pixels(), only_vertical);
+    assert!(drawing.end());
+    assert_eq!(
+        Drawing::decode(&drawing.encode().unwrap())
+            .unwrap()
+            .pixels(),
+        only_vertical
+    );
+    assert!(drawing.undo());
+    assert_eq!(drawing.pixels(), original);
+    assert!(drawing.redo());
+    assert_eq!(drawing.pixels(), only_vertical);
 }

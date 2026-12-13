@@ -25,6 +25,9 @@ final class InkView extends View {
     private int pointer = MotionEvent.INVALID_POINTER_ID;
     private boolean pen;
     private boolean drawing;
+    private boolean erasing;
+    private boolean leftPaper;
+    private long strokeRevision;
     private boolean hovering;
     private float hoverX, hoverY;
 
@@ -72,10 +75,9 @@ final class InkView extends View {
         if (!drawing) return true;
         drawing = false;
         boolean committed = engine.end();
-        if (committed) {
-            historyChanged.run();
-        } else {
-            refresh();
+        if (committed && engine.revision() != strokeRevision) historyChanged.run();
+        else refresh();
+        if (!committed) {
             Toast.makeText(getContext(), "Preview limit reached. Stroke discarded.", Toast.LENGTH_LONG).show();
         }
         return committed;
@@ -100,7 +102,8 @@ final class InkView extends View {
     }
 
     @Override public boolean onHoverEvent(MotionEvent event) {
-        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
+        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS
+            && event.getToolType(0) != MotionEvent.TOOL_TYPE_ERASER) {
             return super.onHoverEvent(event);
         }
         hoverX = event.getX();
@@ -112,7 +115,12 @@ final class InkView extends View {
     }
 
     private void sample(float px, float py, float pressure) {
-        if (pressure <= 0) return;
+        if (leftPaper || pressure <= 0) return;
+        // Clamping off-page motion would drag the eraser along the edge.
+        if (!paper.contains(px, py)) {
+            leftPaper = true;
+            return;
+        }
         float x = Math.max(0, Math.min(bitmap.getWidth() - 1,
             (px - paper.left) * bitmap.getWidth() / paper.width()));
         float y = Math.max(0, Math.min(bitmap.getHeight() - 1,
@@ -120,7 +128,9 @@ final class InkView extends View {
         if (drawing) {
             engine.push(x, y, pressure);
         } else {
-            engine.begin(x, y, pressure);
+            strokeRevision = engine.revision();
+            if (erasing) engine.beginErase(x, y);
+            else engine.begin(x, y, pressure);
             drawing = true;
         }
         refresh();
@@ -135,13 +145,18 @@ final class InkView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            boolean stylus = event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS;
+            int tool = event.getToolType(index);
+            boolean stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
             if (action == MotionEvent.ACTION_DOWN) cancelInput();
             if (!paper.contains(event.getX(index), event.getY(index))) return true;
             // A palm may arrive before the pen. It must not take over a pen stroke.
             if (pointer != MotionEvent.INVALID_POINTER_ID && (pen || !stylus)) return true;
             cancelInput();
             pen = stylus;
+            leftPaper = false;
+            // Releasing a barrel button mid-stroke must not switch back to ink.
+            erasing = engine.eraser || tool == MotionEvent.TOOL_TYPE_ERASER
+                || (stylus && event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY));
             pointer = event.getPointerId(index);
             requestUnbufferedDispatch(event);
         } else if (action == MotionEvent.ACTION_MOVE) {

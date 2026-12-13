@@ -29,6 +29,9 @@ const SAVE: usize = 2;
 const UNDO: usize = 3;
 const REDO: usize = 4;
 const EXIT: usize = 5;
+const BRUSH: usize = 6;
+const ERASER: usize = 7;
+const MOUSE: u32 = u32::MAX;
 
 thread_local! {
     static APP: OnceCell<RefCell<Editor>> = const {OnceCell::new()};
@@ -57,13 +60,10 @@ pub fn report(hwnd: HWND, message: &str) {
 }
 
 pub fn run() -> Result<(), String> {
-    let drawing = Drawing::new(1024, 768)?;
-    APP.with(|cell| assert!(cell.set(RefCell::new(Editor::new(drawing))).is_ok()));
+    let editor = Editor::launch(std::env::args_os().skip(1).map(PathBuf::from))?;
+    APP.with(|cell| assert!(cell.set(RefCell::new(editor)).is_ok()));
     unsafe {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
-            return Err(last_error());
-        }
-        if EnableMouseInPointer(1) == 0 && IsMouseInPointerEnabled() == 0 {
             return Err(last_error());
         }
         let instance = GetModuleHandleW(null());
@@ -81,11 +81,16 @@ pub fn run() -> Result<(), String> {
         let menu = CreateMenu();
         let file = CreatePopupMenu();
         let edit = CreatePopupMenu();
+        let tools = CreatePopupMenu();
         if menu.is_null()
             || file.is_null()
             || edit.is_null()
+            || tools.is_null()
             || AppendMenuW(menu, MF_POPUP, file as usize, w!("&File")) == 0
             || AppendMenuW(menu, MF_POPUP, edit as usize, w!("&Edit")) == 0
+            || AppendMenuW(menu, MF_POPUP, tools as usize, w!("&Tools")) == 0
+            || AppendMenuW(tools, MF_STRING | MF_CHECKED, BRUSH, w!("&Brush\tB")) == 0
+            || AppendMenuW(tools, MF_STRING, ERASER, w!("Stroke &Eraser\tE")) == 0
             || AppendMenuW(file, MF_STRING, OPEN, w!("&Open…\tCtrl+O")) == 0
             || AppendMenuW(file, MF_STRING, SAVE, w!("&Save Copy…\tCtrl+S")) == 0
             || AppendMenuW(file, MF_STRING, EXIT, w!("E&xit\tAlt+F4")) == 0
@@ -192,21 +197,26 @@ unsafe fn can_replace(hwnd: HWND) -> Result<bool, String> {
 }
 
 unsafe fn refresh(hwnd: HWND) {
-    let dirty = with_editor(|e| e.dirty);
+    let (dirty, eraser) = with_editor(|e| (e.dirty, e.eraser));
     SetWindowTextW(
         hwnd,
-        if dirty {
-            w!("* Crossdraw")
-        } else {
-            w!("Crossdraw")
+        match (dirty, eraser) {
+            (true, true) => w!("* Crossdraw — Stroke Eraser"),
+            (true, false) => w!("* Crossdraw"),
+            (false, true) => w!("Crossdraw — Stroke Eraser"),
+            (false, false) => w!("Crossdraw"),
         },
     );
     InvalidateRect(hwnd, null(), 0);
 }
 
 unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
-    if matches!(id, OPEN | SAVE | EXIT) {
-        with_editor(Editor::finish)?;
+    if matches!(id, OPEN | SAVE | EXIT | BRUSH | ERASER) {
+        let result = with_editor(Editor::finish);
+        if GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+        result?;
     }
     match id {
         0 => with_editor(Editor::cancel),
@@ -226,8 +236,22 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 return Ok(());
             }
         }
+        BRUSH | ERASER => {
+            with_editor(|e| e.eraser = id == ERASER);
+            let tools = GetSubMenu(GetMenu(hwnd), 2);
+            for item in [BRUSH, ERASER] {
+                CheckMenuItem(
+                    tools,
+                    item as u32,
+                    if item == id { MF_CHECKED } else { MF_UNCHECKED },
+                );
+            }
+        }
         UNDO | REDO => with_editor(|e| e.history(id == REDO)),
         _ => {}
+    }
+    if GetCapture() == hwnd && !with_editor(|e| e.owns(MOUSE)) {
+        ReleaseCapture();
     }
     refresh(hwnd);
     Ok(())
@@ -249,20 +273,23 @@ unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
     }
     let page = with_editor(|e| e.page(rect.right, rect.bottom));
     let mut samples = Vec::new();
-    let mut record = |p: &POINTER_INFO, pressure: Option<u32>| -> Result<(), String> {
-        let mut pos = p.ptPixelLocation;
-        if ScreenToClient(hwnd, &mut pos) == 0 {
-            return Err(last_error());
-        }
-        samples.push(Sample {
-            x: pos.x,
-            y: pos.y,
-            pressure,
-            canceled: p.pointerFlags & POINTER_FLAG_CANCELED != 0,
-            contact: p.pointerFlags & POINTER_FLAG_INCONTACT != 0,
-        });
-        Ok(())
-    };
+    let mut record =
+        |p: &POINTER_INFO, pressure: Option<u32>, pen_flags: u32| -> Result<(), String> {
+            let mut pos = p.ptPixelLocation;
+            if ScreenToClient(hwnd, &mut pos) == 0 {
+                return Err(last_error());
+            }
+            samples.push(Sample {
+                x: pos.x,
+                y: pos.y,
+                pressure,
+                pen_eraser: pen_flags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED | PEN_FLAG_BARREL)
+                    != 0,
+                canceled: p.pointerFlags & POINTER_FLAG_CANCELED != 0,
+                contact: p.pointerFlags & POINTER_FLAG_INCONTACT != 0,
+            });
+            Ok(())
+        };
     match info.pointerType {
         PT_PEN => {
             let mut count = info.historyCount.max(1);
@@ -277,6 +304,7 @@ unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
                 record(
                     &p.pointerInfo,
                     (p.penMask & PEN_MASK_PRESSURE != 0).then_some(p.pressure),
+                    p.penFlags,
                 )?;
             }
         }
@@ -284,7 +312,7 @@ unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
             if down && info.pointerFlags & POINTER_FLAG_FIRSTBUTTON == 0 {
                 return Ok(());
             }
-            record(&info, None)?;
+            record(&info, None, 0)?;
         }
         // Consuming touch prevents palm contacts from being promoted to mouse strokes.
         _ => return Ok(()),
@@ -338,6 +366,60 @@ unsafe fn blit(dc: HDC, page: Page, drawing: &Drawing) -> i32 {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let id = (w & 0xffff) as u32;
     match msg {
+        WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+            // Ignore compatibility messages synthesized from pen or touch input.
+            if GetMessageExtraInfo() as u32 & 0xffff_ff00 == 0xff51_5700
+                || (msg != WM_LBUTTONDOWN && !with_editor(|e| e.owns(MOUSE)))
+            {
+                return 0;
+            }
+            let mut rect = RECT::default();
+            if GetClientRect(hwnd, &mut rect) == 0 {
+                report(hwnd, &last_error());
+                return 0;
+            }
+            let sample = Sample {
+                x: l as i16 as i32,
+                y: (l >> 16) as i16 as i32,
+                pressure: None,
+                canceled: false,
+                contact: true,
+                pen_eraser: false,
+            };
+            let result = with_editor(|e| {
+                e.pointer(
+                    MOUSE,
+                    msg == WM_LBUTTONDOWN,
+                    msg == WM_LBUTTONUP,
+                    &e.page(rect.right, rect.bottom),
+                    &[sample],
+                )
+            });
+            if with_editor(|e| e.owns(MOUSE)) {
+                if msg == WM_LBUTTONDOWN {
+                    SetCapture(hwnd);
+                    if GetCapture() != hwnd {
+                        with_editor(Editor::cancel);
+                        report(hwnd, "Could not capture mouse input.");
+                    }
+                }
+                InvalidateRect(hwnd, null(), 0);
+            } else {
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                refresh(hwnd);
+            }
+            if let Err(error) = result {
+                report(hwnd, &error);
+            }
+        }
+        WM_CAPTURECHANGED => {
+            if with_editor(|e| e.owns(MOUSE)) {
+                with_editor(Editor::cancel);
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
             if let Err(error) = pointer(hwnd, msg, id) {
                 with_editor(Editor::cancel);
@@ -353,6 +435,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_CANCELMODE | WM_KILLFOCUS | WM_SIZE => {
             with_editor(Editor::cancel);
+            if GetCapture() == hwnd {
+                ReleaseCapture();
+            }
             InvalidateRect(hwnd, null(), 0);
             return DefWindowProcW(hwnd, msg, w, l);
         }
@@ -395,7 +480,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     _ => return DefWindowProcW(hwnd, msg, w, l),
                 }
             } else {
-                return DefWindowProcW(hwnd, msg, w, l);
+                match w as u16 {
+                    VK_B => BRUSH,
+                    VK_E => ERASER,
+                    _ => return DefWindowProcW(hwnd, msg, w, l),
+                }
             };
             if msg == WM_KEYDOWN && l & (1 << 30) != 0 {
                 return 0;

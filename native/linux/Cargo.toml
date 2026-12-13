@@ -9,6 +9,7 @@ publish = false
 accesskit = "=0.25.1"
 crossdraw-engine = { path = "../engine" }
 gravitas-ui = "=0.1.0"
+libc = "=0.2.191"
 taffy = "=0.15.0"
 tempfile = "=3.27.0"
 tiny-skia = "=0.12.0"

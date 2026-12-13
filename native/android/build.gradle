@@ -45,6 +45,7 @@ android {
     }
 
     sourceSets.main.jniLibs.srcDir nativeLibraries
+    sourceSets.androidTest.assets.srcDir '../fixtures'
 }
 
 tasks.named('preBuild').configure { dependsOn compileEngine }

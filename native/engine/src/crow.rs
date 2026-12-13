@@ -1,5 +1,5 @@
 use super::checked;
-use super::{Drawing, Point, Stroke, Usage, DIAMETER, INK};
+use super::{Drawing, Edit, Point, Stroke, DIAMETER, INK, MAX_POINTS, MAX_STROKES, MAX_TRAVEL};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -15,7 +15,7 @@ pub(super) fn now() -> Result<String, String> {
 }
 
 impl Stroke {
-    fn layer(&self, index: usize) -> Value {
+    fn layer(&self) -> Value {
         let mut segments = Vec::new();
         let mut stops = Vec::new();
         let mut length = 0.0_f64;
@@ -36,7 +36,7 @@ impl Stroke {
             }
         }
         json!({
-            "type":"vector","id":self.id,"name":format!("Ink {}",index+1),
+            "type":"vector","id":self.id,"name":self.name,
             "visible":true,"locked":false,"opacity":1,"blendMode":"normal",
             "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"effects":[],
             "paths":[{"id":self.path_id,"segments":segments,"closed":false}],
@@ -49,11 +49,7 @@ impl Stroke {
 
 impl Drawing {
     fn document(&self, modified: &str) -> Value {
-        let layers: Vec<_> = self.strokes[..self.cursor]
-            .iter()
-            .enumerate()
-            .map(|(i, s)| s.layer(i))
-            .collect();
+        let layers: Vec<_> = self.strokes.iter().map(Stroke::layer).collect();
         json!({
             "id":self.id,"metadata":{"title":"Native ink","author":"","created":self.created,"modified":modified,
             "colorspace":"srgb","width":self.width,"height":self.height},
@@ -111,7 +107,8 @@ impl Drawing {
             .ok_or(UNSUPPORTED)?
             .to_owned();
         let modified = doc["metadata"]["modified"].as_str().ok_or(UNSUPPORTED)?;
-        let mut usage = Usage::default();
+        let mut count = 0;
+        let mut travel = 0.;
         for layer in board["layers"].as_array().ok_or(UNSUPPORTED)? {
             let path = &layer["paths"][0];
             let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
@@ -121,6 +118,7 @@ impl Drawing {
             if segments.len() < 2 || segments.len() != profile.len() {
                 return Err(UNSUPPORTED.into());
             }
+            let mut length = 0.;
             let mut points: Vec<Point> = Vec::new();
             for (s, p) in segments.iter().zip(profile) {
                 let point = Point {
@@ -142,22 +140,29 @@ impl Drawing {
                         }
                         return Err(UNSUPPORTED.into());
                     }
-                    usage.distance += step;
+                    length += step;
                 }
-                usage.points += 1;
-                if !usage.allows(drawing.strokes.len() + 1) {
+                count += 1;
+                if count > MAX_POINTS
+                    || travel + length > MAX_TRAVEL
+                    || drawing.strokes.len() >= MAX_STROKES
+                {
                     return Err(UNSUPPORTED.into());
                 }
                 points.push(point);
             }
+            travel += length;
+            drawing
+                .undo
+                .push_back(Edit::Remove(vec![drawing.strokes.len()]));
             drawing.strokes.push(Stroke {
-                usage,
+                length,
+                name: layer["name"].as_str().ok_or(UNSUPPORTED)?.to_owned(),
                 id: id(layer)?,
                 path_id: id(path)?,
                 points,
             });
         }
-        drawing.cursor = drawing.strokes.len();
         // Reject silent losses (extra boards, styles, transforms, chunks, etc.) before rendering.
         if !checked::equivalent(&drawing.document(modified), &doc) {
             return Err(UNSUPPORTED.into());

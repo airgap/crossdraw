@@ -434,6 +434,7 @@ dependencies = [
  "accesskit",
  "crossdraw-engine",
  "gravitas-ui",
+ "libc",
  "taffy",
  "tempfile",
  "tiny-skia",

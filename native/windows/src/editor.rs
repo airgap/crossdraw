@@ -1,12 +1,12 @@
 use crossdraw_engine::Drawing;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{self, Read, Seek, Write};
 #[cfg(windows)]
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::GENERIC_WRITE,
+    Foundation::{GENERIC_READ, GENERIC_WRITE},
     Storage::FileSystem::{
         FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
     },
@@ -25,11 +25,13 @@ pub struct Sample {
     pub pressure: Option<u32>,
     pub canceled: bool,
     pub contact: bool,
+    pub pen_eraser: bool,
 }
 
 pub struct Editor {
     pub drawing: Drawing,
     pub dirty: bool,
+    pub eraser: bool,
     active: Option<u32>,
     started: bool,
 }
@@ -39,9 +41,19 @@ impl Editor {
         Self {
             drawing,
             dirty: false,
+            eraser: false,
             active: None,
             started: false,
         }
+    }
+    pub fn launch(mut paths: impl Iterator<Item = PathBuf>) -> Result<Self, String> {
+        let Some(path) = paths.next() else {
+            return Ok(Self::new(Drawing::new(1024, 768)?));
+        };
+        if paths.next().is_some() {
+            return Err("Open one .crow drawing at a time.".into());
+        }
+        Self::read(&path)
     }
     pub fn page(&self, w: i32, h: i32) -> Page {
         let width = self.drawing.width() as f64;
@@ -99,7 +111,11 @@ impl Editor {
             if self.started {
                 self.drawing.push(x, y, pressure);
             } else {
-                self.drawing.begin(x, y, pressure);
+                if self.eraser || p.pen_eraser {
+                    self.drawing.begin_erase(x, y);
+                } else {
+                    self.drawing.begin(x, y, pressure);
+                }
                 self.started = true;
             }
         }
@@ -112,13 +128,14 @@ impl Editor {
         self.active = None;
         if self.started {
             self.started = false;
+            let revision = self.drawing.revision();
             if !self.drawing.end() {
                 return Err(
                     "The last stroke exceeded this preview’s drawing limit and was discarded."
                         .into(),
                 );
             }
-            self.dirty = true;
+            self.dirty |= revision != self.drawing.revision();
         }
         Ok(())
     }
@@ -135,21 +152,51 @@ impl Editor {
             self.drawing.undo()
         };
     }
-    pub fn open(&mut self, path: &Path) -> Result<(), String> {
+    fn read(path: &Path) -> Result<Self, String> {
         let mut data = Vec::new();
         File::open(path)
             .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut data))
             .map_err(|e| e.to_string())?;
-        *self = Self::new(Drawing::decode(&data)?);
+        Ok(Self::new(Drawing::decode(&data)?))
+    }
+    pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        let mut next = Self::read(path)?;
+        next.eraser = self.eraser;
+        *self = next;
+        Ok(())
+    }
+    fn verify_copy(&self, file: &mut File, data: &[u8]) -> io::Result<()> {
+        file.rewind()?;
+        let mut saved = Vec::with_capacity(data.len());
+        file.take(data.len() as u64 + 1).read_to_end(&mut saved)?;
+        if saved != data {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Copy differs from the written bytes",
+            ));
+        }
+        let reopened =
+            Drawing::decode(&saved).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if reopened.width() != self.drawing.width()
+            || reopened.height() != self.drawing.height()
+            || reopened.pixels() != self.drawing.pixels()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Reopened copy differs from this drawing",
+            ));
+        }
         Ok(())
     }
     pub fn save_copy(&mut self, path: &Path) -> Result<(), String> {
         let data = self.drawing.encode()?;
         // A failed save must never truncate a previous drawing.
         let mut options = File::options();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create_new(true);
         #[cfg(windows)]
-        options.access_mode(GENERIC_WRITE | DELETE).share_mode(0);
+        options
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+            .share_mode(0);
         let mut file = options.open(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 "Choose a new file name for the copy.".to_owned()
@@ -157,7 +204,11 @@ impl Editor {
                 e.to_string()
             }
         })?;
-        if let Err(error) = file.write_all(&data).and_then(|()| file.sync_all()) {
+        if let Err(error) = file
+            .write_all(&data)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| self.verify_copy(&mut file, &data))
+        {
             // Deleting via the exclusive handle avoids a race with another file taking this name.
             #[cfg(windows)]
             let removed = {
@@ -202,6 +253,7 @@ mod tests {
             y: 40,
             pressure: Some(p),
             contact: true,
+            pen_eraser: false,
             canceled: false,
         }
     }
@@ -266,6 +318,38 @@ mod tests {
         assert!(!e.drawing.can_undo());
         assert!(e.drawing.pixels().iter().all(|v| *v == 255));
     }
+    #[test]
+    fn pen_eraser_is_temporary_and_misses_leave_redo_intact() {
+        let mut e = editor();
+        let page = e.page(64, 64);
+        let erase = |x| Sample {
+            pen_eraser: true,
+            ..sample(x, 512)
+        };
+        e.pointer(1, true, true, &page, &[erase(5)]).unwrap();
+        assert!(!e.dirty);
+        e.pointer(2, true, true, &page, &[sample(32, 512), sample(15, 512)])
+            .unwrap();
+        let ink = e.drawing.pixels().to_vec();
+        e.pointer(3, true, false, &page, &[erase(25)]).unwrap();
+        assert!(e.drawing.pixels().iter().all(|v| *v == 255));
+        e.cancel();
+        assert_eq!(e.drawing.pixels(), ink);
+        e.pointer(4, true, true, &page, &[erase(25)]).unwrap();
+        assert!(e.drawing.pixels().iter().all(|v| *v == 255));
+        e.history(false);
+        assert_eq!(e.drawing.pixels(), ink);
+        e.eraser = true;
+        e.pointer(5, true, true, &page, &[sample(60, 512)]).unwrap();
+        assert!(e.drawing.can_redo());
+        e.history(true);
+        assert!(e.drawing.pixels().iter().all(|v| *v == 255));
+        e.history(false);
+        e.pointer(6, true, true, &page, &[sample(25, 512)]).unwrap();
+        assert!(e.drawing.pixels().iter().all(|v| *v == 255));
+        assert!(!e.drawing.can_redo());
+    }
+
     #[test]
     fn undo_during_stroke_preserves_previous_ink() {
         let mut e = editor();
@@ -367,6 +451,85 @@ mod tests {
             "{child:?}"
         );
         assert!(!path.try_exists().unwrap());
+    }
+
+    #[test]
+    fn launch_with_long_unicode_path_matches_save_copy() {
+        let mut e = editor();
+        e.pointer(7, true, true, &e.page(64, 64), &[sample(8, 1024)])
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("crossdraw-{}-unicode", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let subdir = dir.join("forest".repeat(30));
+        std::fs::create_dir(&subdir).unwrap();
+        let path = subdir.join(format!("Étoile 星の絵 ✒ {}.crow", "art".repeat(35)));
+        assert!(path.to_str().unwrap().encode_utf16().count() > 260);
+        e.save_copy(&path).unwrap();
+        let mut opened = Editor::launch([path.clone()].into_iter()).unwrap();
+        assert_eq!(opened.drawing.pixels(), e.drawing.pixels());
+        assert!(!opened.dirty);
+        opened.history(false);
+        assert_ne!(opened.drawing.pixels(), e.drawing.pixels());
+        opened.history(true);
+        assert_eq!(opened.drawing.pixels(), e.drawing.pixels());
+        assert!(Editor::launch([path.clone(), path.clone()].into_iter()).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(Editor::launch([path].into_iter()).is_err());
+        std::fs::remove_dir(subdir).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn verification_rejects_changed_bytes_and_wrong_document() {
+        let mut e = editor();
+        let original = e.drawing.encode().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "crossdraw-{}-verification.crow",
+            std::process::id()
+        ));
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(&original).unwrap();
+        e.verify_copy(&mut file, &original).unwrap();
+        e.pointer(1, true, true, &e.page(64, 64), &[sample(5, 600)])
+            .unwrap();
+        assert!(e.verify_copy(&mut file, &original).is_err());
+        e.history(false);
+        file.write_all(b"x").unwrap();
+        assert!(e.verify_copy(&mut file, &original).is_err());
+        file.set_len(original.len() as u64 - 1).unwrap();
+        assert!(e.verify_copy(&mut file, &original).is_err());
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn locked_original_stays_intact() {
+        let mut e = editor();
+        let path =
+            std::env::temp_dir().join(format!("crossdraw-{}-locked.crow", std::process::id()));
+        e.save_copy(&path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let mut options = File::options();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        options.share_mode(0);
+        let lock = options.open(&path).unwrap();
+        #[cfg(unix)]
+        lock.lock().unwrap();
+        e.pointer(1, true, true, &e.page(64, 64), &[sample(25, 512)])
+            .unwrap();
+        #[cfg(windows)]
+        assert!(e.open(&path).is_err());
+        assert!(e.save_copy(&path).is_err());
+        assert!(e.dirty);
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

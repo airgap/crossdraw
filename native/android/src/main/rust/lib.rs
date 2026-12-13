@@ -1,6 +1,6 @@
 use crossdraw_engine::Drawing;
 use jni::objects::{JByteBuffer, JObject};
-use jni::sys::{jboolean, jbyteArray, jfloat, jint};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong};
 use jni::JNIEnv;
 use std::error::Error;
 
@@ -55,6 +55,27 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_begin(
         d.begin(x, y, pressure);
         Ok(())
     });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginErase(
+    env: JNIEnv,
+    owner: JObject,
+    x: jfloat,
+    y: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.begin_erase(x, y);
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_revision(
+    env: JNIEnv,
+    owner: JObject,
+) -> jlong {
+    with_drawing(&env, owner, |d| Ok(d.revision() as jlong))
 }
 
 #[no_mangle]

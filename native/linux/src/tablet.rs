@@ -39,14 +39,22 @@ impl Tablets {
 struct Pen {
     position: Option<Point>,
     pressure: Option<f32>,
+    eraser: bool,
     down: bool,
     starting: bool,
 }
 
 impl Pen {
     fn handle(&mut self, editor: &Editor, id: u32, event: tool::Event) {
-        let owner = Input::Pen(id);
+        let owner = if self.eraser {
+            Input::Eraser(id)
+        } else {
+            Input::Pen(id)
+        };
         match event {
+            tool::Event::Type {
+                tool_type: WEnum::Value(tool::Type::Eraser),
+            } => self.eraser = true,
             tool::Event::Capability {
                 capability: WEnum::Value(tool::Capability::Pressure),
             } => self.pressure = Some(0.),
@@ -259,5 +267,49 @@ mod tests {
         }
         assert_eq!(editor.drawing.borrow().pixels(), expected.pixels());
         assert!(editor.owner.get().is_none());
+    }
+
+    #[test]
+    fn eraser_tip_does_not_change_brush_selection() {
+        let mut drawing = Drawing::new(120, 80).unwrap();
+        drawing.begin(10., 30., 0.5);
+        drawing.push(110., 30., 0.5);
+        assert!(drawing.end());
+        let ink = drawing.pixels().to_vec();
+        let editor = Editor::new(drawing);
+        editor.paper.set(Rect {
+            x: 0.,
+            y: 0.,
+            w: 120.,
+            h: 80.,
+        });
+        let mut eraser = Pen::default();
+        eraser.handle(
+            &editor,
+            8,
+            Type {
+                tool_type: WEnum::Value(tool::Type::Eraser),
+            },
+        );
+        for (terminal, committed) in [(ProximityOut, false), (Up, true)] {
+            for event in [
+                Motion { x: 56., y: 30. },
+                Down { serial: 4 },
+                Frame { time: 4 },
+                terminal,
+                Frame { time: 5 },
+            ] {
+                eraser.handle(&editor, 8, event);
+            }
+            assert_eq!(editor.dirty.get(), committed);
+            if !committed {
+                assert_eq!(editor.drawing.borrow().pixels(), ink);
+            }
+        }
+        assert!(editor.dirty.get());
+        assert!(!editor.eraser.peek());
+        assert!(editor.drawing.borrow().pixels().iter().all(|&b| b == 255));
+        editor.history(false);
+        assert_eq!(editor.drawing.borrow().pixels(), ink);
     }
 }

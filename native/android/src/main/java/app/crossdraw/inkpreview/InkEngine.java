@@ -13,6 +13,7 @@ final class InkEngine implements AutoCloseable {
 
     // Owned by JNI and retained across Activity configuration changes.
     private long handle;
+    boolean eraser;
     boolean modified;
     boolean loadFailed;
 
@@ -24,6 +25,8 @@ final class InkEngine implements AutoCloseable {
     public native void close();
 
     native void begin(float x, float y, float pressure);
+    native void beginErase(float x, float y);
+    native long revision();
     native void push(float x, float y, float pressure);
     native boolean end();
     native void cancel();
