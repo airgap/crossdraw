@@ -913,7 +913,8 @@ async function readPSD(
           record.unsupportedAdjustment = undefined
         }
       }
-      if (info.effects) effects = (await import('./psd-effects')).importEffects(info.effects, warnings)
+      if (info.effects)
+        effects = (await import('./psd-effects')).importEffects(info.effects, warnings, width, height, maxBytes)
       if (info.placedLayer) {
         const bytes = linked.get(info.placedLayer.id)
         if (bytes) {

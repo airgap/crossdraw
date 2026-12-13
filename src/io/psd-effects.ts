@@ -146,9 +146,16 @@ export function exportEffects(effects: Effect[], name: string, warnings: Set<str
   return out
 }
 
-export function importEffects(info: LayerEffectsInfo, warnings: Set<string>): Effect[] {
+export function importEffects(
+  info: LayerEffectsInfo,
+  warnings: Set<string>,
+  width: number,
+  height: number,
+  maxBytes: number,
+): Effect[] {
   const effects: Effect[] = []
   const scale = info.scale ?? 1
+  let padding = 0
   function size(value: UnitsValue | undefined) {
     if (!value) return 0
     if (value.units !== 'Pixels') throw Error('Unsupported PSD layer effect units')
@@ -156,6 +163,14 @@ export function importEffects(info: LayerEffectsInfo, warnings: Set<string>): Ef
   }
   function add(params: Effect['params'], enabled: boolean | undefined, opacity = 1) {
     if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw Error('Invalid PSD effect opacity')
+    // Every outer effect expands the previous surface, including styles that may be enabled after import.
+    if (params.kind === 'shadow')
+      padding += Math.ceil(
+        params.blurRadius * 3 + Math.max(Math.abs(params.offsetX), Math.abs(params.offsetY)) + params.spread,
+      )
+    if (params.kind === 'glow') padding += Math.ceil((params.radius + params.spread) * 3)
+    if (!Number.isFinite(padding) || (width + 2 * padding) * (height + 2 * padding) * 4 > maxBytes)
+      throw Error('Oversized PSD layer effect canvas')
     const type = params.kind === 'shadow' ? 'drop-shadow' : params.kind === 'glow' ? 'outer-glow' : params.kind
     effects.push({ type, id: crypto.randomUUID(), enabled: !info.disabled && enabled !== false, opacity, params })
   }
