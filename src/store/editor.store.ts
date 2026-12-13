@@ -1,3 +1,6 @@
+import { clearLinkedImages } from '@/layers/linked-image'
+import { cancelPaintFill, isFilling } from '@/tools/paint-fill'
+import { selectPaintArea } from '@/tools/paint-region'
 import { createSmartObject, rasterizeToRasterLayer, updateSmartObject, imageDataToBase64 } from '@/layers/smart-object'
 import { endSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
 import { endMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
@@ -53,7 +56,7 @@ import type {
   Gradient,
   Transform,
 } from '@/types'
-import { encodeDocument } from '@/io/file-format'
+import { beforePixelRestore, encodeDocument } from '@/io/file-format'
 import { isElectron } from '@/io/electron-bridge'
 import { getRasterData, updateRasterCache } from '@/store/raster-data'
 import { endTextEdit, getTextEditState } from '@/tools/text-edit'
@@ -72,7 +75,7 @@ import { defaultVariableValue as varDefaultValue, wouldCreateCycle } from '@/var
 import { generateBlend, createBlendGroup } from '@/tools/blend-tool'
 import { generateRepeaterInstances, createRepeaterGroup } from '@/tools/repeater'
 import { createDefaultPerspectiveConfig } from '@/render/perspective-grid'
-import { copyCel, frameLayers, prepareCels, selectCel } from '@/animation/cels'
+import { copyLayerTree, frameLayers, prepareCels, selectCel } from '@/animation/cels'
 import { createTimeline, startPlayback, stopPlayback } from '@/animation/timeline'
 
 enablePatches()
@@ -281,7 +284,8 @@ export interface EditorActions {
   addLayerSilent: (artboardId: string, layer: Layer) => void
   /** Remove a top-level layer without creating an undo entry — for discarding previews. */
   removeLayerSilent: (artboardId: string, layerId: string) => void
-  importLayersToArtboard: (artboardId: string, layers: Layer[]) => void
+  importLayersToArtboard: (artboardId: string, layers: Layer[], selectionBefore?: SelectionState) => void
+  deleteSelectedLayers: (artboardId: string, operation: 'Cut' | 'Delete') => void
   deleteLayer: (artboardId: string, layerId: string) => void
   updateLayer: (artboardId: string, layerId: string, updates: Partial<Layer>) => void
   /** Update without creating an undo entry — for live drag previews. */
@@ -293,7 +297,7 @@ export interface EditorActions {
   reorderLayer: (artboardId: string, layerId: string, newIndex: number) => void
   moveLayerToGroup: (artboardId: string, layerId: string, groupId: string) => void
   moveLayerOutOfGroup: (artboardId: string, layerId: string, groupId: string, targetIndex: number) => void
-  duplicateLayer: (artboardId: string, layerId: string) => void
+  duplicateLayer: (artboardId: string, layerId: string | string[]) => void
 
   // Path
   addPath: (artboardId: string, layerId: string, path: Path) => void
@@ -785,7 +789,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         path = mode === 'save' && filePath ? filePath : await api.fileSaveDialog()
         if (!path) return
         if (mode === 'copy' && path === filePath) throw new Error('Choose a different destination for the copy.')
-        await api.fileSave(path, buffer)
+        await api.fileSave(path, buffer, mode === 'copy')
       } else {
         const name = document.metadata.title || 'Untitled'
         const result = await writeArtwork(buffer, name + (mode === 'copy' ? ' copy.crow' : '.crow'))
@@ -1000,14 +1004,10 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Document
     newDocument(opts) {
-      get().stopAnimationPlayback()
-      cancelPencilStroke()
-      endSmudgeStroke(true)
-      endMixerStroke(true)
-      cancelEraserStroke()
-      cancelBrushStroke()
+      cancelDocumentInteractions()
       set({
         document: createDefaultDocument(opts),
+        cloudFileId: null,
         history: [],
         historyIndex: -1,
         selection: { layerIds: [] },
@@ -1144,16 +1144,27 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       set({ document: doc })
     },
 
-    importLayersToArtboard(artboardId, layers) {
+    importLayersToArtboard(artboardId, layers, selectionBefore) {
       if (layers.length === 0) return
-      mutateDocument(`Import ${layers.length} layer${layers.length !== 1 ? 's' : ''}`, (draft) => {
-        const artboard = findArtboard(draft, artboardId)
-        if (artboard) {
-          for (const layer of layers) {
-            artboard.layers.push(layer)
-          }
-        }
-      })
+      mutateDocument(
+        selectionBefore ? 'Paste layers' : `Import ${layers.length} layer${layers.length !== 1 ? 's' : ''}`,
+        (draft) => {
+          findArtboard(draft, artboardId)?.layers.push(...layers)
+        },
+        selectionBefore ? { before: selectionBefore, after: { layerIds: layers.map((l) => l.id) } } : undefined,
+      )
+    },
+
+    deleteSelectedLayers(artboardId, operation) {
+      const before = get().selection
+      mutateDocument(
+        `${operation} layers`,
+        (draft) => {
+          const board = findArtboard(draft, artboardId)
+          if (board) board.layers = board.layers.filter((layer) => !before.layerIds.includes(layer.id))
+        },
+        { before, after: { layerIds: [] } },
+      )
     },
 
     deleteLayer(artboardId, layerId) {
@@ -1300,24 +1311,24 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     duplicateLayer(artboardId, layerId) {
-      mutateDocument('Duplicate layer', (draft) => {
-        const artboard = findArtboard(draft, artboardId)
-        if (!artboard) return
-        const idx = findLayerIndex(artboard, layerId)
-        if (idx === -1) return
-        const original = artboard.layers[idx]!
-        const clone = JSON.parse(JSON.stringify(original))
-        // Assign new IDs recursively
-        function reId(layer: Layer) {
-          layer.id = uuid()
-          if (layer.type === 'group') {
-            for (const child of layer.children) reId(child)
+      const state = get()
+      const board = findArtboard(state.document, artboardId)
+      if (!board || state.readOnlyMode) return
+      const ids = new Set(Array.isArray(layerId) ? layerId : [layerId])
+      const originals = board.layers.filter((layer) => ids.has(layer.id))
+      if (!originals.length) return
+      const copies = copyLayerTree(originals, 'duplicate')
+      for (const copy of copies) copy.name += ' Copy'
+      mutateDocument(
+        'Duplicate layer',
+        (draft) => {
+          const target = findArtboard(draft, artboardId)!
+          for (let i = copies.length - 1; i >= 0; i--) {
+            target.layers.splice(findLayerIndex(target, originals[i]!.id) + 1, 0, copies[i]!)
           }
-        }
-        reId(clone)
-        clone.name = `${original.name} Copy`
-        artboard.layers.splice(idx + 1, 0, clone)
-      })
+        },
+        { before: state.selection, after: { layerIds: copies.map((copy) => copy.id) } },
+      )
     },
 
     // Path
@@ -3540,7 +3551,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     duplicateAnimationFrame(artboardId, index) {
       const original = findArtboard(get().document, artboardId)
       if (!original?.animation?.frames[index] || get().readOnlyMode) return
-      const copy = copyCel(frameLayers(original, index))
+      const copy = copyLayerTree(frameLayers(original, index), 'cel')
       mutateDocument('Duplicate animation frame', (draft) => {
         const board = findArtboard(draft, artboardId)!
         const tl = board.animation!
@@ -3806,3 +3817,19 @@ useEditorStore.subscribe((next, previous) => {
   }
   deleteSnapshots(removed)
 })
+
+// Cancel before replacing pixels, since two files can share chunk IDs.
+export function cancelDocumentInteractions() {
+  clearLinkedImages()
+  useEditorStore.getState().stopAnimationPlayback()
+  if (isFilling()) cancelPaintFill()
+  selectPaintArea('', 0, 0, [])
+  cancelPencilStroke()
+  endSmudgeStroke(true)
+  endMixerStroke(true)
+  cancelEraserStroke()
+  cancelBrushStroke()
+  useHistoryBrush.setState({ source: null })
+}
+
+beforePixelRestore.add(cancelDocumentInteractions)

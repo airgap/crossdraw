@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid'
-import { useEditorStore } from '@/store/editor.store'
+import { useEditorStore, cancelDocumentInteractions } from '@/store/editor.store'
 import { storeRasterData } from '@/store/raster-data'
 import { importSVG } from '@/io/svg-import'
 import { addToast } from '@/ui/toast'
@@ -71,6 +71,7 @@ export async function openFileAsDocument(file: File): Promise<void> {
           ),
       )
       doc.metadata.title = file.name.replace(/\.pdf$/i, '')
+      cancelDocumentInteractions()
       useEditorStore.setState({
         document: doc,
         history: [],
@@ -143,6 +144,7 @@ async function openPSDAsDocument(file: File): Promise<void> {
   })
   doc.metadata.title = title
 
+  cancelDocumentInteractions()
   useEditorStore.setState({
     document: doc,
     history: [],
@@ -163,6 +165,7 @@ async function openSVGAsDocument(file: File): Promise<void> {
   const title = file.name.replace(/\.[^.]+$/, '') || 'SVG Import'
   doc.metadata.title = title
 
+  cancelDocumentInteractions()
   useEditorStore.setState({
     document: doc,
     history: [],
@@ -241,6 +244,7 @@ async function openAnimatedGIFAsDocument(fileName: string, buffer: ArrayBuffer):
     currentFrame: 0,
   }
 
+  cancelDocumentInteractions()
   useEditorStore.setState({
     document: {
       id: uuid(),
@@ -321,6 +325,7 @@ function openPixels(file: File, imageData: ImageData, iccProfile?: ICCProfile, d
     height: imageData.height,
   }
 
+  cancelDocumentInteractions()
   useEditorStore.setState({
     document: {
       id: uuid(),

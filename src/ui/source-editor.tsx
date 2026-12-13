@@ -101,10 +101,12 @@ function Editor({ layer, initial, close }: { layer: Editable; initial: ImageData
       ctx.lineWidth = size
       ctx.lineCap = 'round'
       ctx.strokeStyle = color
+      ctx.fillStyle = color
+      ctx.beginPath()
+      ctx.arc(x, y, size / 2, 0, Math.PI * 2)
+      ctx.fill()
       ctx.beginPath()
       ctx.moveTo(x, y)
-      ctx.lineTo(x, y)
-      ctx.stroke()
     }
     e.currentTarget.setPointerCapture(e.pointerId)
   }

@@ -95,6 +95,7 @@ export function rasterReferences(doc: PixelDocument) {
     references.add(id)
   }
   function visit(layer: PixelLayer) {
+    if (layer.type === 'group' && !Array.isArray(layer.children)) throw new Error('Group has no layer list')
     if (layer.type === 'raster') {
       if (!layer.imageChunkId) throw new Error('Raster layer has no pixel reference')
       collect(layer.imageChunkId)

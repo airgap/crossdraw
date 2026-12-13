@@ -3,9 +3,9 @@ import { getRasterData, storeRasterData, deleteRasterData } from '@/store/raster
 import { getSnapshot, storeSnapshot } from '@/store/raster-undo'
 import { useEditorStore } from '@/store/editor.store'
 import { useToastStore } from '@/ui/toast'
-import { beginStroke, paintStroke, endStroke } from '@/tools/brush'
+import { beginStroke, paintStroke, endStroke, cancelBrushStroke, isBrushDrawing } from '@/tools/brush'
 import { sampleHistory, useHistoryBrush } from '@/tools/history-brush'
-import { decodeDocument } from '@/io/file-format'
+import { decodeDocument, encodeDocument } from '@/io/file-format'
 
 const state = useEditorStore.getState
 const originalWindow = globalThis.window
@@ -140,4 +140,24 @@ test('a later edit stays dirty when the picker completes', async () => {
   expect(decodeDocument(written!).artboards).toHaveLength(1)
   expect(state().document.artboards).toHaveLength(2)
   expect(state().isDirty).toBe(true)
+})
+
+test('a canceled gesture cannot restore old pixels into another file sharing chunk ids', () => {
+  const id = beginStroke()!
+  paintStroke([{ x: 4, y: 4 }], { size: 3, hardness: 1, color: '#ff0000' })
+  endStroke()
+  const copy = encodeDocument({ ...state().document, id: 'another-file' })
+  const original = getRasterData(id)!.data.slice()
+  beginStroke()
+  paintStroke([{ x: 16, y: 12 }], { size: 5, hardness: 1, color: '#0022dd' })
+  endStroke()
+  expect(getRasterData(id)!.data).not.toEqual(original)
+  beginStroke()
+  paintStroke([{ x: 12, y: 12 }], { size: 5, hardness: 1, color: '#00cc00' })
+  const incoming = decodeDocument(copy)
+  expect(isBrushDrawing()).toBe(false)
+  useEditorStore.setState({ document: incoming, history: [], historyIndex: -1 })
+  cancelBrushStroke()
+  expect(getRasterData(id)!.data).toEqual(original)
+  deleteRasterData(id)
 })

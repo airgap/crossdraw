@@ -90,6 +90,16 @@ async function checkpoint(info: DraftInfo, bytes: ArrayBuffer) {
           const previous: Revision = { bytes: prior.result, info: old }
           try {
             checkRevision(previous)
+            const existing = new Uint8Array(previous.bytes)
+            // Opening a draft must not displace its previous revision or journal.
+            if (
+              existing.length === bytes.byteLength &&
+              (old.checksum === undefined || old.checksum === info.checksum) &&
+              new Uint8Array(bytes).every((v, i) => existing[i] === v)
+            ) {
+              store.put(info.id, LAST)
+              return
+            }
             store.put(previous, ['previous', info.id])
             info.previousTime = old.time
           } catch (error) {

@@ -98,7 +98,8 @@ export function setupElectronBridge() {
   })
 
   // Save request from main process (Ctrl+S)
-  api.onRequestSave(async (filePath: string) => {
+  api.onRequestSave(async (filePath?: string) => {
+    if (!filePath) return store().save()
     try {
       endEraserStroke()
       endStroke()

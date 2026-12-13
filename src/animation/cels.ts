@@ -34,20 +34,36 @@ export function prepareCels(tl: AnimationTimeline) {
   tl.cels = {}
 }
 
-export function copyCel(layers: Layer[]) {
+// Cels keep their layer IDs for per-frame visibility and opacity overrides.
+// Layer duplicates coexist with the source and need fresh IDs throughout.
+export function copyLayerTree(layers: Layer[], mode: 'cel' | 'duplicate', source = getRasterData) {
   const copy = structuredClone(layers)
   const copied = new Map<string, string>()
+  const staged = new Map<string, ImageData>()
+  const ids = new Map<string, string>()
+  const nodes: Layer[] = []
+  function fresh(id: string) {
+    const next = uuid()
+    ids.set(id, next)
+    return next
+  }
   function duplicate(id: string) {
     const existing = copied.get(id)
     if (existing) return existing
-    const pixels = getRasterData(id)
-    if (!pixels) throw new Error('Missing cel pixels: ' + id)
+    const pixels = source(id)
+    if (!pixels) throw new Error('Missing raster data: ' + id)
     const next = uuid()
-    storeRasterData(next, new ImageData(new Uint8ClampedArray(pixels.data), pixels.width, pixels.height))
+    staged.set(next, new ImageData(new Uint8ClampedArray(pixels.data), pixels.width, pixels.height))
     copied.set(id, next)
     return next
   }
   function visit(layer: Layer) {
+    if (mode === 'duplicate') {
+      nodes.push(layer)
+      layer.id = fresh(layer.id)
+      if (layer.type === 'vector') for (const path of layer.paths) path.id = fresh(path.id)
+    }
+    if (layer.type === 'fill' && layer.patternImageId) layer.patternImageId = duplicate(layer.patternImageId)
     if (layer.type === 'raster') {
       layer.imageChunkId = duplicate(layer.imageChunkId)
       if (layer.meshWarp) layer.meshWarp.sourceChunkId = duplicate(layer.meshWarp.sourceChunkId)
@@ -61,5 +77,14 @@ export function copyCel(layers: Layer[]) {
       Object.values(layer.slotContent).forEach((children) => children.forEach(visit))
   }
   copy.forEach(visit)
+  for (const layer of nodes) {
+    if (layer.type === 'clone') layer.sourceLayerId = ids.get(layer.sourceLayerId) ?? layer.sourceLayerId
+    if (layer.type === 'text' && layer.pathReference)
+      layer.pathReference = ids.get(layer.pathReference) ?? layer.pathReference
+    for (const { action } of layer.interactions ?? []) {
+      if (action.type === 'scroll-to') action.targetLayerId = ids.get(action.targetLayerId) ?? action.targetLayerId
+    }
+  }
+  for (const [id, image] of staged) storeRasterData(id, image)
   return copy
 }

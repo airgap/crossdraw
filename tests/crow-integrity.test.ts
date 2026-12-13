@@ -72,3 +72,12 @@ test('large inline SVG raster decodes with all rows and channel values intact', 
   ctx.drawImage(image, 0, 0)
   expect(Buffer.from(ctx.getImageData(0, 0, size, size).data).equals(Buffer.from(pixels.data))).toBe(true)
 })
+
+test('refuse negative artboard dimensions and groups with no child list', () => {
+  const board = { width: 2, height: -4, layers: [] }
+  const invalid = { ...file, artboards: [board] } as unknown as DesignDocument
+  expect(() => decodeDocument(encodeDocument(invalid))).toThrow('Invalid artboard dimensions')
+  const group = { type: 'group', id: 'broken' }
+  const malformed = { ...file, artboards: [{ ...board, height: 4, layers: [group] }] } as unknown as DesignDocument
+  expect(() => encodeDocument(malformed)).toThrow('Group has no layer list')
+})

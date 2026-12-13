@@ -1,6 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
-import { copyLayers, pasteLayers, cutLayers, hasClipboard } from '@/tools/clipboard'
+import {
+  deleteSelection,
+  duplicateSelection,
+  copyLayers,
+  pasteLayers,
+  cutLayers,
+  hasClipboard,
+} from '@/tools/clipboard'
 import { bringToFront, bringForward, sendBackward, sendToBack, flipHorizontal, flipVertical } from '@/tools/layer-ops'
 
 interface MenuItem {
@@ -90,14 +97,7 @@ export function CanvasContextMenu() {
       shortcut: 'Del',
       disabled: !hasSelection,
       action: () => {
-        const store = useEditorStore.getState()
-        const artboard = getActiveArtboard()
-        if (artboard) {
-          for (const layerId of store.selection.layerIds) {
-            store.deleteLayer(artboard.id, layerId)
-          }
-          store.deselectAll()
-        }
+        deleteSelection()
         close()
       },
     },
@@ -106,13 +106,7 @@ export function CanvasContextMenu() {
       shortcut: 'Ctrl+D',
       disabled: !hasSelection,
       action: () => {
-        const store = useEditorStore.getState()
-        const artboard = getActiveArtboard()
-        if (artboard) {
-          for (const layerId of store.selection.layerIds) {
-            store.duplicateLayer(artboard.id, layerId)
-          }
-        }
+        duplicateSelection()
         close()
       },
     },

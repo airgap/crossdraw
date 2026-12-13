@@ -112,6 +112,19 @@ public class ArtworkFiles extends Plugin {
         }
     }
 
+    @Override
+    protected void handleOnDestroy() {
+        try {
+            if (stream != null) stream.close();
+        } catch (IOException e) {
+            android.util.Log.e("ArtworkFiles", "Could not close the incomplete document.", e);
+        } finally {
+            stream = null;
+            destination = null;
+        }
+        super.handleOnDestroy();
+    }
+
     @PluginMethod
     public void abort(PluginCall call) {
         try {

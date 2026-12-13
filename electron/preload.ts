@@ -6,7 +6,8 @@ import { contextBridge, ipcRenderer } from 'electron'
  */
 contextBridge.exposeInMainWorld('electronAPI', {
   // File operations
-  fileSave: (filePath: string, data: ArrayBuffer): Promise<boolean> => ipcRenderer.invoke('file:save', filePath, data),
+  fileSave: (filePath: string, data: ArrayBuffer, copy = false): Promise<boolean> =>
+    ipcRenderer.invoke('file:save', filePath, data, copy),
 
   fileOpenDialog: (): Promise<{ filePath: string; data: ArrayBuffer } | null> => ipcRenderer.invoke('file:open-dialog'),
 
@@ -66,7 +67,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Save request from main (Ctrl+S → main → renderer encodes → main writes)
-  onRequestSave: (callback: (filePath: string) => void) => {
+  onRequestSave: (callback: (filePath?: string) => void) => {
     ipcRenderer.on('file:request-save', (_e, filePath) => callback(filePath))
     return () => ipcRenderer.removeAllListeners('file:request-save')
   },

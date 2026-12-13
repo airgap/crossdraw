@@ -3,7 +3,11 @@ import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
 import { imageDataToBase64, updateSmartObject } from './smart-object'
 import { addToast } from '@/ui/toast'
 
-const handles = new Map<string, FileSystemFileHandle>()
+const handles = new Map<string, { file: FileSystemFileHandle; hash: string }>()
+
+export function clearLinkedImages() {
+  handles.clear()
+}
 const refreshing = new Set<string>()
 
 async function sourceImage(file: File) {
@@ -48,23 +52,25 @@ export async function readLinkedImage(layer: SmartObjectLayer, file: File) {
   }
 }
 
-async function refresh(layer: SmartObjectLayer, file: File) {
+async function refresh(layer: SmartObjectLayer, file: File, handle?: FileSystemFileHandle) {
   const board = getActiveArtboard()
-  if (!board || refreshing.has(layer.id)) return
-  refreshing.add(layer.id)
-  try {
-    const next = await readLinkedImage(layer, file)
-    if (layer === next) return
-    const current = getActiveArtboard()
-    if (current?.id !== board.id || !current.layers.includes(layer))
-      throw new Error('The selected source changed during refresh.')
-    useEditorStore.getState().updateLayer(board.id, layer.id, next)
-  } finally {
-    refreshing.delete(layer.id)
-  }
+  if (!board || layer.locked || useEditorStore.getState().readOnlyMode) return
+  const next = await readLinkedImage(layer, file)
+  const current = getActiveArtboard()
+  if (current?.id !== board.id || !current.layers.includes(layer) || useEditorStore.getState().readOnlyMode)
+    throw new Error('The selected source changed during refresh.')
+  if (layer !== next) useEditorStore.getState().updateLayer(board.id, layer.id, next)
+  // A filename alone cannot identify two linked sources after an Undo or relink.
+  if (handle && next.linkedHash) handles.set(layer.id, { file: handle, hash: next.linkedHash })
 }
 
 export async function chooseLinkedImage(layer: SmartObjectLayer) {
+  if (layer.locked || useEditorStore.getState().readOnlyMode) return
+  if (refreshing.has(layer.id)) {
+    addToast('Source refresh is still running. Wait for it to finish before relinking.', 'info')
+    return
+  }
+  refreshing.add(layer.id)
   try {
     if (window.showOpenFilePicker) {
       const [handle] = await window.showOpenFilePicker({
@@ -81,21 +87,23 @@ export async function chooseLinkedImage(layer: SmartObjectLayer) {
           },
         ],
       })
-      await refresh(layer, await handle!.getFile())
-      handles.set(layer.id, handle!)
+      await refresh(layer, await handle!.getFile(), handle!)
       return
     }
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = '.png,.jpg,.jpeg,.webp,.svg,.psd'
-    input.onchange = () => {
-      const file = input.files?.[0]
-      if (file) refresh(layer, file).catch(reportBrokenLink)
-    }
-    input.click()
+    const file = await new Promise<File | undefined>((resolve) => {
+      input.onchange = () => resolve(input.files?.[0])
+      input.oncancel = () => resolve(undefined)
+      input.click()
+    })
+    if (file) await refresh(layer, file)
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') return
     reportBrokenLink(error)
+  } finally {
+    refreshing.delete(layer.id)
   }
 }
 
@@ -106,13 +114,19 @@ function reportBrokenLink(error: unknown) {
 export async function refreshLinkedImages() {
   for (const layer of getActiveArtboard()?.layers ?? []) {
     if (layer.type !== 'smart-object' || layer.sourceType !== 'linked') continue
-    const handle = handles.get(layer.id)
-    if (!handle || layer.linkedPath !== handle.name) continue
+    if (layer.locked || !layer.embeddedData || refreshing.has(layer.id) || useEditorStore.getState().readOnlyMode)
+      continue
+    const binding = handles.get(layer.id)
+    if (!binding || layer.linkedPath !== binding.file.name || layer.linkedHash !== binding.hash) continue
+    const handle = binding.file
+    refreshing.add(layer.id)
     try {
-      await refresh(layer, await handle.getFile())
+      await refresh(layer, await handle.getFile(), handle)
     } catch (error) {
       handles.delete(layer.id)
       reportBrokenLink(error)
+    } finally {
+      refreshing.delete(layer.id)
     }
   }
 }

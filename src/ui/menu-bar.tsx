@@ -6,7 +6,7 @@ import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { getWorkspacePresets, saveWorkspacePreset, loadWorkspacePreset, resetWorkspace } from '@/ui/workspace-presets'
 import { isElectron, electronOpen } from '@/io/electron-bridge'
 import { openFile, openFileAsDocument } from '@/io/open-file'
-import { copyLayers, pasteLayers, cutLayers } from '@/tools/clipboard'
+import { deleteSelection, duplicateSelection, copyLayers, pasteLayers, cutLayers } from '@/tools/clipboard'
 import { copyStyle, pasteStyle } from '@/tools/style-clipboard'
 import { bringToFront, bringForward, sendBackward, sendToBack, flipHorizontal, flipVertical } from '@/tools/layer-ops'
 import { getLayerBBox, mergeBBox } from '@/math/bbox'
@@ -535,30 +535,13 @@ function buildMenus(): MenuDef[] {
       {
         label: 'Duplicate',
         shortcut: 'Ctrl+D',
-        action: () => {
-          const s = store()
-          const artboard = getActiveArtboard()
-          if (artboard) {
-            for (const layerId of s.selection.layerIds) {
-              s.duplicateLayer(artboard.id, layerId)
-            }
-          }
-        },
+        action: () => duplicateSelection(),
         disabled: () => store().selection.layerIds.length === 0,
       },
       {
         label: 'Delete',
         shortcut: 'Delete',
-        action: () => {
-          const s = store()
-          const artboard = getActiveArtboard()
-          if (artboard) {
-            for (const layerId of s.selection.layerIds) {
-              s.deleteLayer(artboard.id, layerId)
-            }
-            s.deselectAll()
-          }
-        },
+        action: () => deleteSelection(),
         disabled: () => store().selection.layerIds.length === 0,
       },
       { label: '', divider: true },

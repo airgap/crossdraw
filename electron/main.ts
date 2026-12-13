@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
-import { readFile, writeFile, mkdir } from 'fs/promises'
+import { readFile, writeFile, mkdir, unlink } from 'fs/promises'
 import { join, basename } from 'path'
-import { existsSync } from 'fs'
+import { writeArtworkFile } from './artwork-file'
 
 // ─── Window state persistence ────────────────────────────────
 
@@ -18,7 +18,6 @@ const RECENT_FILE = join(app.getPath('userData'), 'recent-files.json')
 const AUTOSAVE_DIR = join(app.getPath('userData'), 'autosave')
 
 let mainWindow: BrowserWindow | null = null
-let currentFilePath: string | null = null
 
 async function loadWindowState(): Promise<WindowState> {
   try {
@@ -198,19 +197,14 @@ async function handleOpen() {
   if (result.canceled || result.filePaths.length === 0) return
   const filePath = result.filePaths[0]!
   const data = await readFile(filePath)
-  currentFilePath = filePath
   await addRecentFile(filePath)
-  mainWindow.webContents.send('file:opened', data.buffer, filePath)
+  mainWindow.webContents.send('file:opened', Uint8Array.from(data).buffer, filePath)
   mainWindow.setTitle(`${basename(filePath)} — Crossdraw`)
 }
 
 async function handleSave() {
-  if (!mainWindow) return
-  if (currentFilePath) {
-    mainWindow.webContents.send('file:request-save', currentFilePath)
-  } else {
-    await handleSaveAs()
-  }
+  // Only the renderer knows whether the current document is still the one opened from disk.
+  mainWindow?.webContents.send('file:request-save')
 }
 
 async function handleSaveAs() {
@@ -220,16 +214,19 @@ async function handleSaveAs() {
     defaultPath: 'untitled.crow',
   })
   if (result.canceled || !result.filePath) return
-  currentFilePath = result.filePath
-  await addRecentFile(result.filePath)
   mainWindow.webContents.send('file:request-save', result.filePath)
-  mainWindow.setTitle(`${basename(result.filePath)} — Crossdraw`)
 }
 
 // ─── IPC handlers ────────────────────────────────────────────
 
-ipcMain.handle('file:save', async (_event, filePath: string, data: ArrayBuffer) => {
-  await writeFile(filePath, Buffer.from(data))
+ipcMain.handle('file:save', async (_event, filePath: string, data: ArrayBuffer, copy = false) => {
+  await writeArtworkFile(filePath, data, copy)
+  if (!copy) mainWindow?.setTitle(`${basename(filePath)} — Crossdraw`)
+  try {
+    await addRecentFile(filePath)
+  } catch (error) {
+    dialog.showErrorBox('Drawing saved, recent files unavailable', String(error))
+  }
   return true
 })
 
@@ -250,10 +247,9 @@ ipcMain.handle('file:open-dialog', async () => {
   if (result.canceled || result.filePaths.length === 0) return null
   const filePath = result.filePaths[0]!
   const data = await readFile(filePath)
-  currentFilePath = filePath
   await addRecentFile(filePath)
   mainWindow.setTitle(`${basename(filePath)} — Crossdraw`)
-  return { filePath, data: data.buffer }
+  return { filePath, data: Uint8Array.from(data).buffer }
 })
 
 ipcMain.handle('file:save-dialog', async () => {
@@ -263,15 +259,12 @@ ipcMain.handle('file:save-dialog', async () => {
     defaultPath: 'untitled.crow',
   })
   if (result.canceled || !result.filePath) return null
-  currentFilePath = result.filePath
-  await addRecentFile(result.filePath)
-  mainWindow.setTitle(`${basename(result.filePath)} — Crossdraw`)
   return result.filePath
 })
 
 ipcMain.handle('file:read', async (_event, filePath: string) => {
   const data = await readFile(filePath)
-  return data.buffer
+  return Uint8Array.from(data).buffer
 })
 
 ipcMain.handle('recent-files:get', async () => {
@@ -279,28 +272,29 @@ ipcMain.handle('recent-files:get', async () => {
 })
 
 ipcMain.handle('autosave:write', async (_event, data: ArrayBuffer) => {
-  if (!existsSync(AUTOSAVE_DIR)) await mkdir(AUTOSAVE_DIR, { recursive: true })
+  await mkdir(AUTOSAVE_DIR, { recursive: true })
   const path = join(AUTOSAVE_DIR, 'recovery.crow')
-  await writeFile(path, Buffer.from(data))
+  await writeArtworkFile(path, data)
   return path
 })
 
 ipcMain.handle('autosave:check', async () => {
   const path = join(AUTOSAVE_DIR, 'recovery.crow')
-  if (existsSync(path)) {
+  try {
     const data = await readFile(path)
-    return { exists: true, data: data.buffer, path }
+    return { exists: true, data: Uint8Array.from(data).buffer, path }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { exists: false }
+    throw error
   }
-  return { exists: false }
 })
 
 ipcMain.handle('autosave:clear', async () => {
   const path = join(AUTOSAVE_DIR, 'recovery.crow')
   try {
-    const { unlink } = await import('fs/promises')
     await unlink(path)
-  } catch {
-    /* ignore */
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
 })
 

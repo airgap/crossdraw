@@ -117,6 +117,13 @@ export function parseDocument(buffer: ArrayBuffer) {
   const source = raw.rasterChunks as RasterChunks | undefined
   delete raw.rasterChunks
   const document = raw as unknown as DesignDocument
+  for (const board of document.artboards) {
+    if (!Array.isArray(board.layers)) throw new Error('Invalid artboard layer list')
+    for (const size of [board.width, board.height]) {
+      if (size !== undefined && (!Number.isFinite(size) || size < 0 || (size === 0 && !board.isInfinite)))
+        throw new Error('Invalid artboard dimensions')
+    }
+  }
   for (const id of rasterReferences(document)) {
     // A stale buffer with the same ID can make an incomplete file look valid.
     if (!source || !Object.prototype.hasOwnProperty.call(source, id)) throw new Error(`Missing raster data for "${id}"`)

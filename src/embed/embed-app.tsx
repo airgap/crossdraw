@@ -1,4 +1,6 @@
 import { endStroke } from '@/tools/brush'
+import { endSmudgeStroke } from '@/tools/smudge'
+import { endMixerStroke } from '@/tools/mixer-brush'
 import { endEraserStroke } from '@/tools/eraser'
 import { endPencilStroke } from '@/tools/pencil'
 import { addToast, ToastContainer } from '@/ui/toast'
@@ -148,7 +150,7 @@ function post(msg: FrameMessage, targetOrigin = '*') {
 }
 
 async function loadImageIntoDocument(bytes: Uint8Array, current: () => boolean, name?: string) {
-  const blob = new Blob([bytes.buffer as ArrayBuffer])
+  const blob = new Blob([bytes.slice().buffer])
   const bitmap = await createImageBitmap(blob)
   if (!current()) {
     bitmap.close()
@@ -193,6 +195,8 @@ async function loadImageIntoDocument(bytes: Uint8Array, current: () => boolean, 
 
 function finishDrawing() {
   endStroke()
+  endSmudgeStroke()
+  endMixerStroke()
   endEraserStroke()
   endPencilStroke()
 }
@@ -225,10 +229,12 @@ export function EmbedApp() {
   const [mode, setMode] = useState<EditorMode>(resolveInitialMode)
   const modeConfig = getModeConfig(mode)
   const [ready, setReady] = useState(false)
-  const [imageName, setImageName] = useState<string | undefined>(undefined)
+  const imageName = useRef<string>()
   const announcedReady = useRef(false)
   const loadVersion = useRef(0)
-  const [loading, setLoading] = useState(false)
+  const activeLoad = useRef<Promise<boolean>>(Promise.resolve(true))
+  const saving = useRef(false)
+  const [canSave, setCanSave] = useState(true)
 
   useEffect(() => {
     if (ready) return
@@ -265,6 +271,38 @@ export function EmbedApp() {
     })
   }, [])
 
+  async function load(
+    data: Extract<HostMessage, { type: 'crossdraw:load-image' | 'crossdraw:load' }>,
+    version: number,
+  ) {
+    const current = () => version === loadVersion.current
+    try {
+      if (data.type === 'crossdraw:load-image') {
+        if (!(await loadImageIntoDocument(toUint8(data.payload.bytes), current, data.payload.name))) return false
+        imageName.current = data.payload.name
+      } else {
+        const doc = decodeDocument(toUint8(data.payload.buffer).slice().buffer)
+        useEditorStore.setState({
+          document: doc,
+          history: [],
+          historyIndex: -1,
+          selection: { layerIds: [] },
+          isDirty: false,
+          filePath: null,
+          cloudFileId: null,
+          activeTabId: 'overview',
+          tabViewports: {},
+        })
+        imageName.current = undefined
+      }
+      setCanSave(true)
+      return true
+    } catch (error) {
+      if (current()) addToast(`Could not load drawing. ${String(error)}`, 'error')
+      return false
+    }
+  }
+
   // Handle inbound messages from the host.
   useEffect(() => {
     const handler = async (event: MessageEvent<HostMessage>) => {
@@ -293,47 +331,26 @@ export function EmbedApp() {
           }
           break
         }
-        case 'crossdraw:load-image': {
-          const bytes = toUint8(data.payload.bytes)
-          const version = ++loadVersion.current
-          setLoading(true)
-          try {
-            if (await loadImageIntoDocument(bytes, () => version === loadVersion.current, data.payload.name))
-              setImageName(data.payload.name)
-          } finally {
-            if (version === loadVersion.current) setLoading(false)
-          }
-          break
-        }
+        case 'crossdraw:load-image':
         case 'crossdraw:load': {
-          loadVersion.current++
-          setLoading(false)
-          const bytes = toUint8(data.payload.buffer).slice().buffer
-          const doc = decodeDocument(bytes)
-          useEditorStore.setState({
-            document: doc,
-            history: [],
-            historyIndex: -1,
-            selection: { layerIds: [] },
-            isDirty: false,
-            filePath: null,
-            cloudFileId: null,
-            activeTabId: 'overview',
-            tabViewports: {},
-          })
+          saving.current = false
+          setCanSave(false)
+          activeLoad.current = load(data, ++loadVersion.current)
           break
         }
+        case 'crossdraw:export':
         case 'crossdraw:export-image': {
+          // Hosts can request an export before the image decoder has completed.
+          const version = loadVersion.current
+          if (!(await activeLoad.current) || version !== loadVersion.current) return
+          if (data.type === 'crossdraw:export') return sendProject()
           const { bytes, mimeType } = await exportCurrentArtboard(
             data.payload?.format ?? 'png',
             data.payload?.quality,
             data.payload?.scale ?? 1,
           )
-          post({ type: 'crossdraw:exported', payload: { bytes, mimeType } }, parentOrigin)
-          break
-        }
-        case 'crossdraw:export': {
-          sendProject()
+          if (version === loadVersion.current)
+            post({ type: 'crossdraw:exported', payload: { bytes, mimeType } }, parentOrigin)
           break
         }
       }
@@ -347,17 +364,30 @@ export function EmbedApp() {
 
   function onCancel() {
     loadVersion.current++
+    activeLoad.current = Promise.resolve(true)
+    saving.current = false
+    setCanSave(true)
     post({ type: 'crossdraw:cancel' }, parentOrigin)
   }
 
   async function onDone() {
-    if (loading || parentOrigin === '*') return
+    if (!canSave || saving.current || parentOrigin === '*') return
+    const version = loadVersion.current
+    saving.current = true
+    setCanSave(false)
     try {
+      if (!(await activeLoad.current) || version !== loadVersion.current) return
       if (mode !== 'attachment') return sendProject()
       const { bytes, mimeType } = await exportCurrentArtboard('png')
-      post({ type: 'crossdraw:save-image', payload: { bytes, mimeType, name: imageName } }, parentOrigin)
+      if (version === loadVersion.current)
+        post({ type: 'crossdraw:save-image', payload: { bytes, mimeType, name: imageName.current } }, parentOrigin)
     } catch (error) {
-      addToast(`Could not send drawing. ${String(error)}`, 'error')
+      if (version === loadVersion.current) addToast(`Could not send drawing. ${String(error)}`, 'error')
+    } finally {
+      if (version === loadVersion.current) {
+        saving.current = false
+        setCanSave(true)
+      }
     }
   }
 
@@ -396,7 +426,7 @@ export function EmbedApp() {
           <button style={cancelBtnStyle} onClick={onCancel}>
             Cancel
           </button>
-          <button style={doneBtnStyle} disabled={loading} onClick={onDone}>
+          <button style={doneBtnStyle} disabled={!canSave} onClick={onDone}>
             {mode === 'attachment' ? 'Done' : 'Save project'}
           </button>
         </div>

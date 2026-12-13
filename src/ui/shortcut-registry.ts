@@ -1,7 +1,7 @@
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import type { EditorState } from '@/store/editor.store'
 import { getTextEditState } from '@/tools/text-edit'
-import { copyLayers, pasteLayers, cutLayers } from '@/tools/clipboard'
+import { deleteSelection, duplicateSelection, copyLayers, pasteLayers, cutLayers } from '@/tools/clipboard'
 import { newDocumentFromClipboard } from '@/tools/import-image'
 import { quickExport } from '@/ui/quick-export'
 import {
@@ -258,16 +258,7 @@ function buildDefaultBindings(): ShortcutBinding[] {
       category: 'edit',
       defaultKey: 'delete',
       key: 'delete',
-      action: () => {
-        const s = store()
-        const artboard = getActiveArtboard()
-        if (artboard && s.selection.layerIds.length > 0) {
-          for (const layerId of s.selection.layerIds) {
-            s.deleteLayer(artboard.id, layerId)
-          }
-          s.deselectAll()
-        }
-      },
+      action: () => deleteSelection(),
     },
 
     // Layer
@@ -277,15 +268,7 @@ function buildDefaultBindings(): ShortcutBinding[] {
       category: 'layer',
       defaultKey: 'ctrl+d',
       key: 'ctrl+d',
-      action: () => {
-        const s = store()
-        const artboard = getActiveArtboard()
-        if (artboard && s.selection.layerIds.length > 0) {
-          for (const layerId of s.selection.layerIds) {
-            s.duplicateLayer(artboard.id, layerId)
-          }
-        }
-      },
+      action: () => duplicateSelection(),
     },
     {
       id: 'layer.group',
