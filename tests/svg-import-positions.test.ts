@@ -10,7 +10,7 @@ beforeAll(() => {
   ;(globalThis as any).DOMParser = dom.window.DOMParser
 })
 
-const coswallSVG = readFileSync('/raid/lyku/apps/webui/src/assets/platforms/coswall.svg', 'utf-8')
+const coswallSVG = readFileSync(new URL('./fixtures/coswall.svg', import.meta.url), 'utf-8')
 
 // ── Expected data from the source SVG ────────────────────────────────
 

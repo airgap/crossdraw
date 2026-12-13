@@ -14,7 +14,7 @@
  *   - src/ai/generative-expand.ts(buildExpandedCanvas, computeTiles, blendOverlap)
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
+import { describe, test, expect, beforeEach, afterEach, afterAll } from 'bun:test'
 
 // ── Mock localStorage ──
 
@@ -94,6 +94,16 @@ import {
 import { storeRasterData } from '@/store/raster-data'
 import type { SelectionMask } from '@/tools/raster-selection'
 import type { RasterLayer } from '@/types'
+
+// Bun shares these tool settings with other test files in the same process.
+const initialFill = getGenerativeFillSettings()
+const initialExpand = getGenerativeExpandSettings()
+const initialRemove = getRemoveToolSettings()
+afterAll(() => {
+  setGenerativeFillSettings(initialFill)
+  setGenerativeExpandSettings(initialExpand)
+  setRemoveToolSettings(initialRemove)
+})
 
 // ── Helpers ──
 
