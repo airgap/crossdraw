@@ -30,9 +30,14 @@ mkdirSync(OUT_DIR, { recursive: true })
 
 function bundle(entry: string, outfile: string): void {
   mkdirSync(dirname(outfile), { recursive: true })
-  const res = spawnSync('bun', ['build', entry, '--target=browser', '--format=esm', '--outfile=' + outfile], {
-    stdio: 'inherit',
-  })
+  // Bun otherwise embeds the checkout path in wawoff2's unused Node branch.
+  const res = spawnSync(
+    'bun',
+    ['build', entry, '--target=browser', '--format=esm', '--define=__dirname="."', '--outfile=' + outfile],
+    {
+      stdio: 'inherit',
+    },
+  )
   if (res.status !== 0) {
     throw new Error(`Failed to bundle ${entry}`)
   }
