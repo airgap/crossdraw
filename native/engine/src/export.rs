@@ -27,7 +27,7 @@ impl Drawing {
         let mut svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="white"/>"#
         );
-        for stroke in &self.strokes {
+        for stroke in self.strokes.iter().filter(|stroke| !stroke.hidden) {
             write!(svg, "<path fill=\"#{:06x}\" d=\"", stroke.brush.rgb).unwrap();
             let scale = stroke.brush.diameter * 0.5;
             // Give each stroke a single nonzero-winding outline with round caps at the samples.

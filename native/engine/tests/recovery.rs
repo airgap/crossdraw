@@ -243,3 +243,111 @@ fn recovery_keeps_retained_history_at_the_erased_point_limit() {
     assert!(d.pixels().iter().all(|&x| x == 255));
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn earlier_draft_upgrades_with_visible_ink_and_undo_redo_intact() {
+    let path = directory();
+    fs::create_dir(&path).unwrap();
+    // Captured at 5c117b4 after erasing the fixture dot, adding another, then Undo.
+    let old = include_bytes!("../../fixtures/pressure-v1.draft");
+    fs::write(path.join("draft-b"), old).unwrap();
+    let mut journal = Recovery::open(&path).unwrap();
+    let mut d = journal.restore().unwrap().unwrap();
+    let mut expected = drawing();
+    expected.begin_erase(256., 400.);
+    assert!(expected.end());
+    assert_eq!(d.pixels(), expected.pixels());
+    assert!(d.redo());
+    expected.begin(211., 423., 1.);
+    assert!(expected.end());
+    assert_eq!(d.pixels(), expected.pixels());
+    assert!(d.undo());
+    assert!(d.undo());
+    assert_eq!(d.pixels(), drawing().pixels());
+    assert!((0..d.layer_count()).all(|i| d.layer_visible(i) == Some(true)));
+
+    d.toggle_layer(1).unwrap();
+    d.move_layer(1, 0).unwrap();
+    d.delete_layer(1).unwrap();
+    assert!(d.undo());
+    journal.checkpoint(&d).unwrap();
+    drop(journal);
+    assert_eq!(fs::read(path.join("draft-b")).unwrap(), old);
+    assert!(fs::read(path.join("draft-a"))
+        .unwrap()
+        .starts_with(b"CROWDR02"));
+    let mut recovered = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
+    assert_eq!(recovered.layer_visible(0), Some(false));
+    assert_eq!(recovered.layer_id(0), d.layer_id(0));
+    assert!(recovered.redo());
+    assert!(d.redo());
+    assert_eq!(recovered.pixels(), d.pixels());
+    for _ in 0..3 {
+        assert!(recovered.undo());
+    }
+    assert_eq!(recovered.pixels(), drawing().pixels());
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn restored_layer_commands_must_target_existing_strokes_on_both_branches() {
+    use serde_json::{json, Value};
+
+    let path = directory();
+    let mut d = drawing();
+    d.toggle_layer(1).unwrap();
+    d.move_layer(1, 2).unwrap();
+    assert!(d.undo());
+    Recovery::open(&path).unwrap().checkpoint(&d).unwrap();
+    let file = path.join("draft-b");
+    let bytes = fs::read(&file).unwrap();
+    let payload: Value = rmp_serde::from_slice(&bytes[16..bytes.len() - 4]).unwrap();
+    assert_eq!(payload[7][3], json!({"Toggle":1}));
+    assert_eq!(payload[8][0], json!({"Move":[1,2]}));
+    let write = |value: &Value| {
+        let mut encoded = bytes[..16].to_vec();
+        rmp_serde::encode::write(&mut encoded, value).unwrap();
+        encoded.extend(crc32fast::hash(&encoded).to_le_bytes());
+        fs::write(&file, encoded).unwrap();
+    };
+    write(&payload);
+    let mut valid = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
+    assert!(valid.redo());
+    assert_eq!(valid.layer_visible(2), Some(false));
+    for (branch, slot, edit) in [
+        (7, 3, json!({"Toggle":3})),
+        (8, 0, json!({"Move":[3,0]})),
+        (8, 0, json!({"Move":[0,3]})),
+    ] {
+        let mut bad = payload.clone();
+        bad[branch][slot] = edit;
+        write(&bad);
+        assert!(Recovery::open(&path).is_err());
+    }
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn layer_history_eviction_survives_recovery_at_both_ends_of_the_stack() {
+    let path = directory();
+    let mut d = Drawing::new(16, 16).unwrap();
+    d.begin(8., 8., 1.);
+    assert!(d.end());
+    let ink = d.pixels().to_vec();
+    for _ in 0..1025 {
+        d.toggle_layer(0).unwrap();
+    }
+    let mut r = Recovery::open(&path).unwrap();
+    for redo in [false, true] {
+        r.checkpoint(&d).unwrap();
+        d = r.restore().unwrap().unwrap();
+        for i in 0..1024 {
+            assert!(if redo { d.redo() } else { d.undo() });
+            assert_eq!(d.layer_visible(0), Some(i % 2 == 0));
+            assert_eq!(d.pixels() == ink, i % 2 == 0);
+        }
+        assert!(!if redo { d.redo() } else { d.undo() });
+    }
+    drop(r);
+    fs::remove_dir_all(path).unwrap();
+}

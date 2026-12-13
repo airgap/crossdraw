@@ -1,6 +1,16 @@
 use crossdraw_engine::Drawing;
 use wasm_bindgen::prelude::*;
 
+// Passing a JS number directly to a Wasm integer parameter silently turns
+// missing, fractional and wrapped values into valid targets such as layer zero.
+fn layer_index(value: &JsValue) -> Result<usize, String> {
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (0.0..=usize::MAX as f64).contains(n))
+        .map(|n| n as usize)
+        .ok_or_else(|| "Expected a non-negative integer layer index".to_owned())
+}
+
 #[wasm_bindgen]
 pub struct Ink(Drawing);
 
@@ -59,5 +69,61 @@ impl Ink {
 
     pub fn redo(&mut self) -> bool {
         self.0.redo()
+    }
+
+    pub fn layer_count(&self) -> usize {
+        self.0.layer_count()
+    }
+
+    pub fn layer_id(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<String> {
+        self.0.layer_id(layer_index(index).ok()?).map(str::to_owned)
+    }
+
+    pub fn layer_name(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<String> {
+        self.0
+            .layer_name(layer_index(index).ok()?)
+            .map(str::to_owned)
+    }
+
+    pub fn layer_rgb(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<u32> {
+        self.0.layer_rgb(layer_index(index).ok()?)
+    }
+
+    pub fn layer_visible(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<bool> {
+        self.0.layer_visible(layer_index(index).ok()?)
+    }
+
+    pub fn toggle_layer(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<(), String> {
+        self.0.toggle_layer(layer_index(index)?)
+    }
+
+    pub fn move_layer(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] from: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] to: &JsValue,
+    ) -> Result<(), String> {
+        self.0.move_layer(layer_index(from)?, layer_index(to)?)
+    }
+
+    pub fn delete_layer(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<(), String> {
+        self.0.delete_layer(layer_index(index)?)
     }
 }

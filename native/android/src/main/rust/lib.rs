@@ -1,6 +1,6 @@
 use crossdraw_engine::{Drawing, Recovery};
 use jni::objects::{JByteBuffer, JObject, JString};
-use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::error::Error;
 use std::path::Path;
@@ -177,11 +177,13 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_encode(
     env: JNIEnv,
     owner: JObject,
 ) -> jbyteArray {
-    with_drawing(
-        &env,
-        owner,
-        |d| Ok(env.byte_array_from_slice(&d.encode()?)?),
-    )
+    with_drawing(&env, owner, |d| {
+        let bytes = d.encode()?;
+        if !d.matches_project(&Drawing::decode(&bytes)?) {
+            return Err("Saved copy does not match all ink layers".into());
+        }
+        Ok(env.byte_array_from_slice(&bytes)?)
+    })
 }
 
 #[no_mangle]
@@ -291,4 +293,111 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_brushSize(
     owner: JObject,
 ) -> jfloat {
     with_drawing(&env, owner, |d| Ok(d.brush().1))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerCount(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_drawing(&env, owner, |d| Ok(d.layer_count() as jint))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerId(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jstring {
+    with_drawing(&env, owner, |d| {
+        let id = d.layer_id(index as usize).ok_or("No such ink layer")?;
+        Ok(env.new_string(id)?.into_inner())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerIndex(
+    env: JNIEnv,
+    owner: JObject,
+    id: JString,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        let id: String = env.get_string(id)?.into();
+        Ok((0..d.layer_count())
+            .find(|&i| d.layer_id(i) == Some(&id))
+            .map_or(-1, |i| i as jint))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerName(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jstring {
+    with_drawing(&env, owner, |d| {
+        let name = d.layer_name(index as usize).ok_or("No such ink layer")?;
+        Ok(env.new_string(name)?.into_inner())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerVisible(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jboolean {
+    with_drawing(&env, owner, |d| {
+        Ok(d.layer_visible(index as usize)
+            .ok_or("No such ink layer")?
+            .into())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_toggleLayer(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.toggle_layer(index as usize)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_moveLayer(
+    env: JNIEnv,
+    owner: JObject,
+    from: jint,
+    to: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.move_layer(from as usize, to as usize)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_deleteLayer(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.delete_layer(index as usize)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerRgb(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        Ok(d.layer_rgb(index as usize).ok_or("No such ink layer")? as jint)
+    })
 }

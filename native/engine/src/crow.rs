@@ -37,7 +37,7 @@ impl Stroke {
         }
         json!({
             "type":"vector","id":self.id,"name":self.name,
-            "visible":true,"locked":false,"opacity":1,"blendMode":"normal",
+            "visible":!self.hidden,"locked":false,"opacity":1,"blendMode":"normal",
             "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"effects":[],
             "paths":[{"id":self.path_id,"segments":segments,"closed":false}],
             "fill":null,
@@ -167,6 +167,7 @@ impl Drawing {
             drawing.strokes.push(Stroke {
                 brush,
                 length,
+                hidden: !layer["visible"].as_bool().ok_or(UNSUPPORTED)?,
                 name: layer["name"].as_str().ok_or(UNSUPPORTED)?.to_owned(),
                 id: id(layer)?,
                 path_id: id(path)?,

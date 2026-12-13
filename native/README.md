@@ -6,13 +6,17 @@ Select Eraser to remove whole strokes, or press E on desktop. B returns to the b
 
 Choose a six-digit RGB color and a diameter from 1 to 64 pixels. Settings apply to the next stroke. On desktop use [ and ] for size, Ctrl+Shift+P for PNG and Ctrl+Shift+V for SVG. PNG exports the current opaque page. SVG exports pressure outlines on white. Both leave the drawing editable and unsaved.
 
-A saved project contains the visible ink strokes as editable variable-width vector layers. Reopening rebuilds undo history from those strokes. Older previews may refuse a colored file. Keep the newer build and an independent project copy. Antialiased edges can look darker than in the first preview.
+Open Layers to inspect strokes from top to bottom. Every new stroke gets its own layer above the others. Selection targets visibility, reordering and deletion. A hidden layer stays editable in the project and the eraser leaves it alone. PNG and SVG omit hidden strokes. A project save preserves layer IDs, order, names, visibility, geometry and style. Reopening reconstructs Undo from the saved strokes, including hidden ones. Older previews may refuse a colored file. Keep the newer build and an independent project copy. Antialiased edges can look darker than in the first preview.
+
+Drafts from the preceding preview open with all strokes visible. Save a project copy before switching to an older build. Earlier previews cannot recover the new draft format or edit projects with hidden ink.
 
 The private draft records completed edits, including erased strokes, the current brush and both history stacks. On restart the newest valid checkpoint opens as unsaved work. The app can recover the prior checkpoint if the newest is damaged. Work in progress or edits since the last successful checkpoint can be lost. Each recovery directory supports one writer. Keep any unreadable drafts for inspection. An explicit discard or verified project save can retire the draft. Image export does not clear it.
 
 The preview retains up to 1,024 edits and 65,536 erased points in the undo stack. The preview refuses other project structures, including raster data, extra boards and unfamiliar properties. Keep originals in the existing editor. Browser renderers can interpolate the same width profile differently.
 
 The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Removing ink by undoing or erasing frees drawing capacity. Input files must be uncompressed v3 and at most 16 MiB. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
+
+Try the [layer fixture](fixtures/layers.crow). The blue stroke crosses over red. Reveal the hidden green stroke and raise red to the top. Undo twice to restore the original crossing and hide green again. Save a copy and reopen it to check that the hidden green layer is still available.
 
 ## Engine contract 0.1.0
 
@@ -49,7 +53,7 @@ The WebAssembly build is a standalone experiment. It reads the same preview subs
 
 ### Android
 
-Use JDK 21, Android SDK 36, NDK 27.1.12297006 and cargo-ndk 4.1.2. Set ANDROID_HOME and ANDROID_NDK_HOME to those installations. The Gradle wrapper is shared with the existing Android build. The preview uses Android Views and a JNI library, with an independent application ID of `app.crossdraw.inkpreview`. It keeps one manual save in the app's private storage. Each successful private save replaces that slot. Ctrl+O opens a project from the system picker. Ctrl+Shift+S creates a verified provider copy and leaves the private save untouched. Imported projects must be 1024 × 768. Prefer a new destination and avoid concurrent writes. The provider controls file creation and access grants. Use Brush for ink settings and Export for PNG or SVG. Retry the picker if Android destroyed the original session. A provider can leave a partial destination after a failed write. The pen eraser tip or primary button at contact temporarily enables the stroke eraser.
+Use JDK 21, Android SDK 36, NDK 27.1.12297006 and cargo-ndk 4.1.2. Set ANDROID_HOME and ANDROID_NDK_HOME to those installations. The Gradle wrapper is shared with the existing Android build. The preview uses Android Views and a JNI library, with an independent application ID of `app.crossdraw.inkpreview`. It keeps one manual save in the app's private storage. Each successful private save replaces that slot. Ctrl+O opens a project from the system picker. Ctrl+Shift+S creates a verified provider copy and leaves the private save untouched. Imported projects must be 1024 × 768. Prefer a new destination and avoid concurrent writes. The provider controls file creation and access grants. Tap Layers to open the list. Select a row and use Up, Down, Hide, Show or Delete. Escape closes the panel. Use Brush for ink settings and Export for PNG or SVG. Retry the picker if Android destroyed the original session. A provider can leave a partial destination after a failed write. The pen eraser tip or primary button at contact temporarily enables the stroke eraser.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -68,7 +72,7 @@ Follow [the Wayland build instructions](linux/README.md) for the required Gravit
 
 ### Windows
 
-Build on a Windows x64 development machine with the Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The Win32 host uses pointer history, GDI and native file dialogs. Press C for color. Drafts live under `%LOCALAPPDATA%\Crossdraw\InkPreview\Recovery`. Ctrl+O opens an ink project. You can also supply one project path on the command line. Save Copy requires a new filename.
+Build on a Windows x64 development machine with the Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The Win32 host uses pointer history, GDI and native file dialogs. Press C for color. Use the Layers menu or Page Up and Page Down to select strokes. Ctrl+H toggles visibility. Ctrl+Page Up and Ctrl+Page Down reorder the selection. Delete removes it. Drafts live under `%LOCALAPPDATA%\Crossdraw\InkPreview\Recovery`. Ctrl+O opens an ink project. You can also supply one project path on the command line. Save Copy requires a new filename.
 
 ```sh
 cargo test --locked --manifest-path native/windows/Cargo.toml

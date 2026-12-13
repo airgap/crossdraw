@@ -126,24 +126,126 @@ pub enum Format {
     Svg,
 }
 
+#[derive(Clone, Copy)]
+pub enum LayerAction {
+    Pick(usize),
+    Above,
+    Below,
+    Toggle,
+    Raise,
+    Lower,
+    Delete,
+}
+
 pub struct Editor {
     pub drawing: Drawing,
     pub dirty: bool,
     pub eraser: bool,
+    selected_id: Option<String>,
     active: Option<u32>,
     started: bool,
 }
 
 impl Editor {
     pub fn new(drawing: Drawing) -> Self {
+        let selected_id = drawing
+            .layer_count()
+            .checked_sub(1)
+            .and_then(|i| drawing.layer_id(i))
+            .map(str::to_owned);
         Self {
             drawing,
+            selected_id,
             dirty: false,
             eraser: false,
             active: None,
             started: false,
         }
     }
+    pub fn selected_layer(&self) -> Option<usize> {
+        // An erased selection can return through Undo. Keep its ID until the
+        // user actually picks another stroke, showing the top layer meanwhile.
+        let count = self.drawing.layer_count();
+        (0..count)
+            .rev()
+            .find(|&i| self.drawing.layer_id(i) == self.selected_id.as_deref())
+            .or_else(|| count.checked_sub(1))
+    }
+
+    pub fn layer_enabled(&self, action: LayerAction) -> bool {
+        if self.in_contact() {
+            return false;
+        }
+        let Some(i) = self.selected_layer() else {
+            return false;
+        };
+        let count = self.drawing.layer_count();
+        match action {
+            LayerAction::Pick(target) => target < count,
+            LayerAction::Above | LayerAction::Raise => i + 1 < count,
+            LayerAction::Below | LayerAction::Lower => i > 0,
+            LayerAction::Toggle | LayerAction::Delete => true,
+        }
+    }
+
+    pub fn layer(&mut self, action: LayerAction) -> Result<(), String> {
+        if !self.layer_enabled(action) {
+            return Ok(());
+        }
+        let i = self.selected_layer().unwrap();
+        let revision = self.drawing.revision();
+        let next = match action {
+            LayerAction::Pick(target) => target,
+            LayerAction::Above => i + 1,
+            LayerAction::Below => i - 1,
+            LayerAction::Toggle => {
+                self.drawing.toggle_layer(i)?;
+                i
+            }
+            LayerAction::Raise => {
+                self.drawing.move_layer(i, i + 1)?;
+                i + 1
+            }
+            LayerAction::Lower => {
+                self.drawing.move_layer(i, i - 1)?;
+                i - 1
+            }
+            LayerAction::Delete => {
+                self.drawing.delete_layer(i)?;
+                i.saturating_sub(1)
+            }
+        };
+        self.selected_id = self.drawing.layer_id(next).map(str::to_owned);
+        self.dirty |= self.drawing.revision() != revision;
+        Ok(())
+    }
+
+    pub fn layer_label(&self, index: usize) -> String {
+        let rgb = self.drawing.layer_rgb(index).unwrap();
+        // A project name must not reorder the state or hide it beyond the menu edge.
+        let mut chars = self.drawing.layer_name(index).unwrap().chars();
+        let mut name: String = chars.by_ref().take(48).map(|c| {
+            if c.is_control() || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}') {
+                ' '
+            } else {
+                c
+            }
+        }).collect();
+        if chars.next().is_some() {
+            name.push('…');
+        }
+        let state = if self.drawing.layer_visible(index) == Some(true) {
+            "Visible"
+        } else {
+            "Hidden"
+        };
+        format!(
+            "Layer {} of {} · {name} · #{rgb:06X} · {state}",
+            index + 1,
+            self.drawing.layer_count()
+        )
+    }
+
     pub fn page(&self, w: i32, h: i32) -> Page {
         let width = self.drawing.width() as f64;
         let height = self.drawing.height() as f64;
@@ -221,11 +323,15 @@ impl Editor {
         if self.started {
             self.started = false;
             let revision = self.drawing.revision();
+            let before = self.drawing.layer_count();
             if !self.drawing.end() {
                 return Err(
                     "Preview limit reached. The stroke was discarded. Undo or erase ink to free space, or try a shorter stroke."
                         .into(),
                 );
+            }
+            if self.drawing.layer_count() > before {
+                self.selected_id = self.drawing.layer_id(before).map(str::to_owned);
             }
             self.dirty |= revision != self.drawing.revision();
         }
@@ -271,10 +377,7 @@ impl Editor {
         }
         let reopened =
             Drawing::decode(&saved).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if reopened.width() != self.drawing.width()
-            || reopened.height() != self.drawing.height()
-            || reopened.pixels() != self.drawing.pixels()
-        {
+        if !self.drawing.matches_project(&reopened) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Reopened copy differs from this drawing",
@@ -386,6 +489,175 @@ mod tests {
     }
     fn editor() -> Editor {
         Editor::new(Drawing::new(64, 32).unwrap())
+    }
+
+    #[test]
+    fn disabled_layer_commands_leave_history_and_edits_alone() {
+        use LayerAction::*;
+        let mut e = editor();
+        for action in [Pick(0), Above, Below, Raise, Lower, Toggle, Delete] {
+            assert!(!e.layer_enabled(action));
+            e.layer(action).unwrap();
+        }
+        assert_eq!(e.selected_layer(), None);
+        assert!(!e.dirty);
+        assert_eq!(e.drawing.revision(), 0);
+        let page = e.page(64, 64);
+        e.pointer(1, true, true, &page, &[sample(15, 1024)])
+            .unwrap();
+        let revision = e.drawing.revision();
+        for action in [Above, Below, Raise, Lower, Pick(1)] {
+            assert!(!e.layer_enabled(action));
+            e.layer(action).unwrap();
+        }
+        assert_eq!(e.drawing.revision(), revision);
+        e.pointer(2, true, false, &page, &[sample(55, 1024)])
+            .unwrap();
+        for action in [Pick(0), Above, Below, Raise, Lower, Toggle, Delete] {
+            assert!(!e.layer_enabled(action));
+            e.layer(action).unwrap();
+        }
+        assert!(e.in_contact());
+        assert_eq!(e.drawing.revision(), revision);
+        assert_eq!(e.drawing.layer_visible(0), Some(true));
+        e.pointer(2, false, true, &page, &[sample(54, 1024)])
+            .unwrap();
+        assert_eq!(e.drawing.layer_count(), 2);
+        assert_eq!(e.selected_layer(), Some(1));
+        e.history(false);
+        e.layer(Toggle).unwrap();
+        assert_eq!(e.drawing.layer_count(), 1);
+        assert!(e.drawing.pixels().iter().all(|v| *v == 255));
+        e.layer(Delete).unwrap();
+        assert_eq!(e.selected_layer(), None);
+        e.history(false);
+        assert_eq!(e.selected_layer(), Some(0));
+        assert_eq!(e.drawing.layer_visible(0), Some(false));
+        e.history(false);
+        assert!(e.drawing.pixels().iter().any(|v| *v != 255));
+    }
+
+    #[test]
+    fn selection_tracks_surviving_layer_after_erasing_below_it() {
+        use LayerAction::*;
+        let mut e = editor();
+        let page = e.page(64, 64);
+        for x in [6, 31, 57] {
+            e.pointer(1, true, true, &page, &[sample(x, 512)]).unwrap();
+        }
+        assert_eq!(e.selected_layer(), Some(2));
+        e.layer(Below).unwrap();
+        let selected = e.drawing.layer_id(1).unwrap().to_owned();
+        e.eraser = true;
+        e.pointer(2, true, true, &page, &[sample(6, 1024)]).unwrap();
+        assert_eq!(e.selected_layer(), Some(0));
+        assert_eq!(e.drawing.layer_id(0), Some(selected.as_str()));
+        e.history(false);
+        assert_eq!(e.selected_layer(), Some(1));
+        e.layer(Above).unwrap();
+        assert_eq!(e.selected_layer(), Some(2));
+        e.layer(Pick(0)).unwrap();
+        assert!(!e.layer_enabled(Lower));
+        assert!(e.layer_enabled(Raise));
+        e.layer(Above).unwrap();
+        let below = e.drawing.layer_id(0).unwrap().to_owned();
+        e.layer(Delete).unwrap();
+        assert_eq!(e.selected_layer(), Some(0));
+        assert_eq!(e.drawing.layer_id(0), Some(below.as_str()));
+    }
+
+    #[test]
+    fn layer_edits_round_trip_pixels_visibility_ids_and_recovery_history() {
+        use LayerAction::*;
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        for rgb in [0xff0000, 0x0000ff] {
+            s.editor.brush(rgb, 12.).unwrap();
+            s.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(24, 1024)]))
+                .unwrap();
+        }
+        let mut blue_only = editor();
+        blue_only.brush(0x0000ff, 12.).unwrap();
+        blue_only
+            .pointer(1, true, true, &blue_only.page(64, 64), &[sample(24, 1024)])
+            .unwrap();
+        let blue = s.editor.drawing.pixels().to_vec();
+        let red_id = s.editor.drawing.layer_id(0).unwrap().to_owned();
+        s.save_copy(&dir.0.join("before.crow")).unwrap();
+        s.edit(|e| e.layer(Pick(0))).unwrap();
+        assert!(!s.editor.dirty);
+        assert!(s.recovery.restore().unwrap().is_none());
+        s.edit(|e| e.layer(Raise)).unwrap();
+        assert!(s.editor.dirty);
+        let red = s.editor.drawing.pixels().to_vec();
+        assert_ne!(blue, red);
+        assert_eq!(s.editor.selected_layer(), Some(1));
+        assert_eq!(s.editor.drawing.layer_id(1), Some(red_id.as_str()));
+        assert_eq!(s.recovery.restore().unwrap().unwrap().pixels(), red);
+        s.edit(|e| {
+            e.history(false);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.editor.selected_layer(), Some(0));
+        assert_eq!(s.editor.drawing.pixels(), blue);
+        s.edit(|e| {
+            e.history(true);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.editor.selected_layer(), Some(1));
+        assert_eq!(s.editor.drawing.pixels(), red);
+        s.edit(|e| e.layer(Lower)).unwrap();
+        assert_eq!(s.editor.drawing.pixels(), blue);
+        s.edit(|e| e.layer(Raise)).unwrap();
+        s.edit(|e| e.layer(Toggle)).unwrap();
+        assert_eq!(s.editor.drawing.pixels(), blue_only.drawing.pixels());
+        assert_eq!(
+            s.editor.layer_label(1),
+            "Layer 2 of 2 · Ink 1 · #FF0000 · Hidden"
+        );
+        let path = dir.0.join("hidden.crow");
+        s.save_copy(&path).unwrap();
+        drop(s);
+        let (mut reopened, _) = Session::launch(&dir.0, [path].into_iter()).unwrap();
+        assert_eq!(reopened.editor.drawing.layer_id(1), Some(red_id.as_str()));
+        assert_eq!(reopened.editor.drawing.layer_visible(1), Some(false));
+        assert_eq!(reopened.editor.drawing.pixels(), blue_only.drawing.pixels());
+        reopened.edit(|e| e.layer(Toggle)).unwrap();
+        assert_eq!(reopened.editor.drawing.pixels(), red);
+        reopened.edit(|e| e.layer(Delete)).unwrap();
+        assert_eq!(reopened.editor.drawing.pixels(), blue_only.drawing.pixels());
+        drop(reopened);
+        let (mut restored, _) = Session::launch(&dir.0, std::iter::empty()).unwrap();
+        assert!(restored.recovered);
+        assert_eq!(restored.editor.drawing.layer_count(), 1);
+        restored
+            .edit(|e| {
+                e.history(false);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(restored.editor.drawing.layer_id(1), Some(red_id.as_str()));
+        assert_eq!(restored.editor.drawing.pixels(), red);
+        restored
+            .edit(|e| {
+                e.history(false);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(restored.editor.drawing.layer_visible(1), Some(false));
+        assert_eq!(restored.editor.drawing.pixels(), blue_only.drawing.pixels());
+        for _ in 0..2 {
+            restored
+                .edit(|e| {
+                    e.history(true);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(restored.editor.drawing.layer_count(), 1);
+        assert_eq!(restored.editor.drawing.pixels(), blue_only.drawing.pixels());
     }
 
     #[test]
@@ -730,6 +1002,27 @@ mod tests {
         assert!(session.recovery.restore().unwrap().is_none());
         assert!(!session.editor.dirty);
         assert_eq!(Editor::read(&project).unwrap().drawing.pixels(), original);
+    }
+
+    #[test]
+    fn verification_rejects_missing_hidden_layer_even_with_identical_pixels() {
+        let dir = Sandbox::new();
+        let mut e = editor();
+        let blank = e.drawing.encode().unwrap();
+        let path = dir.0.join("missing-layer.crow");
+        std::fs::write(&path, &blank).unwrap();
+        let mut file = File::open(&path).unwrap();
+        e.pointer(1, true, true, &e.page(64, 64), &[sample(5, 600)])
+            .unwrap();
+        e.layer(LayerAction::Toggle).unwrap();
+        let original = Drawing::decode(&blank).unwrap();
+        assert_eq!(e.drawing.pixels(), original.pixels());
+        assert_eq!(
+            e.verify_copy(&mut file, &blank, Format::Project)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]

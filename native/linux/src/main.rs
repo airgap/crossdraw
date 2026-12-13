@@ -1,3 +1,4 @@
+mod layers;
 mod tablet;
 
 use std::{
@@ -90,6 +91,7 @@ fn parse_color(text: &str) -> Option<u32> {
 struct Editor {
     drawing: RefCell<Drawing>,
     recovery: RefCell<Recovery>,
+    layers: layers::Layers,
     requested: Signal<Option<PathBuf>>,
     color: Signal<String>,
     diameter: Signal<f64>,
@@ -132,6 +134,7 @@ impl Editor {
         let message = format!("{} × {}", drawing.width(), drawing.height());
         let (rgb, diameter) = drawing.brush();
         Rc::new(Self {
+            layers: layers::Layers::new(&drawing),
             drawing: RefCell::new(drawing),
             recovery: RefCell::new(recovery),
             requested: signal(None),
@@ -220,11 +223,19 @@ impl Editor {
         } else {
             let mut drawing = self.drawing.borrow_mut();
             let before = drawing.revision();
+            let count = drawing.layer_count();
+            let selected = self.layers.selected_id(&drawing);
             if !drawing.end() {
                 self.message
                     .set("Drawing limit reached. Stroke discarded.".into());
             } else if drawing.revision() != before {
-                self.checkpoint(&drawing);
+                let keep = if drawing.layer_count() > count {
+                    None
+                } else {
+                    selected
+                };
+                drop(drawing);
+                self.checkpoint(keep);
             }
         }
         self.refresh();
@@ -246,20 +257,24 @@ impl Editor {
             }
             return;
         }
+        let selected = self.layers.selected_id(&self.drawing.borrow());
         let changed = if redo {
             self.drawing.borrow_mut().redo()
         } else {
             self.drawing.borrow_mut().undo()
         };
         if changed {
-            self.checkpoint(&self.drawing.borrow());
+            self.checkpoint(selected);
             self.refresh();
         }
     }
 
-    fn checkpoint(&self, drawing: &Drawing) {
+    fn checkpoint(&self, selected: Option<String>) {
+        // A signal update can immediately re-read the drawing through the mounted list.
+        let drawing = self.drawing.borrow();
+        self.layers.sync(&drawing, selected);
         self.dirty.set(true);
-        let status = match self.recovery.borrow_mut().checkpoint(drawing) {
+        let status = match self.recovery.borrow_mut().checkpoint(&drawing) {
             Ok(()) => "Unsaved edits".to_owned(),
             Err(e) => format!("Recovery failed. Save a copy now — {e}"),
         };
@@ -332,6 +347,7 @@ impl Editor {
                     self.color.set(format!("#{rgb:06x}"));
                     self.diameter.set(f64::from(diameter));
                     self.drawing.replace(drawing);
+                    self.layers.sync(&self.drawing.borrow(), None);
                     self.requested.set(None);
                     // Ignore contact until paint has computed bounds for the new page.
                     self.paper.set(Rect::default());
@@ -471,6 +487,7 @@ impl Widget for Shortcuts {
         }
         if !m.ctrl {
             match e.key {
+                Key::Char('l' | 'L') if !e.repeat => self.editor.toggle_layers(),
                 Key::Char('e' | 'E') => self.editor.eraser.set(true),
                 Key::Char('b' | 'B') => self.editor.eraser.set(false),
                 Key::Char('[' | ']') => {
@@ -583,6 +600,8 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     ))
     .style(toolbar_style);
     let requested = editor.clone();
+    let layers = editor.clone();
+    let expanded = editor.layers.open.clone();
     let toolbar = row((
         button(Prop::compute(move || {
             if opening.get() == Some(Discard::Open) {
@@ -616,6 +635,18 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
                 quit()
             }
         }),
+        button(Prop::compute(move || {
+            if expanded.get() {
+                "Hide Layers"
+            } else {
+                "Layers"
+            }
+            .to_owned()
+        }))
+        .disabled(disabled())
+        .on_click(move || layers.toggle_layers())
+        .into_element()
+        .tooltip("Show or hide layers (L)"),
         dynamic(move || {
             let Some(path) = requested.requested.get() else {
                 return vec![];
@@ -654,8 +685,12 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         .autofocus()
         .focus_when(editor.focus_paper.clone())
         .style(|s| s.flex_grow = 1.);
+    let workspace = row((paper, layers::panel(editor.clone()))).style(|s| {
+        s.flex_grow = 1.;
+        s.min_size.height = taffy::LengthPercentageAuto::length(0.);
+    });
     Element::new(Shortcuts { editor, choose })
-        .children((column((paper, brush, toolbar, status)).style(|s| s.flex_grow = 1.),))
+        .children((column((workspace, brush, toolbar, status)).style(|s| s.flex_grow = 1.),))
 }
 
 fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
@@ -672,10 +707,7 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
     // Publish only a complete, reopenable drawing. Never unlink a path another writer could own.
     if format == Format::Crow {
         let saved = open(file.path())?;
-        if saved.width() != d.width()
-            || saved.height() != d.height()
-            || saved.pixels() != d.pixels()
-        {
+        if !saved.matches_project(d) {
             return Err("Reopened copy did not match the drawing".into());
         }
     }

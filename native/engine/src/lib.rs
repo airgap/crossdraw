@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct Brush {
     rgb: u32,
     diameter: f32,
@@ -29,7 +29,7 @@ impl Brush {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct Point {
     x: f32,
     y: f32,
@@ -44,7 +44,7 @@ impl Point {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Stroke {
     brush: Brush,
     id: String,
@@ -52,6 +52,9 @@ struct Stroke {
     name: String,
     points: Vec<Point>,
     length: f64,
+    // Drafts written before the Layers panel only contained visible ink.
+    #[serde(default)]
+    hidden: bool,
 }
 
 // Each stack holds the inverse operation. Only one copy of a path is ever owned.
@@ -59,11 +62,22 @@ struct Stroke {
 enum Edit {
     Remove(Vec<usize>),
     Restore(Vec<(usize, Stroke)>),
+    Toggle(usize),
+    Move(usize, usize),
 }
 
 impl Edit {
     fn apply(self, strokes: &mut Vec<Stroke>) -> Self {
         match self {
+            Self::Toggle(index) => {
+                strokes[index].hidden = !strokes[index].hidden;
+                Self::Toggle(index)
+            }
+            Self::Move(from, to) => {
+                let stroke = strokes.remove(from);
+                strokes.insert(to, stroke);
+                Self::Move(to, from)
+            }
             Self::Remove(indices) => Self::Restore(
                 indices
                     .into_iter()
@@ -86,7 +100,7 @@ impl Edit {
 
     fn points(&self) -> usize {
         match self {
-            Self::Remove(_) => 0,
+            Self::Remove(_) | Self::Toggle(_) | Self::Move(..) => 0,
             Self::Restore(paths) => paths.iter().map(|(_, s)| s.points.len()).sum(),
         }
     }
@@ -175,6 +189,76 @@ impl Drawing {
         (self.brush.rgb, self.brush.diameter)
     }
 
+    /// Project saves omit session history and the active brush. Pixel comparison alone
+    /// cannot detect lost hidden layers or changed path identities.
+    pub fn matches_project(&self, other: &Drawing) -> bool {
+        self.id == other.id
+            && self.board == other.board
+            && self.created == other.created
+            && self.width == other.width
+            && self.height == other.height
+            && self.strokes == other.strokes
+            && self.pixels == other.pixels
+    }
+
+    /// Layer zero is the bottom of the stack. IDs survive reordering and history.
+    pub fn layer_count(&self) -> usize {
+        self.strokes.len()
+    }
+
+    pub fn layer_id(&self, index: usize) -> Option<&str> {
+        self.strokes.get(index).map(|s| s.id.as_str())
+    }
+
+    pub fn layer_name(&self, index: usize) -> Option<&str> {
+        self.strokes.get(index).map(|s| s.name.as_str())
+    }
+
+    pub fn layer_rgb(&self, index: usize) -> Option<u32> {
+        self.strokes.get(index).map(|s| s.brush.rgb)
+    }
+
+    pub fn layer_visible(&self, index: usize) -> Option<bool> {
+        self.strokes.get(index).map(|s| !s.hidden)
+    }
+
+    pub fn toggle_layer(&mut self, index: usize) -> Result<(), String> {
+        self.check_layer(index)?;
+        self.apply_layer_edit(Edit::Toggle(index));
+        Ok(())
+    }
+
+    pub fn move_layer(&mut self, from: usize, to: usize) -> Result<(), String> {
+        self.check_layer(from)?;
+        self.check_layer(to)?;
+        if from != to {
+            self.apply_layer_edit(Edit::Move(from, to));
+        }
+        Ok(())
+    }
+
+    pub fn delete_layer(&mut self, index: usize) -> Result<(), String> {
+        self.check_layer(index)?;
+        self.apply_layer_edit(Edit::Remove(vec![index]));
+        Ok(())
+    }
+
+    fn check_layer(&self, index: usize) -> Result<(), String> {
+        if self.pending.is_some() {
+            return Err("Finish the current gesture before editing layers".into());
+        }
+        if index >= self.strokes.len() {
+            return Err("Select an existing ink layer".into());
+        }
+        Ok(())
+    }
+
+    fn apply_layer_edit(&mut self, edit: Edit) {
+        let inverse = edit.apply(&mut self.strokes);
+        self.record(inverse);
+        self.replay();
+    }
+
     pub fn begin(&mut self, x: f32, y: f32, pressure: f32) {
         self.cancel();
         if !x.is_finite() || !y.is_finite() || !pressure.is_finite() {
@@ -195,6 +279,7 @@ impl Drawing {
             name,
             points: Vec::new(),
             length: 0.,
+            hidden: false,
         };
         self.pending = Some(Gesture::Ink {
             stroke,
@@ -264,7 +349,7 @@ impl Drawing {
                 let mut right = 0;
                 let mut bottom = 0;
                 for (hit, stroke) in hits.iter_mut().zip(&self.strokes) {
-                    if !*hit && stroke.intersects(*last, point) {
+                    if !stroke.hidden && !*hit && stroke.intersects(*last, point) {
                         *hit = true;
                         for p in &stroke.points {
                             left = left.min((p.x - stroke.brush.padding()) as usize);
@@ -309,6 +394,11 @@ impl Drawing {
             }
             _ => return false,
         };
+        self.record(edit);
+        true
+    }
+
+    fn record(&mut self, edit: Edit) {
         self.redo.clear();
         self.undo.push_back(edit);
         let mut retained: usize = self.undo.iter().map(Edit::points).sum();
@@ -316,7 +406,6 @@ impl Drawing {
             retained -= self.undo.pop_front().expect("over budget history").points();
         }
         self.revision += 1;
-        true
     }
 
     pub fn cancel(&mut self) {
@@ -373,7 +462,9 @@ impl Drawing {
             row[left * 4..right * 4].fill(255);
         }
         for (index, stroke) in self.strokes.iter().enumerate() {
-            if matches!(&self.pending,Some(Gesture::Erase{hits,..}) if hits[index]) {
+            if stroke.hidden
+                || matches!(&self.pending, Some(Gesture::Erase {hits,..}) if hits[index])
+            {
                 continue;
             }
             let mut previous = stroke.points[0];

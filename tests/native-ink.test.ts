@@ -27,3 +27,47 @@ test('native pressure ink stays editable with a tapered path, round tap and frac
   expect(width(144)).toBeLessThan(width(384))
   expect(width(384)).toBeLessThan(width(860))
 })
+
+test('native hidden layers remain editable and stacking order survives browser history and save', async () => {
+  const { useEditorStore } = await import('@/store/editor.store')
+  const previous = useEditorStore.getState()
+  const file = Bun.file(new URL('../native/fixtures/layers.crow', import.meta.url))
+  const { document } = parseDocument(await file.arrayBuffer())
+  const board = document.artboards[0]!
+  const [red, blue, green] = board.layers
+  expect(board.layers.map((l) => l.visible)).toEqual([true, true, false])
+  const state = useEditorStore.getState
+  const sample = async () => {
+    const svg = exportArtboardToSVG(state().document)
+    const image = await loadImage(Buffer.from(svg))
+    const ctx = createCanvas(image.width, image.height).getContext('2d')
+    ctx.drawImage(image, 0, 0)
+    return [ctx.getImageData(510, 384, 1, 1), ctx.getImageData(215, 620, 1, 1)].map((p) => [...p.data])
+  }
+  try {
+    useEditorStore.setState({ document })
+    const initial = await sample()
+    expect(initial).toEqual([
+      [46, 94, 216, 255],
+      [255, 255, 255, 255],
+    ])
+    state().setLayerVisibility(board.id, green!.id, true)
+    const shown = await sample()
+    expect(shown[1]).toEqual([33, 136, 87, 255])
+    state().reorderLayer(board.id, red!.id, 2)
+    const moved = await sample()
+    expect(moved[0]).toEqual([220, 56, 85, 255])
+    state().undo()
+    expect(await sample()).toEqual(shown)
+    state().undo()
+    expect(await sample()).toEqual(initial)
+    state().redo()
+    state().redo()
+    const copy = parseDocument(encodeDocument(state().document)).document
+    expect(copy.artboards[0]!.layers).toEqual([blue!, { ...green!, visible: true }, red!])
+    useEditorStore.setState({ document: copy })
+    expect(await sample()).toEqual(moved)
+  } finally {
+    useEditorStore.setState(previous, true)
+  }
+})

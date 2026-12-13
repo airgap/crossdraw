@@ -1,4 +1,4 @@
-use crate::editor::{Editor, Format, Page, Sample, Session};
+use crate::editor::{Editor, Format, LayerAction, Page, Sample, Session};
 use crossdraw_engine::Drawing;
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -36,6 +36,21 @@ const SMALLER: usize = 9;
 const LARGER: usize = 10;
 const PNG: usize = 11;
 const SVG: usize = 12;
+const ABOVE: usize = 13;
+const BELOW: usize = 14;
+const VISIBILITY: usize = 15;
+const RAISE: usize = 16;
+const LOWER: usize = 17;
+const DELETE_LAYER: usize = 18;
+const PICK_LAYER: usize = 1000;
+const LAYER_COMMANDS: [(usize, LayerAction, &str); 6] = [
+    (ABOVE, LayerAction::Above, "Select layer &above\tPage Up"),
+    (BELOW, LayerAction::Below, "Select layer &below\tPage Down"),
+    (VISIBILITY, LayerAction::Toggle, "&Visible\tCtrl+H"),
+    (RAISE, LayerAction::Raise, "Move &up\tCtrl+Page Up"),
+    (LOWER, LayerAction::Lower, "Move &down\tCtrl+Page Down"),
+    (DELETE_LAYER, LayerAction::Delete, "D&elete layer\tDelete"),
+];
 const MOUSE: u32 = u32::MAX;
 
 thread_local! {
@@ -101,13 +116,17 @@ pub fn run() -> Result<(), String> {
         let file = CreatePopupMenu();
         let edit = CreatePopupMenu();
         let tools = CreatePopupMenu();
+        let layers = CreatePopupMenu();
         if menu.is_null()
             || file.is_null()
             || edit.is_null()
             || tools.is_null()
+            || layers.is_null()
             || AppendMenuW(menu, MF_POPUP, file as usize, w!("&File")) == 0
             || AppendMenuW(menu, MF_POPUP, edit as usize, w!("&Edit")) == 0
             || AppendMenuW(menu, MF_POPUP, tools as usize, w!("&Tools")) == 0
+            || AppendMenuW(menu, MF_POPUP, layers as usize, w!("&Layers")) == 0
+            || AppendMenuW(layers, MF_GRAYED, 0, w!("No ink layers")) == 0
             || AppendMenuW(tools, MF_STRING | MF_CHECKED, BRUSH, w!("&Brush\tB")) == 0
             || AppendMenuW(tools, MF_STRING, ERASER, w!("Stroke &Eraser\tE")) == 0
             || AppendMenuW(tools, MF_SEPARATOR, 0, null()) == 0
@@ -281,6 +300,90 @@ unsafe fn choose_color(hwnd: HWND) -> Result<(), String> {
     with_editor(|e| e.brush(swap(options.rgbResult), e.drawing.brush().1))
 }
 
+unsafe fn menu_text(
+    menu: HMENU,
+    flags: MENU_ITEM_FLAGS,
+    id: usize,
+    label: &str,
+) -> Result<(), String> {
+    let text: Vec<u16> = label.encode_utf16().chain([0]).collect();
+    if AppendMenuW(menu, flags, id, text.as_ptr()) == 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
+unsafe fn submenu(parent: HMENU, label: &str) -> Result<HMENU, String> {
+    let child = CreatePopupMenu();
+    if child.is_null() {
+        return Err(last_error());
+    }
+    if let Err(error) = menu_text(parent, MF_POPUP, child as usize, label) {
+        DestroyMenu(child);
+        return Err(error);
+    }
+    Ok(child)
+}
+
+unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
+    let count = GetMenuItemCount(menu);
+    if count < 0 {
+        return Err(last_error());
+    }
+    for _ in 0..count {
+        if DeleteMenu(menu, 0, MF_BYPOSITION) == 0 {
+            return Err(last_error());
+        }
+    }
+    let (selected, labels, visible, commands) = with_editor(|e| {
+        let selected = e.selected_layer();
+        let labels = (0..e.drawing.layer_count())
+            .map(|i| e.layer_label(i).replace('&', "&&"))
+            .collect::<Vec<_>>();
+        let visible = selected.and_then(|i| e.drawing.layer_visible(i)) == Some(true);
+        let commands =
+            LAYER_COMMANDS.map(|(id, action, label)| (id, e.layer_enabled(action), label));
+        (selected, labels, visible, commands)
+    });
+    let header = selected.map_or("No ink layers", |i| labels[i].as_str());
+    menu_text(menu, MF_GRAYED, 0, header)?;
+    if !with_editor(|e| e.layer_enabled(LayerAction::Pick(0))) {
+        menu_text(menu, MF_GRAYED, 0, "&Select layer")?;
+    } else {
+        let picker = submenu(menu, "&Select layer")?;
+        // Long stacks would otherwise require scrolling through up to 1,024 menu rows.
+        for first in (0..labels.len()).step_by(32).rev() {
+            let end = (first + 32).min(labels.len());
+            let group = if labels.len() > 32 {
+                submenu(picker, &format!("Layers {}–{}", first + 1, end))?
+            } else {
+                picker
+            };
+            for i in (first..end).rev() {
+                let flags = if Some(i) == selected {
+                    MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                menu_text(group, flags, PICK_LAYER + i, &labels[i])?;
+            }
+        }
+    }
+    for (id, enabled, label) in commands {
+        let mut flags = if enabled { MF_ENABLED } else { MF_GRAYED };
+        if id == VISIBILITY && visible {
+            flags |= MF_CHECKED;
+        }
+        if matches!(id, VISIBILITY | DELETE_LAYER)
+            && AppendMenuW(menu, MF_SEPARATOR, 0, null()) == 0
+        {
+            return Err(last_error());
+        }
+        menu_text(menu, flags, id, label)?;
+    }
+    Ok(())
+}
+
 unsafe fn refresh(hwnd: HWND) {
     let (dirty, eraser, (rgb, size)) = with_editor(|e| (e.dirty, e.eraser, e.drawing.brush()));
     let tool = if eraser {
@@ -293,8 +396,13 @@ unsafe fn refresh(hwnd: HWND) {
     } else {
         ""
     };
+    let layer = with_editor(|e| {
+        e.selected_layer()
+            .map(|i| e.layer_label(i))
+            .unwrap_or_else(|| "No ink layers".to_string())
+    });
     let title: Vec<u16> = format!(
-        "{}Crossdraw{recovered} — {tool}",
+        "{}Crossdraw{recovered} — {layer} — {tool}",
         if dirty { "* " } else { "" }
     )
     .encode_utf16()
@@ -367,7 +475,12 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             e.history(id == REDO);
             Ok(())
         })?,
-        _ => {}
+        PICK_LAYER.. => edit(|e| e.layer(LayerAction::Pick(id - PICK_LAYER)))?,
+        _ => {
+            if let Some((_, action, _)) = LAYER_COMMANDS.iter().find(|(cmd, _, _)| *cmd == id) {
+                edit(|e| e.layer(*action))?;
+            }
+        }
     }
     if GetCapture() == hwnd && !with_editor(|e| e.owns(MOUSE)) {
         ReleaseCapture();
@@ -504,6 +617,12 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
         (true, VK_V) if shift => Some(SVG),
         (true, VK_S) => Some(SAVE),
         (true, VK_O) => Some(OPEN),
+        (false, VK_PRIOR) => Some(ABOVE),
+        (false, VK_NEXT) => Some(BELOW),
+        (true, VK_PRIOR) => Some(RAISE),
+        (true, VK_NEXT) => Some(LOWER),
+        (true, VK_H) => Some(VISIBILITY),
+        (false, VK_DELETE) if !shift => Some(DELETE_LAYER),
         (false, VK_B) => Some(BRUSH),
         (false, VK_C) => Some(COLOR),
         (false, VK_E) => Some(ERASER),
@@ -601,6 +720,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        WM_INITMENUPOPUP if w as HMENU == GetSubMenu(GetMenu(hwnd), 3) => {
+            if let Err(error) = layers_menu(w as HMENU) {
+                report(hwnd, &error);
+            }
+        }
         WM_INITMENU => {
             let (undo, redo) = with_editor(|e| (e.drawing.can_undo(), e.drawing.can_redo()));
             for (cmd, enabled) in [(UNDO, undo), (REDO, redo)] {
@@ -672,6 +796,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_shortcuts_distinguish_picking_moving_and_editing() {
+        for (key, control, action) in [
+            (VK_PRIOR, false, ABOVE),
+            (VK_NEXT, false, BELOW),
+            (VK_PRIOR, true, RAISE),
+            (VK_NEXT, true, LOWER),
+            (VK_H, true, VISIBILITY),
+            (VK_DELETE, false, DELETE_LAYER),
+        ] {
+            assert_eq!(
+                shortcut(WM_KEYDOWN, key, control, false, false),
+                Some(action)
+            );
+            assert_eq!(shortcut(WM_KEYDOWN, key, control, false, true), None);
+        }
+        assert_eq!(shortcut(WM_KEYDOWN, VK_DELETE, false, true, false), None);
+    }
 
     #[test]
     fn altgr_uses_characters_without_firing_control_shortcuts() {

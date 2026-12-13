@@ -42,6 +42,15 @@ final class InkEngine implements AutoCloseable {
     native void redo();
     native boolean canUndo();
     native boolean canRedo();
+    native int layerCount();
+    native String layerId(int index);
+    native int layerIndex(String id);
+    native String layerName(int index);
+    native int layerRgb(int index);
+    native boolean layerVisible(int index);
+    native void toggleLayer(int index) throws IOException;
+    native void moveLayer(int from, int to) throws IOException;
+    native void deleteLayer(int index) throws IOException;
     native void render(ByteBuffer rgba);
     native byte[] png() throws IOException;
     native byte[] svg() throws IOException;

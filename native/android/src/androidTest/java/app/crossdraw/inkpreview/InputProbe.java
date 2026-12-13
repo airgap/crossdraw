@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
@@ -15,6 +16,7 @@ import android.view.MotionEvent.PointerProperties;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ListView;
 import android.widget.ToggleButton;
 import android.widget.TextView;
 import java.io.File;
@@ -51,6 +53,11 @@ public final class InputProbe extends Instrumentation {
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
             RecoveryProbe.run(scratch.toPath());
+            LayerProbe.run(scratch.toPath());
+            try (InputStream input = getContext().getAssets().open("layers.crow")) {
+                LayerProbe.fixture(ProjectFiles.read(input));
+            }
+            report.putString("layerDraft", "PASS crossing order, fixture, RGB, hidden ink, draft restore and history");
             File privateCopy = new File(scratch, "preview.crow");
             if (prior != null) Files.write(privateCopy.toPath(), prior);
             Intent intent = new Intent(getTargetContext(), MainActivity.class);
@@ -60,14 +67,11 @@ public final class InputProbe extends Instrumentation {
             check(scratch.equals(activity.getFilesDir()) && scratch.equals(activity.getNoBackupFilesDir()),
                 "Activity storage was not isolated");
             for (int i = 0; i < 60; i++) {
-                runOnMainSync(() -> view = find(activity.findViewById(android.R.id.content)));
+                runOnMainSync(() -> view = find(activity.findViewById(android.R.id.content), InkView.class));
                 if (view != null && view.getWidth() > 0) break;
                 SystemClock.sleep(50);
             }
-            runOnMainSync(() -> {
-                try { test(); } catch (Throwable t) { failure = t; }
-            });
-            if (failure != null) throw failure;
+            onUi(this::test);
             check(new File(scratch, "ink-drafts/draft-b").isFile(), "No checkpoint from UI edit");
             check(prior == null ? !privateCopy.exists() : Arrays.equals(prior, Files.readAllBytes(privateCopy.toPath())),
                 "Checkpoint replaced the isolated private file");
@@ -81,6 +85,7 @@ public final class InputProbe extends Instrumentation {
                 report.putString("provider", "PASS copy, byte verification, reopen, original and alias protection");
                 report.putString("exports", "PASS PNG pixels, SVG geometry, MIME, names and provider readback");
             }
+            layers();
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
             report.putString("result", "PASS native Android MotionEvent injection");
@@ -112,12 +117,12 @@ public final class InputProbe extends Instrumentation {
         return null;
     }
 
-    private static InkView find(View node) {
-        if (node instanceof InkView) return (InkView) node;
+    private static <T extends View> T find(View node, Class<T> type) {
+        if (type.isInstance(node)) return type.cast(node);
         if (node instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) node;
             for (int i = 0; i < group.getChildCount(); i++) {
-                InkView child = find(group.getChildAt(i));
+                T child = find(group.getChildAt(i), type);
                 if (child != null) return child;
             }
         }
@@ -281,12 +286,164 @@ public final class InputProbe extends Instrumentation {
         send(pen(MotionEvent.ACTION_UP, 390, 320, 0, 0));
     }
 
-    private void test() {
+    private void onUi(Runnable test) throws Throwable {
+        runOnMainSync(() -> {
+            try { test.run(); } catch (Throwable t) { failure = t; }
+        });
+        if (failure != null) throw failure;
+        waitForIdleSync();
+    }
+
+    private void layoutLayers(View root) {
+        // Android can defer the next traversal indefinitely while the screen is asleep.
+        root.measure(View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(root.getHeight(), View.MeasureSpec.EXACTLY));
+        root.layout(root.getLeft(), root.getTop(), root.getRight(), root.getBottom());
+    }
+
+    private void liveLayerAction(String action, View root, ListView list, Button up) {
+        // The system can hide the entire window on the lock screen.
+        String state = "ink=" + view.hasInput() + " shown=" + list.isShown() + " root=" + root.isShown()
+            + " rows=" + list.getCount() + " selected=" + list.getCheckedItemPosition()
+            + " up=" + up.isEnabled() + " surface=" + view.getWidth() + "x" + view.getHeight();
+        report.putString("layer" + action, state);
+        for (View v = list; v != root; v = (View) v.getParent()) {
+            check(v.getVisibility() == View.VISIBLE, "Panel hidden on " + action + " " + state);
+        }
+        check(view.hasInput() && list.isAttachedToWindow() && list.isShown() == root.isShown()
+            && list.getCount() == 2 && list.getCheckedItemPosition() == 1 && up.isEnabled(),
+            "Panel action interrupted live ink on " + action + " " + state);
+    }
+
+    private void layers() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> {
+            Button layers = control(root, "Layers");
+            send(pen(MotionEvent.ACTION_DOWN, -200, 90, .9f, 0));
+            layers.performClick();
+            check(view.hasInput() && ((View) find(root, ListView.class).getParent()).getVisibility() == View.GONE,
+                "Layers cut off a live stroke");
+            send(pen(MotionEvent.ACTION_UP, -200, 90, 0, 0));
+            send(pen(MotionEvent.ACTION_DOWN, 200, -90, .9f, 0));
+            send(pen(MotionEvent.ACTION_UP, 200, -90, 0, 0));
+            layers.performClick();
+        });
+        ListView list = find(root, ListView.class);
+        onUi(() -> {
+            String before = list.getCount() + "/" + list.getChildCount();
+            layoutLayers(root);
+            String measured = list.getCount() + "/" + list.getChildCount()
+                + " at " + list.getWidth() + "x" + list.getHeight();
+            report.putString("layerLayout", before + " before traversal, " + measured + " after");
+            check(list.getCount() == 2 && list.getChildCount() == 2, "Missing layer rows " + measured);
+            check("Ink 2".equals(list.getItemAtPosition(0)) && "Ink 1".equals(list.getItemAtPosition(1)),
+                "Wrong stacking order");
+            check(!control(root, "Up").isEnabled() && control(root, "Down").isEnabled(), "Top boundary enabled");
+            View row = list.getChildAt(1);
+            long now = SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                MotionEvent tap = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action,
+                    list.getWidth() / 2f, row.getTop() + row.getHeight() / 2f, 0);
+                tap.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try { check(list.dispatchTouchEvent(tap), "List tap ignored"); }
+                finally { tap.recycle(); }
+            }
+        });
+        SystemClock.sleep(android.view.ViewConfiguration.getPressedStateDuration() + 100);
+        onUi(() -> {
+            measureCanvas();
+            Button up = control(root, "Up"), down = control(root, "Down");
+            Button hide = control(root, "Hide"), delete = control(root, "Delete");
+            Button toggleLayers = control(root, "Layers");
+            check(list.getCheckedItemPosition() == 1 && up.isEnabled() && !down.isEnabled(), "Row selection failed");
+            TextView row = (TextView) list.getChildAt(1);
+            GradientDrawable swatch = (GradientDrawable) row.getCompoundDrawablesRelative()[0];
+            check(swatch.getColor().getDefaultColor() == 0xff1b273d, "Wrong stroke swatch");
+            for (int action : new int[]{MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT}) {
+                MotionEvent hover = pen(action, 0, 0, 0, 0);
+                hover.setLocation(up.getWidth()/2f, up.getHeight()/2f);
+                try { up.dispatchGenericMotionEvent(hover); }
+                finally { hover.recycle(); }
+                check(up.isHovered() == (action == MotionEvent.ACTION_HOVER_ENTER), "Button hover stuck or absent");
+            }
+            int[] both = draw();
+            send(pen(MotionEvent.ACTION_DOWN, 0, 140, .9f, 0));
+            liveLayerAction("Pen", root, list, up);
+            check(!Arrays.equals(draw(), both), "Pending stroke was never visible");
+            for (Button action : new Button[]{up, hide, delete, toggleLayers}) {
+                action.performClick();
+                liveLayerAction(action.getText().toString(), root, list, up);
+            }
+            activity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE));
+            liveLayerAction("Escape", root, list, up);
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(Arrays.equals(draw(), both), "Layer action changed pending ink");
+            hide.performClick();
+            int[] one = draw();
+            check(!Arrays.equals(one, both) && list.getItemAtPosition(1).equals("Hidden · Ink 1"), "Hide failed");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(Arrays.equals(both, draw()), "Hide Undo failed");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(one, draw()), "Hide Redo failed");
+            control(root, "Show").performClick();
+            check(Arrays.equals(both, draw()), "Show failed");
+            up.performClick();
+            check(list.getCheckedItemPosition() == 0 && list.getItemAtPosition(0).equals("Ink 1"), "Move up failed");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(list.getCheckedItemPosition() == 1 && list.getItemAtPosition(1).equals("Ink 1"), "Move Undo lost selection");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(list.getCheckedItemPosition() == 0 && list.getItemAtPosition(0).equals("Ink 1"), "Move Redo lost selection");
+            down.performClick();
+            check(list.getCheckedItemPosition() == 1 && !down.isEnabled(), "Move down failed");
+            delete.performClick();
+            check(list.getCount() == 1 && Arrays.equals(one, draw()), "Delete removed wrong stroke");
+            control(root, "Undo").performClick();
+            check(list.getCount() == 2 && Arrays.equals(both, draw()), "Delete Undo failed");
+            control(root, "Redo").performClick();
+            check(list.getCount() == 1 && Arrays.equals(one, draw()), "Delete Redo failed");
+            control(root, "Undo").performClick();
+            check(list.getItemAtPosition(0).equals("Ink 2"), "Lost top layer");
+            hide.performClick();
+            int[] hidden = draw();
+            check(!Arrays.equals(hidden, both) && !Arrays.equals(hidden, one), "Wrong layer hidden");
+            control(root, "Save").performClick();
+            check(!control(root, "Save").isEnabled(), "Layer changes not saved");
+            layoutLayers(root);
+            list.performItemClick(list.getChildAt(1), 1, list.getItemIdAtPosition(1));
+            check(list.getCheckedItemPosition() == 1, "Could not select bottom layer");
+            control(root, "Reopen").performClick();
+            check(list.getCheckedItemPosition() == 0 && list.getItemAtPosition(0).equals("Hidden · Ink 2")
+                && Arrays.equals(hidden, draw()), "Private reopen lost layers or reused old selection");
+            control(root, "Show").performClick();
+            check(Arrays.equals(both, draw()), "Reopen lost hidden ink");
+            send(pen(MotionEvent.ACTION_DOWN, 0, 140, .9f, 0));
+            send(pen(MotionEvent.ACTION_UP, 0, 140, 0, 0));
+            check(list.getCount() == 3 && "Ink 3".equals(list.getItemAtPosition(0)), "New stroke was not visible on top");
+            layoutLayers(root);
+            list.performItemClick(list.getChildAt(1), 1, list.getItemIdAtPosition(1));
+            delete.performClick();
+            check(list.getCheckedItemPosition() == 1 && list.getItemAtPosition(1).equals("Ink 1"),
+                "Delete failed to select adjacent lower layer");
+            check(hide.requestFocusFromTouch(), "Layer control could not take keyboard focus");
+            for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                activity.dispatchKeyEvent(new KeyEvent(action, KeyEvent.KEYCODE_ESCAPE));
+            }
+            check(((View) list.getParent()).getVisibility() == View.GONE && !list.isShown()
+                && toggleLayers.hasFocus(), "Escape did not restore Layers focus");
+            report.putString("layers", "PASS strokes, swatch, hover, tap selection, active pen protection, move, hide, delete, Undo/Redo, Save, Reopen and Escape");
+        });
+    }
+
+    private void measureCanvas() {
         check(view != null && view.getWidth() > 0 && view.getHeight() > 0, "drawing view missing");
         cx = view.getWidth()/2f;
         cy = view.getHeight()/2f;
         scale = Math.min(cx/512f, cy/384f);
         bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+    }
+
+    private void test() {
+        measureCanvas();
         report.putString("view", bitmap.getWidth()+"x"+bitmap.getHeight());
         // An upgrade may reopen a previous drawing. Only the instrumented process changes.
         View root = activity.findViewById(android.R.id.content);

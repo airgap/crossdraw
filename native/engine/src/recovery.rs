@@ -3,9 +3,14 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"CROWDR01";
+const MAGIC: &[u8; 8] = b"CROWDR02";
+
 const LIMIT: u64 = 16 * 1024 * 1024;
 const CORRUPT: &str = "Invalid draft. Keep the recovery directory for inspection.";
+
+fn supported(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC) || bytes.starts_with(b"CROWDR01")
+}
 
 /// The open file owns the OS lock until the last drawing window closes.
 pub struct Recovery {
@@ -35,7 +40,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn generation(bytes: &[u8]) -> Option<u64> {
-    if bytes.len() < 21 || bytes.len() as u64 > LIMIT || !bytes.starts_with(MAGIC) {
+    if bytes.len() < 21 || bytes.len() as u64 > LIMIT || !supported(bytes) {
         return None;
     }
     let end = bytes.len() - 4;
@@ -107,7 +112,7 @@ impl Recovery {
         for index in 0..2 {
             if let Some(bytes) = read(&slot(dir, index))? {
                 found = true;
-                if bytes.starts_with(b"CROWDR") && bytes.len() >= 8 && !bytes.starts_with(MAGIC) {
+                if bytes.starts_with(b"CROWDR") && bytes.len() >= 8 && !supported(&bytes) {
                     return Err(
                         "Unknown draft version. Open it with the version that created it.".into(),
                     );
@@ -250,7 +255,7 @@ impl Drawing {
             .chain(self.undo.iter().chain(&self.redo).flat_map(|op| {
                 let paths: &[(usize, Stroke)] = match op {
                     Edit::Restore(paths) => paths,
-                    Edit::Remove(_) => &[],
+                    Edit::Remove(_) | Edit::Move(..) | Edit::Toggle(_) => &[],
                 };
                 paths.iter().map(|(_, s)| s)
             }))
@@ -306,6 +311,18 @@ fn check_branch<'a>(
     }
     for edit in edits {
         match edit {
+            Edit::Toggle(i) => {
+                if *i >= live.len() {
+                    return Err(CORRUPT.into());
+                }
+            }
+            Edit::Move(from, to) => {
+                if *from >= live.len() || *to >= live.len() {
+                    return Err(CORRUPT.into());
+                }
+                let stroke = live.remove(*from);
+                live.insert(*to, stroke);
+            }
             Edit::Remove(indices) => {
                 for &i in indices.iter().rev() {
                     if i >= live.len() {

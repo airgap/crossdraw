@@ -42,6 +42,8 @@ public class MainActivity extends Activity {
         Uri source;
         boolean imported;
         boolean recoveryReady;
+        boolean layersOpen;
+        String selectedLayer;
         int request;
         long revision;
         Uri target;
@@ -52,6 +54,7 @@ public class MainActivity extends Activity {
     private InkEngine engine;
     private AlertDialog progress;
     private InkView surface;
+    private LayerPanel layers;
     private Button undo, redo, save, reopen, brush;
     private ToggleButton eraser;
     private File preview;
@@ -83,7 +86,12 @@ public class MainActivity extends Activity {
         toolbar.addView(eraser, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         brush = button(toolbar, "Brush", this::brushDialog);
         brush.setContentDescription("Brush color and size");
-        if (getResources().getConfiguration().screenWidthDp < 940) {
+        Button toggleLayers = button(toolbar, "Layers", () -> {
+            if (!layers.close()) layers.open(layers.selectedId());
+        });
+        toggleLayers.setContentDescription("Open layers");
+        int width = getResources().getConfiguration().screenWidthDp;
+        if (width < 1010) {
             toolbar = new LinearLayout(this);
             page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
@@ -99,7 +107,15 @@ public class MainActivity extends Activity {
             }
         });
         surface = new InkView(this, engine, this::changed);
-        page.addView(surface, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        LinearLayout workspace = new LinearLayout(this);
+        boolean stacked = width < 480;
+        workspace.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        workspace.setMotionEventSplittingEnabled(false);
+        page.addView(workspace, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        workspace.addView(surface, stacked
+            ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1)
+            : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        layers = new LayerPanel(this, engine, surface, this::changed, toggleLayers, workspace, stacked);
         setContentView(page);
         update(engine.modified);
         if (fresh) {
@@ -119,6 +135,7 @@ public class MainActivity extends Activity {
             }
         }
         showBrush();
+        if (session.layersOpen) layers.open(session.selectedLayer);
         if (session.transfer != null) observeTransfer();
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -238,6 +255,7 @@ public class MainActivity extends Activity {
         save.setEnabled(modified && !engine.loadFailed);
         reopen.setEnabled(preview.exists());
         surface.refresh();
+        layers.refresh();
     }
 
     private void history(boolean forward) {
@@ -302,6 +320,7 @@ public class MainActivity extends Activity {
     private void load() {
         try (InputStream input = Files.newInputStream(preview.toPath())) {
             engine.decode(ProjectFiles.read(input));
+            layers.resetSelection();
             session.source = null;
             session.imported = false;
             engine.loadFailed = false;
@@ -427,6 +446,7 @@ public class MainActivity extends Activity {
                 }
                 try {
                     engine.decode(bytes);
+                    layers.resetSelection();
                     session.source = session.target;
                     session.imported = true;
                     update(!clearDraft());
@@ -446,7 +466,7 @@ public class MainActivity extends Activity {
     }
 
     private void leave() {
-        if (!surface.finishInput()) return;
+        if (layers.close() || !surface.finishInput()) return;
         if (!engine.modified) {
             finish();
             return;
@@ -464,6 +484,10 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && layers.isOpen()) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) layers.close();
+            return true;
+        }
         if (Build.VERSION.SDK_INT < 33 && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) leave();
             return true;
@@ -493,6 +517,8 @@ public class MainActivity extends Activity {
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
+        session.layersOpen = layers.isOpen();
+        session.selectedLayer = layers.selectedId();
         return session;
     }
 
