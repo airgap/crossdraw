@@ -1,4 +1,5 @@
-import { describe, it, expect, afterAll } from 'bun:test'
+import { JSDOM } from 'jsdom'
+import { describe, it, expect, afterAll, beforeAll } from 'bun:test'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { listDrafts, restoreLastDocument } from '@/io/session-persist'
 import { isElectron, electronOpen, electronSaveAs, setupElectronBridge } from '@/io/electron-bridge'
@@ -212,6 +213,14 @@ describe('electronSaveAs', () => {
 })
 
 describe('setupElectronBridge', () => {
+  const originalDocument = globalThis.document
+  beforeAll(() => {
+    globalThis.document = new JSDOM().window.document
+  })
+  afterAll(() => {
+    globalThis.document = originalDocument
+  })
+
   it('should do nothing when electronAPI is not available', () => {
     const saved = globalThis.window
     globalThis.window = {} as any
@@ -220,7 +229,7 @@ describe('setupElectronBridge', () => {
     globalThis.window = saved
   })
 
-  it('should register menu handlers', () => {
+  it('registers menu handlers and confines native commands to the innermost source editor', async () => {
     const saved = globalThis.window
     const handlers: Record<string, Function> = {}
 
@@ -278,7 +287,55 @@ describe('setupElectronBridge', () => {
     expect(handlers['requestSave']).toBeDefined()
     expect(handlers['autosaveTick']).toBeDefined()
 
-    globalThis.window = saved
+    const dialog = document.createElement('dialog')
+    dialog.open = true
+    document.body.append(dialog)
+    const parent = useEditorStore.getState()
+    const commands: string[] = []
+    const outer = document.createElement('iframe')
+    Object.assign(outer, {
+      sourceProject: 'outer',
+      sourceCommand: (action: string) => commands.push('outer:' + action),
+    })
+    dialog.append(outer)
+    const nested = outer.contentDocument!.createElement('dialog')
+    nested.open = true
+    outer.contentDocument!.body.append(nested)
+    try {
+      handlers.undo!()
+      expect(commands).toEqual([])
+      const inner = outer.contentDocument!.createElement('iframe')
+      Object.assign(inner, {
+        sourceProject: 'inner',
+        sourceCommand: (action: string) => commands.push('inner:' + action),
+      })
+      nested.append(inner)
+      handlers.undo!()
+      handlers.redo!()
+      await handlers.requestSave!()
+      handlers.zoomIn!()
+      handlers.zoomOut!()
+      handlers.zoomFit!()
+      handlers.new!()
+      await handlers.requestSave!('/other.crow')
+      const { encodeDocument } = await import('@/io/file-format')
+      await handlers.fileOpened!(encodeDocument(parent.document), '/other.crow')
+      nested.remove()
+      handlers.undo!()
+      expect(commands).toEqual([
+        'inner:undo',
+        'inner:redo',
+        'inner:save',
+        'inner:zoom-in',
+        'inner:zoom-out',
+        'inner:zoom-fit',
+        'outer:undo',
+      ])
+      expect(useEditorStore.getState()).toBe(parent)
+    } finally {
+      dialog.remove()
+      globalThis.window = saved
+    }
   })
 
   it('should handle onMenuNew by creating new document', () => {

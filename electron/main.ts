@@ -189,9 +189,9 @@ function buildMenu() {
 // ─── File operations (main process) ──────────────────────────
 
 async function handleOpen() {
-  if (!mainWindow) return
+  if (!mainWindow || mainWindow.webContents.focusedFrame?.parent) return
   const result = await dialog.showOpenDialog(mainWindow, {
-    filters: [{ name: 'Crossdraw Files', extensions: ['crow'] }],
+    filters: [{ name: 'Crossdraw and Photoshop', extensions: ['crow', 'psd'] }],
     properties: ['openFile'],
   })
   if (result.canceled || result.filePaths.length === 0) return
@@ -199,7 +199,7 @@ async function handleOpen() {
   const data = await readFile(filePath)
   await addRecentFile(filePath)
   mainWindow.webContents.send('file:opened', Uint8Array.from(data).buffer, filePath)
-  mainWindow.setTitle(`${basename(filePath)} — Crossdraw`)
+  if (!filePath.toLowerCase().endsWith('.psd')) mainWindow.setTitle(`${basename(filePath)} — Crossdraw`)
 }
 
 async function handleSave() {
@@ -208,7 +208,7 @@ async function handleSave() {
 }
 
 async function handleSaveAs() {
-  if (!mainWindow) return
+  if (!mainWindow || mainWindow.webContents.focusedFrame?.parent) return
   const result = await dialog.showSaveDialog(mainWindow, {
     filters: [{ name: 'Crossdraw Files', extensions: ['crow'] }],
     defaultPath: 'untitled.crow',
@@ -248,7 +248,7 @@ ipcMain.handle('file:open-dialog', async () => {
   const filePath = result.filePaths[0]!
   const data = await readFile(filePath)
   await addRecentFile(filePath)
-  mainWindow.setTitle(`${basename(filePath)} — Crossdraw`)
+  if (!filePath.toLowerCase().endsWith('.psd')) mainWindow.setTitle(`${basename(filePath)} — Crossdraw`)
   return { filePath, data: Uint8Array.from(data).buffer }
 })
 
