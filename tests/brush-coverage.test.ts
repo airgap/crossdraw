@@ -579,6 +579,31 @@ describe('raster stroke history', () => {
     useEditorStore.getState().newDocument({ width: 32, height: 32 })
   })
 
+  test('a smoothed pen stroke reaches the raw endpoint only on release', () => {
+    useEditorStore.setState({ penStabilization: 75 })
+    try {
+      const id = beginStroke()!
+      const atTip = () => getRasterData(id)!.data[(16 * 32 + 26) * 4 + 3]!
+      paintStroke(
+        [
+          { x: 6, y: 16 },
+          { x: 26, y: 16 },
+        ],
+        { size: 4, opacity: 1, hardness: 1, flow: 1, spacing: 0.25 },
+        1,
+      )
+      expect(atTip()).toBe(0)
+      endStroke()
+      expect(atTip()).toBeGreaterThan(0)
+      const pixels = getRasterData(id)!.data.slice()
+      useEditorStore.getState().undo()
+      useEditorStore.getState().redo()
+      expect(getRasterData(id)!.data).toEqual(pixels)
+    } finally {
+      useEditorStore.setState({ penStabilization: 0 })
+    }
+  })
+
   test('one undo removes the first stroke and its new layer, redo restores the same pixels', () => {
     const state = useEditorStore.getState
     const id = beginStroke()!

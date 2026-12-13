@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
+import { getPenDefaults, setPenDefaults } from '@/ui/tool-options-state'
 import { useEditorStore } from '@/store/editor.store'
 import { useToastStore } from '@/ui/toast'
 import { attachTouchHandler, detachTouchHandler } from '@/tools/touch-handler'
@@ -9,6 +10,8 @@ import {
   cancelPencilStroke,
   isPencilDrawing,
 } from '@/tools/pencil'
+import { resetPressureMapping, setPressureMapping } from '@/tools/pressure'
+import { encodeDocument, decodeDocument } from '@/io/file-format'
 import type { VectorLayer } from '@/types'
 
 // ── Helpers ──
@@ -570,6 +573,260 @@ describe('Pencil Tool', () => {
     expect(isPencilDrawing()).toBe(false)
     expect(useEditorStore.getState().document.artboards[0]!.layers).toHaveLength(0)
     expect(useEditorStore.getState().history).toHaveLength(0)
+  })
+
+  describe('pen pressure', () => {
+    function pencilLayer(): VectorLayer {
+      const ls = useEditorStore.getState().document.artboards[0]!.layers
+      return ls[ls.length - 1] as VectorLayer
+    }
+
+    beforeEach(() => {
+      resetPressureMapping()
+      setPressureMapping({ sizeMin: 20, sizeMax: 100, enabled: true })
+    })
+
+    afterEach(() => {
+      resetPressureMapping()
+    })
+
+    test('mouse and touch strokes keep the plain base stroke without a width profile', () => {
+      beginPencilStroke(10, 10, artboardId())
+      for (let i = 1; i <= 5; i++) updatePencilStroke(10 + i * 10, 10 + i * 3)
+      expect(pencilLayer().stroke!.widthProfile).toBeUndefined()
+      endPencilStroke()
+      const stroke = pencilLayer().stroke!
+      expect(stroke.width).toBe(2)
+      expect('widthProfile' in stroke).toBe(false)
+    })
+
+    test('a mouse-like constant 0.5 from a pen is still treated as real pressure', () => {
+      beginPencilStroke(0, 0, artboardId(), 0.5)
+      updatePencilStroke(50, 0, 0.5)
+      expect(pencilLayer().stroke!.widthProfile).toEqual([
+        [0, 0.6],
+        [1, 0.6],
+      ])
+    })
+
+    test('a pen tap commits one pressure-sized dot and cancellation leaves no layer', () => {
+      beginPencilStroke(12, 34, artboardId(), 0.5)
+      cancelPencilStroke()
+      expect(useEditorStore.getState().document.artboards[0]!.layers).toHaveLength(0)
+      beginPencilStroke(12, 34, artboardId(), 0.5)
+      endPencilStroke()
+      expect(pencilLayer().stroke!.width).toBeCloseTo(1.2)
+      expect(pencilLayer().paths[0]!.segments).toEqual([
+        { type: 'move', x: 12, y: 34 },
+        { type: 'line', x: 12, y: 34 },
+      ])
+      useEditorStore.getState().undo()
+      expect(useEditorStore.getState().document.artboards[0]!.layers).toHaveLength(0)
+    })
+
+    test('smoothing softens the preview and finishes at the real tip with the chosen style', () => {
+      const old = getPenDefaults()
+      try {
+        useEditorStore.setState({ penStabilization: 50 })
+        setPenDefaults({ strokeWidth: 9, strokeColor: '#2055ee' })
+        beginPencilStroke(0, 0, artboardId(), 0.5)
+        updatePencilStroke(40, 60, 1)
+        expect(pencilLayer().paths[0]!.segments.at(-1)).toMatchObject({ x: 20, y: 30 })
+        updatePencilStroke(90, 15, 0.25)
+        endPencilStroke()
+        const layer = pencilLayer()
+        expect(layer.paths[0]!.segments.at(-1)).toMatchObject({ x: 90, y: 15 })
+        expect(layer.stroke).toMatchObject({ width: 9, color: '#2055ee' })
+        expect(layer.stroke!.widthProfile!.at(-1)).toEqual([1, 0.4])
+        useEditorStore.getState().undo()
+        useEditorStore.getState().redo()
+        expect(pencilLayer()).toEqual(layer)
+      } finally {
+        useEditorStore.setState({ penStabilization: 0 })
+        setPenDefaults(old)
+      }
+    })
+
+    test('closely spaced pressure samples retain unique ordered width stops', () => {
+      beginPencilStroke(0, 0, artboardId(), 0.2)
+      updatePencilStroke(0.001, 0, 0.5)
+      updatePencilStroke(120, 0, 0.9)
+      endPencilStroke()
+      const stops = pencilLayer().stroke!.widthProfile!
+      expect(stops[0]![0]).toBe(0)
+      expect(stops.at(-1)![0]).toBe(1)
+      for (let i = 1; i < stops.length; i++) expect(stops[i]![0]).toBeGreaterThan(stops[i - 1]![0])
+    })
+
+    test('preview carries a live profile normalized by traveled distance', () => {
+      beginPencilStroke(0, 0, artboardId(), 0)
+      updatePencilStroke(30, 0, 0.5)
+      updatePencilStroke(30, 40, 1)
+
+      const stroke = pencilLayer().stroke!
+      expect(stroke.width).toBe(2)
+      // Traveled 30 then 40: the middle sample sits at 30/70, not at index 1/2
+      expect(stroke.widthProfile).toEqual([
+        [0, 0.2],
+        [0.4286, 0.6],
+        [1, 1],
+      ])
+    })
+
+    test('the committed layer keeps an editable profile within the mapped size range', () => {
+      beginPencilStroke(10, 20, artboardId(), 0.1)
+      const pts: Array<[number, number, number]> = [
+        [15, 25, 0.3],
+        [20, 30, 0.6],
+        [25, 35, 0.9],
+        [30, 45, 0.7],
+        [40, 55, 0.4],
+        [50, 70, 0.2],
+      ]
+      for (const [x, y, p] of pts) updatePencilStroke(x, y, p)
+      endPencilStroke()
+
+      const layer = pencilLayer()
+      expect(layer.paths[0]!.segments.some((s) => s.type === 'cubic')).toBe(true)
+      const profile = layer.stroke!.widthProfile!
+      expect(profile[0]).toEqual([0, 0.28])
+      expect(profile[profile.length - 1]).toEqual([1, 0.36])
+      expect(Math.max(...profile.map(([, w]) => w))).toBeCloseTo(0.92, 5)
+      for (let i = 1; i < profile.length; i++) expect(profile[i]![0]).toBeGreaterThan(profile[i - 1]![0])
+      for (const [, w] of profile) {
+        expect(w).toBeGreaterThanOrEqual(0.2)
+        expect(w).toBeLessThanOrEqual(1)
+      }
+    })
+
+    test('repeated coordinates update pressure in place instead of stacking entries', () => {
+      beginPencilStroke(0, 0, artboardId(), 0.1)
+      updatePencilStroke(0, 0, 0.4)
+      updatePencilStroke(0, 0, 0.8)
+      expect(pencilLayer().stroke!.widthProfile).toEqual([
+        [0, 0.84],
+        [1, 0.84],
+      ])
+
+      updatePencilStroke(20, 0, 0.2)
+      updatePencilStroke(20, 0, 1)
+      updatePencilStroke(40, 0, 1)
+      endPencilStroke()
+      expect(pencilLayer().stroke!.widthProfile).toEqual([
+        [0, 0.84],
+        [0.5, 1],
+        [1, 1],
+      ])
+    })
+
+    test('undefined samples mid-stroke reuse surrounding pressure', () => {
+      beginPencilStroke(0, 0, artboardId(), 1)
+      updatePencilStroke(10, 0)
+      updatePencilStroke(20, 0, 0)
+      updatePencilStroke(40, 0)
+      expect(pencilLayer().stroke!.widthProfile).toEqual([
+        [0, 1],
+        [0.5, 0.2],
+        [1, 0.2],
+      ])
+    })
+
+    test('disabled mapping ignores pen pressure', () => {
+      setPressureMapping({ enabled: false })
+      beginPencilStroke(0, 0, artboardId(), 0.1)
+      updatePencilStroke(20, 0, 0.9)
+      updatePencilStroke(40, 0, 0.3)
+      endPencilStroke()
+      expect(pencilLayer().stroke!.widthProfile).toBeUndefined()
+    })
+
+    test('a flat 100% size range adds no profile', () => {
+      setPressureMapping({ sizeMin: 100, sizeMax: 100 })
+      beginPencilStroke(0, 0, artboardId(), 0.1)
+      updatePencilStroke(20, 0, 0.9)
+      endPencilStroke()
+      expect(pencilLayer().stroke!.widthProfile).toBeUndefined()
+    })
+
+    test('mapping changes mid-stroke do not alter the active stroke', () => {
+      beginPencilStroke(0, 0, artboardId(), 0)
+      setPressureMapping({ sizeMin: 50 })
+      updatePencilStroke(20, 0, 1)
+      endPencilStroke()
+      expect(pencilLayer().stroke!.widthProfile).toEqual([
+        [0, 0.2],
+        [1, 1],
+      ])
+    })
+
+    test('a following mouse stroke does not inherit pen samples', () => {
+      beginPencilStroke(0, 0, artboardId(), 0.2)
+      updatePencilStroke(20, 0, 0.9)
+      endPencilStroke()
+      beginPencilStroke(50, 50, artboardId())
+      updatePencilStroke(80, 80)
+      endPencilStroke()
+      expect(pencilLayer().stroke!.widthProfile).toBeUndefined()
+    })
+
+    test('long noisy strokes keep a bounded profile', () => {
+      beginPencilStroke(0, 0, artboardId(), 0.5)
+      for (let i = 1; i <= 1200; i++) updatePencilStroke(i * 0.5, Math.sin(i / 20) * 10, i % 2 ? 0.1 : 0.9)
+      const preview = pencilLayer().stroke!.widthProfile!
+      expect(preview.length).toBeLessThanOrEqual(66)
+      endPencilStroke()
+      const profile = pencilLayer().stroke!.widthProfile!
+      expect(profile.length).toBeLessThanOrEqual(66)
+      expect(profile[0]![0]).toBe(0)
+      expect(profile[profile.length - 1]![0]).toBe(1)
+      for (let i = 1; i < profile.length; i++) expect(profile[i]![0]).toBeGreaterThan(profile[i - 1]![0])
+    })
+
+    test('smooth pressure drift is not sampled on every event', () => {
+      beginPencilStroke(0, 0, artboardId(), 0.5)
+      for (let i = 1; i <= 200; i++) updatePencilStroke(i, 0, 0.5 + i * 0.0001)
+      endPencilStroke()
+      expect(pencilLayer().stroke!.widthProfile!.length).toBeLessThanOrEqual(4)
+    })
+
+    test('undo/redo restores the exact committed profile and creates one entry', () => {
+      const startLen = useEditorStore.getState().history.length
+      beginPencilStroke(10, 20, artboardId(), 0.2)
+      updatePencilStroke(20, 30, 0.6)
+      updatePencilStroke(30, 45, 1)
+      updatePencilStroke(50, 70, 0.4)
+      endPencilStroke()
+      expect(useEditorStore.getState().history.length).toBe(startLen + 1)
+      const committed = structuredClone(pencilLayer())
+      expect(committed.stroke!.widthProfile!.length).toBeGreaterThan(2)
+
+      useEditorStore.getState().undo()
+      expect(useEditorStore.getState().document.artboards[0]!.layers).toHaveLength(0)
+      useEditorStore.getState().redo()
+      expect(pencilLayer()).toEqual(committed)
+    })
+
+    test('cancel discards the pressured preview', () => {
+      beginPencilStroke(0, 0, artboardId(), 0.2)
+      updatePencilStroke(20, 0, 0.9)
+      cancelPencilStroke()
+      expect(useEditorStore.getState().document.artboards[0]!.layers).toHaveLength(0)
+      expect(useEditorStore.getState().history).toHaveLength(0)
+    })
+
+    test('the profile survives save and reopen', () => {
+      beginPencilStroke(10, 20, artboardId(), 0.2)
+      updatePencilStroke(20, 30, 0.6)
+      updatePencilStroke(30, 45, 1)
+      updatePencilStroke(50, 70, 0.4)
+      endPencilStroke()
+      const committed = structuredClone(pencilLayer())
+
+      const reopened = decodeDocument(encodeDocument(useEditorStore.getState().document))
+      const layer = reopened.artboards[0]!.layers.find((l) => l.id === committed.id) as VectorLayer
+      expect(layer.stroke).toEqual(committed.stroke)
+      expect(layer.paths).toEqual(committed.paths)
+    })
   })
 
   describe('multiple strokes', () => {

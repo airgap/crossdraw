@@ -71,7 +71,7 @@ import { renderRulers, renderGuides, renderGrid, RULER_SIZE } from '@/render/rul
 import { renderPerspectiveGrid, hitTestVanishingPoint } from '@/render/perspective-grid'
 import { renderSnapLines } from '@/tools/snap'
 import { openCanvasContextMenu } from '@/ui/context-menu'
-import { attachTouchHandler, detachTouchHandler } from '@/tools/touch-handler'
+import { attachTouchHandler, detachTouchHandler, releaseTouchPointers, penSamples } from '@/tools/touch-handler'
 import {
   isBrushDrawing,
   cancelBrushStroke,
@@ -81,7 +81,7 @@ import {
   getBrushSettings,
   getSecondaryColor,
 } from '@/tools/brush'
-import { notifyPressure } from '@/tools/pressure'
+import { penPressure } from '@/tools/pressure'
 import { beginLineDrag, updateLineDrag, endLineDrag, isLineDragging } from '@/tools/line'
 import {
   beginPencilStroke,
@@ -323,7 +323,7 @@ export function Viewport() {
   const marquee = useRef<{ startX: number; startY: number; endX: number; endY: number } | null>(null)
   const spaceHeld = useRef(false)
   const measureLine = useRef<{ startX: number; startY: number; endX: number; endY: number } | null>(null)
-  const brushPressure = useRef(1)
+  const brushPressure = useRef<number | undefined>(undefined)
   const brushRafId = useRef(0)
   const eraserPoints = useRef<Array<{ x: number; y: number }>>([])
   const eraserRafId = useRef(0)
@@ -1619,8 +1619,12 @@ export function Viewport() {
 
     attachTouchHandler(canvas, {
       getCanvasRect: () => canvas.getBoundingClientRect(),
-      onPointerDown(x, y, button, shiftKey, pressure, _pointerType) {
-        brushPressure.current = pressure
+      allowFingerDrawing() {
+        const { activeTool, fingerDrawing } = useEditorStore.getState()
+        return fingerDrawing || (activeTool !== 'brush' && activeTool !== 'pencil' && activeTool !== 'eraser')
+      },
+      onPointerDown(x, y, button, shiftKey, pressure, pointerType) {
+        brushPressure.current = penPressure(pointerType, pressure)
         const synth = {
           clientX: x,
           clientY: y,
@@ -1631,8 +1635,8 @@ export function Viewport() {
         } as unknown as React.MouseEvent
         handleMouseDownRef.current(synth)
       },
-      onPointerMove(x, y, shiftKey, pressure, _pointerType) {
-        brushPressure.current = pressure
+      onPointerMove(x, y, shiftKey, pressure, pointerType) {
+        brushPressure.current = penPressure(pointerType, pressure)
         const synth = {
           clientX: x,
           clientY: y,
@@ -2072,7 +2076,7 @@ export function Viewport() {
           (a) => docPoint.x >= a.x && docPoint.x <= a.x + a.width && docPoint.y >= a.y && docPoint.y <= a.y + a.height,
         ) ?? getActiveArtboard()!
       if (artboard) {
-        beginPencilStroke(docPoint.x, docPoint.y, artboard.id)
+        beginPencilStroke(docPoint.x, docPoint.y, artboard.id, brushPressure.current)
         isDragging.current = true
       }
       return
@@ -2517,7 +2521,7 @@ export function Viewport() {
     }
   }
 
-  function handleMouseMove(e: React.MouseEvent) {
+  function handleMouseMove(e: React.MouseEvent | PointerEvent) {
     // 3D orbit drag
     if (isOrbiting3D.current) {
       const dx = e.clientX - lastMouse.current.x
@@ -2698,7 +2702,7 @@ export function Viewport() {
     // Pencil tool drag
     if (activeTool === 'pencil' && isDragging.current && isPencilDrawing()) {
       const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
-      updatePencilStroke(docPoint.x, docPoint.y)
+      updatePencilStroke(docPoint.x, docPoint.y, brushPressure.current)
       return
     }
 
@@ -2969,11 +2973,11 @@ export function Viewport() {
         const dx = e.clientX - lastMouse.current.x
         const dy = e.clientY - lastMouse.current.y
         if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
-          penMouseDrag(e.nativeEvent, rect)
+          penMouseDrag('nativeEvent' in e ? e.nativeEvent : e, rect)
           render() // live bezier preview during drag
         }
       } else {
-        penMouseMove(e.nativeEvent, rect)
+        penMouseMove('nativeEvent' in e ? e.nativeEvent : e, rect)
         render() // live preview line/curve during hover
       }
     }
@@ -3476,15 +3480,18 @@ export function Viewport() {
   // Pointer event wrappers — extract pressure from PointerEvent and forward
   // to existing mouse handlers (PointerEvent extends MouseEvent).
   function handlePointerDown(e: React.PointerEvent) {
-    const pressure = e.pressure ?? 0.5
-    notifyPressure(pressure)
-    brushPressure.current = pressure
+    brushPressure.current = penPressure(e.pointerType, e.pressure)
     handleMouseDown(e)
   }
   function handlePointerMove(e: React.PointerEvent) {
-    const pressure = e.pressure ?? 0.5
-    notifyPressure(pressure)
-    brushPressure.current = pressure
+    if (e.pointerType === 'pen' && (isBrushDrawing() || isPencilDrawing())) {
+      for (const sample of penSamples(e.nativeEvent)) {
+        brushPressure.current = sample.pressure
+        handleMouseMove(sample)
+      }
+      return
+    }
+    brushPressure.current = penPressure(e.pointerType, e.pressure)
     handleMouseMove(e)
   }
   function handlePointerUp(e: React.PointerEvent) {
@@ -3504,6 +3511,7 @@ export function Viewport() {
   // A pointer released outside the window may never deliver pointer-up.
   useEffect(() => {
     function finishDrawing() {
+      releaseTouchPointers()
       if (!isPencilDrawing() && !isBrushDrawing()) return
       endPencilStroke()
       endStroke()

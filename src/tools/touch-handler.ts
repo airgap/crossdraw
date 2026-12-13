@@ -2,10 +2,11 @@
  * Touch / stylus handler for the Crossdraw canvas.
  *
  * Gesture detection:
- * - Single finger  → routed to current tool (touch ↔ mouse translation)
+ * - Single finger  → routed to current tool (touch ↔ mouse translation),
+ *                    or pans the viewport when finger drawing is disabled
  * - Two fingers    → pinch-to-zoom + pan
  * - Long press     → context menu (500 ms)
- * - Pen/stylus     → pressure-sensitive input + palm rejection
+ * - Pen/stylus     → pressure-sensitive input with priority over touch + palm rejection
  */
 
 import { useEditorStore } from '@/store/editor.store'
@@ -37,24 +38,37 @@ export interface TouchHandlerCallbacks {
     pointerType: string,
   ) => void
   onPointerMove: (x: number, y: number, shiftKey: boolean, pressure: number, pointerType: string) => void
-  /** `cancelled` is true when the system aborted the pointer or a pinch took over, not a deliberate release. */
+  /** `cancelled` is true when the system aborted the pointer or a pinch/stylus took over, not a deliberate release. */
   onPointerUp: (pressure: number, pointerType: string, cancelled: boolean) => void
   onContextMenu: (x: number, y: number) => void
   onDoubleTap: (x: number, y: number) => void
   getCanvasRect: () => DOMRect
+  /** When this returns false, a single finger pans the viewport instead of drawing. Defaults to true. */
+  allowFingerDrawing?: () => boolean
 }
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 
+/** Non-pen pointers (fingers, mouse) currently tracked. */
 const activeTouches = new Map<number, TouchPoint>()
 
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
 const LONG_PRESS_MS = 500
 
-/** When a stylus is in contact we flag it so we can reject palm touches. */
-let stylusActive = false
+/** Pointer id of the pen currently in contact, or null. While set, all other pointers are ignored. */
+let penId: number | null = null
+/** Non-pen pointer whose stroke has been forwarded to the tool via onPointerDown. */
+let toolPointerId: number | null = null
+let toolPointerType = 'touch'
+
+/** Finger that is panning the viewport (finger drawing disabled). */
+let panPointerId: number | null = null
+let panStartX = 0
+let panStartY = 0
+let panStartPanX = 0
+let panStartPanY = 0
 
 /** Double-tap detection. */
 let lastTapTime = 0
@@ -103,11 +117,49 @@ function touchFromPointer(e: PointerEvent): TouchPoint {
     id: e.pointerId,
     x: e.clientX,
     y: e.clientY,
-    radiusX: (e as any).width ? (e as any).width / 2 : 0,
-    radiusY: (e as any).height ? (e as any).height / 2 : 0,
+    radiusX: e.width / 2,
+    radiusY: e.height / 2,
     pressure: e.pressure,
     pointerType: e.pointerType,
   }
+}
+
+/** Coalesced samples for a pen move, in order. The list already ends with the dispatched event's position. */
+export function penSamples(e: PointerEvent): PointerEvent[] {
+  if (typeof e.getCoalescedEvents !== 'function') return [e]
+  const samples = e.getCoalescedEvents()
+  const last = samples.at(-1)
+  if (!last) return [e]
+  return last.clientX === e.clientX && last.clientY === e.clientY && last.pressure === e.pressure
+    ? samples
+    : [...samples, e]
+}
+
+function capturePointer(id: number) {
+  currentCanvas!.setPointerCapture(id)
+}
+
+function releasePointer(id: number) {
+  if (currentCanvas!.hasPointerCapture?.(id)) currentCanvas!.releasePointerCapture(id)
+}
+
+/** Abort a finger/mouse stroke that was forwarded to the tool. */
+function cancelToolStroke() {
+  if (toolPointerId === null) return
+  toolPointerId = null
+  currentPressure = 1
+  currentCallbacks?.onPointerUp(1, toolPointerType, true)
+}
+
+function resetGestureState() {
+  for (const id of activeTouches.keys()) releasePointer(id)
+  activeTouches.clear()
+  clearLongPress()
+  pinchStartDist = 0
+  isPinching = false
+  toolPointerId = null
+  panPointerId = null
+  lastTapTime = 0
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +191,14 @@ export function attachTouchHandler(canvas: HTMLCanvasElement, cbs: TouchHandlerC
   canvas.addEventListener('touchend', preventDefaultTouch, { passive: false })
 }
 
+// Window blur can interrupt a captured stroke without delivering pointerup.
+export function releaseTouchPointers() {
+  if (penId !== null) releasePointer(penId)
+  penId = null
+  currentPressure = 1
+  resetGestureState()
+}
+
 export function detachTouchHandler() {
   if (!currentCanvas) return
   const canvas = currentCanvas
@@ -153,11 +213,9 @@ export function detachTouchHandler() {
 
   canvas.style.touchAction = ''
 
-  activeTouches.clear()
-  clearLongPress()
-  pinchStartDist = 0
-  isPinching = false
-  stylusActive = false
+  if (penId !== null) currentCallbacks!.onPointerUp(0, 'pen', true)
+  cancelToolStroke()
+  releaseTouchPointers()
   attached = false
   currentCanvas = null
   currentCallbacks = null
@@ -175,50 +233,66 @@ function preventDefaultTouch(e: TouchEvent) {
 // Pointer event handlers
 // ---------------------------------------------------------------------------
 
+function onPenDown(tp: TouchPoint) {
+  if (penId !== null) return
+
+  // Stylus takes priority: abort any finger stroke, pinch or pending long press,
+  // and ignore fingers already on the canvas (typically a resting palm).
+  cancelToolStroke()
+  resetGestureState()
+
+  penId = tp.id
+  capturePointer(tp.id)
+  currentPressure = tp.pressure
+  currentCallbacks!.onPointerDown(tp.x, tp.y, 0, false, currentPressure, 'pen')
+}
+
 function onPointerDown(e: PointerEvent) {
   if (!currentCallbacks) return
   e.preventDefault()
 
   const tp = touchFromPointer(e)
 
-  // Palm rejection: if stylus is active, reject large-area touches
   if (tp.pointerType === 'pen') {
-    stylusActive = true
-  } else if (tp.pointerType === 'touch' && stylusActive && isPalm(tp)) {
-    return // rejected as palm
+    onPenDown(tp)
+    return
   }
+  if (penId !== null) return
+  if (tp.pointerType === 'touch' && isPalm(tp)) return
 
   activeTouches.set(tp.id, tp)
-
-  // Capture pointer for reliable tracking
-  if (currentCanvas) {
-    try {
-      currentCanvas.setPointerCapture(e.pointerId)
-    } catch {}
-  }
+  capturePointer(e.pointerId)
 
   const count = activeTouches.size
 
   if (count === 1) {
-    // Start long press timer
-    clearLongPress()
-    longPressTimer = setTimeout(() => {
-      longPressTimer = null
-      if (activeTouches.size === 1) {
-        currentCallbacks?.onContextMenu(tp.x, tp.y)
-      }
-    }, LONG_PRESS_MS)
+    if (tp.pointerType === 'touch' && currentCallbacks.allowFingerDrawing?.() === false) {
+      const { panX, panY } = useEditorStore.getState().viewport
+      panPointerId = tp.id
+      panStartX = tp.x
+      panStartY = tp.y
+      panStartPanX = panX
+      panStartPanY = panY
+    } else {
+      clearLongPress()
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null
+        if (penId === null && activeTouches.size === 1 && activeTouches.has(tp.id)) {
+          currentCallbacks?.onContextMenu(tp.x, tp.y)
+        }
+      }, LONG_PRESS_MS)
 
-    // Forward as mouse-down
-    currentPressure = tp.pointerType === 'pen' ? tp.pressure : 1
-    currentCallbacks.onPointerDown(tp.x, tp.y, 0, false, currentPressure, tp.pointerType)
+      toolPointerId = tp.id
+      toolPointerType = tp.pointerType
+      currentPressure = 1
+      currentCallbacks.onPointerDown(tp.x, tp.y, 0, false, currentPressure, tp.pointerType)
+    }
   } else if (count === 2) {
-    // Cancel any single-finger operations and start pinch
+    // Cancel any single-finger operation and start pinch
     clearLongPress()
+    cancelToolStroke()
+    panPointerId = null
     isPinching = true
-
-    // Send a pointer-up to cancel any in-progress single-finger tool operation
-    currentCallbacks.onPointerUp(1, 'touch', true)
 
     const pts = Array.from(activeTouches.values())
     const a = pts[0]!
@@ -238,11 +312,16 @@ function onPointerDown(e: PointerEvent) {
 function onPointerMove(e: PointerEvent) {
   if (!currentCallbacks) return
 
+  if (e.pointerType === 'pen') {
+    if (e.pointerId !== penId) return
+    for (const sample of penSamples(e)) {
+      currentPressure = sample.pressure
+      currentCallbacks.onPointerMove(sample.clientX, sample.clientY, false, currentPressure, 'pen')
+    }
+    return
+  }
+
   const tp = touchFromPointer(e)
-
-  // Palm rejection while stylus active
-  if (tp.pointerType === 'touch' && stylusActive && isPalm(tp)) return
-
   if (!activeTouches.has(tp.id)) return
   activeTouches.set(tp.id, tp)
 
@@ -252,8 +331,12 @@ function onPointerMove(e: PointerEvent) {
     // Any movement cancels long press
     clearLongPress()
 
-    currentPressure = tp.pointerType === 'pen' ? tp.pressure : 1
-    currentCallbacks.onPointerMove(tp.x, tp.y, false, currentPressure, tp.pointerType)
+    if (tp.id === panPointerId) {
+      useEditorStore.getState().setPan(panStartPanX + tp.x - panStartX, panStartPanY + tp.y - panStartY)
+    } else if (tp.id === toolPointerId) {
+      currentPressure = 1
+      currentCallbacks.onPointerMove(tp.x, tp.y, false, currentPressure, tp.pointerType)
+    }
   } else if (count === 2 && pinchStartDist > 0) {
     // Pinch-to-zoom + pan
     const pts = Array.from(activeTouches.values())
@@ -287,44 +370,48 @@ function onPointerUp(e: PointerEvent) {
   if (!currentCallbacks) return
 
   const tp = touchFromPointer(e)
+  const cancelled = e.type === 'pointercancel'
 
-  if (tp.pointerType === 'pen') {
-    stylusActive = false
+  if (tp.id === penId) {
+    penId = null
+    releasePointer(tp.id)
+    currentPressure = 1
+    currentCallbacks.onPointerUp(tp.pressure, 'pen', cancelled)
+    return
   }
 
   if (!activeTouches.has(tp.id)) return
   activeTouches.delete(tp.id)
 
   clearLongPress()
-
-  if (currentCanvas) {
-    try {
-      currentCanvas.releasePointerCapture(e.pointerId)
-    } catch {}
-  }
+  releasePointer(e.pointerId)
 
   if (activeTouches.size === 0) {
     pinchStartDist = 0
     currentPressure = 1
-    // Only forward pointer-up if we weren't pinching — pinch already sent
-    // a synthetic pointer-up when it started
+    // A pinch already cancelled any tool stroke when it started
     if (!isPinching) {
-      currentCallbacks.onPointerUp(tp.pressure, tp.pointerType, e.type === 'pointercancel')
+      if (tp.id === toolPointerId) {
+        currentCallbacks.onPointerUp(tp.pressure, tp.pointerType, cancelled)
+      }
 
-      // Double-tap detection
-      const now = Date.now()
-      const dx = tp.x - lastTapX
-      const dy = tp.y - lastTapY
-      if (now - lastTapTime < DOUBLE_TAP_MS && dx * dx + dy * dy < DOUBLE_TAP_RADIUS * DOUBLE_TAP_RADIUS) {
-        currentCallbacks.onDoubleTap(tp.x, tp.y)
-        lastTapTime = 0 // Reset so triple-tap doesn't fire again
-      } else {
-        lastTapTime = now
-        lastTapX = tp.x
-        lastTapY = tp.y
+      if (!cancelled && tp.id !== panPointerId) {
+        const now = Date.now()
+        const dx = tp.x - lastTapX
+        const dy = tp.y - lastTapY
+        if (now - lastTapTime < DOUBLE_TAP_MS && dx * dx + dy * dy < DOUBLE_TAP_RADIUS * DOUBLE_TAP_RADIUS) {
+          currentCallbacks.onDoubleTap(tp.x, tp.y)
+          lastTapTime = 0 // Reset so triple-tap doesn't fire again
+        } else {
+          lastTapTime = now
+          lastTapX = tp.x
+          lastTapY = tp.y
+        }
       }
     }
     isPinching = false
+    toolPointerId = null
+    panPointerId = null
   } else if (activeTouches.size === 1 && isPinching) {
     // Transitioning from pinch to single finger — reset pinch state
     // but stay in isPinching mode so we don't start a new tool operation

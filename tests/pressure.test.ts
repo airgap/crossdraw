@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'bun:test'
 import {
   applyPressure,
+  penPressure,
   applyPressureFromEvent,
   getPressureMapping,
   setPressureMapping,
@@ -99,17 +100,18 @@ describe('pressure', () => {
       expect(result.hardness).toBe(baseBrush.hardness)
     })
 
-    it('returns base settings for mouse default pressure (0.5) when no tablet', () => {
-      // Reset to a fresh module state by resetting mapping
-      resetPressureMapping()
-      // Note: tablet may already be detected from previous tests — if so, this test
-      // still exercises the code path but the 0.5 shortcut won't trigger.
-      const result = applyPressure(baseBrush, 0.5)
-      // If tablet was detected, pressure mapping applies. Otherwise, returns base.
-      // Either way, result should be a valid BrushSettings.
-      expect(result.size).toBeGreaterThan(0)
-      expect(result.opacity).toBeGreaterThanOrEqual(0)
-      expect(result.opacity).toBeLessThanOrEqual(1)
+    it('keeps mouse and touch at base size even after pen input', () => {
+      setPressureMapping({ sizeMax: 75 })
+      for (const source of ['mouse', 'touch']) {
+        expect(applyPressure(baseBrush, penPressure(source, 0.5))).toEqual(baseBrush)
+      }
+    })
+
+    it('interpolates through exact half pressure on a pen', () => {
+      const sizes = [0.49, 0.5, 0.51].map((p) => applyPressure(baseBrush, penPressure('pen', p)).size)
+      expect(sizes[0]).toBeCloseTo(12.86)
+      expect(sizes[1]).toBeCloseTo(13)
+      expect(sizes[2]).toBeCloseTo(13.14)
     })
 
     it('maps full pressure (1.0) to max settings', () => {

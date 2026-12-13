@@ -53,8 +53,7 @@ let currentMapping: PressureMapping = { ...defaultMapping }
 
 /**
  * Whether a real pressure-capable device has been detected this session.
- * Set to true the first time we see a pressure value that is not the mouse
- * default of 0.5.
+ * Explicit pen samples take priority over pressure-only device detection.
  */
 let tabletDetected = false
 
@@ -78,11 +77,7 @@ export function resetPressureMapping() {
 }
 
 /**
- * Report whether real pressure hardware has been detected this session.
- *
- * Mouse events always report pressure = 0.5 (the PointerEvent spec default for
- * devices that do not support pressure). We only consider pressure meaningful
- * when we see a value other than exactly 0.5.
+ * Report whether pressure input has been detected this session.
  */
 export function isPressureAvailable(): boolean {
   return tabletDetected
@@ -98,25 +93,16 @@ export function notifyPressure(rawPressure: number) {
   }
 }
 
-/**
- * Given the user's base brush settings and a raw pressure value (0-1),
- * return effective brush settings with pressure mapping applied.
- *
- * When pressure mapping is disabled, or when no tablet is detected and the
- * pressure value is the mouse default (0.5), the base settings are returned
- * unchanged.
- */
-export function applyPressure(base: BrushSettings, pressure: number): BrushSettings {
+// A real pen can report exactly 0.5. Mouse and finger samples carry no pen pressure.
+export function penPressure(pointerType: string, pressure: number): number | undefined {
+  if (pointerType !== 'pen') return undefined
+  tabletDetected = true
+  return pressure
+}
+
+export function applyPressure(base: BrushSettings, pressure?: number): BrushSettings {
+  if (!currentMapping.enabled || pressure === undefined) return base
   const p = Math.max(0, Math.min(1, pressure))
-
-  if (!currentMapping.enabled) {
-    return base
-  }
-
-  // Mouse sends 0.5 as default. If no tablet detected, don't alter settings.
-  if (!tabletDetected && p === 0.5) {
-    return base
-  }
 
   const lerp = (min: number, max: number) => min + (max - min) * p
 

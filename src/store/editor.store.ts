@@ -188,6 +188,8 @@ export interface EditorState {
   snapToPixel: boolean
   snapThreshold: number
   touchMode: boolean
+  fingerDrawing: boolean
+  penStabilization: number
   showInspectOverlay: boolean
   showPrototypePlayer: boolean
   prototypeStartArtboardId: string | null
@@ -854,6 +856,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     snapToArtboard: true,
     snapToPixel: false,
     snapThreshold: 5,
+    fingerDrawing: false,
+    penStabilization: 0,
     touchMode: (() => {
       try {
         const stored = localStorage.getItem('crossdraw:touch-mode')

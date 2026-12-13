@@ -1,12 +1,30 @@
 import { v4 as uuid } from 'uuid'
-import type { Segment, SelectionState, VectorLayer } from '@/types'
+import type { Segment, SelectionState, Stroke, VectorLayer } from '@/types'
 import { useEditorStore } from '@/store/editor.store'
+import { getPressureMapping } from '@/tools/pressure'
+import { getPenDefaults } from '@/ui/tool-options-state'
+
+/** Raw pressure change that forces a new width sample; smaller changes only move the pending tail. */
+const PRESSURE_STEP = 0.02
+const MAX_PROFILE_ENTRIES = 64
+
+interface PressureSample {
+  /** Distance traveled along the raw stroke when the sample was taken. */
+  d: number
+  p: number
+}
 
 interface PencilState {
   active: boolean
   artboardId: string
   preview: { layerId: string; selectionBefore: SelectionState } | null
   points: Array<{ x: number; y: number }>
+  tip: { x: number; y: number; pressure: number } | null
+  /** Size range in % of base width, or null when this stroke ignores pressure. */
+  sizeRange: { min: number; max: number } | null
+  traveled: number
+  samples: PressureSample[]
+  pending: PressureSample | null
 }
 
 const state: PencilState = {
@@ -14,6 +32,11 @@ const state: PencilState = {
   artboardId: '',
   preview: null,
   points: [],
+  tip: null,
+  sizeRange: null,
+  traveled: 0,
+  samples: [],
+  pending: null,
 }
 
 function discardPreview(preview: NonNullable<PencilState['preview']>) {
@@ -25,6 +48,90 @@ function resetState() {
   state.active = false
   state.preview = null
   state.points = []
+  state.tip = null
+  state.sizeRange = null
+  state.traveled = 0
+  state.samples = []
+  state.pending = null
+}
+
+function recordPressure(pressure: number | undefined) {
+  if (!state.sizeRange || pressure === undefined || !Number.isFinite(pressure)) return
+  const sample = { d: state.traveled, p: Math.max(0, Math.min(1, pressure)) }
+  const last = state.samples[state.samples.length - 1]
+  if (!last) {
+    state.samples.push(sample)
+    return
+  }
+  // Repeated coordinates add no distance; the newest pressure at that spot wins.
+  if (sample.d === last.d) {
+    last.p = sample.p
+    state.pending = null
+    return
+  }
+  if (Math.abs(sample.p - last.p) < PRESSURE_STEP) {
+    state.pending = sample
+    return
+  }
+  // Keep the end of the plateau so the ramp starts where pressure actually changed.
+  if (state.pending && state.pending.d < sample.d) state.samples.push(state.pending)
+  state.pending = null
+  state.samples.push(sample)
+  if (state.samples.length > MAX_PROFILE_ENTRIES * 4) state.samples = decimate(state.samples, MAX_PROFILE_ENTRIES * 2)
+}
+
+/** Evenly thin items by index, always keeping the first and last. */
+function decimate<T>(items: T[], max: number): T[] {
+  if (items.length <= max) return items
+  const out: T[] = []
+  const step = (items.length - 1) / (max - 1)
+  for (let i = 0; i < max; i++) out.push(items[Math.round(i * step)]!)
+  return out
+}
+
+function buildWidthProfile(): [number, number][] | undefined {
+  const range = state.sizeRange
+  if (!range || state.samples.length === 0) return undefined
+  const samples = state.pending ? [...state.samples, state.pending] : state.samples
+  const toWidth = (p: number) => Math.round((range.min + (range.max - range.min) * p) * 10) / 1000
+  const total = state.traveled
+  let profile: [number, number][]
+  if (total === 0) {
+    const w = toWidth(samples[samples.length - 1]!.p)
+    profile = [
+      [0, w],
+      [1, w],
+    ]
+  } else {
+    profile = []
+    for (const sample of decimate(samples, MAX_PROFILE_ENTRIES)) {
+      const t = Math.round((sample.d / total) * 10000) / 10000
+      const last = profile.at(-1)
+      if (last && last[0] === t) last[1] = toWidth(sample.p)
+      else profile.push([t, toWidth(sample.p)])
+    }
+    if (profile[0]![0] > 0) profile.unshift([0, profile[0]![1]])
+    if (profile[profile.length - 1]![0] < 1) profile.push([1, profile[profile.length - 1]![1]])
+  }
+  return profile.every(([, w]) => w === 1) ? undefined : profile
+}
+
+function pencilStroke(widthProfile: [number, number][] | undefined): Stroke {
+  const defaults = getPenDefaults()
+  const stroke: Stroke = {
+    width: defaults.strokeWidth,
+    color: defaults.strokeColor,
+    opacity: 1,
+    position: 'center',
+    linecap: 'round',
+    linejoin: 'round',
+    miterLimit: 10,
+  }
+  if (widthProfile) {
+    if (state.traveled === 0) stroke.width *= widthProfile[0]![1]
+    stroke.widthProfile = widthProfile
+  }
+  return stroke
 }
 
 /** Simplify a polyline using Ramer-Douglas-Peucker algorithm */
@@ -67,19 +174,39 @@ function pointToLineDistance(
   return Math.sqrt((p.x - projX) ** 2 + (p.y - projY) ** 2)
 }
 
-export function beginPencilStroke(docX: number, docY: number, artboardId: string) {
+/** `pressure` is raw pen pressure (0-1); pass undefined for mouse and touch input. */
+export function beginPencilStroke(docX: number, docY: number, artboardId: string, pressure?: number) {
   if (state.active) cancelPencilStroke()
   if (useEditorStore.getState().readOnlyMode) return
+  resetState()
   state.active = true
   state.artboardId = artboardId
-  state.preview = null
   state.points = [{ x: docX, y: docY }]
+  if (pressure !== undefined) {
+    const mapping = getPressureMapping()
+    if (mapping.enabled) state.sizeRange = { min: mapping.sizeMin, max: mapping.sizeMax }
+  }
+  if (pressure !== undefined) appendPoint(docX, docY, pressure)
 }
 
-export function updatePencilStroke(docX: number, docY: number) {
+export function updatePencilStroke(docX: number, docY: number, pressure?: number) {
   if (!state.active) return
 
-  state.points.push({ x: docX, y: docY })
+  const smoothing = useEditorStore.getState().penStabilization / 100
+  if (pressure !== undefined && smoothing > 0) {
+    state.tip = { x: docX, y: docY, pressure }
+    const prev = state.points[state.points.length - 1]!
+    docX += (prev.x - docX) * smoothing
+    docY += (prev.y - docY) * smoothing
+  }
+  appendPoint(docX, docY, pressure)
+}
+
+function appendPoint(docX: number, docY: number, pressure?: number) {
+  const prev = state.points[state.points.length - 1]!
+  state.traveled += Math.hypot(docX - prev.x, docY - prev.y)
+  if (docX !== prev.x || docY !== prev.y) state.points.push({ x: docX, y: docY })
+  recordPressure(pressure)
 
   const store = useEditorStore.getState()
   const artboard = store.document.artboards.find((a) => a.id === state.artboardId)
@@ -91,6 +218,9 @@ export function updatePencilStroke(docX: number, docY: number) {
     const ly = p.y - artboard.y
     return i === 0 ? { type: 'move' as const, x: lx, y: ly } : { type: 'line' as const, x: lx, y: ly }
   })
+
+  // Round caps on a zero-length segment make a stationary pen tap visible.
+  if (segments.length === 1) segments.push({ type: 'line', x: docX - artboard.x, y: docY - artboard.y })
 
   if (!state.preview) {
     const layer: VectorLayer = {
@@ -105,15 +235,7 @@ export function updatePencilStroke(docX: number, docY: number) {
       effects: [],
       paths: [{ id: uuid(), segments, closed: false }],
       fill: null,
-      stroke: {
-        width: 2,
-        color: '#000000',
-        opacity: 1,
-        position: 'center',
-        linecap: 'round',
-        linejoin: 'round',
-        miterLimit: 10,
-      },
+      stroke: pencilStroke(buildWidthProfile()),
     }
     // Preview is inserted silently; the single undo entry is recorded on endPencilStroke
     // so redo replays the completed curve rather than this first partial path.
@@ -121,14 +243,16 @@ export function updatePencilStroke(docX: number, docY: number) {
     store.addLayerSilent(state.artboardId, layer)
     store.selectLayer(layer.id)
   } else {
-    store.updateLayerSilent(state.artboardId, state.preview.layerId, {
-      paths: [{ id: uuid(), segments, closed: false }],
-    } as Partial<VectorLayer>)
+    const updates: Partial<VectorLayer> = { paths: [{ id: uuid(), segments, closed: false }] }
+    if (state.sizeRange) updates.stroke = pencilStroke(buildWidthProfile())
+    store.updateLayerSilent(state.artboardId, state.preview.layerId, updates as Partial<VectorLayer>)
   }
 }
 
 export function endPencilStroke() {
   if (!state.active) return
+  // Filtering lags behind the tip. The final point must land at the last real sample.
+  if (state.tip) appendPoint(state.tip.x, state.tip.y, state.tip.pressure)
   const { preview, artboardId, points } = state
   if (!preview) {
     resetState()
@@ -142,12 +266,13 @@ export function endPencilStroke() {
     points.length > 2
       ? [{ id: uuid(), segments: fitCurves(simplify(points, 2), artboard), closed: false }]
       : previewLayer.paths
+  const stroke = state.sizeRange ? pencilStroke(buildWidthProfile()) : previewLayer.stroke
   // Rewind to the pre-stroke document so the history entry's patches contain the final curve
   discardPreview(preview)
   // Recovery subscribers skip snapshots while drawing, so the stroke must be inactive
   // before addLayer notifies them or the committed path would never be checkpointed.
   resetState()
-  useEditorStore.getState().addLayer(artboardId, { ...previewLayer, paths }, preview.selectionBefore)
+  useEditorStore.getState().addLayer(artboardId, { ...previewLayer, paths, stroke }, preview.selectionBefore)
 }
 
 /** Abort the in-progress stroke without creating history, restoring the prior selection. */

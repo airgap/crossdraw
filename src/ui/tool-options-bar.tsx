@@ -160,6 +160,7 @@ function SliderInput({
       <span style={labelStyle}>{label}</span>
       <input
         type="range"
+        aria-label={label}
         min={min}
         max={max}
         step={step}
@@ -676,7 +677,22 @@ function PixelDrawOptions() {
   )
 }
 
-function PressureOptions() {
+function Stabilization() {
+  const value = useEditorStore((s) => s.penStabilization)
+  return (
+    <SliderInput
+      label="Pen smoothing"
+      value={value}
+      min={0}
+      max={90}
+      step={5}
+      format={(v) => (v === 0 ? 'Off' : v + '%')}
+      onChange={(penStabilization) => useEditorStore.setState({ penStabilization })}
+    />
+  )
+}
+
+function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
   const [mapping, setMapping] = useState(getPressureMapping)
   const [expanded, setExpanded] = useState(false)
 
@@ -741,42 +757,46 @@ function PressureOptions() {
             format={(v) => `${v}%`}
             onChange={(v) => update({ sizeMax: v })}
           />
-          <SliderInput
-            label="Opacity Min"
-            value={mapping.opacityMin}
-            min={0}
-            max={100}
-            step={1}
-            format={(v) => `${v}%`}
-            onChange={(v) => update({ opacityMin: v })}
-          />
-          <SliderInput
-            label="Opacity Max"
-            value={mapping.opacityMax}
-            min={0}
-            max={100}
-            step={1}
-            format={(v) => `${v}%`}
-            onChange={(v) => update({ opacityMax: v })}
-          />
-          <SliderInput
-            label="Flow Min"
-            value={mapping.flowMin}
-            min={0}
-            max={100}
-            step={1}
-            format={(v) => `${v}%`}
-            onChange={(v) => update({ flowMin: v })}
-          />
-          <SliderInput
-            label="Flow Max"
-            value={mapping.flowMax}
-            min={0}
-            max={100}
-            step={1}
-            format={(v) => `${v}%`}
-            onChange={(v) => update({ flowMax: v })}
-          />
+          {!sizeOnly && (
+            <>
+              <SliderInput
+                label="Opacity Min"
+                value={mapping.opacityMin}
+                min={0}
+                max={100}
+                step={1}
+                format={(v) => `${v}%`}
+                onChange={(v) => update({ opacityMin: v })}
+              />
+              <SliderInput
+                label="Opacity Max"
+                value={mapping.opacityMax}
+                min={0}
+                max={100}
+                step={1}
+                format={(v) => `${v}%`}
+                onChange={(v) => update({ opacityMax: v })}
+              />
+              <SliderInput
+                label="Flow Min"
+                value={mapping.flowMin}
+                min={0}
+                max={100}
+                step={1}
+                format={(v) => `${v}%`}
+                onChange={(v) => update({ flowMin: v })}
+              />
+              <SliderInput
+                label="Flow Max"
+                value={mapping.flowMax}
+                min={0}
+                max={100}
+                step={1}
+                format={(v) => `${v}%`}
+                onChange={(v) => update({ flowMax: v })}
+              />
+            </>
+          )}
         </>
       )}
     </>
@@ -1893,8 +1913,16 @@ export function ToolOptionsBar() {
     case 'star':
       options = <StarOptions />
       break
-    case 'pen':
     case 'pencil':
+      options = (
+        <>
+          <PenPencilOptions />
+          <PressureOptions sizeOnly />
+          <Stabilization />
+        </>
+      )
+      break
+    case 'pen':
       options = <PenPencilOptions />
       break
     case 'line':
@@ -1905,6 +1933,7 @@ export function ToolOptionsBar() {
         <>
           <BrushOptions />
           <PressureOptions />
+          <Stabilization />
           <SymmetryOptions />
         </>
       )

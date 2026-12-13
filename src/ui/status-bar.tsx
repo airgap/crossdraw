@@ -97,6 +97,14 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
   const zoomToFit = useEditorStore((s) => s.zoomToFit)
   const isDirty = useEditorStore((s) => s.isDirty)
   const touchMode = useEditorStore((s) => s.touchMode)
+  const fingerDrawing = useEditorStore((s) => s.fingerDrawing)
+  useEffect(() => {
+    try {
+      useEditorStore.setState({ fingerDrawing: localStorage.getItem('crossdraw:finger-drawing') === 'true' })
+    } catch (error) {
+      addToast(`Could not read finger drawing preference. ${String(error)}`, 'error')
+    }
+  }, [])
   const toggleTouchMode = useEditorStore((s) => s.toggleTouchMode)
   const [cursorPos, setCursorPos] = useState({ x: 0, y: 0 })
   const [editingZoom, setEditingZoom] = useState(false)
@@ -474,10 +482,39 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
                 </svg>
               )}
             </label>
+            {touchMode && (
+              <label
+                className="cd-hoverable"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '8px 12px',
+                  fontSize: 11,
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={fingerDrawing}
+                  onChange={(event) => {
+                    const enabled = event.target.checked
+                    useEditorStore.setState({ fingerDrawing: enabled })
+                    try {
+                      localStorage.setItem('crossdraw:finger-drawing', String(enabled))
+                    } catch (error) {
+                      addToast(`Could not save finger drawing preference. ${String(error)}`, 'error')
+                    }
+                  }}
+                />
+                Draw with finger
+              </label>
+            )}
             <div style={{ height: 1, background: 'var(--border-subtle)', margin: '4px 0' }} />
             <div style={{ padding: '4px 12px', fontSize: 9, color: 'var(--text-secondary)' }}>
-              Enable touch gestures, pinch-to-zoom,{'\n'}
-              stylus pressure, and enlarged hit targets.
+              {touchMode && !fingerDrawing
+                ? 'Brush, Pencil and Eraser use a pen. Drag one finger to pan or pinch to zoom.'
+                : 'Touch mode enables gestures and larger controls.'}
             </div>
           </div>
         )}

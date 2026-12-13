@@ -165,6 +165,8 @@ let lastStampY = 0
 /** Distance remainder from last segment for consistent spacing */
 let distRemainder = 0
 let strokeStarted = false
+let filteredPoint: { x: number; y: number } | null = null
+let tip: { x: number; y: number; brush: BrushSettings } | null = null
 
 /**
  * Ensure a raster layer exists and return its chunk ID.
@@ -225,7 +227,11 @@ export function beginStroke(): string | null {
  * Tracks distance accumulator across calls for consistent spacing without
  * double-stamping at segment boundaries.
  */
-export function paintStroke(points: Array<{ x: number; y: number }>, brush?: Partial<BrushSettings>, pressure = 1) {
+export function paintStroke(
+  points: Array<{ x: number; y: number }>,
+  brush?: Partial<BrushSettings>,
+  pressure?: number,
+) {
   // Validate active chunk's layer still exists in the current document
   if (activeChunkId) {
     const artboard = getActiveArtboard()
@@ -246,6 +252,22 @@ export function paintStroke(points: Array<{ x: number; y: number }>, brush?: Par
   const raw = { ...currentBrush, ...brush }
   const b = applyPressure(raw, pressure)
 
+  const smoothing = useEditorStore.getState().penStabilization / 100
+  if (pressure !== undefined && smoothing > 0) {
+    points = points.map(({ x, y }) => {
+      tip = { x, y, brush: b }
+      if (filteredPoint) {
+        x += (filteredPoint.x - x) * smoothing
+        y += (filteredPoint.y - y) * smoothing
+      }
+      filteredPoint = { x, y }
+      return filteredPoint
+    })
+  }
+  paintPoints(points, b)
+}
+
+function paintPoints(points: Array<{ x: number; y: number }>, b: BrushSettings) {
   const dabSize = Math.max(1, Math.ceil(b.size))
   const halfDab = dabSize / 2
   const spacingPx = Math.max(1, b.size * b.spacing)
@@ -300,7 +322,8 @@ function stampPoints(
     const ux = dx / segLen
     const uy = dy / segLen
 
-    let d = spacingPx - distRemainder
+    // A drop in pressure can shrink spacing below the accumulated distance.
+    let d = Math.max(0, spacingPx - distRemainder)
     while (d <= segLen) {
       const sx = lastStampX + ux * d
       const sy = lastStampY + uy * d
@@ -343,6 +366,8 @@ function stampDab(target: ImageData, dab: ImageData, dabSize: number, ox: number
 }
 
 function resetStroke() {
+  tip = null
+  filteredPoint = null
   activeChunkId = null
   newLayer = null
   preStrokeSnapshot = null
@@ -369,6 +394,7 @@ export function endStroke() {
   if (!strokeStarted) return cancelBrushStroke()
   const store = useEditorStore.getState()
   const id = activeChunkId
+  if (tip) paintPoints([tip], tip.brush)
   syncCanvasToImageData(id)
   if (newLayer) {
     // The first stroke owns its layer. Redo reattaches the same pixel buffer.
