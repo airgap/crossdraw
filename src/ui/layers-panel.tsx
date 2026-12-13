@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { editSource } from '@/ui/source-editor'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
@@ -45,6 +46,7 @@ interface ContextMenuState {
 }
 
 export function LayersPanel() {
+  const tr = useLabel()
   const selection = useEditorStore((s) => s.selection)
   const selectLayer = useEditorStore((s) => s.selectLayer)
   const setLayerVisibility = useEditorStore((s) => s.setLayerVisibility)
@@ -171,7 +173,7 @@ export function LayersPanel() {
         <input
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search layers..."
+          placeholder={tr('Search layers...')}
           style={{
             flex: 1,
             background: 'var(--bg-input)',
@@ -199,7 +201,7 @@ export function LayersPanel() {
             height: 'var(--height-input)',
           }}
         >
-          <option value="">All</option>
+          <option value="">{tr('All')}</option>
           <option value="vector">Vec</option>
           <option value="raster">Img</option>
           <option value="text">Txt</option>
@@ -231,10 +233,10 @@ export function LayersPanel() {
           />
         ))}
         {artboard.layers.length === 0 && (
-          <EmptyState message="No layers" hint="Draw on the canvas or import a file to add layers." />
+          <EmptyState message={tr('No layers')} hint={tr('Draw on the canvas or import a file to add layers.')} />
         )}
         {artboard.layers.length > 0 && reversedLayers.length === 0 && (
-          <EmptyState message="No matching layers" hint="Try adjusting your search or filter." />
+          <EmptyState message={tr('No matching layers')} hint={tr('Try adjusting your search or filter.')} />
         )}
       </div>
 
@@ -294,6 +296,7 @@ function LayerRow({
   setEditingLayerId: (id: string | null) => void
   updateLayer: (a: string, l: string, updates: Partial<Layer>) => void
 }) {
+  const tr = useLabel()
   const [expanded, setExpanded] = useState(true)
   const isGroup = layer.type === 'group'
   const isSelected = selection.layerIds.includes(layer.id)
@@ -367,7 +370,7 @@ function LayerRow({
             display: 'flex',
             alignItems: 'center',
           }}
-          title={layer.visible ? 'Hide' : 'Show'}
+          title={tr(layer.visible ? 'Hide' : 'Show')}
         >
           {layer.visible ? <Eye size={12} strokeWidth={1.75} /> : <EyeOff size={12} strokeWidth={1.75} />}
         </button>
@@ -396,7 +399,7 @@ function LayerRow({
 
         {/* Type icon */}
         <span
-          title={layer.type === 'smart-object' && depth === 0 ? 'Double-click to edit embedded pixels' : undefined}
+          title={layer.type === 'smart-object' && depth === 0 ? tr('Double-click to edit embedded pixels') : undefined}
           style={{
             color: isSelected ? 'rgba(255,255,255,0.7)' : 'var(--text-secondary)',
             width: 14,
@@ -463,7 +466,7 @@ function LayerRow({
               setLayerLocked(artboardId, layer.id, false)
             }}
             style={{ color: 'var(--text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-            title="Unlock"
+            title={tr('Unlock')}
           >
             <Lock size={10} strokeWidth={2} />
           </span>
@@ -578,6 +581,7 @@ function ContextMenu({
   setEditingLayerId: (id: string | null) => void
   layers: Layer[]
 }) {
+  const tr = useLabel()
   const layer = layers.find((l) => l.id === layerId)
   if (!layer) return null
 
@@ -676,7 +680,7 @@ function ContextMenu({
               ;(e.currentTarget as HTMLElement).style.background = 'none'
             }}
           >
-            {item.label}
+            {tr(item.label)}
           </button>
         ),
       )}

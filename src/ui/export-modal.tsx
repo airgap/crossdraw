@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { exportArtboardToBlob, downloadBlob } from '@/io/raster-export'
@@ -23,6 +24,7 @@ const DPI_OPTIONS = [72, 150, 300]
 const SVG_PRECISION_OPTIONS = [1, 2, 3, 4, 5, 6]
 
 export function ExportModal() {
+  const tr = useLabel()
   const showExportModal = useEditorStore((s) => s.showExportModal)
   const closeExportModal = useEditorStore((s) => s.closeExportModal)
   const doc = useEditorStore((s) => s.document)
@@ -137,7 +139,7 @@ export function ExportModal() {
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return
-      addToast(`Export failed: ${err instanceof Error ? err.message : err}`, 'error')
+      addToast(`${tr('Export failed:')} ${err instanceof Error ? err.message : err}`, 'error')
     } finally {
       setExporting(false)
     }
@@ -155,9 +157,9 @@ export function ExportModal() {
       // Always copy as PNG for clipboard
       const blob = await exportArtboardToBlob(doc, { format: 'png', scale: settings.scale }, artboard.id)
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-      console.log('Copied to clipboard')
+      addToast(tr('Copied to clipboard'), 'success')
     } catch (err) {
-      console.error('Copy to clipboard failed:', err)
+      addToast(`${tr('Copy to clipboard failed:')} ${String(err)}`, 'error')
     } finally {
       setExporting(false)
     }
@@ -168,11 +170,17 @@ export function ExportModal() {
   return (
     <div style={overlayStyle} onClick={closeExportModal}>
       <FocusTrap onEscape={closeExportModal}>
-        <div style={modalStyle} onClick={(e) => e.stopPropagation()}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr('Export')}
+          style={modalStyle}
+          onClick={(e) => e.stopPropagation()}
+        >
           {/* Header */}
           <div style={headerStyle}>
-            <span style={{ fontSize: 16, fontWeight: 600 }}>Export</span>
-            <button style={closeButtonStyle} onClick={closeExportModal}>
+            <span style={{ fontSize: 16, fontWeight: 600 }}>{tr('Export')}</span>
+            <button aria-label={tr('Close')} style={closeButtonStyle} onClick={closeExportModal}>
               &#x2715;
             </button>
           </div>
@@ -182,7 +190,7 @@ export function ExportModal() {
             <div style={leftPanelStyle}>
               {/* Format tabs */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Format</label>
+                <label style={labelStyle}>{tr('Format')}</label>
                 <div style={tabRowStyle}>
                   {FORMAT_TABS.map((fmt) => (
                     <button
@@ -220,12 +228,12 @@ export function ExportModal() {
                       checked={!!printing}
                       onChange={(e) => update({ printCMYK: e.target.checked })}
                     />
-                    Convert to CMYK for print
+                    {tr('Convert to CMYK for print')}
                   </label>
                   {printing && (
                     <>
                       <label htmlFor="printer-icc" style={labelStyle}>
-                        CMYK printer ICC profile
+                        {tr('CMYK printer ICC profile')}
                       </label>
                       <input
                         id="printer-icc"
@@ -234,11 +242,18 @@ export function ExportModal() {
                         onChange={(e) => update({ printer: e.target.files?.[0] })}
                       />
                       <small>
-                        {settings.printer?.name} · Converts from document RGB using relative colorimetric intent. Embeds
-                        the printer profile and flattens onto white paper.
+                        {settings.printer?.name} ·{' '}
+                        {tr(
+                          'Converts from document RGB using relative colorimetric intent. Embeds the printer profile and flattens onto white paper.',
+                        )}
                       </small>
                       {settings.format === 'pdf' && (
-                        <small>Raster PDF at {settings.pdfDPI} DPI. No PDF/X certification.</small>
+                        <small>
+                          {tr('Raster PDF at {dpi} DPI. No PDF/X certification.').replace(
+                            '{dpi}',
+                            String(settings.pdfDPI),
+                          )}
+                        </small>
                       )}
                     </>
                   )}
@@ -254,7 +269,7 @@ export function ExportModal() {
                   {settings.embedICC && (
                     <>
                       <label style={labelStyle} htmlFor="profile">
-                        Assign profile to exported colors
+                        {tr('Assign profile to exported colors')}
                       </label>
                       <select
                         id="profile"
@@ -262,12 +277,12 @@ export function ExportModal() {
                         value={settings.profile ?? 'document'}
                         onChange={(e) => update({ profile: e.target.value as ExportSettings['profile'] })}
                       >
-                        <option value="document">Document profile</option>
+                        <option value="document">{tr('Document profile')}</option>
                         <option value="srgb">sRGB</option>
                         <option value="p3">Display P3</option>
                         <option value="adobe-rgb">Adobe RGB</option>
                       </select>
-                      <small>Assignment keeps the RGB values. The preview uses the selected profile.</small>
+                      <small>{tr('Assignment keeps the RGB values. The preview uses the selected profile.')}</small>
                     </>
                   )}
                 </div>
@@ -276,7 +291,7 @@ export function ExportModal() {
 
               {/* Export region */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Export Region</label>
+                <label style={labelStyle}>{tr('Export Region')}</label>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {(
                     [
@@ -294,7 +309,7 @@ export function ExportModal() {
                         disabled={value === 'selection' && selection.layerIds.length === 0}
                         style={{ accentColor: 'var(--accent)' }}
                       />
-                      <span>{label}</span>
+                      <span>{tr(label)}</span>
                     </label>
                   ))}
                 </div>
@@ -311,7 +326,7 @@ export function ExportModal() {
                 ) : previewUrl ? (
                   <img
                     src={previewUrl}
-                    alt={printing ? 'CMYK soft proof' : 'Export preview'}
+                    alt={tr(printing ? 'CMYK soft proof' : 'Export preview')}
                     style={{
                       maxWidth: '100%',
                       maxHeight: '100%',
@@ -320,16 +335,22 @@ export function ExportModal() {
                     }}
                   />
                 ) : (
-                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>Generating preview...</div>
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>{tr('Generating preview...')}</div>
                 )}
               </div>
 
               {/* File size estimate */}
               <div style={fileSizeStyle}>
-                {printing && previewUrl && <span>CMYK soft proof · {settings.printer?.name} → sRGB display</span>}
+                {printing && previewUrl && (
+                  <span>
+                    {tr('CMYK soft proof')} · {settings.printer?.name} → {tr('sRGB display')}
+                  </span>
+                )}
                 {previewSize > 0 && (
                   <>
-                    <span>Estimated size: {formatFileSize(previewSize)}</span>
+                    <span>
+                      {tr('Estimated size:')} {formatFileSize(previewSize)}
+                    </span>
                     <span style={{ marginLeft: 12, color: 'var(--text-secondary)' }}>
                       {dims.width} x {dims.height}px
                     </span>
@@ -342,20 +363,25 @@ export function ExportModal() {
           {/* Footer actions */}
           <div style={footerStyle}>
             <button style={cancelButtonStyle} onClick={closeExportModal}>
-              Cancel
+              {tr('Cancel')}
             </button>
             <div style={{ display: 'flex', gap: 8 }}>
               {canCopyToClipboard && (
-                <button style={secondaryButtonStyle} onClick={handleCopyToClipboard} disabled={exporting}>
-                  Copy to Clipboard
+                <button
+                  style={secondaryButtonStyle}
+                  onClick={exporting ? undefined : handleCopyToClipboard}
+                  aria-disabled={exporting}
+                >
+                  {tr('Copy to Clipboard')}
                 </button>
               )}
               <button
                 style={primaryButtonStyle}
-                onClick={handleExport}
-                disabled={exporting || !!(printing && (!previewUrl || previewError))}
+                onClick={exporting ? undefined : handleExport}
+                aria-disabled={exporting}
+                disabled={!!(printing && (!previewUrl || previewError))}
               >
-                {exporting ? 'Exporting...' : 'Export'}
+                {tr(exporting ? 'Exporting...' : 'Export')}
               </button>
             </div>
           </div>
@@ -378,11 +404,13 @@ function PNGOptions({
   artboardW: number
   artboardH: number
 }) {
+  const tr = useLabel()
   return (
     <>
       <div style={sectionStyle}>
-        <label style={labelStyle}>Scale</label>
+        <label style={labelStyle}>{tr('Scale')}</label>
         <select
+          aria-label={tr('Scale')}
           value={settings.scale}
           onChange={(e) => update({ scale: Number(e.target.value), width: null, height: null })}
           style={selectStyle}
@@ -396,10 +424,11 @@ function PNGOptions({
       </div>
 
       <div style={sectionStyle}>
-        <label style={labelStyle}>Dimensions</label>
+        <label style={labelStyle}>{tr('Dimensions')}</label>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <input
             type="number"
+            aria-label={tr('Width')}
             value={settings.width ?? dims.width}
             onChange={(e) => update({ width: Number(e.target.value) || null })}
             style={{ ...inputStyle, width: 80 }}
@@ -411,12 +440,13 @@ function PNGOptions({
               color: settings.linkedDimensions ? 'var(--accent)' : 'var(--text-muted)',
             }}
             onClick={() => update({ linkedDimensions: !settings.linkedDimensions })}
-            title={settings.linkedDimensions ? 'Linked' : 'Unlinked'}
+            title={tr(settings.linkedDimensions ? 'Linked' : 'Unlinked')}
           >
             {settings.linkedDimensions ? '\u{1F517}' : '\u2013'}
           </button>
           <input
             type="number"
+            aria-label={tr('Height')}
             value={settings.height ?? dims.height}
             onChange={(e) => update({ height: Number(e.target.value) || null })}
             style={{ ...inputStyle, width: 80 }}
@@ -435,15 +465,19 @@ function PNGOptions({
 }
 
 function JPEGOptions({ settings, update }: { settings: ExportSettings; update: (p: Partial<ExportSettings>) => void }) {
+  const tr = useLabel()
   return (
     <>
       <div style={sectionStyle}>
-        <label style={labelStyle}>Quality: {settings.quality}</label>
+        <label style={labelStyle}>
+          {tr('Quality:')} {settings.quality}
+        </label>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <input
             type="range"
             min={0}
             max={100}
+            aria-label={tr('Quality')}
             value={settings.quality}
             onChange={(e) => update({ quality: Number(e.target.value) })}
             style={{ flex: 1, accentColor: 'var(--accent)' }}
@@ -455,8 +489,13 @@ function JPEGOptions({ settings, update }: { settings: ExportSettings; update: (
       </div>
 
       <div style={sectionStyle}>
-        <label style={labelStyle}>Scale</label>
-        <select value={settings.scale} onChange={(e) => update({ scale: Number(e.target.value) })} style={selectStyle}>
+        <label style={labelStyle}>{tr('Scale')}</label>
+        <select
+          aria-label={tr('Scale')}
+          value={settings.scale}
+          onChange={(e) => update({ scale: Number(e.target.value) })}
+          style={selectStyle}
+        >
           {SCALE_OPTIONS.map((s) => (
             <option key={s} value={s}>
               {s}x
@@ -473,11 +512,13 @@ function JPEGOptions({ settings, update }: { settings: ExportSettings; update: (
 }
 
 function SVGOptions({ settings, update }: { settings: ExportSettings; update: (p: Partial<ExportSettings>) => void }) {
+  const tr = useLabel()
   return (
     <>
       <div style={sectionStyle}>
-        <label style={labelStyle}>Decimal Precision</label>
+        <label style={labelStyle}>{tr('Decimal Precision')}</label>
         <select
+          aria-label={tr('Decimal Precision')}
           value={settings.svgPrecision}
           onChange={(e) => update({ svgPrecision: Number(e.target.value) })}
           style={selectStyle}
@@ -511,13 +552,21 @@ function SVGOptions({ settings, update }: { settings: ExportSettings; update: (p
 }
 
 function PDFOptions({ settings, update }: { settings: ExportSettings; update: (p: Partial<ExportSettings>) => void }) {
+  const tr = useLabel()
   return (
     <div style={sectionStyle}>
-      <label style={labelStyle}>DPI for rasterized pages</label>
+      <label style={labelStyle}>{tr('DPI for rasterized pages')}</label>
       {!settings.printCMYK && (
-        <small>Pages with masks, clipping, effects or advanced blends may be flattened. Text uses subset fonts.</small>
+        <small>
+          {tr('Pages with masks, clipping, effects or advanced blends may be flattened. Text uses subset fonts.')}
+        </small>
       )}
-      <select value={settings.pdfDPI} onChange={(e) => update({ pdfDPI: Number(e.target.value) })} style={selectStyle}>
+      <select
+        aria-label={tr('DPI for rasterized pages')}
+        value={settings.pdfDPI}
+        onChange={(e) => update({ pdfDPI: Number(e.target.value) })}
+        style={selectStyle}
+      >
         {DPI_OPTIONS.map((d) => (
           <option key={d} value={d}>
             {d}
@@ -529,15 +578,19 @@ function PDFOptions({ settings, update }: { settings: ExportSettings; update: (p
 }
 
 function WebPOptions({ settings, update }: { settings: ExportSettings; update: (p: Partial<ExportSettings>) => void }) {
+  const tr = useLabel()
   return (
     <>
       <div style={sectionStyle}>
-        <label style={labelStyle}>Quality: {settings.quality}</label>
+        <label style={labelStyle}>
+          {tr('Quality:')} {settings.quality}
+        </label>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <input
             type="range"
             min={0}
             max={100}
+            aria-label={tr('Quality')}
             value={settings.quality}
             onChange={(e) => update({ quality: Number(e.target.value) })}
             style={{ flex: 1, accentColor: 'var(--accent)' }}
@@ -554,8 +607,13 @@ function WebPOptions({ settings, update }: { settings: ExportSettings; update: (
       </div>
 
       <div style={sectionStyle}>
-        <label style={labelStyle}>Scale</label>
-        <select value={settings.scale} onChange={(e) => update({ scale: Number(e.target.value) })} style={selectStyle}>
+        <label style={labelStyle}>{tr('Scale')}</label>
+        <select
+          aria-label={tr('Scale')}
+          value={settings.scale}
+          onChange={(e) => update({ scale: Number(e.target.value) })}
+          style={selectStyle}
+        >
           {SCALE_OPTIONS.map((s) => (
             <option key={s} value={s}>
               {s}x
@@ -570,9 +628,10 @@ function WebPOptions({ settings, update }: { settings: ExportSettings; update: (
 // ────────────────────── Toggle Row Component ──────────────────────
 
 function ToggleRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  const tr = useLabel()
   return (
     <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
-      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
+      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{tr(label)}</span>
       <div
         onClick={(e) => {
           e.preventDefault()

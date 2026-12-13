@@ -1,5 +1,6 @@
+import { toolLabel } from './toolbar'
 import { listDrafts, restoreLastDocument, type DraftInfo, type RecoveryStatus } from '@/io/session-persist'
-import { useLanguage, useMessages } from '@/i18n'
+import { useLanguage, useMessages, useLabel } from '@/i18n'
 import { DocumentUnits } from './document-units'
 import { addToast } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
@@ -122,6 +123,7 @@ function Drafts({ status }: { status: RecoveryStatus }) {
 }
 
 export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
+  const tr = useLabel()
   const t = useMessages()
   const locale = useLanguage((s) => s.locale)
   useEffect(() => {
@@ -238,10 +240,10 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
             gap: 4,
             color: isDirty ? 'var(--warning)' : 'var(--success)',
           }}
-          title={isDirty ? 'Document has unsaved changes' : 'All changes saved'}
+          title={tr(isDirty ? 'Document has unsaved changes' : 'All changes saved')}
         >
           <span style={{ fontSize: 8, lineHeight: 1 }}>●</span>
-          {isDirty ? 'Unsaved' : 'Saved'}
+          {tr(isDirty ? 'Unsaved' : 'Saved')}
         </span>
       )}
       {!portrait && (
@@ -250,6 +252,7 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
         </span>
       )}
       <button
+        aria-label={tr('Zoom Out')}
         onClick={() => setZoom(viewport.zoom / 1.25)}
         className="cd-hoverable"
         style={{ ...statusBtnStyle, color: 'var(--text-secondary)', fontSize: 'var(--font-size-base)' }}
@@ -383,7 +386,7 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
               }}
             >
               <span style={{ width: 14 }} />
-              Fit to Window
+              {tr('Fit to Window')}
             </button>
             <button
               onClick={() => {
@@ -407,12 +410,13 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
               }}
             >
               <span style={{ width: 14 }} />
-              Custom...
+              {tr('Custom...')}
             </button>
           </div>
         )}
       </div>
       <button
+        aria-label={tr('Zoom In')}
         onClick={() => setZoom(viewport.zoom * 1.25)}
         className="cd-hoverable"
         style={{ ...statusBtnStyle, color: 'var(--text-secondary)', fontSize: 'var(--font-size-base)' }}
@@ -425,7 +429,7 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
             setZoom(1)
             setPan(0, 0)
           }}
-          title="Reset zoom"
+          title={tr('Reset zoom')}
           className="cd-hoverable"
           style={{ ...statusBtnStyle, color: 'var(--text-secondary)', fontSize: 9 }}
         >
@@ -434,14 +438,20 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
       )}
       {!portrait && (
         <span style={{ fontWeight: 'var(--font-weight-medium)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-          {activeTool}
+          {locale === 'en' ? activeTool : tr(toolLabel(activeTool))}
         </span>
       )}
       <span style={{ flex: 1 }} />
-      {!portrait && <span>{selCount > 0 ? `${selCount} selected` : `${layerCount} layers`}</span>}
       {!portrait && (
         <span>
-          {document.artboards.length} artboard{document.artboards.length !== 1 ? 's' : ''}
+          {selCount > 0
+            ? tr('{n} selected').replace('{n}', String(selCount))
+            : tr(layerCount === 1 ? '{n} layer' : '{n} layers').replace('{n}', String(layerCount))}
+        </span>
+      )}
+      {!portrait && (
+        <span>
+          {document.artboards.length} {tr(document.artboards.length === 1 ? 'artboard' : 'artboards')}
         </span>
       )}
 
@@ -584,6 +594,7 @@ const touchUndoBtnStyle: React.CSSProperties = {
 }
 
 function TouchUndoRedo() {
+  const tr = useLabel()
   const undo = useEditorStore((s) => s.undo)
   const redo = useEditorStore((s) => s.redo)
   const canUndo = useEditorStore((s) => s.canUndo())
@@ -663,7 +674,7 @@ function TouchUndoRedo() {
           borderTopRightRadius: 0,
           borderBottomRightRadius: 0,
         }}
-        title="Undo (hold for history)"
+        title={tr('Undo (hold for history)')}
       >
         <svg
           width="16"
@@ -692,7 +703,7 @@ function TouchUndoRedo() {
           borderBottomLeftRadius: 0,
           borderLeft: 'none',
         }}
-        title="Redo"
+        title={tr('Redo')}
       >
         <svg
           width="16"
@@ -732,7 +743,7 @@ function TouchUndoRedo() {
         >
           {/* Initial state */}
           <HistoryDropdownItem
-            label="Initial State"
+            label={tr('Initial State')}
             isActive={historyIndex === -1}
             isFuture={false}
             onTap={() => jumpTo(-1)}
@@ -748,7 +759,7 @@ function TouchUndoRedo() {
           ))}
           {history.length === 0 && (
             <div style={{ padding: '12px 16px', fontSize: 11, color: 'var(--text-secondary)', textAlign: 'center' }}>
-              No history yet
+              {tr('No history yet')}
             </div>
           )}
         </div>

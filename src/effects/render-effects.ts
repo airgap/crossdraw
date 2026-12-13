@@ -254,7 +254,11 @@ export function applyEffects(sourceCanvas: OffscreenCanvas, effects: Effect[]): 
         current = putPixels(current, applyEdgeStyle(getPixels(current), effect.params, effect.opacity))
         break
       case 'bevel-emboss':
-        current = applyBevelEmbossEffect(current, effect.params as BevelEmbossEffectParams)
+        current = applyBevelEmbossEffect(current, {
+          ...effect.params,
+          highlightOpacity: effect.params.highlightOpacity * effect.opacity,
+          shadowOpacity: effect.params.shadowOpacity * effect.opacity,
+        })
         break
       case 'color-overlay':
         current = applyColorOverlayEffect(current, effect.params as ColorOverlayEffectParams)
@@ -266,7 +270,7 @@ export function applyEffects(sourceCanvas: OffscreenCanvas, effects: Effect[]): 
         current = applyPatternOverlayEffect(current, effect.params as PatternOverlayEffectParams)
         break
       case 'satin':
-        current = applySatinEffect(current, effect.params as SatinEffectParams)
+        current = applySatinEffect(current, { ...effect.params, opacity: effect.params.opacity * effect.opacity })
         break
     }
   }

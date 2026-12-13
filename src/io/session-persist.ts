@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { getRasterData } from '@/store/raster-data'
 import { beforeSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
 import { beforeMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
@@ -104,7 +105,7 @@ async function checkpoint(info: DraftInfo, bytes: ArrayBuffer) {
             info.previousTime = old.time
           } catch (error) {
             // Never rotate a damaged revision over the last readable backup.
-            addToast(`Skipped damaged recovery revision. ${String(error)}`, 'warning')
+            addToast(`${translateLabel('Skipped damaged recovery revision.')} ${String(error)}`, 'warning')
           }
         }
         store.put(bytes, ['draft', info.id])
@@ -159,7 +160,10 @@ export async function restoreLastDocument(id?: string, previous = false): Promis
         if (!info || info.id !== last) throw new Error('Missing recovery metadata')
         checkRevision({ bytes, info })
       } catch (error) {
-        addToast(`Latest draft unavailable. Trying the previous revision. ${String(error)}`, 'warning')
+        addToast(
+          `${translateLabel('Latest draft unavailable. Trying the previous revision.')} ${String(error)}`,
+          'warning',
+        )
         bytes = await previousRevision(last)
       }
     } finally {
@@ -203,7 +207,10 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
         pending = doc
         report('Draft failed')
       }
-      addToast(`Could not save draft "${info.title}". ${String(error)}`, 'error')
+      addToast(
+        `${translateLabel('Could not save draft "{title}".').replace('{title}', () => info.title)} ${String(error)}`,
+        'error',
+      )
     }
     // Pixel buffers live outside the immutable document and can change before an await.
     try {
@@ -222,7 +229,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
         if (!(isPencilDrawing() || isSmudgeDrawing() || isMixerDrawing() || isBrushDrawing() || isEraserDrawing()))
           info.thumbnail = viewportThumbnail()
       } catch (error) {
-        addToast(`Draft preview unavailable. ${String(error)}`, 'warning')
+        addToast(`${translateLabel('Draft preview unavailable.')} ${String(error)}`, 'warning')
       }
       writes = writes
         .then(() => checkpoint(info, bytes))

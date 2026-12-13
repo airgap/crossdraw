@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { exportArtboardToBlob, downloadBlob } from '@/io/raster-export'
 import { exportArtboardToSVG, downloadSVG } from '@/io/svg-export'
@@ -85,8 +86,9 @@ function getExportFilename(title: string, settings: ExportSettings): string {
 
 export async function printerBytes(settings: ExportSettings) {
   if (!settings.printCMYK || (settings.format !== 'pdf' && settings.format !== 'tiff')) return
-  if (!settings.printer) throw new Error('Choose a CMYK printer ICC profile in Export.')
-  if (settings.printer.size > 16 * 1024 * 1024) throw new Error('Printer profiles must be 16 MB or less.')
+  if (!settings.printer) throw new Error(translateLabel('Choose a CMYK printer ICC profile in Export.'))
+  if (settings.printer.size > 16 * 1024 * 1024)
+    throw new Error(translateLabel('Printer profiles must be 16 MB or less.'))
   return new Uint8Array(await settings.printer.arrayBuffer())
 }
 
@@ -185,7 +187,7 @@ export async function quickExport() {
     console.log(`Quick exported: ${filename} (${formatFileSize(blob.size)})`)
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') return
-    addToast(`Quick export failed: ${err instanceof Error ? err.message : err}`, 'error')
+    addToast(`${translateLabel('Quick export failed:')} ${err instanceof Error ? err.message : err}`, 'error')
   }
 }
 

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
@@ -17,6 +18,7 @@ const control = {
 const useReference = create<{ documentId: string; file: File | null }>(() => ({ documentId: '', file: null }))
 
 export function PaintReference() {
+  const tr = useLabel()
   const { documentId, file } = useReference()
   const current = useEditorStore((s) => s.document.id)
   const [url, setUrl] = useState('')
@@ -42,17 +44,18 @@ export function PaintReference() {
       }}
     >
       <button type="button" style={control} onClick={() => setLeft(!left)}>
-        Switch side
+        {tr('Switch side')}
       </button>
       <button type="button" style={control} onClick={() => useReference.setState({ file: null })}>
-        Close reference
+        {tr('Close reference')}
       </button>
-      <img alt="Painting reference" src={url} style={{ display: 'block', maxWidth: '100%', maxHeight: '35vh' }} />
+      <img alt={tr('Painting reference')} src={url} style={{ display: 'block', maxWidth: '100%', maxHeight: '35vh' }} />
     </aside>
   )
 }
 
 export function PaintControls({ fill = false }: { fill?: boolean }) {
+  const tr = useLabel()
   const board = useEditorStore(() => getActiveArtboard())
   const selected = useEditorStore((s) => s.selection.layerIds[0])
   const readOnly = useEditorStore((s) => s.readOnlyMode)
@@ -66,25 +69,25 @@ export function PaintControls({ fill = false }: { fill?: boolean }) {
       {fill && (
         <>
           <select
-            aria-label="Fill mode"
+            aria-label={tr('Fill mode')}
             value={settings.mode}
             style={control}
             onChange={(e) => usePaintFill.setState({ mode: e.currentTarget.value as typeof settings.mode })}
           >
-            <option value="object">Vector fill</option>
-            <option value="bucket">Fill flats</option>
-            <option value="lasso">Lasso fill</option>
-            <option value="select">Lasso selection</option>
+            <option value="object">{tr('Vector fill')}</option>
+            <option value="bucket">{tr('Fill flats')}</option>
+            <option value="lasso">{tr('Lasso fill')}</option>
+            <option value="select">{tr('Lasso selection')}</option>
           </select>
           {settings.mode === 'bucket' && (
             <>
               <select
                 style={{ ...control, maxWidth: 125 }}
-                aria-label="Fill reference"
+                aria-label={tr('Fill reference')}
                 value={settings.reference}
                 onChange={(e) => usePaintFill.setState({ reference: e.currentTarget.value })}
               >
-                <option value="">Visible layers</option>
+                <option value="">{tr('Visible layers')}</option>
                 {board.layers
                   .filter((l) => l.visible)
                   .map((l) => (
@@ -95,7 +98,7 @@ export function PaintControls({ fill = false }: { fill?: boolean }) {
               </select>
               {(['tolerance', 'gap', 'expand'] as const).map((k) => (
                 <label key={k}>
-                  {k === 'gap' ? 'Close gap' : k === 'expand' ? 'Expand' : 'Tolerance'}{' '}
+                  {tr(k === 'gap' ? 'Close gap' : k === 'expand' ? 'Expand' : 'Tolerance')}{' '}
                   <input
                     type="number"
                     style={{ ...control, width: 48 }}
@@ -117,7 +120,7 @@ export function PaintControls({ fill = false }: { fill?: boolean }) {
                 checked={settings.separate}
                 onChange={(e) => usePaintFill.setState({ separate: e.currentTarget.checked })}
               />
-              New layer
+              {tr('New layer')}
             </label>
           )}
         </>
@@ -132,7 +135,7 @@ export function PaintControls({ fill = false }: { fill?: boolean }) {
                 useEditorStore.getState().updateLayer(board.id, layer.id, { alphaLock: e.currentTarget.checked })
               }
             />
-            Lock alpha
+            {tr('Lock alpha')}
           </label>
           <label>
             <input
@@ -143,7 +146,7 @@ export function PaintControls({ fill = false }: { fill?: boolean }) {
                 useEditorStore.getState().updateLayer(board.id, layer.id, { clipToBelow: e.currentTarget.checked })
               }
             />
-            Clip below
+            {tr('Clip below')}
           </label>
           {layer.mask ? (
             <button
@@ -154,12 +157,12 @@ export function PaintControls({ fill = false }: { fill?: boolean }) {
                   .updateLayer(board.id, layer.id, { mask: undefined, maskDefault: undefined, maskType: undefined })
               }
             >
-              Remove mask
+              {tr('Remove mask')}
             </button>
           ) : (
             hasArea && (
               <button style={control} onClick={() => maskPaintArea(board, layer)}>
-                Mask selection
+                {tr('Mask selection')}
               </button>
             )
           )}
@@ -180,22 +183,22 @@ export function PaintControls({ fill = false }: { fill?: boolean }) {
             <button
               key={label}
               style={control}
-              aria-label={`Transform selection ${label}`}
+              aria-label={`${tr('Transform selection')} ${label}`}
               onClick={() => transformPaintArea(x, y, s)}
             >
               {label}
             </button>
           ))}
           <button style={control} onClick={() => selectPaintArea(board.id, board.width, board.height, [])}>
-            Deselect pixels
+            {tr('Deselect pixels')}
           </button>
         </>
       )}
       <label
         style={{ ...control, cursor: 'pointer' }}
-        title="Show a local image while painting. Excluded from saved artwork."
+        title={tr('Show a local image while painting. Excluded from saved artwork.')}
       >
-        Reference image
+        {tr('Reference image')}
         <input
           hidden
           type="file"

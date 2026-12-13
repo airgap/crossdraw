@@ -144,6 +144,7 @@ export function compositeLayers(ctx: Context, layers: Layer[], paint: Paint, anc
         if (p.kind === 'edge-stroke' || p.kind === 'inner-glow' || p.kind === 'bevel-emboss' || p.kind === 'satin') {
           const params = { ...p, size: p.size * scale }
           if (params.kind === 'satin') params.distance *= scale
+          if (params.kind === 'bevel-emboss') params.soften *= scale
           return { ...effect, params }
         }
         return effect

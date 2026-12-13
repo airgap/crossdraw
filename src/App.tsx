@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { useEffect, useState, useCallback, lazy, Suspense } from 'react'
 import { Viewport } from '@/render/viewport'
 import { Toolbar } from '@/ui/toolbar'
@@ -71,7 +72,7 @@ export function App() {
       .catch((error) => {
         if (cancelled) return
         setBoot('editor')
-        addToast(`Could not restore the local draft. ${String(error)}`, 'error')
+        addToast(`${translateLabel('Could not restore the local draft.')} ${String(error)}`, 'error')
       })
     return () => {
       cancelled = true

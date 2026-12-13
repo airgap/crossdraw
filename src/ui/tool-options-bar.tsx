@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { openContentAwareScale } from '@/ui/content-aware-scale'
 import { v4 as presetId } from 'uuid'
 import { PaintControls } from '@/ui/paint-controls'
@@ -10,7 +11,7 @@ import type { Breakpoint } from '@/types'
 import { getBrushSettings, setBrushSettings } from '@/tools/brush'
 import { getScatterSettings, setScatterSettings } from '@/tools/scatter-brush'
 import type { ScatterBrushSettings, TexturePatternType } from '@/tools/scatter-brush'
-import { getAllPresets, getActivePreset, applyPreset, savePreset } from '@/tools/brush-presets'
+import { getBuiltInPresets, getCustomPresets, getActivePreset, applyPreset, savePreset } from '@/tools/brush-presets'
 import { getEraserSettings, setEraserSettings } from '@/tools/eraser'
 import { getDodgeBurnSettings, setDodgeBurnSettings } from '@/tools/dodge-burn'
 import type { TonalRange, SpongeMode } from '@/tools/dodge-burn'
@@ -128,11 +129,13 @@ function NumberInput({
   width?: number
   onChange: (v: number) => void
 }) {
+  const tr = useLabel()
   return (
     <span style={groupStyle}>
-      <span style={labelStyle}>{label}</span>
+      <span style={labelStyle}>{tr(label)}</span>
       <input
         type="number"
+        aria-label={tr(label)}
         min={min}
         max={max}
         step={step ?? 1}
@@ -161,12 +164,13 @@ function SliderInput({
   format?: (v: number) => string
   onChange: (v: number) => void
 }) {
+  const tr = useLabel()
   return (
     <span style={groupStyle}>
-      <span style={labelStyle}>{label}</span>
+      <span style={labelStyle}>{tr(label)}</span>
       <input
         type="range"
-        aria-label={label}
+        aria-label={tr(label)}
         min={min}
         max={max}
         step={step}
@@ -190,11 +194,13 @@ function SliderInput({
 }
 
 function ColorSwatch({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const tr = useLabel()
   return (
     <span style={groupStyle}>
-      <span style={labelStyle}>{label}</span>
+      <span style={labelStyle}>{tr(label)}</span>
       <input
         type="color"
+        aria-label={tr(label)}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         style={{
@@ -219,21 +225,22 @@ function SelectInput({
 }: {
   label: string
   value: string
-  options: { value: string; label: string }[]
+  options: { value: string; label: string; verbatim?: boolean }[]
   onChange: (v: string) => void
 }) {
+  const tr = useLabel()
   return (
     <span style={groupStyle}>
-      <span style={labelStyle}>{label}</span>
+      <span style={labelStyle}>{tr(label)}</span>
       <select
-        aria-label={label}
+        aria-label={tr(label)}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         style={{ ...smallInputStyle, padding: '2px 4px', cursor: 'pointer' }}
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
-            {o.label}
+            {o.verbatim ? o.label : tr(o.label)}
           </option>
         ))}
       </select>
@@ -250,11 +257,13 @@ function CheckboxInput({
   checked: boolean
   onChange: (v: boolean) => void
 }) {
+  const tr = useLabel()
   return (
     <span style={groupStyle}>
-      <span style={labelStyle}>{label}</span>
+      <span style={labelStyle}>{tr(label)}</span>
       <input
         type="checkbox"
+        aria-label={tr(label)}
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
         style={{ accentColor: 'var(--accent)' }}
@@ -376,12 +385,15 @@ function LineOptions() {
 }
 
 function BrushPresetPicker() {
-  const presets = getAllPresets()
   return (
     <SelectInput
       label="Preset"
       value={getActivePreset()}
-      options={[{ value: '', label: '\u2014 Presets \u2014' }, ...presets.map((p) => ({ value: p.id, label: p.name }))]}
+      options={[
+        { value: '', label: '— Presets —' },
+        ...getBuiltInPresets().map((p) => ({ value: p.id, label: p.name })),
+        ...getCustomPresets().map((p) => ({ value: p.id, label: p.name, verbatim: true })),
+      ]}
       onChange={(v) => {
         if (v) {
           chooseBrush(v)
@@ -392,6 +404,7 @@ function BrushPresetPicker() {
 }
 
 function ScatterOptions() {
+  const tr = useLabel()
   const [scatter, setLocal] = useState(getScatterSettings)
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -422,7 +435,7 @@ function ScatterOptions() {
             color: open ? '#fff' : 'var(--text-primary)',
           }}
         >
-          Scatter
+          {tr('Scatter')}
         </button>
       </span>
       {open && (
@@ -558,6 +571,7 @@ function ScatterOptions() {
 }
 
 function BrushOptions() {
+  const tr = useLabel()
   usePaintOptions()
   const settings = getBrushSettings()
   const update = useCallback((patch: Partial<typeof settings>) => {
@@ -571,20 +585,20 @@ function BrushOptions() {
       <button
         style={smallInputStyle}
         onClick={() => {
-          const name = window.prompt('Name this brush')?.trim()
+          const name = window.prompt(tr('Name this brush'))?.trim()
           if (!name) return
           const id = presetId()
           savePreset({ id, name, category: 'custom', settings: { ...getBrushSettings(), ...getScatterSettings() } })
           chooseBrush(id)
         }}
       >
-        Save brush
+        {tr('Save brush')}
       </button>
       <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('smudge')}>
-        Smudge
+        {tr('Smudge')}
       </button>
       <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('mixer-brush')}>
-        Mixer
+        {tr('Mixer')}
       </button>
       <SelectInput
         label="Speed"
@@ -703,6 +717,7 @@ function PixelDrawOptions() {
 }
 
 function Stabilization() {
+  const tr = useLabel()
   const value = useEditorStore((s) => s.penStabilization)
   return (
     <SliderInput
@@ -711,7 +726,7 @@ function Stabilization() {
       min={0}
       max={90}
       step={5}
-      format={(v) => (v === 0 ? 'Off' : v + '%')}
+      format={(v) => (v === 0 ? tr('Off') : v + '%')}
       onChange={(penStabilization) => {
         useEditorStore.setState({ penStabilization })
         saveDynamics(dynamicsProfile(useEditorStore.getState().activeTool), penStabilization)
@@ -752,6 +767,7 @@ function TextOptions() {
 }
 
 function ZoomOptions() {
+  const tr = useLabel()
   const [mode, setMode] = useState(getZoomMode)
   const update = useCallback((v: 'in' | 'out') => {
     setZoomMode(v)
@@ -760,7 +776,7 @@ function ZoomOptions() {
 
   return (
     <span style={groupStyle}>
-      <span style={labelStyle}>Mode</span>
+      <span style={labelStyle}>{tr('Mode')}</span>
       <button
         onClick={() => update('in')}
         style={{
@@ -772,7 +788,7 @@ function ZoomOptions() {
           color: mode === 'in' ? '#fff' : 'var(--text-primary)',
         }}
       >
-        Zoom In
+        {tr('Zoom In')}
       </button>
       <button
         onClick={() => update('out')}
@@ -785,7 +801,7 @@ function ZoomOptions() {
           color: mode === 'out' ? '#fff' : 'var(--text-primary)',
         }}
       >
-        Zoom Out
+        {tr('Zoom Out')}
       </button>
     </span>
   )
@@ -986,6 +1002,7 @@ function QuickSelectionOptions() {
 }
 
 function SymmetryOptions() {
+  const tr = useLabel()
   const [settings, setSettings] = useState(getSymmetrySettings)
   useEffect(() => {
     setSettings(getSymmetrySettings())
@@ -999,7 +1016,7 @@ function SymmetryOptions() {
     <>
       <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
         <input type="checkbox" checked={settings.enabled} onChange={(e) => update({ enabled: e.target.checked })} />
-        Symmetry
+        {tr('Symmetry')}
       </label>
       <NumberInput label="Axes" value={settings.axes} min={2} max={32} onChange={(v) => update({ axes: v })} />
       <NumberInput label="Angle" value={settings.angle} min={0} max={360} onChange={(v) => update({ angle: v })} />
@@ -1195,6 +1212,7 @@ function HealingBrushOptions() {
 }
 
 function ColorRangeOptions() {
+  const tr = useLabel()
   const [settings, setSettings] = useState(getColorRangeSettings)
   useEffect(() => {
     setSettings(getColorRangeSettings())
@@ -1215,7 +1233,7 @@ function ColorRangeOptions() {
         onChange={(v) => update({ fuzziness: v })}
       />
       <span style={groupStyle}>
-        <span style={labelStyle}>Preview</span>
+        <span style={labelStyle}>{tr('Preview')}</span>
         <input
           type="checkbox"
           checked={settings.preview}
@@ -1225,7 +1243,7 @@ function ColorRangeOptions() {
       </span>
       {settings.sampleColor && (
         <span style={groupStyle}>
-          <span style={labelStyle}>Color</span>
+          <span style={labelStyle}>{tr('Color')}</span>
           <span
             style={{
               display: 'inline-block',
@@ -1238,7 +1256,7 @@ function ColorRangeOptions() {
           />
         </span>
       )}
-      <span style={{ color: 'var(--text-disabled)', fontSize: 10 }}>Click canvas to sample color</span>
+      <span style={{ color: 'var(--text-disabled)', fontSize: 10 }}>{tr('Click canvas to sample color')}</span>
     </>
   )
 }
@@ -1351,6 +1369,7 @@ function ContentAwareMoveOptions() {
 }
 
 function ContentAwareScaleOptions() {
+  const tr = useLabel()
   const [settings, setSettings] = useState(getContentAwareScaleSettings)
   useEffect(() => {
     setSettings(getContentAwareScaleSettings())
@@ -1367,7 +1386,7 @@ function ContentAwareScaleOptions() {
         checked={settings.protectMask}
         onChange={(v) => update({ protectMask: v })}
       />
-      <button onClick={openContentAwareScale}>Resize copy…</button>
+      <button onClick={openContentAwareScale}>{tr('Resize copy…')}</button>
     </>
   )
 }
@@ -1495,6 +1514,7 @@ function PatchToolOptions() {
 // ── Refine Edge options ──
 
 function RefineEdgeOptions() {
+  const tr = useLabel()
   const [settings, setSettings] = useState(getRefineEdgeSettings)
   const refineEdgeActive = useEditorStore((s) => s.refineEdgeActive)
   const toggleRefineEdge = useEditorStore((s) => s.toggleRefineEdge)
@@ -1604,7 +1624,7 @@ function RefineEdgeOptions() {
           cursor: 'pointer',
         }}
       >
-        OK
+        {tr('OK')}
       </button>
       <button
         onClick={handleCancel}
@@ -1618,7 +1638,7 @@ function RefineEdgeOptions() {
           cursor: 'pointer',
         }}
       >
-        Cancel
+        {tr('Cancel')}
       </button>
     </>
   )
@@ -1819,6 +1839,7 @@ function CageTransformOptions() {
 // ── Main component ──
 
 export function ToolOptionsBar() {
+  const tr = useLabel()
   useLayoutEffect(() => {
     const preset = getActivePreset()
     if (preset && applyPreset(preset)) refreshPaintOptions()
@@ -1978,14 +1999,16 @@ export function ToolOptionsBar() {
 
   return (
     <div style={barStyle}>
-      <span style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 11, marginRight: 4 }}>{toolName}</span>
+      <span style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 11, marginRight: 4 }}>
+        {tr(toolName)}
+      </span>
       {options !== null ? (
         <>
           <span style={{ width: 1, height: 16, background: 'var(--border-subtle)', flexShrink: 0 }} />
           {options}
         </>
       ) : (
-        <span style={{ color: 'var(--text-disabled)', fontSize: 11 }}>No tool options</span>
+        <span style={{ color: 'var(--text-disabled)', fontSize: 11 }}>{tr('No tool options')}</span>
       )}
       <span style={{ flex: 1 }} />
       <BreakpointSection />
@@ -2031,6 +2054,7 @@ const bpChipActiveStyle: React.CSSProperties = {
 }
 
 function BreakpointSection() {
+  const tr = useLabel()
   const artboard = useEditorStore((s) => {
     const artboardId = s.viewport.artboardId
     if (!artboardId) return getActiveArtboard()
@@ -2117,7 +2141,7 @@ function BreakpointSection() {
                   e.stopPropagation()
                   removeBreakpoint(artboard.id, bp.id)
                 }}
-                title="Remove"
+                title={tr('Remove')}
               >
                 x
               </span>
@@ -2128,7 +2152,7 @@ function BreakpointSection() {
       <button
         ref={btnRef}
         onClick={() => setShowPresets((v) => !v)}
-        title="Add breakpoint"
+        title={tr('Add breakpoint')}
         className="cd-hoverable"
         style={{
           display: 'inline-flex',
@@ -2179,7 +2203,7 @@ function BreakpointSection() {
                     }
                   }}
                 >
-                  <span>{preset.name}</span>
+                  <span>{tr(preset.name)}</span>
                   <span style={{ color: 'var(--text-disabled)', fontSize: 10 }}>{preset.width}px</span>
                 </button>
               )
@@ -2189,16 +2213,16 @@ function BreakpointSection() {
               className="cd-hoverable"
               style={presetMenuRow}
               onClick={() => {
-                const widthStr = prompt('Enter breakpoint width (px):')
+                const widthStr = prompt(tr('Enter breakpoint width (px):'))
                 if (!widthStr) return
                 const width = parseInt(widthStr, 10)
                 if (isNaN(width) || width < 1) return
-                const name = prompt('Breakpoint name:', `${width}px`) ?? `${width}px`
+                const name = prompt(tr('Breakpoint name:'), `${width}px`) ?? `${width}px`
                 addBreakpoint(artboard.id, { id: uuid(), name, width })
                 setShowPresets(false)
               }}
             >
-              Custom...
+              {tr('Custom...')}
             </button>
           </div>,
           document.body,
@@ -2231,6 +2255,7 @@ const magnetSvg = (
 )
 
 function SnapDropdown() {
+  const tr = useLabel()
   const snapEnabled = useEditorStore((s) => s.snapEnabled)
   const toggleSnap = useEditorStore((s) => s.toggleSnap)
   const snapToGrid = useEditorStore((s) => s.snapToGrid)
@@ -2303,7 +2328,7 @@ function SnapDropdown() {
       <button
         ref={btnRef}
         onClick={() => setOpen(!open)}
-        title="Snapping settings"
+        title={tr('Snapping settings')}
         className="cd-hoverable"
         style={{
           display: 'inline-flex',
@@ -2320,7 +2345,7 @@ function SnapDropdown() {
         }}
       >
         {magnetSvg}
-        <span style={{ fontWeight: 500 }}>Snap</span>
+        <span style={{ fontWeight: 500 }}>{tr('Snap')}</span>
         <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" style={{ opacity: 0.5 }}>
           <path d="M1 2.5L4 5.5L7 2.5" />
         </svg>
@@ -2345,7 +2370,7 @@ function SnapDropdown() {
             {/* Master toggle */}
             <label className="cd-hoverable" style={rowStyle}>
               <input type="checkbox" checked={snapEnabled} onChange={toggleSnap} style={checkStyle} />
-              <span style={{ fontWeight: 600 }}>Enable Snapping</span>
+              <span style={{ fontWeight: 600 }}>{tr('Enable Snapping')}</span>
             </label>
             <div style={{ height: 1, background: 'var(--border-subtle)', margin: '4px 0' }} />
 
@@ -2360,7 +2385,7 @@ function SnapDropdown() {
                 fontWeight: 600,
               }}
             >
-              Snap To
+              {tr('Snap To')}
             </div>
             <label className="cd-hoverable" style={{ ...rowStyle, opacity: snapEnabled ? 1 : 0.4 }}>
               <input
@@ -2370,7 +2395,7 @@ function SnapDropdown() {
                 disabled={!snapEnabled}
                 style={checkStyle}
               />
-              <span>Grid</span>
+              <span>{tr('Grid')}</span>
             </label>
             <label className="cd-hoverable" style={{ ...rowStyle, opacity: snapEnabled ? 1 : 0.4 }}>
               <input
@@ -2380,7 +2405,7 @@ function SnapDropdown() {
                 disabled={!snapEnabled}
                 style={checkStyle}
               />
-              <span>Guides</span>
+              <span>{tr('Guides')}</span>
             </label>
             <label className="cd-hoverable" style={{ ...rowStyle, opacity: snapEnabled ? 1 : 0.4 }}>
               <input
@@ -2390,7 +2415,7 @@ function SnapDropdown() {
                 disabled={!snapEnabled}
                 style={checkStyle}
               />
-              <span>Layer Edges & Centers</span>
+              <span>{tr('Layer Edges & Centers')}</span>
             </label>
             <label className="cd-hoverable" style={{ ...rowStyle, opacity: snapEnabled ? 1 : 0.4 }}>
               <input
@@ -2400,7 +2425,7 @@ function SnapDropdown() {
                 disabled={!snapEnabled}
                 style={checkStyle}
               />
-              <span>Artboard Edges</span>
+              <span>{tr('Artboard Edges')}</span>
             </label>
             <label className="cd-hoverable" style={{ ...rowStyle, opacity: snapEnabled ? 1 : 0.4 }}>
               <input
@@ -2410,7 +2435,7 @@ function SnapDropdown() {
                 disabled={!snapEnabled}
                 style={checkStyle}
               />
-              <span>Pixel Grid</span>
+              <span>{tr('Pixel Grid')}</span>
             </label>
 
             <div style={{ height: 1, background: 'var(--border-subtle)', margin: '4px 0' }} />
@@ -2426,10 +2451,10 @@ function SnapDropdown() {
                 fontWeight: 600,
               }}
             >
-              Settings
+              {tr('Settings')}
             </div>
             <div style={{ ...rowStyle, cursor: 'default' }}>
-              <span style={{ minWidth: 70 }}>Threshold</span>
+              <span style={{ minWidth: 70 }}>{tr('Threshold')}</span>
               <input
                 type="range"
                 min={1}
@@ -2449,7 +2474,7 @@ function SnapDropdown() {
               </span>
             </div>
             <div style={{ ...rowStyle, cursor: 'default' }}>
-              <span style={{ minWidth: 70 }}>Grid Size</span>
+              <span style={{ minWidth: 70 }}>{tr('Grid Size')}</span>
               <input
                 type="number"
                 min={1}

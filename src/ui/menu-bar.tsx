@@ -1,5 +1,5 @@
 import { openContentAwareScale } from '@/ui/content-aware-scale'
-import { useLabel } from '@/i18n'
+import { useLabel, translateLabel } from '@/i18n'
 import { editSource } from '@/ui/source-editor'
 import { chooseLinkedImage, refreshLinkedImages } from '@/layers/linked-image'
 import { choosePattern } from '@/ui/pattern-controls'
@@ -448,16 +448,16 @@ function buildMenus(): MenuDef[] {
       {
         label: 'Save Version\u2026',
         action: () => {
-          const name = prompt('Version name:')
+          const name = prompt(translateLabel('Version name:'))
           if (name && name.trim()) {
             store()
               .createVersionSnapshot(name.trim())
               .then(
                 () => {
                   window.dispatchEvent(new Event('crossdraw:version-saved'))
-                  addToast('Version saved.', 'success')
+                  addToast(translateLabel('Version saved.'), 'success')
                 },
-                (error) => addToast(`Could not save version. ${String(error)}`, 'error'),
+                (error) => addToast(`${translateLabel('Could not save version.')} ${String(error)}`, 'error'),
               )
           }
         },

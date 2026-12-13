@@ -3228,6 +3228,10 @@ function AlignSection({ selectionCount }: { selectionCount: number }) {
 // ─── Effects section ──────────────────────────────────────────
 
 const EFFECT_LABELS: Record<string, string> = {
+  'edge-stroke': 'Stroke outline',
+  'inner-glow': 'Inner glow',
+  'bevel-emboss': 'Bevel and emboss',
+  satin: 'Satin',
   blur: 'Blur',
   shadow: 'Drop Shadow',
   glow: 'Outer Glow',

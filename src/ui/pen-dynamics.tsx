@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import {
@@ -23,6 +24,7 @@ const button: React.CSSProperties = {
 }
 
 function TraceControls() {
+  const tr = useLabel()
   const [trace, setTrace] = useState(readPenTrace)
 
   function download() {
@@ -36,13 +38,14 @@ function TraceControls() {
 
   return (
     <details onToggle={() => setTrace(readPenTrace())}>
-      <summary style={{ cursor: 'pointer' }}>Pen diagnostics</summary>
+      <summary style={{ cursor: 'pointer' }}>{tr('Pen diagnostics')}</summary>
       <p>
-        Record up to 10,000 pen samples locally. Draw on the canvas, then return here to stop. Timing measures arrival
-        to the next animation callback. Measuring screen latency requires a camera.
+        {tr(
+          'Record up to 10,000 pen samples locally. Draw on the canvas, then return here to stop. Timing measures arrival to the next animation callback. Measuring screen latency requires a camera.',
+        )}
       </p>
       <p>
-        {trace.samples.length} samples · {trace.frames.length} frames · p95{' '}
+        {trace.samples.length} {tr('samples')} · {trace.frames.length} {tr('frames')} · p95{' '}
         {trace.p95ArrivalToAnimationFrameMs?.toFixed(2) ?? '—'} ms
       </p>
       <button
@@ -54,16 +57,17 @@ function TraceControls() {
           setTrace(readPenTrace())
         }}
       >
-        {trace.recording ? 'Stop recording' : 'Record new trace'}
+        {tr(trace.recording ? 'Stop recording' : 'Record new trace')}
       </button>{' '}
       <button type="button" style={button} disabled={trace.recording || !trace.samples.length} onClick={download}>
-        Save trace
+        {tr('Save trace')}
       </button>
     </details>
   )
 }
 
 export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
+  const tr = useLabel()
   usePaintOptions()
   const tool = useEditorStore((s) => s.activeTool)
   const profile = dynamicsProfile(tool)
@@ -94,7 +98,7 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
     <>
       <label style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
         <input type="checkbox" checked={mapping.enabled} onChange={(e) => update({ enabled: e.target.checked })} />
-        Pressure
+        {tr('Pressure')}
       </label>
       <button
         type="button"
@@ -104,10 +108,10 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
           dialog.current!.showModal()
         }}
       >
-        Dynamics
+        {tr('Dynamics')}
       </button>
       <dialog
-        aria-label="Pen dynamics"
+        aria-label={tr('Pen dynamics')}
         ref={dialog}
         onClose={() => setOpen(false)}
         style={{
@@ -124,7 +128,7 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <strong style={{ flex: 1 }}>Pen dynamics</strong>
+          <strong style={{ flex: 1 }}>{tr('Pen dynamics')}</strong>
           <button
             style={button}
             type="button"
@@ -134,10 +138,10 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
               update({})
             }}
           >
-            Reset
+            {tr('Reset')}
           </button>
           <button type="button" style={button} onClick={() => dialog.current!.close()}>
-            Done
+            {tr('Done')}
           </button>
         </div>
         <div
@@ -153,7 +157,7 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
             alignItems: 'center',
           }}
         >
-          <svg viewBox="0 0 160 74" width="46%" height="74" aria-label="Pressure response">
+          <svg viewBox="0 0 160 74" width="46%" height="74" aria-label={tr('Pressure response')}>
             <path d="M 10 65 L 150 9" fill="none" stroke="var(--border-color)" strokeDasharray="3 3" />
             <polyline
               fill="none"
@@ -179,14 +183,14 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
             />
           </div>
           <div style={{ fontVariantNumeric: 'tabular-nums', fontSize: 11 }}>
-            Test pen here
+            {tr('Test pen here')}
             <br />
             {Math.round(sample.pressure * 100)}% → {Math.round(p * 100)}%<br />
             {sample.tiltX}° / {sample.tiltY}°
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          Calibration
+          {tr('Calibration')}
           {(['light', 'linear', 'heavy'] as const).map((calibration) => (
             <button
               key={calibration}
@@ -199,13 +203,13 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
               type="button"
               onClick={() => update({ calibration })}
             >
-              {calibration}
+              {tr(calibration)}
             </button>
           ))}
         </div>
-        {!mapping.enabled && <p>Enable pressure in the toolbar to apply these settings.</p>}
+        {!mapping.enabled && <p>{tr('Enable pressure in the toolbar to apply these settings.')}</p>}
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBlock: 10 }}>
-          Tilt boost
+          {tr('Tilt boost')}
           <input
             type="range"
             min="0"
@@ -224,18 +228,18 @@ export function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
             marginBlock: 12,
           }}
         >
-          <span /> <span>At lightest</span>
-          <span>At firmest</span>
+          <span /> <span>{tr('At lightest')}</span>
+          <span>{tr('At firmest')}</span>
           {fields.slice(0, sizeOnly ? 1 : 4).map((field) => (
             <div key={field} style={{ display: 'contents' }}>
-              <span style={{ textTransform: 'capitalize' }}>{field}</span>
+              <span style={{ textTransform: 'capitalize' }}>{tr(field)}</span>
               {(['Min', 'Max'] as const).map((end) => {
                 const key = `${field}${end}` as const
                 return (
                   <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 2, fontSize: 11 }}>
                     <input
                       type="range"
-                      aria-label={field + ' ' + end}
+                      aria-label={tr(field) + ' ' + tr(end)}
                       min="0"
                       max="100"
                       style={{ minWidth: 0, width: '70%' }}

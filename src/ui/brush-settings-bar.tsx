@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect } from 'react'
 import { getBrushSettings, setBrushSettings } from '@/tools/brush'
 import { useEditorStore } from '@/store/editor.store'
@@ -19,6 +20,7 @@ function Slider({
   format?: (v: number) => string
   onChange: (v: number) => void
 }) {
+  const tr = useLabel()
   return (
     <label
       style={{
@@ -30,7 +32,7 @@ function Slider({
         whiteSpace: 'nowrap',
       }}
     >
-      {label}
+      {tr(label)}
       <input
         type="range"
         min={min}

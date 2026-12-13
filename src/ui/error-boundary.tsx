@@ -1,3 +1,4 @@
+import { translateLabel as tr } from '@/i18n'
 import { Component, type ReactNode } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import { encodeDocument } from '@/io/file-format'
@@ -30,7 +31,7 @@ export class ErrorBoundary extends Component<Props, State> {
       // Try Electron autosave first
       if (window.electronAPI) {
         const path = await window.electronAPI.autosaveWrite(buffer)
-        alert(`Recovery file saved to: ${path}`)
+        alert(`${tr('Recovery file saved to:')} ${path}`)
       } else {
         // Browser fallback: download as file
         const blob = new Blob([buffer], { type: 'application/octet-stream' })
@@ -42,7 +43,7 @@ export class ErrorBoundary extends Component<Props, State> {
         URL.revokeObjectURL(url)
       }
     } catch (err) {
-      alert(`Failed to save recovery file: ${err instanceof Error ? err.message : 'Unknown error'}`)
+      alert(`${tr('Failed to save recovery file:')} ${err instanceof Error ? err.message : tr('Unknown error')}`)
     }
   }
 
@@ -67,10 +68,11 @@ export class ErrorBoundary extends Component<Props, State> {
             textAlign: 'center',
           }}
         >
-          <h1 style={{ fontSize: 24, marginBottom: 8, color: '#ff6b6b' }}>Something went wrong</h1>
+          <h1 style={{ fontSize: 24, marginBottom: 8, color: '#ff6b6b' }}>{tr('Something went wrong')}</h1>
           <p style={{ fontSize: 14, color: '#aaa', marginBottom: 24, maxWidth: 500 }}>
-            Crossdraw encountered an unexpected error. You can try to save a recovery file with your current work, then
-            reload the application.
+            {tr(
+              'Crossdraw encountered an unexpected error. You can try to save a recovery file with your current work, then reload the application.',
+            )}
           </p>
           <pre
             style={{
@@ -102,7 +104,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 cursor: 'pointer',
               }}
             >
-              Save Recovery File
+              {tr('Save Recovery File')}
             </button>
             <button
               onClick={this.handleReload}
@@ -116,7 +118,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 cursor: 'pointer',
               }}
             >
-              Try to Reload
+              {tr('Try to Reload')}
             </button>
           </div>
         </div>

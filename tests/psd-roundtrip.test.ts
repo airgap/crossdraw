@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { Canvas, ImageData as NativeImageData } from '@napi-rs/canvas'
+import { Canvas, Path2D as NativePath, ImageData as NativeImageData } from '@napi-rs/canvas'
 import { clearCanvasPool } from '@/render/canvas-pool'
 import { zlibSync } from 'fflate'
 import { decodeDocument, encodeDocument } from '@/io/file-format'
@@ -9,10 +9,14 @@ import { renderArtboardCanvas } from '@/io/raster-export'
 import { deleteRasterData, getRasterData, storeRasterData } from '@/store/raster-data'
 import type { DesignDocument, GroupLayer, Layer, RasterLayer } from '@/types'
 
-const globals = { OffscreenCanvas: globalThis.OffscreenCanvas, ImageData: globalThis.ImageData }
+const globals = {
+  Path2D: globalThis.Path2D,
+  OffscreenCanvas: globalThis.OffscreenCanvas,
+  ImageData: globalThis.ImageData,
+}
 beforeAll(() => {
   clearCanvasPool()
-  Object.assign(globalThis, { OffscreenCanvas: Canvas, ImageData: NativeImageData })
+  Object.assign(globalThis, { Path2D: NativePath, OffscreenCanvas: Canvas, ImageData: NativeImageData })
 })
 afterAll(() => {
   clearCanvasPool()
@@ -192,4 +196,238 @@ describe('PSD interchange', () => {
     const restored = await importPSD(bytes)
     expect(await pixels(restored)).toEqual(row)
   })
+})
+
+describe('editable PSD adjustments', () => {
+  test('individually preserve render, parameters, RGB profile and print resolution across PSD and cold .crow reopen', async () => {
+    const source = [30, 130, 230, 255, 60, 160, 210, 255, 70, 80, 90, 255]
+    const layers: Layer[] = [
+      { ...base('nvrt'), type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'invert' } },
+      { ...base('post'), type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'posterize', levels: 8 } },
+      {
+        ...base('thrs'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'threshold', thresholdValue: 130 },
+      },
+      {
+        ...base('mixr'),
+        type: 'filter',
+        filterParams: {
+          kind: 'color-adjust',
+          adjustType: 'channel-mixer',
+          channelMatrix: { rr: 0, rg: -0.15, rb: 1.15, gr: 0, gg: 1, gb: 0, br: 1, bg: 0, bb: 0 },
+        },
+      },
+      {
+        ...base('hue2'),
+        type: 'adjustment',
+        adjustmentType: 'hue-sat',
+        params: { hue: -135, saturation: 45, lightness: -12 },
+      },
+      {
+        ...base('curv'),
+        type: 'adjustment',
+        adjustmentType: 'curves',
+        params: {
+          points: [
+            [0, 20],
+            [90, 160],
+            [255, 240],
+          ],
+        },
+      },
+    ]
+    for (const adjustment of layers) {
+      const doc = documentWith(bitmap('Source', source), adjustment)
+      doc.metadata.dpi = 300
+      doc.metadata.colorspace = 'adobe-rgb'
+      const expected = await pixels(doc)
+      expect(expected).not.toEqual(source)
+      const bytes = await exportArtboardToPSD(doc)
+      expect(new TextDecoder().decode(bytes)).toContain('8BIM' + adjustment.name)
+      const imported = await importPSD(bytes)
+      expect(imported.metadata.dpi).toBe(300)
+      expect(imported.metadata.iccProfile?.name).toContain('Adobe')
+      const crow = encodeDocument(imported)
+      deleteRasterData((imported.artboards[0]!.layers[0] as RasterLayer).imageChunkId)
+      const reopened = decodeDocument(crow)
+      expect(await pixels(reopened)).toEqual(expected)
+      const restored = reopened.artboards[0]!.layers[1]!
+      if (adjustment.type === 'filter')
+        expect(restored).toMatchObject({ type: 'filter', filterParams: adjustment.filterParams })
+      else if (adjustment.type === 'adjustment')
+        expect(restored).toMatchObject({
+          type: 'adjustment',
+          adjustmentType: adjustment.adjustmentType,
+          params: adjustment.params,
+        })
+      restored.visible = false
+      expect(await pixels(reopened)).toEqual(source)
+      restored.visible = true
+      const again = await importPSD(await exportArtboardToPSD(reopened))
+      expect(await pixels(again)).toEqual(expected)
+      expect(again.metadata.iccProfile?.data).toEqual(imported.metadata.iccProfile!.data!)
+    }
+  })
+
+  test('invert honors a pixel mask and remains editable on the returned PSD layer', async () => {
+    const doc = documentWith(bitmap('Source', [20, 110, 210, 255, 60, 70, 80, 255, 90, 100, 110, 255]), {
+      ...base('Invert'),
+      type: 'filter',
+      filterParams: { kind: 'color-adjust', adjustType: 'invert' },
+      maskType: 'alpha',
+      mask: bitmap('mask', [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255]),
+    })
+    const imported = await importPSD(await exportArtboardToPSD(doc))
+    expect(await pixels(imported)).toEqual([235, 145, 45, 255, 60, 70, 80, 255, 90, 100, 110, 255])
+    const filter = imported.artboards[0]!.layers[1]!
+    if (filter.type !== 'filter') throw new Error('Expected an editable filter')
+    filter.filterParams = { kind: 'color-adjust', adjustType: 'threshold', thresholdValue: 150 }
+    const edited = await importPSD(await exportArtboardToPSD(imported))
+    expect(await pixels(edited)).toEqual([0, 0, 0, 255, 60, 70, 80, 255, 90, 100, 110, 255])
+  })
+
+  test('refuses unsupported, lossy or unrepresentable export settings before rendering', async () => {
+    const layers: Layer[] = [
+      {
+        ...base('Invalid'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'posterize', levels: 300 },
+      },
+      {
+        ...base('Fractional mixer'),
+        type: 'filter',
+        filterParams: {
+          kind: 'color-adjust',
+          adjustType: 'channel-mixer',
+          channelMatrix: { rr: 0.125, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 },
+        },
+      },
+      {
+        ...base('Range'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'invert' },
+        rangeMask: { type: 'hue-range', centerHue: 180, range: 30, feather: 10 },
+      },
+      {
+        ...base('Curves'),
+        type: 'filter',
+        filterParams: {
+          kind: 'curves',
+          points: [
+            [0, 0],
+            [0, 220],
+            [255, 255],
+          ],
+        },
+      },
+      {
+        ...base('HSL'),
+        type: 'adjustment',
+        adjustmentType: 'hue-sat',
+        params: { hue: NaN, saturation: 0, lightness: 0 },
+      },
+      {
+        ...base('Unsupported'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 80 },
+      },
+    ]
+    for (const layer of layers) await expect(exportArtboardToPSD(documentWith(layer))).rejects.toThrow(layer.name)
+    const doc = documentWith({
+      ...base('Posterize'),
+      type: 'filter',
+      filterParams: { kind: 'color-adjust', adjustType: 'posterize', levels: 5 },
+    })
+    let warnings: readonly string[] = []
+    await expect(
+      exportArtboardToPSD(doc, undefined, (w) => {
+        warnings = w
+        return false
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(warnings.join(' ')).toContain('Posterize')
+    doc.metadata.dpi = 65536
+    await expect(exportArtboardToPSD(doc)).rejects.toThrow('resolution')
+    doc.metadata.dpi = 300
+    doc.metadata.iccProfile = { name: 'invalid', data: new Uint8Array(128) }
+    await expect(exportArtboardToPSD(doc)).rejects.toThrow('RGB profile')
+  })
+})
+
+test('a translated single vector mask stays editable, including closing cubic handles and disabled state', async () => {
+  const source = new Array(4).fill([240, 150, 65, 255]).flat()
+  const child = bitmap('Child', source)
+  child.maskType = 'vector'
+  child.mask = {
+    ...base('Path'),
+    type: 'vector',
+    fill: null,
+    stroke: null,
+    paths: [
+      {
+        id: 'path',
+        closed: true,
+        fillRule: 'evenodd',
+        segments: [
+          { type: 'move', x: -1, y: 0 },
+          { type: 'line', x: 1, y: 0 },
+          { type: 'line', x: 1, y: 1 },
+          { type: 'line', x: -1, y: 1 },
+          { type: 'cubic', x: -1, y: 0, cp1x: -1.5, cp1y: 0.75, cp2x: -1.5, cp2y: 0.25 },
+          { type: 'close' },
+        ],
+      },
+    ],
+  }
+  const group: GroupLayer = { ...base('Translated'), type: 'group', children: [child] }
+  group.transform.x = 1
+  const doc = documentWith(group)
+  doc.artboards[0]!.width = 4
+  const before = await pixels(doc)
+  expect(before).toEqual([0, 0, 0, 0, 240, 150, 65, 255, 0, 0, 0, 0, 0, 0, 0, 0])
+  const bytes = await exportArtboardToPSD(doc)
+  expect(new TextDecoder().decode(bytes)).toContain('8BIMvmsk')
+  const reopened = decodeDocument(encodeDocument(await importPSD(bytes)))
+  expect(await pixels(reopened)).toEqual(before)
+  const layer = (reopened.artboards[0]!.layers[0] as GroupLayer).children[0]!
+  expect(layer.maskType).toBe('vector')
+  const mask = layer.mask!
+  if (mask.type !== 'vector') throw new Error('Expected an editable vector mask')
+  expect(mask.paths[0]!.segments[4]).toEqual({
+    type: 'cubic',
+    x: 0,
+    y: 0,
+    cp1x: -0.5,
+    cp1y: 0.75,
+    cp2x: -0.5,
+    cp2y: 0.25,
+  })
+  mask.visible = false
+  const disabled = await importPSD(await exportArtboardToPSD(reopened))
+  expect(await pixels(disabled)).toEqual([0, 0, 0, 0, ...source.slice(0, 12)])
+  mask.visible = true
+  mask.transform.x = 1
+  expect(await pixels(await importPSD(await exportArtboardToPSD(reopened)))).toEqual(await pixels(reopened))
+  mask.paths.push({ ...mask.paths[0]!, id: 'second' })
+  await expect(exportArtboardToPSD(reopened)).rejects.toThrow('compound mask')
+})
+
+test('rejects damaged embedded RGB profile lengths and tag offsets before import or export', async () => {
+  const doc = documentWith(bitmap('Source', [12, 34, 56, 255]))
+  const original = await exportArtboardToPSD(doc)
+  const bytes = new Uint8Array(original)
+  const start =
+    bytes.findIndex((_, i) => bytes[i] === 97 && bytes[i + 1] === 99 && bytes[i + 2] === 115 && bytes[i + 3] === 112) -
+    36
+  expect(start).toBeGreaterThan(26)
+  for (const offset of [0, 128, 136, 140]) {
+    const damaged = original.slice(0)
+    new DataView(damaged).setUint32(start + offset, 0xffffffff)
+    await expect(importPSD(damaged, () => true)).rejects.toThrow('Invalid RGB profile')
+  }
+  const profile = (await importPSD(original)).metadata.iccProfile!
+  profile.data![16] = 0x43
+  doc.metadata.iccProfile = profile
+  await expect(exportArtboardToPSD(doc)).rejects.toThrow('Invalid RGB profile')
 })

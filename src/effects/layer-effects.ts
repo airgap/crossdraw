@@ -53,6 +53,12 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
 }
 
+function blendStyle(base: number, tint: number, amount: number, mode: string) {
+  const blended =
+    mode === 'screen' ? 255 - ((255 - tint) * (255 - base)) / 255 : mode === 'multiply' ? (base * tint) / 255 : tint
+  return Math.round(base + (blended - base) * amount)
+}
+
 // ── Extract and blur the alpha channel ──────────────────────────
 
 /** Extract the alpha channel into a single-channel Uint8 array. */
@@ -120,11 +126,11 @@ export function applyBevelEmboss(imageData: ImageData, params: BevelEmbossEffect
   const ly = Math.sin(angleRad) * Math.cos(altRad)
   const lz = Math.sin(altRad)
 
-  // Depth scaling factor
-  const depthScale = (params.depth / 100) * (params.direction === 'down' ? -1 : 1)
+  // A wider blur spreads the same change over more pixels, including on high-DPI exports.
+  const depthScale = (params.depth / 100) * Math.max(1, params.size) * (params.direction === 'down' ? -1 : 1)
 
-  const [hr, hg, hb] = parseColor(params.highlightColor)
-  const [sr, sg, sb] = parseColor(params.shadowColor)
+  const highlight = parseColor(params.highlightColor)
+  const shadow = parseColor(params.shadowColor)
 
   // 4. Per-pixel: compute normal from height-map gradients, dot with light
   for (let y = 0; y < h; y++) {
@@ -140,32 +146,22 @@ export function applyBevelEmboss(imageData: ImageData, params: BevelEmbossEffect
       const dx = ((right - left) / 255) * depthScale
       const dy = ((bottom - top) / 255) * depthScale
 
-      // Normal vector (not normalised for speed — we only need the sign and magnitude of the dot)
-      const nz = 1.0
-      const dot = -(dx * lx) - dy * ly + nz * lz
-      const intensity = clamp(dot, -1, 1)
-
-      const srcAlpha = imageData.data[idx * 4 + 3]!
-
-      // Skip fully transparent pixels for inner styles
-      if (params.style === 'inner-bevel' || params.style === 'pillow-emboss') {
-        if (srcAlpha === 0) continue
-      }
-
       const pIdx = idx * 4
-      if (intensity > 0) {
-        // Highlight
-        const t = intensity * params.highlightOpacity
-        out.data[pIdx] = clamp(Math.round(out.data[pIdx]! * (1 - t) + hr * t), 0, 255)
-        out.data[pIdx + 1] = clamp(Math.round(out.data[pIdx + 1]! * (1 - t) + hg * t), 0, 255)
-        out.data[pIdx + 2] = clamp(Math.round(out.data[pIdx + 2]! * (1 - t) + hb * t), 0, 255)
-      } else {
-        // Shadow
-        const t = -intensity * params.shadowOpacity
-        out.data[pIdx] = clamp(Math.round(out.data[pIdx]! * (1 - t) + sr * t), 0, 255)
-        out.data[pIdx + 1] = clamp(Math.round(out.data[pIdx + 1]! * (1 - t) + sg * t), 0, 255)
-        out.data[pIdx + 2] = clamp(Math.round(out.data[pIdx + 2]! * (1 - t) + sb * t), 0, 255)
+      const outside = rawAlpha[idx] === 0
+      if ((outside && params.style === 'inner-bevel') || (!outside && params.style === 'outer-bevel')) continue
+
+      // Subtract the unlit plane's response so level faces stay neutral. A pillow has an inset inner rim.
+      const sign = params.style === 'pillow-emboss' && !outside ? -1 : 1
+      const intensity = clamp((lz - sign * (dx * lx + dy * ly)) / Math.sqrt(1 + dx * dx + dy * dy) - lz, -1, 1)
+      const isLight = intensity > 0
+      const color = isLight ? highlight : shadow
+      const mode = isLight ? params.highlightMode : params.shadowMode
+      const amount = Math.abs(intensity) * (isLight ? params.highlightOpacity : params.shadowOpacity)
+      if (!amount) continue
+      for (let c = 0; c < 3; c++) {
+        out.data[pIdx + c] = outside ? color[c]! : blendStyle(out.data[pIdx + c]!, color[c]!, amount, mode)
       }
+      if (outside) out.data[pIdx + 3] = 255 * amount
     }
   }
 
@@ -319,7 +315,7 @@ export function applyPatternOverlay(imageData: ImageData, params: PatternOverlay
 /**
  * Satin effect: duplicate the alpha channel, offset one copy in
  * the positive direction and another in the negative direction
- * (based on angle and distance), XOR the two copies, blur by size,
+ * (based on angle and distance), take the coverage difference, blur by size,
  * apply a contour curve, then fill with the satin color and composite.
  */
 export function applySatin(imageData: ImageData, params: SatinEffectParams): ImageData {
@@ -334,8 +330,7 @@ export function applySatin(imageData: ImageData, params: SatinEffectParams): Ima
   const dx = Math.round(params.distance * Math.cos(angleRad))
   const dy = Math.round(params.distance * Math.sin(angleRad))
 
-  // Create XOR of two offset alpha copies
-  const xorAlpha = new Uint8ClampedArray(w * h)
+  const difference = new Uint8ClampedArray(w * h)
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = y * w + x
@@ -350,23 +345,23 @@ export function applySatin(imageData: ImageData, params: SatinEffectParams): Ima
       const py2 = clamp(y - dy, 0, h - 1)
       const a2 = alpha[py2 * w + px2]!
 
-      // XOR
-      xorAlpha[idx] = a1 ^ a2
+      // Bitwise XOR overstates small coverage differences on antialiased edges.
+      difference[idx] = Math.abs(a1 - a2)
     }
   }
 
-  // Blur the XOR mask
-  const blurred = params.size > 0 ? blurAlphaChannel(xorAlpha, w, h, params.size) : xorAlpha
+  const blurred = params.size > 0 ? blurAlphaChannel(difference, w, h, params.size) : difference
 
   // Apply contour curve
   const contouredAlpha = new Uint8ClampedArray(w * h)
+  const baseline = Math.exp(-0.25 / 0.08)
   for (let i = 0; i < blurred.length; i++) {
     const v = blurred[i]! / 255
     let curved: number
     switch (params.contour) {
       case 'gaussian':
-        // Bell curve
-        curved = Math.exp(-((v - 0.5) * (v - 0.5)) / 0.08)
+        // A zero offset must not tint the entire face.
+        curved = (Math.exp(-((v - 0.5) * (v - 0.5)) / 0.08) - baseline) / (1 - baseline)
         break
       case 'rounded':
         // Smooth step
@@ -391,9 +386,9 @@ export function applySatin(imageData: ImageData, params: SatinEffectParams): Ima
       if (srcA === 0) continue
 
       const satinA = (contouredAlpha[y * w + x]! / 255) * opacity
-      out.data[idx] = clamp(Math.round(out.data[idx]! * (1 - satinA) + cr * satinA), 0, 255)
-      out.data[idx + 1] = clamp(Math.round(out.data[idx + 1]! * (1 - satinA) + cg * satinA), 0, 255)
-      out.data[idx + 2] = clamp(Math.round(out.data[idx + 2]! * (1 - satinA) + cb * satinA), 0, 255)
+      out.data[idx] = blendStyle(out.data[idx]!, cr, satinA, params.blendMode)
+      out.data[idx + 1] = blendStyle(out.data[idx + 1]!, cg, satinA, params.blendMode)
+      out.data[idx + 2] = blendStyle(out.data[idx + 2]!, cb, satinA, params.blendMode)
     }
   }
 

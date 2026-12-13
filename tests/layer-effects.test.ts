@@ -91,6 +91,45 @@ describe('applyBevelEmboss', () => {
     shadowColor: '#000000',
   }
 
+  it('keeps flat faces neutral and distinguishes both sides of all four bevel styles', () => {
+    const source = makeCircle(40)
+    const pixel = (img: ImageData, x: number) => Array.from(img.data.slice((20 * 40 + x) * 4, (20 * 40 + x) * 4 + 4))
+    const bevel = (style: BevelEmbossEffectParams['style']) =>
+      applyBevelEmboss(source, { ...defaultParams, style, angle: 0 })
+    const inner = bevel('inner-bevel')
+    const outer = bevel('outer-bevel')
+    const raised = bevel('emboss')
+    const pillow = bevel('pillow-emboss')
+    for (const image of [inner, outer, raised, pillow]) expect(pixel(image, 20)).toEqual(pixel(source, 20))
+    expect(pixel(inner, 0)).toEqual(pixel(source, 0))
+    expect(pixel(inner, 1)).not.toEqual(pixel(source, 1))
+    expect(pixel(outer, 0)[3]).toBeGreaterThan(0)
+    expect(pixel(outer, 1)).toEqual(pixel(source, 1))
+    expect(pixel(raised, 0)[3]).toBeGreaterThan(0)
+    expect(pixel(raised, 1)).toEqual(pixel(inner, 1))
+    expect(pixel(pillow, 1)[0]).toBeGreaterThan(128)
+    expect(pixel(raised, 1)[0]).toBeLessThan(128)
+    expect(pixel(pillow, 0)[3]).toBeGreaterThan(0)
+  })
+
+  it('uses the highlight and shadow colors, blend modes and opacity only on sloped pixels', () => {
+    const src = makeCircle(32)
+    const params = {
+      ...defaultParams,
+      style: 'inner-bevel' as const,
+      angle: 0,
+      highlightColor: '#808080',
+      shadowColor: '#808080',
+    }
+    const normal = applyBevelEmboss(src, { ...params, highlightMode: 'normal', shadowMode: 'normal' })
+    expect(normal.data).toEqual(src.data)
+    const blended = applyBevelEmboss(src, params)
+    expect(blended.data[(16 * 32 + 1) * 4]).toBeLessThan(128)
+    expect(blended.data[(16 * 32 + 30) * 4]).toBeGreaterThan(128)
+    const disabled = applyBevelEmboss(src, { ...params, highlightOpacity: 0, shadowOpacity: 0 })
+    expect(disabled.data).toEqual(src.data)
+  })
+
   it('returns a new ImageData with same dimensions', () => {
     const src = makeCircle(16)
     const result = applyBevelEmboss(src, defaultParams)
@@ -354,6 +393,23 @@ describe('applySatin', () => {
     blendMode: 'normal',
     contour: 'linear',
   }
+
+  it('blends satin into the silhouette and leaves zero-distance Gaussian contours neutral', () => {
+    const src = makeCircle(32)
+    const params = { ...defaultParams, angle: 0, size: 0, distance: 5, color: '#808080' }
+    const edge = (16 * 32 + 3) * 4
+    for (const [blendMode, value] of [
+      ['normal', 128],
+      ['multiply', 64],
+      ['screen', 192],
+    ] as const) {
+      const image = applySatin(src, { ...params, blendMode })
+      expect(image.data[edge]).toBe(value)
+      expect(image.data[edge + 3]).toBe(255)
+      expect(image.data[(16 * 32 + 16) * 4]).toBe(128)
+    }
+    expect(applySatin(src, { ...defaultParams, contour: 'gaussian', distance: 0 }).data).toEqual(src.data)
+  })
 
   it('returns a new ImageData with same dimensions', () => {
     const src = makeCircle(16)

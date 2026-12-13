@@ -1,8 +1,18 @@
 import { workingProfile } from '@/io/rgb-profile'
-import { BLEND_MODE_MAP } from '@/io/psd-import'
+import { BLEND_MODE_MAP, psdRGBProfile } from '@/io/psd-import'
 import { renderArtboardCanvas } from '@/io/raster-export'
 import { getRasterData } from '@/store/raster-data'
-import type { Artboard, DesignDocument, GroupLayer, Layer, Transform } from '@/types'
+import type {
+  Artboard,
+  DesignDocument,
+  GroupLayer,
+  Layer,
+  Transform,
+  FilterLayer,
+  VectorLayer,
+  AdjustmentLayer,
+  FilterParams,
+} from '@/types'
 
 const blendKeys = new Map(Object.entries(BLEND_MODE_MAP).map(([key, mode]) => [mode, key]))
 
@@ -138,18 +148,206 @@ async function layerPixels(board: Artboard, layer: Layer, parents: GroupLayer[])
   return { image: canvas.getContext('2d')!.getImageData(0, 0, board.width, board.height), x: 0, y: 0 }
 }
 
-function checkLayers(layers: Layer[], warnings: Set<string>) {
+function adjustmentParams(layer: AdjustmentLayer | FilterLayer): FilterParams {
+  if (layer.type === 'filter') {
+    if (layer.rangeMask) throw new Error(`Rasterize the range mask on “${layer.name}” before PSD export.`)
+    return layer.filterParams
+  }
+  switch (layer.adjustmentType) {
+    case 'levels':
+      return { ...layer.params, kind: 'levels' }
+    case 'curves':
+      return { ...layer.params, kind: 'curves' }
+    case 'hue-sat':
+      return { ...layer.params, kind: 'hue-sat' }
+    case 'color-balance':
+      return { ...layer.params, kind: 'color-balance' }
+  }
+}
+
+function adjustmentBlock(layer: AdjustmentLayer | FilterLayer, warnings: Set<string>) {
+  const p = adjustmentParams(layer)
+  const w = new PSDWriter()
+  const invalid = () => new Error(`Rasterize “${layer.name}” before PSD export. Unsupported adjustment settings.`)
+  function integer(value: number, min: number, max: number) {
+    if (!Number.isFinite(value) || Math.abs(value - Math.round(value)) > 1e-8 || value < min || value > max)
+      throw invalid()
+    w.u16(Math.round(value))
+  }
+  if (layer.clipToBelow || layer.blendMode !== 'normal')
+    warnings.add('Adjustment clipping and non-normal blending may render differently.')
+  let key: string
+  if (p.kind === 'levels') {
+    key = 'levl'
+    w.u16(2)
+    integer(p.blackPoint, 0, 254)
+    integer(p.whitePoint, p.blackPoint + 1, 255)
+    w.u16(0)
+    w.u16(255)
+    integer(p.gamma * 100, 10, 999)
+    for (let i = 1; i < 29; i++) {
+      w.u16(0)
+      w.u16(255)
+      w.u16(0)
+      w.u16(255)
+      w.u16(100)
+    }
+  } else if (p.kind === 'curves') {
+    key = 'curv'
+    const { points } = p
+    if (points.length < 2 || points.length > 19 || points[0]![0] !== 0 || points.at(-1)![0] !== 255) throw invalid()
+    if (points.length > 2) warnings.add('Photoshop may smooth Curves between the exported control points.')
+    w.u8(0)
+    w.u16(1)
+    w.u32(1)
+    const start = w.offset
+    w.u16(points.length)
+    let previous = -1
+    for (const [x, y] of points) {
+      integer(y, 0, 255)
+      integer(x, previous + 1, 255)
+      previous = x
+    }
+    const copy = w.bytes.subarray(start, w.offset)
+    w.ascii('Crv ')
+    w.u16(4)
+    w.u32(1)
+    w.u16(0)
+    w.append(copy)
+  } else if (p.kind === 'hue-sat') {
+    key = 'hue2'
+    warnings.add('Hue/Saturation color rendering may differ in Photoshop.')
+    w.u16(2)
+    w.u16(0)
+    w.u16(0)
+    w.u16(25)
+    w.u16(0)
+    integer(p.hue, -180, 180)
+    integer(p.saturation, -100, 100)
+    integer(p.lightness, -100, 100)
+    for (let center = 0; center < 360; center += 60) {
+      for (const delta of [-45, -15, 15, 45]) w.u16((center + delta + 360) % 360)
+      w.reserve(6)
+    }
+  } else if (p.kind === 'color-adjust' && p.adjustType === 'invert') {
+    key = 'nvrt'
+  } else if (p.kind === 'color-adjust' && p.adjustType === 'posterize') {
+    key = 'post'
+    warnings.add('Posterize quantization may differ across applications.')
+    integer(p.levels ?? 4, 2, 256)
+  } else if (p.kind === 'color-adjust' && p.adjustType === 'threshold') {
+    key = 'thrs'
+    warnings.add('Threshold uses BT.709 luminance and may differ across applications.')
+    integer(p.thresholdValue ?? 128, 1, 255)
+  } else if (p.kind === 'color-adjust' && p.adjustType === 'channel-mixer') {
+    key = 'mixr'
+    w.u16(1)
+    w.u16(0)
+    const m = p.channelMatrix ?? { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 }
+    for (const row of [
+      [m.rr, m.rg, m.rb],
+      [m.gr, m.gg, m.gb],
+      [m.br, m.bg, m.bb],
+    ]) {
+      for (const coefficient of row) integer(coefficient * 100, -200, 200)
+      w.reserve(4)
+    }
+    w.reserve(10)
+  } else throw invalid()
+  w.reserve((4 - (w.offset % 4)) % 4)
+  return { key, bytes: w.bytes.subarray(0, w.offset) }
+}
+
+function vectorMaskBlock(mask: VectorLayer, board: Artboard, parents: GroupLayer[]) {
+  const path = mask.paths[0]
+  if (!path || mask.paths.length !== 1 || mask.effects?.some((e) => e.enabled) || mask.mask)
+    throw new Error(`Convert the compound mask “${mask.name}” to a raster alpha mask first.`)
+  const first = path.segments[0]
+  if (
+    first?.type !== 'move' ||
+    !path.closed ||
+    !translated(mask.transform) ||
+    !parents.every((g) => translated(g.transform))
+  )
+    return
+  const offsetX = parents.reduce((x, g) => x + g.transform.x, mask.transform.x)
+  const offsetY = parents.reduce((y, g) => y + g.transform.y, mask.transform.y)
+  type Point = { x: number; y: number }
+  const knots: { before: Point; anchor: Point; after: Point }[] = [{ before: first, anchor: first, after: first }]
+  for (const [i, segment] of path.segments.entries()) {
+    if (i === 0 || (segment.type === 'close' && i === path.segments.length - 1)) continue
+    if (segment.type !== 'line' && segment.type !== 'cubic') return
+    if (segment.type === 'cubic') knots.at(-1)!.after = { x: segment.cp1x, y: segment.cp1y }
+    knots.push({
+      before: segment.type === 'cubic' ? { x: segment.cp2x, y: segment.cp2y } : segment,
+      anchor: segment,
+      after: segment,
+    })
+  }
+  // PSD closes a path with the incoming handle of its first knot.
+  const last = knots.at(-1)!
+  if (last.anchor.x === first.x && last.anchor.y === first.y && knots.length > 1) {
+    knots[0]!.before = last.before
+    knots.pop()
+  }
+  if (knots.length < 2 || knots.length > 65535) return
+  const w = new PSDWriter()
+  w.u32(3)
+  w.u32(mask.visible ? 0 : 4)
+  w.u16(6)
+  w.reserve(24)
+  w.u16(8)
+  w.reserve(24)
+  w.u16(0)
+  w.u16(knots.length)
+  w.u16(1)
+  w.u16(path.fillRule === 'evenodd' ? 1 : 2)
+  w.reserve(18)
+  for (const knot of knots) {
+    w.u16(2)
+    for (const { x, y } of [knot.before, knot.anchor, knot.after]) {
+      for (const fraction of [(y + offsetY) / board.height, (x + offsetX) / board.width]) {
+        const value = Math.round(fraction * 0x1000000)
+        if (!Number.isFinite(value) || value < -0x80000000 || value > 0x7fffffff)
+          throw new Error(`Invalid vector mask coordinate in “${mask.name}”.`)
+        w.u32(value)
+      }
+    }
+  }
+  w.reserve((4 - (w.offset % 4)) % 4)
+  return w.bytes.subarray(0, w.offset)
+}
+
+function checkLayers(
+  layers: Layer[],
+  warnings: Set<string>,
+  adjustments: Map<Layer, ReturnType<typeof adjustmentBlock>>,
+  vectorMasks: Map<Layer, Uint8Array>,
+  board: Artboard,
+  parents: GroupLayer[] = [],
+) {
   for (const layer of layers) {
     if (!translated(layer.transform))
       warnings.add('Rotated or scaled pixels are rasterized within the artboard bounds.')
     if (layer.effects?.some((e) => e.enabled))
       throw new Error(`Flatten effects on “${layer.name}” before exporting PSD.`)
     if (layer.mask) {
-      if (layer.mask.type === 'vector' && layer.maskType !== 'alpha') warnings.add('Vector masks become pixel masks.')
-      else if (layer.mask.type === 'raster' && layer.maskType === 'alpha') checkLayers([layer.mask], warnings)
+      if (layer.mask.type === 'vector' && layer.maskType !== 'alpha') {
+        if (layer.maskDefault)
+          throw new Error(`Convert the inverted mask on “${layer.name}” to a raster alpha mask first.`)
+        const bytes = vectorMaskBlock(
+          layer.mask,
+          board,
+          layer.type === 'group' && layer.comicFrame ? [...parents, layer] : parents,
+        )
+        if (bytes) vectorMasks.set(layer, bytes)
+        else warnings.add('Unsupported vector masks become pixel masks.')
+      } else if (layer.mask.type === 'raster' && layer.maskType === 'alpha')
+        checkLayers([layer.mask], warnings, adjustments, vectorMasks, board, parents)
       else throw new Error(`Convert the mask on “${layer.name}” to a raster alpha mask first.`)
     }
-    if (layer.type === 'group') checkLayers(layer.children, warnings)
+    if (layer.type === 'group')
+      checkLayers(layer.children, warnings, adjustments, vectorMasks, board, [...parents, layer])
     else if (layer.type === 'raster') {
       if (!getRasterData(layer.imageChunkId)) throw new Error(`Missing pixels for “${layer.name}”`)
     } else if (
@@ -169,7 +367,9 @@ function checkLayers(layers: Layer[], warnings: Set<string>) {
         throw new Error(`Rasterize the advanced vector appearance of “${layer.name}” first.`)
       }
       warnings.add('Text, fills and vector artwork become individual pixel layers.')
-    } else if (layer.type !== 'adjustment' || layer.adjustmentType !== 'levels') {
+    } else if (layer.type === 'adjustment' || layer.type === 'filter') {
+      adjustments.set(layer, adjustmentBlock(layer, warnings))
+    } else {
       throw new Error(`Rasterize “${layer.name}” before PSD export. Unsupported layer type ${layer.type}.`)
     }
   }
@@ -187,8 +387,18 @@ export async function exportArtboardToPSD(
     throw new Error('Invalid or oversized PSD artboard')
   const warnings = new Set<string>()
   if (doc.artboards.length > 1) warnings.add(`Only “${board.name}” will be exported.`)
-  checkLayers(board.layers, warnings)
+  const adjustments = new Map<Layer, ReturnType<typeof adjustmentBlock>>()
+  const vectorMasks = new Map<Layer, Uint8Array>()
+  checkLayers(board.layers, warnings, adjustments, vectorMasks, board)
   const profile = workingProfile(doc.metadata).data
+  psdRGBProfile(profile)
+  if (
+    doc.metadata.dpi !== undefined &&
+    (!Number.isFinite(doc.metadata.dpi) ||
+      Math.round(doc.metadata.dpi * 65536) < 1 ||
+      Math.round(doc.metadata.dpi * 65536) > 0xffffffff)
+  )
+    throw new Error('Invalid PSD print resolution')
   if (warnings.size && review && !review([...warnings])) throw new DOMException('PSD export cancelled', 'AbortError')
 
   const w = new PSDWriter()
@@ -246,7 +456,8 @@ export async function exportArtboardToPSD(
     w.ascii(blend === 'pass' ? 'norm' : blend)
     w.u8(Math.round((layer?.opacity ?? 1) * 255))
     w.u8(layer?.clipToBelow ? 1 : 0)
-    w.u8((layer?.visible === false ? 2 : 0) | (divider || layer?.type === 'adjustment' ? 24 : 0))
+    const adjustment = layer && adjustments.get(layer)
+    w.u8((layer?.visible === false ? 2 : 0) | (divider || adjustment ? 24 : 0))
     w.u8(0)
     const extra = w.reserve(4)
     if (mask) {
@@ -272,18 +483,16 @@ export async function exportArtboardToPSD(
       w.ascii('8BIM')
       w.ascii(blend)
     }
-    if (layer?.type === 'adjustment' && layer.adjustmentType === 'levels') {
-      w.ascii('8BIMlevl')
-      w.u32(292)
-      w.u16(2)
-      const { blackPoint, whitePoint, gamma } = layer.params
-      for (let i = 0; i < 29; i++) {
-        w.u16(i ? 0 : Math.round(blackPoint))
-        w.u16(i ? 255 : Math.round(whitePoint))
-        w.u16(0)
-        w.u16(255)
-        w.u16(i ? 100 : Math.round(gamma * 100))
-      }
+    if (adjustment) {
+      w.ascii('8BIM' + adjustment.key)
+      w.u32(adjustment.bytes.length)
+      w.append(adjustment.bytes)
+    }
+    const vectorMask = layer && vectorMasks.get(layer)
+    if (vectorMask) {
+      w.ascii('8BIMvmsk')
+      w.u32(vectorMask.length)
+      w.append(vectorMask)
     }
     w.finishBlock(extra)
   }
@@ -294,19 +503,20 @@ export async function exportArtboardToPSD(
         layer.mask?.type === 'vector'
           ? { ...layer.mask, fill: { type: 'solid' as const, color: '#ffffff', opacity: 1 }, stroke: null }
           : layer.mask
-      const mask = maskSource
-        ? await layerPixels(
-            artboard,
-            maskSource,
-            layer.type === 'group' && layer.comicFrame ? [...parents, layer] : parents,
-          )
-        : undefined
+      const mask =
+        maskSource && !vectorMasks.has(layer)
+          ? await layerPixels(
+              artboard,
+              maskSource,
+              layer.type === 'group' && layer.comicFrame ? [...parents, layer] : parents,
+            )
+          : undefined
       if (layer.type === 'group') {
         record('</Layer group>', undefined, undefined, undefined, 3)
         await appendLayers(artboard, layer.children, [...parents, layer])
         record(layer.name, layer, undefined, mask, 1)
       } else {
-        const pixels = layer.type === 'adjustment' ? undefined : await layerPixels(artboard, layer, parents)
+        const pixels = adjustments.has(layer) ? undefined : await layerPixels(artboard, layer, parents)
         record(layer.name, layer, pixels, mask)
       }
     }

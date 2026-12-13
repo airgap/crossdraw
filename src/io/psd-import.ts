@@ -1,5 +1,15 @@
 import { v4 as uuid } from 'uuid'
-import type { DesignDocument, Layer, RasterLayer, BlendMode, LevelsParams, ICCProfile } from '@/types'
+import type {
+  DesignDocument,
+  Layer,
+  RasterLayer,
+  BlendMode,
+  LevelsParams,
+  ICCProfile,
+  AdjustmentParams,
+  Path,
+  ColorAdjustEffectParams,
+} from '@/types'
 import { parseICCProfile } from '@/io/icc-profile'
 import { storeRasterData } from '@/store/raster-data'
 
@@ -139,6 +149,7 @@ export const BLEND_MODE_MAP: Record<string, BlendMode> = {
 }
 
 const adjustments = new Set([
+  'levl',
   'brit',
   'curv',
   'expA',
@@ -190,7 +201,10 @@ interface PSDLayerInfo extends Bounds {
   sectionDivider: number
   mask?: Bounds & { defaultColor: number; flags: number }
   clipped: boolean
-  levels?: LevelsParams
+  adjustment?: PSDAdjustment
+  unsupportedAdjustment?: string
+  vectorMask?: { path: Path; visible: boolean }
+  unsupportedVectorMask?: boolean
 }
 
 function readBounds(r: PSDReader): Bounds {
@@ -265,22 +279,193 @@ async function readPixels(r: PSDReader, end: number, width: number, rows: number
 
 function readLevels(r: PSDReader, end: number): LevelsParams | undefined {
   // Crossdraw Levels has a single RGB input range. Per-channel and output ranges need separate controls.
-  if (r.u16() !== 2 || end - r.offset < 4 * 10) return
+  r.end(2, end)
+  if (r.u16() !== 2) return
+  r.end(29 * 10, end)
   let levels: LevelsParams | undefined
-  for (let c = 0; c < 4; c++) {
+  for (let c = 0; c < 29; c++) {
     const blackPoint = r.u16()
     const whitePoint = r.u16()
     const outBlack = r.u16()
     const outWhite = r.u16()
     const gamma = r.u16() / 100
-    if (outBlack !== 0 || outWhite !== 255 || blackPoint >= whitePoint || whitePoint > 255 || !gamma) return
+    if (
+      outBlack !== 0 ||
+      outWhite !== 255 ||
+      blackPoint >= whitePoint ||
+      whitePoint > 255 ||
+      gamma < 0.1 ||
+      gamma > 9.99
+    )
+      return
     if (c && (blackPoint !== 0 || whitePoint !== 255 || gamma !== 1)) return
     if (!c) levels = { blackPoint, whitePoint, gamma }
   }
+  if (end > r.offset) {
+    r.end(8, end)
+    if (r.ascii(4) !== 'Lvls' || r.u16() !== 3) return
+    const count = r.u16()
+    if (count < 29 || count > 62) return
+    r.end((count - 29) * 10, end)
+    for (let c = 29; c < count; c++) {
+      if (r.u16() !== 0 || r.u16() !== 255 || r.u16() !== 0 || r.u16() !== 255 || r.u16() !== 100) return
+    }
+  }
+  if (end - r.offset > 3 || r.bytes(end - r.offset).some(Boolean)) return
   return levels
 }
 
-function readRecord(r: PSDReader, blockEnd: number, isPSB: boolean, warnings: Set<string>, index: number) {
+type PSDAdjustment =
+  | ({ type: 'adjustment' } & AdjustmentParams)
+  | { type: 'filter'; filterParams: ColorAdjustEffectParams }
+
+function readAdjustment(r: PSDReader, key: string, end: number, warnings: Set<string>): PSDAdjustment | undefined {
+  if (key === 'levl') {
+    const params = readLevels(r, end)
+    if (params) return { type: 'adjustment', adjustmentType: 'levels', params }
+    return
+  }
+  const size = end - r.offset
+  if (key === 'nvrt' && !size) return { type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'invert' } }
+  if (key === 'post' || key === 'thrs') {
+    r.end(2, end)
+    const value = r.u16()
+    if (size !== 2 && (size !== 4 || r.u16() !== 0)) return
+    if (key === 'post' && value >= 2 && value <= 256) {
+      warnings.add('Posterize quantization may differ across applications.')
+      return { type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'posterize', levels: value } }
+    }
+    if (key === 'thrs' && value >= 1 && value <= 255) {
+      warnings.add('Threshold uses BT.709 luminance and may differ across applications.')
+      return { type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'threshold', thresholdValue: value } }
+    }
+  } else if (key === 'hue2') {
+    r.end(100, end)
+    if (size !== 100 || r.u16() !== 2 || r.u16() !== 0) return
+    r.skip(6)
+    const hue = r.i16(),
+      saturation = r.i16(),
+      lightness = r.i16()
+    if (Math.abs(hue) > 180 || Math.abs(saturation) > 100 || Math.abs(lightness) > 100) return
+    for (let i = 0; i < 6; i++) {
+      r.skip(8)
+      if (r.i16() || r.i16() || r.i16()) return
+    }
+    warnings.add('Hue/Saturation uses master HSL controls. Color rendering may differ.')
+    return { type: 'adjustment', adjustmentType: 'hue-sat', params: { hue, saturation, lightness } }
+  } else if (key === 'mixr') {
+    r.end(4, end)
+    if (r.u16() !== 1 || r.u16() !== 0) return
+    r.end(40, end)
+    if (size !== 44) return
+    const rows = Array.from(
+      { length: 3 },
+      () => [r.i16() / 100, r.i16() / 100, r.i16() / 100, r.i16(), r.i16()] as const,
+    )
+    if (
+      rows.some(
+        ([r, g, b, unused, constant]) => unused || constant || Math.max(Math.abs(r), Math.abs(g), Math.abs(b)) > 2,
+      )
+    )
+      return
+    if (r.bytes(10).some(Boolean)) warnings.add('The inactive monochrome Channel Mixer preset is omitted.')
+    const [rr, rg, rb] = rows[0]!,
+      [gr, gg, gb] = rows[1]!,
+      [br, bg, bb] = rows[2]!
+    return {
+      type: 'filter',
+      filterParams: {
+        kind: 'color-adjust',
+        adjustType: 'channel-mixer',
+        channelMatrix: { rr, rg, rb, gr, gg, gb, br, bg, bb },
+      },
+    }
+  } else if (key === 'curv') {
+    r.end(7, end)
+    if (r.u8() !== 0 || r.u16() !== 1 || r.u32() !== 1) return
+    r.end(2, end)
+    const count = r.u16()
+    if (count < 2 || count > 19) return
+    r.end(4 * count, end)
+    const points: [number, number][] = []
+    for (let i = 0; i < count; i++) {
+      const output = r.u16(),
+        input = r.u16()
+      if (input > 255 || output > 255 || input <= (points.at(-1)?.[0] ?? -1)) return
+      points.push([input, output])
+    }
+    if (points[0]![0] !== 0 || points.at(-1)![0] !== 255) return
+    // Photoshop's extended table can override the legacy copy, including individual channels.
+    if (end - r.offset >= 4) {
+      r.end(14, end)
+      if (r.ascii(4) !== 'Crv ' || r.u16() !== 4 || r.u32() !== 1 || r.u16() !== 0 || r.u16() !== count) return
+      r.end(4 * count, end)
+      for (const [x, y] of points) if (r.u16() !== y || r.u16() !== x) return
+    }
+    if (end - r.offset > 3 || r.bytes(end - r.offset).some(Boolean)) return
+    if (count > 2) warnings.add('Curves use linear interpolation between control points and may differ from Photoshop.')
+    return { type: 'adjustment', adjustmentType: 'curves', params: { points } }
+  }
+}
+
+function readVectorMask(r: PSDReader, end: number, width: number, height: number): PSDLayerInfo['vectorMask'] {
+  r.end(8, end)
+  if (r.u32() !== 3) return
+  const flags = r.u32()
+  if (flags !== 0 && flags !== 4) return
+  // Only an initially empty, single closed component has the same clipping semantics in both editors.
+  while (end - r.offset >= 26) {
+    const selector = r.u16()
+    if (selector === 6 || selector === 7) {
+      r.skip(24)
+      continue
+    }
+    if (selector === 8) {
+      if (r.u16() !== 0) return
+      r.skip(22)
+      continue
+    }
+    if (selector !== 0) return
+    const count = r.u16(),
+      operation = r.i16(),
+      rule = r.u16()
+    r.skip(18)
+    if (count < 2 || ![-1, 0, 1].includes(operation) || rule > 2) return
+    r.end(26 * count, end)
+    if (end - r.offset - 26 * count > 3) return
+    const point = () => ({ y: (r.i32() * height) / 0x1000000, x: (r.i32() * width) / 0x1000000 })
+    const knots = []
+    for (let i = 0; i < count; i++) {
+      const kind = r.u16()
+      if (kind !== 1 && kind !== 2) return
+      knots.push({ before: point(), anchor: point(), after: point() })
+    }
+    if (r.bytes(end - r.offset).some(Boolean)) return
+    const segments: Path['segments'] = [{ type: 'move', ...knots[0]!.anchor }]
+    for (let i = 0; i < count; i++) {
+      const { anchor: from, after } = knots[i]!,
+        { anchor: to, before } = knots[(i + 1) % count]!
+      if (from.x === after.x && from.y === after.y && to.x === before.x && to.y === before.y) {
+        if (i < count - 1) segments.push({ type: 'line', ...to })
+      } else segments.push({ type: 'cubic', ...to, cp1x: after.x, cp1y: after.y, cp2x: before.x, cp2y: before.y })
+    }
+    segments.push({ type: 'close' })
+    return {
+      visible: flags !== 4,
+      path: { id: uuid(), segments, closed: true, fillRule: rule === 2 ? 'nonzero' : 'evenodd' },
+    }
+  }
+}
+
+function readRecord(
+  r: PSDReader,
+  blockEnd: number,
+  isPSB: boolean,
+  warnings: Set<string>,
+  index: number,
+  width: number,
+  height: number,
+) {
   const bounds = readBounds(r)
   const channelCount = r.u16()
   if (channelCount > 56) throw new Error('Invalid PSD layer channel count')
@@ -310,7 +495,11 @@ function readRecord(r: PSDReader, blockEnd: number, isPSB: boolean, warnings: Se
   let name = nameLen ? r.ascii(nameLen) : `Layer ${index + 1}`
   r.skip((3 - (nameLen % 4)) % 4)
   let sectionDivider = 0
-  let levels: LevelsParams | undefined
+  let adjustment: PSDAdjustment | undefined
+  let unsupportedAdjustment: string | undefined
+  let vectorMask: PSDLayerInfo['vectorMask']
+  let shape = false
+  let hasVectorMask = false
   while (extraEnd - r.offset >= 12) {
     const signature = r.ascii(4)
     if (signature !== '8BIM' && signature !== '8B64') throw new Error('Invalid PSD layer tag')
@@ -328,15 +517,19 @@ function readRecord(r: PSDReader, blockEnd: number, isPSB: boolean, warnings: Se
       warnings.add('Text layers use their raster previews.')
     } else if (['SoLd', 'SoLE', 'PlLd', 'plLd'].includes(key)) {
       warnings.add('Smart objects use raster previews. Embedded originals and links are omitted.')
-    } else if (['vmsk', 'vsms', 'SoCo', 'GdFl', 'PtFl', 'vstk'].includes(key)) {
+    } else if (key === 'vmsk' || key === 'vsms') {
+      if (hasVectorMask) throw new Error('Conflicting PSD vector masks')
+      hasVectorMask = true
+      vectorMask = readVectorMask(r, end, width, height)
+    } else if (['SoCo', 'GdFl', 'PtFl', 'vstk', 'vscg'].includes(key)) {
+      shape = true
       warnings.add('Shapes, fills and vector masks may lose their paths or appearance.')
     } else if (['lrFX', 'lfx2', 'lmfx'].includes(key)) {
       warnings.add('Layer effects are omitted.')
-    } else if (key === 'levl') {
-      levels = readLevels(r, end)
-      if (!levels) warnings.add('Advanced Levels settings are omitted.')
     } else if (adjustments.has(key)) {
-      warnings.add('Unsupported adjustments are omitted.')
+      if (adjustment || unsupportedAdjustment) throw new Error('Conflicting PSD adjustment records')
+      adjustment = readAdjustment(r, key, end, warnings)
+      if (!adjustment) unsupportedAdjustment = key
     } else if (key === 'iOpa' && r.u8() !== 255) {
       warnings.add('Separate fill opacity is omitted.')
     }
@@ -345,14 +538,41 @@ function readRecord(r: PSDReader, blockEnd: number, isPSB: boolean, warnings: Se
   }
   if (r.offset > extraEnd) throw new Error('Invalid PSD layer record length')
   r.offset = extraEnd
+  if (shape || mask) vectorMask = undefined
   if (!BLEND_MODE_MAP[blendKey]) warnings.add(`Unknown blend mode “${blendKey}” becomes Normal.`)
   const blendMode = BLEND_MODE_MAP[blendKey] ?? 'normal'
-  return { ...bounds, name, channels, blendMode, opacity, visible, clipped, sectionDivider, mask, levels }
+  if (adjustment && (clipped || blendMode !== 'normal'))
+    warnings.add('Adjustment clipping and non-normal blending may render differently.')
+  return {
+    ...bounds,
+    name,
+    channels,
+    blendMode,
+    opacity,
+    visible,
+    clipped,
+    sectionDivider,
+    mask,
+    adjustment,
+    unsupportedAdjustment,
+    vectorMask,
+    unsupportedVectorMask: hasVectorMask && !vectorMask,
+  }
 }
 
-async function readLayerBlock(r: PSDReader, end: number, isPSB: boolean, depth: number, warnings: Set<string>) {
+async function readLayerBlock(
+  r: PSDReader,
+  end: number,
+  isPSB: boolean,
+  depth: number,
+  warnings: Set<string>,
+  width: number,
+  height: number,
+) {
   const count = Math.abs(r.i16())
-  const layers: PSDLayerInfo[] = Array.from({ length: count }, (_, i) => readRecord(r, end, isPSB, warnings, i))
+  const layers: PSDLayerInfo[] = Array.from({ length: count }, (_, i) =>
+    readRecord(r, end, isPSB, warnings, i, width, height),
+  )
   let decoded = 0
   for (const layer of layers) {
     for (const channel of layer.channels) {
@@ -374,6 +594,41 @@ async function readLayerBlock(r: PSDReader, end: number, isPSB: boolean, depth: 
     }
   }
   return layers
+}
+
+export function psdRGBProfile(bytes: Uint8Array): ICCProfile {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const invalid = () => new Error('Invalid RGB profile in PSD')
+  if (
+    bytes.length < 132 ||
+    view.getUint32(0) !== bytes.length ||
+    String.fromCharCode(...bytes.subarray(16, 20)) !== 'RGB ' ||
+    String.fromCharCode(...bytes.subarray(36, 40)) !== 'acsp'
+  )
+    throw invalid()
+  const count = view.getUint32(128)
+  const tableEnd = 132 + 12 * count
+  if (tableEnd > bytes.length || !count) throw invalid()
+  let description: string | undefined
+  for (let i = 132; i < tableEnd; i += 12) {
+    const offset = view.getUint32(i + 4),
+      length = view.getUint32(i + 8)
+    if (offset < tableEnd || length < 8 || offset + length > bytes.length) throw invalid()
+    // ICC v4 stores the profile description in a localized UTF-16 table.
+    if (
+      String.fromCharCode(...bytes.subarray(i, i + 4)) === 'desc' &&
+      String.fromCharCode(...bytes.subarray(offset, offset + 4)) === 'mluc'
+    ) {
+      if (length < 28 || !view.getUint32(offset + 8) || view.getUint32(offset + 12) !== 12) throw invalid()
+      const n = view.getUint32(offset + 20),
+        start = view.getUint32(offset + 24)
+      if (n % 2 || start < 28 || start + n > length) throw invalid()
+      description = new TextDecoder('utf-16be')
+        .decode(bytes.subarray(offset + start, offset + start + n))
+        .replace(/\0+$/, '')
+    }
+  }
+  return description ? { name: description, data: bytes } : parseICCProfile(bytes)
 }
 
 export async function importPSD(
@@ -417,13 +672,8 @@ export async function importPSD(
       if (horizontal !== vertical)
         warnings.add('Different horizontal and vertical resolutions are converted to one print resolution.')
     } else if (id === 1039) {
-      const bytes = r.bytes(len)
-      iccProfile = parseICCProfile(bytes)
-      if (
-        String.fromCharCode(...bytes.subarray(16, 20)) !== 'RGB ' ||
-        String.fromCharCode(...bytes.subarray(36, 40)) !== 'acsp'
-      )
-        throw new Error('Invalid RGB profile in PSD')
+      if (iccProfile) throw new Error('Conflicting PSD color profiles')
+      iccProfile = psdRGBProfile(r.bytes(len))
       warnings.add(`Embedded profile “${iccProfile.name}” is preserved. Preview assumes sRGB and may differ.`)
     } else r.skip(len)
     r.skip(len % 2)
@@ -432,7 +682,7 @@ export async function importPSD(
   let records: PSDLayerInfo[] = []
   if (maskEnd > r.offset) {
     const infoEnd = r.end(r.size(isPSB), maskEnd)
-    if (infoEnd > r.offset) records = await readLayerBlock(r, infoEnd, isPSB, depth, warnings)
+    if (infoEnd > r.offset) records = await readLayerBlock(r, infoEnd, isPSB, depth, warnings, width, height)
     r.offset = infoEnd
     if (maskEnd - r.offset >= 4) r.offset = r.end(r.u32(), maskEnd)
     // 16-bit files can place the entire layer table in a global tagged block.
@@ -443,7 +693,7 @@ export async function importPSD(
       const len = r.size(isPSB && largeKeys.has(key))
       const end = r.end(len, maskEnd)
       if (key === 'Layr' || key === 'Lr16')
-        records = await readLayerBlock(r, end, isPSB, key === 'Lr16' ? 16 : depth, warnings)
+        records = await readLayerBlock(r, end, isPSB, key === 'Lr16' ? 16 : depth, warnings, width, height)
       r.offset = end + ((4 - (len % 4)) % 4)
     }
     r.offset = maskEnd
@@ -480,6 +730,11 @@ export async function importPSD(
       stack.push([])
       continue
     }
+    if (record.unsupportedVectorMask) {
+      const message = `Unsupported vector mask on “${record.name}” will be omitted. Layer visibility may change.`
+      if (!review) throw new Error(message)
+      warnings.add(message)
+    }
     let layer: Layer
     const common = {
       id: uuid(),
@@ -495,8 +750,13 @@ export async function importPSD(
     if (record.sectionDivider === 1 || record.sectionDivider === 2) {
       if (stack.length === 1) throw new Error('Unbalanced PSD group')
       layer = { ...common, type: 'group', children: stack.pop()! }
-    } else if (record.levels) {
-      layer = { ...common, type: 'adjustment', adjustmentType: 'levels', params: record.levels }
+    } else if (record.unsupportedAdjustment) {
+      const message = `Unsupported adjustment “${record.name}” (${record.unsupportedAdjustment}) will be omitted.`
+      if (!review) throw new Error(message)
+      warnings.add(message)
+      continue
+    } else if (record.adjustment) {
+      layer = { ...common, ...record.adjustment }
     } else {
       if (!record.width || !record.height) {
         warnings.add('Empty layers without pixel data are omitted.')
@@ -540,6 +800,22 @@ export async function importPSD(
         opacity: 1,
       }
     } else if (mask) warnings.add('Mask without pixel data is omitted.')
+    if (record.vectorMask) {
+      layer.maskType = 'vector'
+      layer.mask = {
+        ...common,
+        id: uuid(),
+        name: 'Vector mask',
+        type: 'vector',
+        visible: record.vectorMask.visible,
+        blendMode: 'normal',
+        opacity: 1,
+        clipToBelow: false,
+        paths: [record.vectorMask.path],
+        fill: { type: 'solid', color: '#ffffff', opacity: 1 },
+        stroke: null,
+      }
+    }
     stack.at(-1)!.push(layer)
   }
   if (stack.length !== 1) throw new Error('Unbalanced PSD group')

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
 import { activeInkLayer, changeInkStroke, createInkLayer, inkModes, selectedInkMark, useInkTool } from '@/tools/ink'
 import type { Stroke } from '@/types'
@@ -13,6 +14,7 @@ const control = {
 }
 
 export function InkControls() {
+  const tr = useLabel()
   const board = useEditorStore((s) =>
     s.viewport.artboardId ? s.document.artboards.find((a) => a.id === s.viewport.artboardId) : getActiveArtboard(),
   )
@@ -27,11 +29,11 @@ export function InkControls() {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
       <button type="button" style={control} onClick={() => createInkLayer(board)}>
-        New ink layer
+        {tr('New ink layer')}
       </button>
       {groups.length > 0 && (
         <select
-          aria-label="Ink layer"
+          aria-label={tr('Ink layer')}
           style={{ ...control, maxWidth: 125 }}
           value={group?.id ?? ''}
           onChange={(e) => {
@@ -40,7 +42,7 @@ export function InkControls() {
             useInkTool.setState({ mode: 'draw' })
           }}
         >
-          <option value="">Separate strokes</option>
+          <option value="">{tr('Separate strokes')}</option>
           {groups.map((g) => (
             <option value={g.id} key={g.id}>
               {g.name}
@@ -48,37 +50,37 @@ export function InkControls() {
           ))}
         </select>
       )}
-      {group && !editable && <span>Ink layer unavailable</span>}
+      {group && !editable && <span>{tr('Ink layer unavailable')}</span>}
       {editable && (
         <>
           <select
-            aria-label="Ink action"
+            aria-label={tr('Ink action')}
             style={control}
             value={tool.mode}
             onChange={(e) => useInkTool.setState({ mode: e.currentTarget.value as keyof typeof inkModes })}
           >
             {Object.entries(inkModes).map(([k, label]) => (
               <option value={k} key={k}>
-                {label}
+                {tr(label)}
               </option>
             ))}
           </select>
           {tool.mode === 'draw' && (
             <>
               <select
-                aria-label="Ink pen"
+                aria-label={tr('Ink pen')}
                 style={control}
                 value={tool.pen}
                 onChange={(e) => useInkTool.setState({ pen: e.currentTarget.value as typeof tool.pen })}
               >
-                <option value="round">Round</option>
-                <option value="square">Square</option>
-                <option value="taper">Tapered</option>
+                <option value="round">{tr('Round')}</option>
+                <option value="square">{tr('Square')}</option>
+                <option value="taper">{tr('Tapered')}</option>
               </select>
               <label>
-                Opacity{' '}
+                {tr('Opacity')}{' '}
                 <input
-                  aria-label="Ink opacity"
+                  aria-label={tr('Ink opacity')}
                   style={{ ...control, width: 52 }}
                   type="number"
                   min={0}
@@ -98,31 +100,31 @@ export function InkControls() {
             <span key={mark.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <input
                 type="color"
-                aria-label="Selected ink color"
+                aria-label={tr('Selected ink color')}
                 style={{ ...control, width: 32 }}
                 value={mark.stroke.color}
                 onChange={(e) => changeInkStroke(board, group, { color: e.currentTarget.value })}
               />
               <select
-                aria-label="Selected ink cap"
+                aria-label={tr('Selected ink cap')}
                 style={control}
                 value={mark.stroke.linecap}
                 onChange={(e) => changeInkStroke(board, group, { linecap: e.currentTarget.value as Stroke['linecap'] })}
               >
-                <option value="round">Round</option>
-                <option value="square">Square</option>
-                <option value="butt">Flat</option>
+                <option value="round">{tr('Round')}</option>
+                <option value="square">{tr('Square')}</option>
+                <option value="butt">{tr('Flat')}</option>
               </select>
               {(['width', 'opacity'] as const).map((property) => {
                 const opacity = property === 'opacity'
                 const value = opacity ? Math.round(mark.stroke.opacity * 100) : mark.stroke.width
                 return (
                   <label key={property}>
-                    {opacity ? 'Opacity' : 'Width'}{' '}
+                    {tr(opacity ? 'Opacity' : 'Width')}{' '}
                     <input
                       key={value}
                       style={{ ...control, width: 54 }}
-                      aria-label={`Selected ink ${property}`}
+                      aria-label={tr(`Selected ink ${property}`)}
                       type="number"
                       min={opacity ? 0 : 0.1}
                       max={opacity ? 100 : 1000}

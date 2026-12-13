@@ -7,6 +7,9 @@ import type { GroupLayer } from '@/types'
 import en from '@/i18n/en.json'
 import es from '@/i18n/es.json'
 import labels from '@/i18n/labels.es.json'
+import { translateLabel, useLanguage } from '@/i18n'
+import { getBuiltInPresets } from '@/tools/brush-presets'
+import { inkModes } from '@/tools/ink'
 import { PANEL_DEFINITIONS } from '@/ui/panels/panel-registry'
 import { toolLabel } from '@/ui/toolbar'
 
@@ -40,6 +43,32 @@ describe('document UI', () => {
     for (const [english, spanish] of Object.entries(labels)) {
       expect(spanish.trim()).not.toBe('')
       expect(spanish.match(/\{[^}]+\}/g)).toEqual(english.match(/\{[^}]+\}/g))
+    }
+  })
+
+  test('built-in drawing, recovery and export labels follow the current language', () => {
+    const initial = useLanguage.getState().locale
+    const actions = [
+      ...Object.values(inkModes),
+      ...getBuiltInPresets().map((brush) => brush.name),
+      'Ink action',
+      'Pen dynamics',
+      'Sample for history brush',
+      'Undo (hold for history)',
+      'Revert to this version',
+      'Save Recovery File',
+      'Export preview',
+      'Choose a CMYK printer ICC profile in Export.',
+      'Could not restore the local draft.',
+    ]
+    try {
+      useLanguage.setState({ locale: 'es' })
+      for (const action of actions) expect(translateLabel(action)).not.toBe(action)
+      expect(translateLabel('Pen dynamics')).toBe('Dinámica del lápiz')
+      useLanguage.setState({ locale: 'en' })
+      expect(actions.map(translateLabel)).toEqual(actions)
+    } finally {
+      useLanguage.setState({ locale: initial })
     }
   })
 

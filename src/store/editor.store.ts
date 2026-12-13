@@ -2078,15 +2078,17 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       const beforeId = storeSnapshot(extractRegion(chunkId, beforeData, bbox))
       const afterId = storeSnapshot(extractRegion(chunkId, afterData, bbox))
 
-      set(
-        appendHistory(state, {
+      set({
+        // Pixel buffers live outside Immer, but the viewport still needs to repaint on commit.
+        document: { ...state.document },
+        ...appendHistory(state, {
           description,
           patches: [],
           inversePatches: [],
           rasterBeforeId: beforeId,
           rasterAfterId: afterId,
         }),
-      )
+      })
     },
 
     setDirty(dirty) {

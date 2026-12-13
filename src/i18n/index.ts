@@ -29,3 +29,7 @@ const labels = {
 export function useLabel() {
   return useLanguage((state) => labels[state.locale])
 }
+
+export function translateLabel(label: string) {
+  return labels[useLanguage.getState().locale](label)
+}

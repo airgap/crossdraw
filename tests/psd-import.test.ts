@@ -18,6 +18,7 @@ function buildPSD(opts?: {
     visible?: boolean
     blendMode?: string
     sectionDivider?: number
+    tag?: { key: string; bytes: number[] }
     channels?: { id: number; data: Uint8Array }[]
   }[]
 }): ArrayBuffer {
@@ -144,7 +145,8 @@ function buildPSD(opts?: {
         sectionDividerSize = 16
       }
 
-      const extraDataLen = 4 + 4 + nameTotal + sectionDividerSize
+      const tagSize = layer.tag ? 12 + layer.tag.bytes.length + (layer.tag.bytes.length % 2) : 0
+      const extraDataLen = 4 + 4 + nameTotal + sectionDividerSize + tagSize
       lU32BE(extraDataLen)
 
       // Layer mask data length = 0
@@ -163,6 +165,12 @@ function buildPSD(opts?: {
         lString('lsct')
         lU32BE(4)
         lU32BE(layer.sectionDivider)
+      }
+      if (layer.tag) {
+        lString('8BIM' + layer.tag.key)
+        lU32BE(layer.tag.bytes.length)
+        layerInfoParts.push(...layer.tag.bytes)
+        if (layer.tag.bytes.length % 2) lU8(0)
       }
     }
 
@@ -632,6 +640,164 @@ describe('importPSD', () => {
 
       const doc = await importPSD(buf)
       expect(doc.artboards[0]!.layers[0]!.blendMode).toBe(expected as any)
+    }
+  })
+})
+
+describe('independent PSD adjustment records', () => {
+  const bounds = { top: 0, left: 0, bottom: 0, right: 0 }
+  const base = { ...bounds, name: 'Source', bottom: 1, right: 1 }
+  function tagged(key: string, bytes: number[]) {
+    return { ...bounds, name: key, tag: { key, bytes } }
+  }
+  const hue = [0, 2, 0, 0, 0, 0, 0, 25, 0, 0, 255, 226, 0, 42, 255, 247, ...new Array(84).fill(0)]
+  const curves = [0, 0, 1, 0, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0, 144, 0, 80, 0, 255, 0, 255]
+  const mixer = [
+    0,
+    1,
+    0,
+    0,
+    ...[0, 110, 255, 246, 0, 0, 0, 0, 0, 0],
+    ...[0, 0, 0, 100, 0, 0, 0, 0, 0, 0],
+    ...[0, 0, 0, 0, 0, 100, 0, 0, 0, 0],
+    ...new Array(10).fill(0),
+  ]
+  function changed(bytes: number[], offset: number, value: number) {
+    const copy = bytes.slice()
+    copy[offset] = value
+    return copy
+  }
+
+  it('reads signed hue and mixer values, output-first curves and padded or unpadded level fields', async () => {
+    const bytes = buildPSD({
+      layers: [
+        base,
+        tagged('nvrt', []),
+        tagged('thrs', [0, 70]),
+        tagged('post', [0, 12, 0, 0]),
+        tagged('hue2', hue),
+        tagged('curv', curves),
+        tagged('mixr', mixer),
+      ],
+    })
+    const layers = (await importPSD(bytes)).artboards[0]!.layers
+    expect(layers).toHaveLength(7)
+    expect(layers[1]).toMatchObject({ type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'invert' } })
+    expect(layers[2]).toMatchObject({ filterParams: { adjustType: 'threshold', thresholdValue: 70 } })
+    expect(layers[3]).toMatchObject({ filterParams: { adjustType: 'posterize', levels: 12 } })
+    expect(layers[4]).toMatchObject({
+      type: 'adjustment',
+      adjustmentType: 'hue-sat',
+      params: { hue: -30, saturation: 42, lightness: -9 },
+    })
+    expect(layers[5]).toMatchObject({
+      adjustmentType: 'curves',
+      params: {
+        points: [
+          [0, 0],
+          [80, 144],
+          [255, 255],
+        ],
+      },
+    })
+    expect(layers[6]).toMatchObject({
+      filterParams: {
+        adjustType: 'channel-mixer',
+        channelMatrix: { rr: 1.1, rg: -0.1, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 },
+      },
+    })
+  })
+  it('requires explicit review for unsupported versions, colorize, channel controls and conflicting extended curves', async () => {
+    for (const record of [
+      tagged('hue2', changed(hue, 1, 3)),
+      tagged('hue2', changed(hue, 2, 1)),
+      tagged('hue2', changed(hue, 27, 1)),
+      tagged('mixr', changed(mixer, 1, 2)),
+      tagged('mixr', changed(mixer, 3, 1)),
+      tagged('mixr', changed(mixer, 13, 20)),
+      tagged('curv', changed(curves, 2, 2)),
+      tagged('curv', changed(curves, 6, 2)),
+      tagged('curv', [...curves, 67, 114, 118, 32, 0, 4, 0, 0, 0, 1, 0, 0, ...changed(curves.slice(7), 7, 23)]),
+      tagged('post', [0, 1]),
+      tagged('thrs', [1, 1]),
+    ]) {
+      const bytes = buildPSD({ layers: [base, record] })
+      await expect(importPSD(bytes)).rejects.toThrow('Unsupported adjustment')
+      let warnings: readonly string[] = []
+      await expect(
+        importPSD(bytes, (w) => {
+          warnings = w
+          return false
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      expect(warnings.join(' ')).toContain(record.name)
+      expect((await importPSD(bytes, () => true)).artboards[0]!.layers.map((l) => l.name)).toEqual(['Source'])
+    }
+  })
+  it('bounds each adjustment before accessing subsequent layer records', async () => {
+    for (const record of [
+      tagged('curv', curves.slice(0, -1)),
+      tagged('mixr', mixer.slice(0, -1)),
+      tagged('post', [0]),
+      tagged('hue2', hue.slice(0, -1)),
+    ]) {
+      await expect(importPSD(buildPSD({ layers: [record, base] }), () => true)).rejects.toThrow(
+        'Invalid PSD block length',
+      )
+    }
+  })
+})
+
+describe('independent PSD vector mask records', () => {
+  function documentBytes(mask: number[]) {
+    return buildPSD({
+      width: 4,
+      height: 2,
+      layers: [{ name: 'Masked', top: 0, left: 0, bottom: 2, right: 4, tag: { key: 'vmsk', bytes: mask } }],
+    })
+  }
+  const fill = [0, 6, ...new Array(24).fill(0), 0, 8, ...new Array(24).fill(0)]
+  const closed = [0, 0, 0, 3, 0, 1, 0, 1, ...new Array(18).fill(0)]
+  const knot = (y: number, x: number) => [0, 2, ...Array(3).fill([y, 0, 0, 0, x, 0, 0, 0]).flat()]
+  const triangle = [0, 0, 0, 3, 0, 0, 0, 0, ...fill, ...closed, ...knot(0, 0), ...knot(0, 1), ...knot(1, 1)]
+  it('converts document-normalized Y/X in 8.24 format to path vertices', async () => {
+    const imported = await importPSD(documentBytes(triangle))
+    expect(imported.artboards[0]!.layers[0]!.mask).toMatchObject({
+      type: 'vector',
+      visible: true,
+      paths: [
+        {
+          closed: true,
+          fillRule: 'evenodd',
+          segments: [
+            { type: 'move', x: 0, y: 0 },
+            { type: 'line', x: 4, y: 0 },
+            { type: 'line', x: 4, y: 2 },
+            { type: 'close' },
+          ],
+        },
+      ],
+    })
+  })
+  it('refuses truncated knots and requires review before losing inverted, compound or unknown-version masks', async () => {
+    await expect(importPSD(documentBytes(triangle.slice(0, -1)), () => true)).rejects.toThrow(
+      'Invalid PSD block length',
+    )
+    for (const mask of [
+      [0, 0, 0, 4, ...triangle.slice(4)],
+      [...triangle.slice(0, 7), 1, ...triangle.slice(8)],
+      [...triangle, ...triangle.slice(60)],
+    ]) {
+      const bytes = documentBytes(mask)
+      await expect(importPSD(bytes)).rejects.toThrow('Unsupported vector mask')
+      let report: readonly string[] = []
+      await expect(
+        importPSD(bytes, (w) => {
+          report = w
+          return false
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      expect(report.join(' ')).toContain('Masked')
     }
   })
 })

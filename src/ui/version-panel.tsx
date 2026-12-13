@@ -1,3 +1,4 @@
+import { useLanguage, useLabel, translateLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { addToast } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
@@ -18,10 +19,12 @@ import {
 } from '@/versioning/version-store'
 
 function versionError(error: unknown) {
-  addToast(`Version operation failed. ${String(error)}`, 'error')
+  addToast(`${translateLabel('Version operation failed.')} ${String(error)}`, 'error')
 }
 
 export function VersionPanel() {
+  const tr = useLabel()
+  const locale = useLanguage((s) => s.locale)
   const document = useEditorStore((s) => s.document)
   const [snapshots, setSnapshots] = useState<VersionSnapshot[]>([])
   const [branches, setBranches] = useState<VersionBranch[]>([])
@@ -229,7 +232,7 @@ export function VersionPanel() {
       {/* Branch selector */}
       <div style={{ padding: 'var(--space-2)', borderBottom: '1px solid var(--border-subtle)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-1)', marginBottom: 'var(--space-1)' }}>
-          <label style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>Branch:</label>
+          <label style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>{tr('Branch:')}</label>
           <select
             value={activeBranch}
             onChange={(e) => {
@@ -258,7 +261,7 @@ export function VersionPanel() {
           </select>
           <button
             onClick={() => setShowNewBranch(!showNewBranch)}
-            title="New branch"
+            title={tr('New branch')}
             style={{
               background: 'var(--bg-input)',
               border: '1px solid var(--border-default)',
@@ -277,7 +280,7 @@ export function VersionPanel() {
           <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
             <input
               type="text"
-              placeholder="Branch name..."
+              placeholder={tr('Branch name...')}
               value={newBranchName}
               onChange={(e) => setNewBranchName(e.target.value)}
               onKeyDown={(e) => {
@@ -305,7 +308,7 @@ export function VersionPanel() {
                 fontSize: 'var(--font-size-sm)',
               }}
             >
-              Create
+              {tr('Create')}
             </button>
           </div>
         )}
@@ -316,7 +319,7 @@ export function VersionPanel() {
         <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
           <input
             type="text"
-            placeholder="Version name..."
+            placeholder={tr('Version name...')}
             value={snapshotName}
             onChange={(e) => setSnapshotName(e.target.value)}
             onKeyDown={(e) => {
@@ -345,7 +348,7 @@ export function VersionPanel() {
               fontSize: 'var(--font-size-sm)',
             }}
           >
-            Save
+            {tr('Save')}
           </button>
         </div>
       </div>
@@ -365,13 +368,13 @@ export function VersionPanel() {
             fontSize: 'var(--font-size-sm)',
           }}
         >
-          Merge Branch...
+          {tr('Merge Branch...')}
         </button>
 
         {showMerge && (
           <div style={{ marginTop: 'var(--space-1)' }}>
             <div style={{ display: 'flex', gap: 'var(--space-1)', alignItems: 'center' }}>
-              <label style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>From:</label>
+              <label style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>{tr('From:')}</label>
               <select
                 value={mergeBranchName}
                 onChange={(e) => setMergeBranchName(e.target.value)}
@@ -385,7 +388,7 @@ export function VersionPanel() {
                   fontSize: 'var(--font-size-sm)',
                 }}
               >
-                <option value="">Select branch...</option>
+                <option value="">{tr('Select branch...')}</option>
                 {branches
                   .filter((b) => b.name !== activeBranch)
                   .map((b) => (
@@ -407,7 +410,7 @@ export function VersionPanel() {
                   fontSize: 'var(--font-size-sm)',
                 }}
               >
-                Merge
+                {tr('Merge')}
               </button>
             </div>
           </div>
@@ -418,7 +421,7 @@ export function VersionPanel() {
       {mergeConflicts.length > 0 && (
         <div style={{ padding: 'var(--space-2)', borderBottom: '1px solid var(--border-subtle)' }}>
           <div style={{ color: '#f59e0b', fontWeight: 'bold', marginBottom: 'var(--space-1)' }}>
-            Merge Conflicts ({mergeConflicts.length})
+            {tr('Merge Conflicts')} ({mergeConflicts.length})
           </div>
           {mergeConflicts.map((conflict, i) => (
             <div
@@ -431,7 +434,9 @@ export function VersionPanel() {
                 border: '1px solid var(--border-default)',
               }}
             >
-              <div style={{ color: 'var(--text-primary)', marginBottom: 4 }}>{conflict.layerName} (Layer)</div>
+              <div style={{ color: 'var(--text-primary)', marginBottom: 4 }}>
+                {conflict.layerName} ({tr('Layer')})
+              </div>
               <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
                 <button
                   onClick={() => handleResolveConflict(i, 'ours')}
@@ -446,7 +451,7 @@ export function VersionPanel() {
                     fontSize: 'var(--font-size-sm)',
                   }}
                 >
-                  Keep Ours
+                  {tr('Keep Ours')}
                 </button>
                 <button
                   onClick={() => handleResolveConflict(i, 'theirs')}
@@ -461,7 +466,7 @@ export function VersionPanel() {
                     fontSize: 'var(--font-size-sm)',
                   }}
                 >
-                  Keep Theirs
+                  {tr('Keep Theirs')}
                 </button>
               </div>
             </div>
@@ -481,7 +486,7 @@ export function VersionPanel() {
               marginTop: 'var(--space-1)',
             }}
           >
-            Apply Resolutions
+            {tr('Apply Resolutions')}
           </button>
         </div>
       )}
@@ -490,7 +495,7 @@ export function VersionPanel() {
       <div style={{ flex: 1, overflowY: 'auto', padding: 'var(--space-1)' }}>
         {branchSnapshots.length === 0 && (
           <div style={{ color: 'var(--text-disabled)', padding: 'var(--space-2)', textAlign: 'center' }}>
-            No versions saved yet
+            {tr('No versions saved yet')}
           </div>
         )}
 
@@ -531,7 +536,7 @@ export function VersionPanel() {
                     color: selectedSnapshotId === snapshot.id ? 'rgba(255,255,255,0.7)' : 'var(--text-disabled)',
                   }}
                 >
-                  {new Date(snapshot.timestamp).toLocaleString()}
+                  {new Date(snapshot.timestamp).toLocaleString(locale)}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
@@ -540,7 +545,7 @@ export function VersionPanel() {
                     e.stopPropagation()
                     setConfirmRevert(snapshot.id)
                   }}
-                  title="Revert to this version"
+                  title={tr('Revert to this version')}
                   style={{
                     background: 'transparent',
                     border: 'none',
@@ -557,7 +562,7 @@ export function VersionPanel() {
                     e.stopPropagation()
                     handleDeleteSnapshot(snapshot.id).catch(versionError)
                   }}
-                  title="Delete version"
+                  title={tr('Delete version')}
                   style={{
                     background: 'transparent',
                     border: 'none',
@@ -584,7 +589,10 @@ export function VersionPanel() {
                 }}
               >
                 <div style={{ color: 'var(--text-primary)', marginBottom: 4 }}>
-                  Revert to &quot;{snapshot.name}&quot;? This replaces the current drawing and clears Undo.
+                  {tr('Revert to "{name}"? This replaces the current drawing and clears Undo.').replace(
+                    '{name}',
+                    () => snapshot.name,
+                  )}
                 </div>
                 <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
                   <button
@@ -600,7 +608,7 @@ export function VersionPanel() {
                       fontSize: 'var(--font-size-sm)',
                     }}
                   >
-                    Revert
+                    {tr('Revert')}
                   </button>
                   <button
                     onClick={() => setConfirmRevert(null)}
@@ -615,7 +623,7 @@ export function VersionPanel() {
                       fontSize: 'var(--font-size-sm)',
                     }}
                   >
-                    Cancel
+                    {tr('Cancel')}
                   </button>
                 </div>
               </div>
@@ -635,32 +643,34 @@ export function VersionPanel() {
           }}
         >
           <div style={{ color: 'var(--text-secondary)', fontWeight: 'bold', marginBottom: 'var(--space-1)' }}>
-            Changes since selected version
+            {tr('Changes since selected version')}
           </div>
 
           {diff.addedArtboards.map((ab) => (
-            <DiffEntry key={`ab-add-${ab.id}`} kind="added" label={`Artboard: ${ab.name}`} />
+            <DiffEntry key={`ab-add-${ab.id}`} kind="added" label={`${tr('Artboard')}: ${ab.name}`} />
           ))}
           {diff.removedArtboards.map((ab) => (
-            <DiffEntry key={`ab-rm-${ab.id}`} kind="removed" label={`Artboard: ${ab.name}`} />
+            <DiffEntry key={`ab-rm-${ab.id}`} kind="removed" label={`${tr('Artboard')}: ${ab.name}`} />
           ))}
           {diff.addedLayers.map((entry) => (
-            <DiffEntry key={`l-add-${entry.layer.id}`} kind="added" label={`Layer: ${entry.layer.name}`} />
+            <DiffEntry key={`l-add-${entry.layer.id}`} kind="added" label={`${tr('Layer')}: ${entry.layer.name}`} />
           ))}
           {diff.removedLayers.map((entry) => (
-            <DiffEntry key={`l-rm-${entry.layer.id}`} kind="removed" label={`Layer: ${entry.layer.name}`} />
+            <DiffEntry key={`l-rm-${entry.layer.id}`} kind="removed" label={`${tr('Layer')}: ${entry.layer.name}`} />
           ))}
           {diff.modifiedLayers.map((entry) => (
-            <DiffEntry key={`l-mod-${entry.layerId}`} kind="modified" label={`Layer: ${entry.layerName}`} />
+            <DiffEntry key={`l-mod-${entry.layerId}`} kind="modified" label={`${tr('Layer')}: ${entry.layerName}`} />
           ))}
 
-          {diff.pixelsChanged && <DiffEntry kind="modified" label="Raster pixels" />}
+          {diff.pixelsChanged && <DiffEntry kind="modified" label={tr('Raster pixels')} />}
           {!diff.pixelsChanged &&
             diff.addedLayers.length === 0 &&
             diff.removedLayers.length === 0 &&
             diff.modifiedLayers.length === 0 &&
             diff.addedArtboards.length === 0 &&
-            diff.removedArtboards.length === 0 && <div style={{ color: 'var(--text-disabled)' }}>No changes</div>}
+            diff.removedArtboards.length === 0 && (
+              <div style={{ color: 'var(--text-disabled)' }}>{tr('No changes')}</div>
+            )}
         </div>
       )}
     </div>
