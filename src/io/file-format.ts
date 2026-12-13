@@ -53,14 +53,19 @@ export function encodeDocument(doc: DesignDocument, pixels?: (id: string) => Ima
 }
 
 // A file may reuse every chunk ID of the document it replaces.
-export const beforePixelRestore = new Set<() => void>()
+export const beforeDocumentReplacement = new Set<() => void>()
+
+export function prepareDocumentReplacement() {
+  // Outgoing drafts need their pixels before the store releases the previous history.
+  for (const before of beforeDocumentReplacement) before()
+}
 
 /**
  * Decode a .crow binary buffer back to a DesignDocument.
  */
 export function decodeDocument(buffer: ArrayBuffer): DesignDocument {
   const { document, chunks } = parseDocument(buffer)
-  for (const before of beforePixelRestore) before()
+  prepareDocumentReplacement()
   restoreRasterChunks(chunks)
   return document
 }

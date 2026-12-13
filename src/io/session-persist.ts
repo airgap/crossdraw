@@ -5,7 +5,7 @@ import { beforeMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
 import { checksum } from '@/io/checksum'
 import { beforeEraserStroke, isEraserDrawing } from '@/tools/eraser'
 import { useEditorStore } from '@/store/editor.store'
-import { encodeDocument, decodeDocument, parseDocument, beforePixelRestore } from '@/io/file-format'
+import { encodeDocument, decodeDocument, parseDocument, beforeDocumentReplacement } from '@/io/file-format'
 import { loadDocumentFonts } from '@/fonts/loader'
 import { beforeBrushStroke, isBrushDrawing } from '@/tools/brush'
 import { isPencilDrawing } from '@/tools/pencil'
@@ -242,7 +242,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     return writes
   }
 
-  beforePixelRestore.add(flush)
+  beforeDocumentReplacement.add(flush)
   const unsubscribe = useEditorStore.subscribe((state, prev) => {
     if (state.document.id !== prev.document.id) {
       flush()
@@ -274,7 +274,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pagehide', flush)
   return () => {
-    beforePixelRestore.delete(flush)
+    beforeDocumentReplacement.delete(flush)
     unsubscribe()
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('pagehide', flush)

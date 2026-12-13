@@ -57,7 +57,7 @@ import type {
   Gradient,
   Transform,
 } from '@/types'
-import { beforePixelRestore, decodeDocument, encodeDocument } from '@/io/file-format'
+import { beforeDocumentReplacement, prepareDocumentReplacement, decodeDocument, encodeDocument } from '@/io/file-format'
 import { loadDocumentFonts } from '@/fonts/loader'
 import { isElectron } from '@/io/electron-bridge'
 import {
@@ -1033,7 +1033,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Document
     newDocument(opts) {
-      cancelDocumentInteractions()
+      prepareDocumentReplacement()
       set({
         document: createDefaultDocument(opts),
         cloudFileId: null,
@@ -3918,7 +3918,7 @@ useEditorStore.subscribe((next, previous) => {
 })
 
 // Cancel before replacing pixels, since two files can share chunk IDs.
-export function cancelDocumentInteractions() {
+function cancelDocumentInteractions() {
   clearLinkedImages()
   useEditorStore.getState().stopAnimationPlayback()
   if (isFilling()) cancelPaintFill()
@@ -3931,4 +3931,4 @@ export function cancelDocumentInteractions() {
   useHistoryBrush.setState({ source: null })
 }
 
-beforePixelRestore.add(cancelDocumentInteractions)
+beforeDocumentReplacement.add(cancelDocumentInteractions)

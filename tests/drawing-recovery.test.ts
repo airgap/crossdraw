@@ -7,7 +7,7 @@ import { useEditorStore } from '@/store/editor.store'
 import { useToastStore } from '@/ui/toast'
 import { beginStroke, paintStroke, endStroke, cancelBrushStroke, isBrushDrawing } from '@/tools/brush'
 import { sampleHistory, useHistoryBrush } from '@/tools/history-brush'
-import { decodeDocument, encodeDocument } from '@/io/file-format'
+import { beforeDocumentReplacement, decodeDocument, encodeDocument, parseDocument } from '@/io/file-format'
 
 const state = useEditorStore.getState
 const originalWindow = globalThis.window
@@ -238,4 +238,29 @@ test('retiring a shared reference retains the surviving layer across undo, branc
   for (let i = 0; i < 205; i++) state().setDocumentUnit(i % 2 ? 'px' : 'pt')
   expect(getRasterData(id)).toBe(pixels)
   expect(decodeDocument(encodeDocument(state().document))).toEqual(state().document)
+})
+
+test('New checkpoints committed paint before freeing chunks, excluding the active preview', () => {
+  const id = beginStroke()!
+  paintStroke([{ x: 3, y: 3 }], { size: 4, color: '#f04050' })
+  endStroke()
+  const previous = getRasterData(id)!.data.slice()
+  const currentId = state().document.id
+  beginStroke()
+  paintStroke([{ x: 15, y: 15 }], { size: 6, color: '#00aa55' })
+  const saved: ArrayBuffer[] = []
+  const checkpoint = () => {
+    saved.push(encodeDocument(state().document))
+  }
+  beforeDocumentReplacement.add(checkpoint)
+  try {
+    state().newDocument()
+  } finally {
+    beforeDocumentReplacement.delete(checkpoint)
+  }
+  expect(saved).toHaveLength(1)
+  const { document, chunks } = parseDocument(saved[0]!)
+  expect(document.id).toBe(currentId)
+  expect(chunks[id]!.data).toEqual(new Uint8Array(previous.buffer))
+  expect(getRasterData(id)).toBeUndefined()
 })
