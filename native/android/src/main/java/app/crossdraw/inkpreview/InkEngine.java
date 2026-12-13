@@ -1,0 +1,37 @@
+package app.crossdraw.inkpreview;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+
+final class InkEngine implements AutoCloseable {
+    static {
+        System.loadLibrary("crossdraw_android");
+    }
+
+    static final int WIDTH = 1024;
+    static final int HEIGHT = 768;
+
+    // Owned by JNI and retained across Activity configuration changes.
+    private long handle;
+    boolean modified;
+    boolean loadFailed;
+
+    InkEngine() {
+        create(WIDTH, HEIGHT);
+    }
+
+    private native void create(int width, int height);
+    public native void close();
+
+    native void begin(float x, float y, float pressure);
+    native void push(float x, float y, float pressure);
+    native boolean end();
+    native void cancel();
+    native void undo();
+    native void redo();
+    native boolean canUndo();
+    native boolean canRedo();
+    native void render(ByteBuffer rgba);
+    native byte[] encode() throws IOException;
+    native void decode(byte[] bytes) throws IOException;
+}

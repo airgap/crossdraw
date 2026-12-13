@@ -1,0 +1,13 @@
+[package]
+name = "crossdraw-android"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/main/rust/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+crossdraw-engine = { path = "../engine" }
+jni = "0.19.0"

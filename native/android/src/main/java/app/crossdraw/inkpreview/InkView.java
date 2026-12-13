@@ -1,0 +1,174 @@
+package app.crossdraw.inkpreview;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.os.Build;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Toast;
+import java.nio.ByteBuffer;
+
+final class InkView extends View {
+    private final InkEngine engine;
+    private final Runnable historyChanged;
+    private final Bitmap bitmap = Bitmap.createBitmap(
+        InkEngine.WIDTH, InkEngine.HEIGHT, Bitmap.Config.ARGB_8888);
+    private final ByteBuffer pixels = ByteBuffer.allocateDirect(bitmap.getByteCount());
+    private final RectF paper = new RectF();
+    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint cursor = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private boolean dirty = true;
+    private int pointer = MotionEvent.INVALID_POINTER_ID;
+    private boolean pen;
+    private boolean drawing;
+    private boolean hovering;
+    private float hoverX, hoverY;
+
+    InkView(Context context, InkEngine engine, Runnable historyChanged) {
+        super(context);
+        this.engine = engine;
+        this.historyChanged = historyChanged;
+        setContentDescription("Drawing surface");
+        cursor.setColor(0xff086cad);
+        cursor.setStyle(Paint.Style.STROKE);
+        cursor.setStrokeWidth(getResources().getDisplayMetrics().density);
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        cancelInput();
+        float scale = Math.min(width / (float) bitmap.getWidth(), height / (float) bitmap.getHeight());
+        float x = (width - bitmap.getWidth() * scale) / 2;
+        float y = (height - bitmap.getHeight() * scale) / 2;
+        paper.set(x, y, width - x, height - y);
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        if (dirty) {
+            // Transfer once per display frame, including all coalesced pen samples.
+            engine.render(pixels);
+            pixels.rewind();
+            bitmap.copyPixelsFromBuffer(pixels);
+            dirty = false;
+        }
+        canvas.drawBitmap(bitmap, null, paper, paint);
+        if (hovering) canvas.drawCircle(hoverX, hoverY, 6 * cursor.getStrokeWidth(), cursor);
+    }
+
+    void refresh() {
+        dirty = true;
+        postInvalidateOnAnimation();
+    }
+
+    boolean hasInput() {
+        return pointer != MotionEvent.INVALID_POINTER_ID;
+    }
+
+    boolean finishInput() {
+        pointer = MotionEvent.INVALID_POINTER_ID;
+        if (!drawing) return true;
+        drawing = false;
+        boolean committed = engine.end();
+        if (committed) {
+            historyChanged.run();
+        } else {
+            refresh();
+            Toast.makeText(getContext(), "Preview limit reached. Stroke discarded.", Toast.LENGTH_LONG).show();
+        }
+        return committed;
+    }
+
+    void cancelInput() {
+        if (drawing) {
+            engine.cancel();
+            drawing = false;
+            refresh();
+        }
+        pointer = MotionEvent.INVALID_POINTER_ID;
+        if (hovering) {
+            hovering = false;
+            invalidate();
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused) cancelInput();
+    }
+
+    @Override public boolean onHoverEvent(MotionEvent event) {
+        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
+            return super.onHoverEvent(event);
+        }
+        hoverX = event.getX();
+        hoverY = event.getY();
+        hovering = event.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT
+            && pointer == MotionEvent.INVALID_POINTER_ID && paper.contains(hoverX, hoverY);
+        invalidate();
+        return true;
+    }
+
+    private void sample(float px, float py, float pressure) {
+        if (pressure <= 0) return;
+        float x = Math.max(0, Math.min(bitmap.getWidth() - 1,
+            (px - paper.left) * bitmap.getWidth() / paper.width()));
+        float y = Math.max(0, Math.min(bitmap.getHeight() - 1,
+            (py - paper.top) * bitmap.getHeight() / paper.height()));
+        if (drawing) {
+            engine.push(x, y, pressure);
+        } else {
+            engine.begin(x, y, pressure);
+            drawing = true;
+        }
+        refresh();
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        int index = event.getActionIndex();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            cancelInput();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            boolean stylus = event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS;
+            if (action == MotionEvent.ACTION_DOWN) cancelInput();
+            if (!paper.contains(event.getX(index), event.getY(index))) return true;
+            // A palm may arrive before the pen. It must not take over a pen stroke.
+            if (pointer != MotionEvent.INVALID_POINTER_ID && (pen || !stylus)) return true;
+            cancelInput();
+            pen = stylus;
+            pointer = event.getPointerId(index);
+            requestUnbufferedDispatch(event);
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            if (pointer == MotionEvent.INVALID_POINTER_ID) return true;
+            index = event.findPointerIndex(pointer);
+            if (index < 0) {
+                cancelInput();
+                return true;
+            }
+        } else if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) {
+            if (event.getPointerId(index) != pointer) return true;
+            if (Build.VERSION.SDK_INT >= 33 && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                cancelInput();
+                return true;
+            }
+        } else {
+            return true;
+        }
+
+        for (int i = 0; i < event.getHistorySize(); i++) {
+            sample(event.getHistoricalX(index, i), event.getHistoricalY(index, i),
+                event.getHistoricalPressure(index, i));
+        }
+        sample(event.getX(index), event.getY(index), event.getPressure(index));
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            finishInput();
+        }
+        return true;
+    }
+}

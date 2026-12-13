@@ -1,0 +1,19 @@
+[package]
+name = "crossdraw-linux"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+accesskit = "=0.25.1"
+crossdraw-engine = { path = "../engine" }
+gravitas-ui = "=0.1.0"
+taffy = "=0.15.0"
+tempfile = "=3.27.0"
+tiny-skia = "=0.12.0"
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client"] }
+
+[dev-dependencies]
+gravitas-ui = { version = "=0.1.0", features = ["testing"] }

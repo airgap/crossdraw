@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+root=$(realpath "${GRAVITAS_ROOT:?Set GRAVITAS_ROOT to the Gravitas checkout}")
+test -f "$root/shell/ui/Cargo.toml"
+command=${1:?Specify build, test, run or clippy}
+shift
+exec cargo "$command" --config "patch.crates-io.gravitas-ui.path='$root/shell/ui'" "$@"

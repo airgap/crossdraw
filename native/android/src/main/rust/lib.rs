@@ -1,0 +1,164 @@
+use crossdraw_engine::Drawing;
+use jni::objects::{JByteBuffer, JObject};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint};
+use jni::JNIEnv;
+use std::error::Error;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn with_drawing<T: Default>(
+    env: &JNIEnv,
+    owner: JObject,
+    operation: impl FnOnce(&mut Drawing) -> Result<T>,
+) -> T {
+    let result = match env.get_rust_field::<_, _, Drawing>(owner, "handle") {
+        Ok(mut drawing) => operation(&mut drawing),
+        Err(error) => Err(error.into()),
+    };
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            env.throw_new("java/io/IOException", error.to_string())
+                .expect("cannot report engine error to Android");
+            T::default()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_create(
+    env: JNIEnv,
+    owner: JObject,
+    width: jint,
+    height: jint,
+) {
+    let drawing = Drawing::new(width as u32, height as u32).expect("invalid preview dimensions");
+    env.set_rust_field(owner, "handle", drawing)
+        .expect("cannot attach drawing");
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_close(env: JNIEnv, owner: JObject) {
+    env.take_rust_field::<_, _, Drawing>(owner, "handle")
+        .expect("cannot release drawing");
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_begin(
+    env: JNIEnv,
+    owner: JObject,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.begin(x, y, pressure);
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_push(
+    env: JNIEnv,
+    owner: JObject,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.push(x, y, pressure);
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_end(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_drawing(&env, owner, |d| Ok(d.end().into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_cancel(env: JNIEnv, owner: JObject) {
+    with_drawing(&env, owner, |d| {
+        d.cancel();
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_undo(env: JNIEnv, owner: JObject) {
+    with_drawing(&env, owner, |d| {
+        d.undo();
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_redo(env: JNIEnv, owner: JObject) {
+    with_drawing(&env, owner, |d| {
+        d.redo();
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_canUndo(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_drawing(&env, owner, |d| Ok(d.can_undo().into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_canRedo(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_drawing(&env, owner, |d| Ok(d.can_redo().into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_render(
+    env: JNIEnv,
+    owner: JObject,
+    rgba: JByteBuffer,
+) {
+    with_drawing(&env, owner, |d| {
+        let buffer = env.get_direct_buffer_address(rgba)?;
+        if buffer.len() != d.pixels().len() {
+            return Err("Bitmap dimensions differ from the drawing".into());
+        }
+        buffer.copy_from_slice(d.pixels());
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_encode(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_drawing(
+        &env,
+        owner,
+        |d| Ok(env.byte_array_from_slice(&d.encode()?)?),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_decode(
+    env: JNIEnv,
+    owner: JObject,
+    bytes: jbyteArray,
+) {
+    with_drawing(&env, owner, |d| {
+        let next = Drawing::decode(&env.convert_byte_array(bytes)?)?;
+        if (next.width(), next.height()) != (d.width(), d.height()) {
+            return Err("Incompatible preview dimensions".into());
+        }
+        *d = next;
+        Ok(())
+    });
+}

@@ -1,0 +1,50 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.0'
+    }
+}
+
+apply plugin: 'com.android.application'
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+def nativeLibraries = layout.buildDirectory.dir('rust-jni')
+def compileEngine = tasks.register('compileEngine', Exec) {
+    inputs.files('Cargo.toml', 'Cargo.lock', '../engine/Cargo.toml')
+    inputs.dir('src/main/rust')
+    inputs.dir('../engine/src')
+    outputs.dir(nativeLibraries)
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-t', 'x86_64', '-P', '26',
+        '-o', nativeLibraries.get().asFile, 'build', '--locked', '--release'
+}
+
+android {
+    namespace 'app.crossdraw.inkpreview'
+    compileSdk 36
+    ndkVersion '27.1.12297006'
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        testInstrumentationRunner 'app.crossdraw.inkpreview.InputProbe'
+        applicationId 'app.crossdraw.inkpreview'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1'
+    }
+
+    sourceSets.main.jniLibs.srcDir nativeLibraries
+}
+
+tasks.named('preBuild').configure { dependsOn compileEngine }
