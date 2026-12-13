@@ -408,7 +408,7 @@ function computeNormals(points: Point[]): Point[] {
  *
  * Shared by the canvas preview and the SVG/PNG exporters so all outputs use
  * identical geometry. Returns null when the stroke has no width profile or the
- * path has no length; callers then draw an ordinary stroke.
+ * path has no length except for constant-width round dots. Callers then draw an ordinary stroke.
  */
 export function buildVariableStrokeOutline(path: Path, stroke: Stroke): Point[] | null {
   if (!stroke.widthProfile || stroke.widthProfile.length === 0) return null
@@ -423,7 +423,16 @@ export function buildVariableStrokeOutline(path: Path, stroke: Stroke): Point[] 
   // 2. Compute cumulative arc lengths
   const flatLengths = cumulativeArcLengths(flat)
   const totalLength = flatLengths[flatLengths.length - 1]!
-  if (totalLength === 0) return null
+  if (totalLength === 0) {
+    // Canvas implementations can drop zero-length strokes, including round pen taps.
+    if (stroke.linecap !== 'round' || profile.some(([, w]) => w !== profile[0]![1])) return null
+    const center = flat[0]!
+    const radius = (baseWidth * interpolateWidth(profile, 0)) / 2
+    return Array.from({ length: 48 }, (_, i) => {
+      const angle = (i * Math.PI) / 24
+      return { x: center.x + Math.cos(angle) * radius, y: center.y + Math.sin(angle) * radius }
+    })
+  }
 
   const { points, arcLengths } = resampleForProfile(flat, flatLengths, totalLength, profile)
 

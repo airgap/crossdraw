@@ -127,10 +127,12 @@ function pencilStroke(widthProfile: [number, number][] | undefined): Stroke {
     linejoin: 'round',
     miterLimit: 10,
   }
-  if (widthProfile) {
-    if (state.traveled === 0) stroke.width *= widthProfile[0]![1]
-    stroke.widthProfile = widthProfile
-  }
+  if (widthProfile) stroke.widthProfile = widthProfile
+  else if (state.traveled === 0)
+    stroke.widthProfile = [
+      [0, 1],
+      [1, 1],
+    ]
   return stroke
 }
 
@@ -244,7 +246,7 @@ function appendPoint(docX: number, docY: number, pressure?: number) {
     store.selectLayer(layer.id)
   } else {
     const updates: Partial<VectorLayer> = { paths: [{ id: uuid(), segments, closed: false }] }
-    if (state.sizeRange) updates.stroke = pencilStroke(buildWidthProfile())
+    updates.stroke = pencilStroke(buildWidthProfile())
     store.updateLayerSilent(state.artboardId, state.preview.layerId, updates as Partial<VectorLayer>)
   }
 }

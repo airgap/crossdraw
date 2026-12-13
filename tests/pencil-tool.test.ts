@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
+import { buildVariableStrokeOutline } from '@/render/variable-stroke'
 import { getPenDefaults, setPenDefaults } from '@/ui/tool-options-state'
 import { useEditorStore } from '@/store/editor.store'
 import { useToastStore } from '@/ui/toast'
@@ -615,7 +616,15 @@ describe('Pencil Tool', () => {
       expect(useEditorStore.getState().document.artboards[0]!.layers).toHaveLength(0)
       beginPencilStroke(12, 34, artboardId(), 0.5)
       endPencilStroke()
-      expect(pencilLayer().stroke!.width).toBeCloseTo(1.2)
+      const dot = pencilLayer()
+      const outline = buildVariableStrokeOutline(dot.paths[0]!, dot.stroke!)!
+      expect(dot.stroke!.width).toBe(2)
+      expect(dot.stroke!.widthProfile).toEqual([
+        [0, 0.6],
+        [1, 0.6],
+      ])
+      for (const p of outline) expect(Math.hypot(p.x - 12, p.y - 34) * 2).toBeCloseTo(1.2)
+      expect(Math.max(...outline.map((p) => p.x)) - Math.min(...outline.map((p) => p.x))).toBeCloseTo(1.2)
       expect(pencilLayer().paths[0]!.segments).toEqual([
         { type: 'move', x: 12, y: 34 },
         { type: 'line', x: 12, y: 34 },
