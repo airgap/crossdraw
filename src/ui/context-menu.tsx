@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import {
@@ -31,6 +32,7 @@ interface ContextMenuState {
 }
 
 export function CanvasContextMenu() {
+  const tr = useLabel()
   const [menu, setMenu] = useState<ContextMenuState>({ visible: false, x: 0, y: 0 })
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -239,7 +241,7 @@ export function CanvasContextMenu() {
               ;(e.currentTarget as HTMLDivElement).style.background = 'transparent'
             }}
           >
-            <span>{entry.label}</span>
+            <span>{tr(entry.label)}</span>
             {entry.shortcut && (
               <span style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-secondary)', marginLeft: 24 }}>
                 {entry.shortcut}

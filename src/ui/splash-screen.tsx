@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { openFile, openFileAsDocument } from '@/io/open-file'
 import { NewDocumentModal } from '@/ui/new-document-modal'
@@ -83,6 +84,7 @@ async function openRecentByPath(entry: RecentFileEntry) {
 // ── Component ──
 
 export function SplashScreen({ onReady }: { onReady: () => void }) {
+  const tr = useLabel()
   const [dragging, setDragging] = useState(false)
   const [showNewDoc, setShowNewDoc] = useState(false)
   const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>([])
@@ -174,15 +176,15 @@ export function SplashScreen({ onReady }: { onReady: () => void }) {
               margin: '0 0 32px',
             }}
           >
-            Vector &amp; raster design editor
+            {tr('Vector & raster design editor')}
           </p>
 
           <div style={{ display: 'flex', gap: 12, justifyContent: 'center', marginBottom: 32 }}>
             <button onClick={() => setShowNewDoc(true)} style={btnStyle}>
-              New Document
+              {tr('New Document')}
             </button>
             <button onClick={() => openFile()} style={btnStyle}>
-              Open File
+              {tr('Open File')}
             </button>
           </div>
 
@@ -215,7 +217,7 @@ export function SplashScreen({ onReady }: { onReady: () => void }) {
                   letterSpacing: '0.5px',
                 }}
               >
-                Recent Files
+                {tr('Recent Files')}
               </span>
               {recentFiles.length > 0 && (
                 <button
@@ -234,7 +236,7 @@ export function SplashScreen({ onReady }: { onReady: () => void }) {
                   onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
                   onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-tertiary)')}
                 >
-                  Clear Recent
+                  {tr('Clear Recent')}
                 </button>
               )}
             </div>
@@ -248,7 +250,7 @@ export function SplashScreen({ onReady }: { onReady: () => void }) {
                   fontSize: 'var(--font-size-sm, 12px)',
                 }}
               >
-                No recent files
+                {tr('No recent files')}
               </div>
             ) : (
               <div style={{ maxHeight: 320, overflowY: 'auto' }}>
@@ -272,7 +274,7 @@ export function SplashScreen({ onReady }: { onReady: () => void }) {
               background: dragging ? 'rgba(var(--accent-rgb, 59,130,246), 0.05)' : 'transparent',
             }}
           >
-            <p style={{ margin: 0, fontSize: 'var(--font-size-base)' }}>Drop a file here to open</p>
+            <p style={{ margin: 0, fontSize: 'var(--font-size-base)' }}>{tr('Drop a file here to open')}</p>
             <p style={{ margin: '8px 0 0', fontSize: 12, opacity: 0.7 }}>.crow, .svg, .png, .jpg, .gif, .webp</p>
           </div>
         </div>

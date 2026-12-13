@@ -1,3 +1,5 @@
+import { FocusTrap } from '@/ui/focus-trap'
+import { useLabel } from '@/i18n'
 import { useState, useCallback, useRef } from 'react'
 import {
   getThemePreference,
@@ -17,6 +19,7 @@ interface Props {
 }
 
 export function UISettings({ onClose }: Props) {
+  const tr = useLabel()
   const [themePref, setThemePref] = useState<ThemePreference>(getThemePreference())
   const [canvasBg, setCanvasBgLocal] = useState(getCanvasBg)
   const [hasOverride, setHasOverride] = useState(() => getCanvasBgOverride() !== null)
@@ -43,8 +46,11 @@ export function UISettings({ onClose }: Props) {
     setHasOverride(false)
   }
 
-  return (
+  const dialog = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr('UI Settings')}
       style={{
         position: 'fixed',
         inset: 0,
@@ -63,6 +69,8 @@ export function UISettings({ onClose }: Props) {
           border: '1px solid var(--border-default)',
           borderRadius: 'var(--radius-lg)',
           width: 380,
+          maxWidth: '94vw',
+          maxHeight: '94dvh',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -87,9 +95,10 @@ export function UISettings({ onClose }: Props) {
               color: 'var(--text-primary)',
             }}
           >
-            UI Settings
+            {tr('UI Settings')}
           </span>
           <button
+            aria-label={tr('Close')}
             onClick={onClose}
             style={{
               background: 'none',
@@ -117,7 +126,7 @@ export function UISettings({ onClose }: Props) {
         </div>
 
         {/* Content */}
-        <div style={{ padding: 'var(--space-4)' }}>
+        <div style={{ padding: 'var(--space-4)', overflowY: 'auto' }}>
           {/* Theme section */}
           <div
             style={{
@@ -129,24 +138,24 @@ export function UISettings({ onClose }: Props) {
               letterSpacing: '0.5px',
             }}
           >
-            Theme
+            {tr('Theme')}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-2)' }}>
             <ThemeOption
-              label="System"
+              label={tr('System')}
               active={themePref === 'system'}
               preview={{ bg: '#0e0e0e', surface: '#f5f5f5', text: '#e0e0e0' }}
               onClick={() => handleThemeChange('system')}
             />
             <ThemeOption
-              label="Dark"
+              label={tr('Dark')}
               active={themePref === 'dark'}
               preview={{ bg: '#0e0e0e', surface: '#161616', text: '#e0e0e0' }}
               onClick={() => handleThemeChange('dark')}
             />
             <ThemeOption
-              label="Light"
+              label={tr('Light')}
               active={themePref === 'light'}
               preview={{ bg: '#f5f5f5', surface: '#ffffff', text: '#1a1a1a' }}
               onClick={() => handleThemeChange('light')}
@@ -164,13 +173,13 @@ export function UISettings({ onClose }: Props) {
               onClick={() => handleThemeChange('Nord Light')}
             />
             <ThemeOption
-              label="Darker"
+              label={tr('Darker')}
               active={themePref === 'Darker'}
               preview={{ bg: '#000000', surface: '#0a0a0a', text: '#e0e0e0' }}
               onClick={() => handleThemeChange('Darker')}
             />
             <ThemeOption
-              label="Black"
+              label={tr('Black')}
               active={themePref === 'Black'}
               preview={{ bg: '#000000', surface: '#000000', text: '#d0d0d0' }}
               onClick={() => handleThemeChange('Black')}
@@ -200,7 +209,7 @@ export function UISettings({ onClose }: Props) {
               letterSpacing: '0.5px',
             }}
           >
-            Canvas Background
+            {tr('Canvas Background')}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
             <input
@@ -231,7 +240,7 @@ export function UISettings({ onClose }: Props) {
                   cursor: 'pointer',
                 }}
               >
-                Reset
+                {tr('Reset')}
               </button>
             )}
           </div>
@@ -248,7 +257,7 @@ export function UISettings({ onClose }: Props) {
               letterSpacing: '0.5px',
             }}
           >
-            Scroll Behavior
+            {tr('Scroll Behavior')}
           </div>
           <div
             style={{
@@ -258,16 +267,16 @@ export function UISettings({ onClose }: Props) {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-              <span style={{ color: 'var(--text-primary)' }}>Scroll</span>
-              <span>Zoom in / out</span>
+              <span style={{ color: 'var(--text-primary)' }}>{tr('Scroll')}</span>
+              <span>{tr('Zoom in / out')}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-              <span style={{ color: 'var(--text-primary)' }}>Shift + Scroll</span>
-              <span>Pan left / right</span>
+              <span style={{ color: 'var(--text-primary)' }}>{tr('Shift + Scroll')}</span>
+              <span>{tr('Pan left / right')}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-              <span style={{ color: 'var(--text-primary)' }}>Ctrl + Scroll</span>
-              <span>Pan up / down</span>
+              <span style={{ color: 'var(--text-primary)' }}>{tr('Ctrl + Scroll')}</span>
+              <span>{tr('Pan up / down')}</span>
             </div>
           </div>
 
@@ -283,13 +292,14 @@ export function UISettings({ onClose }: Props) {
               letterSpacing: '0.5px',
             }}
           >
-            Toolbar Order
+            {tr('Toolbar Order')}
           </div>
           <ToolbarOrderEditor />
         </div>
       </div>
     </div>
   )
+  return <FocusTrap onEscape={onClose}>{dialog}</FocusTrap>
 }
 
 function ThemeOption({
@@ -374,6 +384,7 @@ function itemLabel(token: string): string {
 }
 
 function ToolbarOrderEditor() {
+  const tr = useLabel()
   const [order, setOrder] = useState(getToolbarOrder)
   const dragIdx = useRef<number | null>(null)
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null)
@@ -461,7 +472,7 @@ function ToolbarOrderEditor() {
               {/* Drag handle */}
               <span style={{ color: 'var(--text-disabled)', fontSize: 10, lineHeight: 1, flexShrink: 0 }}>{'⠿'}</span>
               <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {itemLabel(token)}
+                {tr(itemLabel(token))}
               </span>
               {/* Move up/down buttons */}
               <button
@@ -476,7 +487,7 @@ function ToolbarOrderEditor() {
                   padding: '0 2px',
                   lineHeight: 1,
                 }}
-                title="Move up"
+                title={tr('Move up')}
               >
                 {'\u25B2'}
               </button>
@@ -492,7 +503,7 @@ function ToolbarOrderEditor() {
                   padding: '0 2px',
                   lineHeight: 1,
                 }}
-                title="Move down"
+                title={tr('Move down')}
               >
                 {'\u25BC'}
               </button>
@@ -513,7 +524,7 @@ function ToolbarOrderEditor() {
           cursor: 'pointer',
         }}
       >
-        Reset to Default
+        {tr('Reset to Default')}
       </button>
     </div>
   )

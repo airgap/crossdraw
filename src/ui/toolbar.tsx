@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEditorStore } from '@/store/editor.store'
 import type { EditorState } from '@/store/editor.store'
 import { useState, useEffect, useRef, useCallback, type KeyboardEvent as ReactKeyboardEvent } from 'react'
@@ -264,6 +265,7 @@ function ShapeToolButton({
   btnSize?: number
   iconSize: number
 }) {
+  const tr = useLabel()
   const [currentShape, setCurrentShape] = useState<EditorState['activeTool']>('rectangle')
   const [showPicker, setShowPicker] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -328,10 +330,10 @@ function ShapeToolButton({
         onPointerDown={onPointerDown}
         onPointerUp={onPointerUp}
         onPointerLeave={onPointerLeave}
-        title={`${toolLabel(current.id)} (${current.key.toUpperCase()}) — hold for more`}
+        title={`${tr(toolLabel(current.id))} (${current.key.toUpperCase()}) — ${tr('hold for more')}`}
         role="button"
         tabIndex={0}
-        aria-label={`${toolLabel(current.id)} (${current.key.toUpperCase()}) — hold for more shapes`}
+        aria-label={`${tr(toolLabel(current.id))} (${current.key.toUpperCase()}) — ${tr('hold for more shapes')}`}
         aria-pressed={isActive}
         className="cd-hoverable"
         style={{
@@ -364,7 +366,7 @@ function ShapeToolButton({
       {showPicker && (
         <div
           role="menu"
-          aria-label="Shape tools"
+          aria-label={tr('Shape tools')}
           style={{
             position: 'fixed',
             left: pickerPos.left,
@@ -391,9 +393,9 @@ function ShapeToolButton({
                   setActiveTool(shape.id)
                   setShowPicker(false)
                 }}
-                title={`${toolLabel(shape.id)} (${shape.key.toUpperCase()})`}
+                title={`${tr(toolLabel(shape.id))} (${shape.key.toUpperCase()})`}
                 role="menuitem"
-                aria-label={`${toolLabel(shape.id)} (${shape.key.toUpperCase()})`}
+                aria-label={`${tr(toolLabel(shape.id))} (${shape.key.toUpperCase()})`}
                 className="cd-hoverable"
                 style={{
                   width: btnSize ?? 'var(--height-toolbar)',
@@ -429,6 +431,7 @@ function TextToolButton({
   btnSize?: number
   iconSize: number
 }) {
+  const tr = useLabel()
   const [currentText, setCurrentText] = useState<EditorState['activeTool']>('text')
   const [showPicker, setShowPicker] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -491,10 +494,10 @@ function TextToolButton({
         onPointerDown={onPointerDown}
         onPointerUp={onPointerUp}
         onPointerLeave={onPointerLeave}
-        title={`${toolLabel(current.id)} (${current.key.toUpperCase()}) — hold for more`}
+        title={`${tr(toolLabel(current.id))} (${current.key.toUpperCase()}) — ${tr('hold for more')}`}
         role="button"
         tabIndex={0}
-        aria-label={`${toolLabel(current.id)} (${current.key.toUpperCase()}) — hold for more text tools`}
+        aria-label={`${tr(toolLabel(current.id))} (${current.key.toUpperCase()}) — ${tr('hold for more text tools')}`}
         aria-pressed={isActive}
         className="cd-hoverable"
         style={{
@@ -526,7 +529,7 @@ function TextToolButton({
       {showPicker && (
         <div
           role="menu"
-          aria-label="Text tools"
+          aria-label={tr('Text tools')}
           style={{
             position: 'fixed',
             left: pickerPos.left,
@@ -553,9 +556,9 @@ function TextToolButton({
                   setActiveTool(tt.id)
                   setShowPicker(false)
                 }}
-                title={`${toolLabel(tt.id)} (${tt.key.toUpperCase()})`}
+                title={`${tr(toolLabel(tt.id))} (${tt.key.toUpperCase()})`}
                 role="menuitem"
-                aria-label={`${toolLabel(tt.id)} (${tt.key.toUpperCase()})`}
+                aria-label={`${tr(toolLabel(tt.id))} (${tt.key.toUpperCase()})`}
                 className="cd-hoverable"
                 style={{
                   width: btnSize ?? 'var(--height-toolbar)',
@@ -591,6 +594,7 @@ function PixelToolButton({
   btnSize?: number
   iconSize: number
 }) {
+  const tr = useLabel()
   const [currentPixel, setCurrentPixel] = useState<EditorState['activeTool']>('pixel-draw')
   const [showPicker, setShowPicker] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -653,10 +657,10 @@ function PixelToolButton({
         onPointerDown={onPointerDown}
         onPointerUp={onPointerUp}
         onPointerLeave={onPointerLeave}
-        title={`${toolLabel(current.id)} (${current.key.toUpperCase()}) — hold for more`}
+        title={`${tr(toolLabel(current.id))} (${current.key.toUpperCase()}) — ${tr('hold for more')}`}
         role="button"
         tabIndex={0}
-        aria-label={`${toolLabel(current.id)} (${current.key.toUpperCase()}) — hold for more pixel tools`}
+        aria-label={`${tr(toolLabel(current.id))} (${current.key.toUpperCase()}) — ${tr('hold for more pixel tools')}`}
         aria-pressed={isActive}
         className="cd-hoverable"
         style={{
@@ -688,7 +692,7 @@ function PixelToolButton({
       {showPicker && (
         <div
           role="menu"
-          aria-label="Pixel tools"
+          aria-label={tr('Pixel tools')}
           style={{
             position: 'fixed',
             left: pickerPos.left,
@@ -715,9 +719,9 @@ function PixelToolButton({
                   setActiveTool(pt.id)
                   setShowPicker(false)
                 }}
-                title={`${toolLabel(pt.id)} (${pt.key.toUpperCase()})`}
+                title={`${tr(toolLabel(pt.id))} (${pt.key.toUpperCase()})`}
                 role="menuitem"
-                aria-label={`${toolLabel(pt.id)} (${pt.key.toUpperCase()})`}
+                aria-label={`${tr(toolLabel(pt.id))} (${pt.key.toUpperCase()})`}
                 className="cd-hoverable"
                 style={{
                   width: btnSize ?? 'var(--height-toolbar)',
@@ -950,6 +954,7 @@ export function Toolbar({ modeConfig }: { modeConfig?: { tools: string[] } } = {
   const pad = 4 // var(--space-1)
   const colGap = 4
   const toolbarWidth = pad * 2 + columns * btnSizeNum + (columns - 1) * colGap
+  const tr = useLabel()
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [toolAnnouncement, setToolAnnouncement] = useState('')
@@ -967,9 +972,9 @@ export function Toolbar({ modeConfig }: { modeConfig?: { tools: string[] } } = {
   const handleSetActiveTool = useCallback(
     (toolId: EditorState['activeTool']) => {
       setActiveTool(toolId)
-      setToolAnnouncement(`Selected ${toolLabel(toolId)} tool`)
+      setToolAnnouncement(tr('Selected {tool} tool').replace('{tool}', tr(toolLabel(toolId))))
     },
-    [setActiveTool],
+    [setActiveTool, tr],
   )
 
   // Keyboard navigation: arrow keys to move between tool buttons
@@ -1023,8 +1028,13 @@ export function Toolbar({ modeConfig }: { modeConfig?: { tools: string[] } } = {
   // Listen for menu bar events
   useEffect(() => {
     const onShowSettings = () => setShowSettings(true)
+    const onShowShortcuts = () => setShowShortcuts(true)
     window.addEventListener('crossdraw:show-settings', onShowSettings)
-    return () => window.removeEventListener('crossdraw:show-settings', onShowSettings)
+    window.addEventListener('crossdraw:show-shortcuts', onShowShortcuts)
+    return () => {
+      window.removeEventListener('crossdraw:show-settings', onShowSettings)
+      window.removeEventListener('crossdraw:show-shortcuts', onShowShortcuts)
+    }
   }, [])
 
   return (
@@ -1032,7 +1042,7 @@ export function Toolbar({ modeConfig }: { modeConfig?: { tools: string[] } } = {
       <div
         ref={toolbarRef}
         role="toolbar"
-        aria-label="Drawing tools"
+        aria-label={tr('Drawing tools')}
         aria-orientation="vertical"
         onKeyDown={handleToolbarKeyDown}
         style={{
@@ -1119,10 +1129,10 @@ export function Toolbar({ modeConfig }: { modeConfig?: { tools: string[] } } = {
                       handleSetActiveTool(tool.id)
                     }
                   }}
-                  title={`${toolLabel(tool.id)} (${tool.key.toUpperCase()})`}
+                  title={`${tr(toolLabel(tool.id))} (${tool.key.toUpperCase()})`}
                   role="button"
                   tabIndex={0}
-                  aria-label={`${toolLabel(tool.id)} tool (${tool.key.toUpperCase()})`}
+                  aria-label={`${tr('{tool} tool').replace('{tool}', tr(toolLabel(tool.id)))} (${tool.key.toUpperCase()})`}
                   aria-pressed={isActive}
                   className="cd-hoverable"
                   style={{
@@ -1160,8 +1170,8 @@ export function Toolbar({ modeConfig }: { modeConfig?: { tools: string[] } } = {
         >
           <button
             onClick={() => setShowShortcuts(true)}
-            title="Keyboard shortcuts"
-            aria-label="Keyboard shortcuts"
+            title={tr('Keyboard shortcuts')}
+            aria-label={tr('Keyboard shortcuts')}
             className="cd-hoverable"
             style={{
               width: btnSize ?? 'var(--height-toolbar)',
@@ -1180,8 +1190,8 @@ export function Toolbar({ modeConfig }: { modeConfig?: { tools: string[] } } = {
           </button>
           <button
             onClick={() => setShowSettings(true)}
-            title="UI Settings"
-            aria-label="UI Settings"
+            title={tr('UI Settings')}
+            aria-label={tr('UI Settings')}
             className="cd-hoverable"
             style={{
               width: btnSize ?? 'var(--height-toolbar)',

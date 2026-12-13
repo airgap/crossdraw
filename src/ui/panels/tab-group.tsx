@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import React, { Suspense, useCallback, useRef, useEffect, useState } from 'react'
 import { usePanelLayoutStore } from './panel-layout-store'
 import { usePanelDragStore } from './panel-drag'
@@ -23,6 +24,7 @@ function DraggableTab({
   groupIndex: number
   onActivate: (tabId: string) => void
 }) {
+  const tr = useLabel()
   const def = getPanelDefinition(tabId)
   const dragTabId = usePanelDragStore((s) => s.tabId)
   const isDraggingThis = dragTabId === tabId
@@ -90,7 +92,7 @@ function DraggableTab({
       role="tab"
       tabIndex={isActive ? 0 : -1}
       aria-selected={isActive}
-      aria-label={def.label}
+      aria-label={tr(def.label)}
       onPointerDown={handlePointerDown}
       onContextMenu={(e) => {
         e.preventDefault()
@@ -117,7 +119,7 @@ function DraggableTab({
       <span style={{ fontSize: 13 }} aria-hidden="true">
         {def.icon}
       </span>
-      {def.label}
+      {tr(def.label)}
     </div>
   )
 }
@@ -402,6 +404,7 @@ interface TabGroupProps {
 }
 
 export function TabGroup({ group, column, groupIndex, style }: TabGroupProps) {
+  const tr = useLabel()
   const focusTab = usePanelLayoutStore((s) => s.focusTab)
   const toggleGroupCollapse = usePanelLayoutStore((s) => s.toggleGroupCollapse)
   const isCollapsed = usePanelLayoutStore((s) => !!s.collapsedGroups[group.id])
@@ -451,7 +454,7 @@ export function TabGroup({ group, column, groupIndex, style }: TabGroupProps) {
     <div
       data-panel-group-id={group.id}
       role="region"
-      aria-label={activePanel?.label ?? 'Panel'}
+      aria-label={tr(activePanel?.label ?? 'Panel')}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -463,7 +466,7 @@ export function TabGroup({ group, column, groupIndex, style }: TabGroupProps) {
       {/* Tab bar */}
       <div
         role="tablist"
-        aria-label="Panel tabs"
+        aria-label={tr('Panel tabs')}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -478,7 +481,7 @@ export function TabGroup({ group, column, groupIndex, style }: TabGroupProps) {
         {/* Collapse toggle */}
         <button
           onClick={handleCollapseToggle}
-          aria-label={isCollapsed ? 'Expand panel' : 'Collapse panel'}
+          aria-label={tr(isCollapsed ? 'Expand panel' : 'Collapse panel')}
           aria-expanded={!isCollapsed}
           style={{
             background: 'none',
@@ -491,7 +494,7 @@ export function TabGroup({ group, column, groupIndex, style }: TabGroupProps) {
             justifyContent: 'center',
             flexShrink: 0,
           }}
-          title={isCollapsed ? 'Expand panel' : 'Collapse panel'}
+          title={tr(isCollapsed ? 'Expand panel' : 'Collapse panel')}
         >
           {isCollapsed ? chevronRight : chevronDown}
         </button>
@@ -535,7 +538,7 @@ export function TabGroup({ group, column, groupIndex, style }: TabGroupProps) {
       {!isCollapsed && (
         <div
           role="tabpanel"
-          aria-label={activePanel?.label ?? 'Panel content'}
+          aria-label={tr(activePanel?.label ?? 'Panel content')}
           style={{
             flex: 1,
             overflow: 'auto',

@@ -6,6 +6,9 @@ import { layerPath } from '@/ui/breadcrumb-bar'
 import type { GroupLayer } from '@/types'
 import en from '@/i18n/en.json'
 import es from '@/i18n/es.json'
+import labels from '@/i18n/labels.es.json'
+import { PANEL_DEFINITIONS } from '@/ui/panels/panel-registry'
+import { toolLabel } from '@/ui/toolbar'
 
 function group(name: string, children: GroupLayer[] = []): GroupLayer {
   return {
@@ -26,6 +29,18 @@ describe('document UI', () => {
   test('translated menu and dialog keys stay in sync', () => {
     expect(Object.keys(es).sort()).toEqual(Object.keys(en).sort())
     expect(Object.values(es).every((value) => value.trim().length)).toBe(true)
+  })
+
+  test('Spanish labels cover registered panels and keep tool names and announcement placeholders intact', () => {
+    for (const panel of PANEL_DEFINITIONS) expect(Object.hasOwn(labels, panel.label)).toBe(true)
+    expect(toolLabel('pencil')).toBe('Pencil')
+    expect(labels.Pencil).toBe('Lápiz')
+    expect(labels['New Document…']).toBe('Nuevo documento…')
+    expect(labels['New Document']).toBe('Nuevo documento')
+    for (const [english, spanish] of Object.entries(labels)) {
+      expect(spanish.trim()).not.toBe('')
+      expect(spanish.match(/\{[^}]+\}/g)).toEqual(english.match(/\{[^}]+\}/g))
+    }
   })
 
   test('deep selection follows IDs through sibling subtrees and returns clickable parents', () => {

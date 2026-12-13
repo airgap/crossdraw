@@ -1,3 +1,5 @@
+import { FocusTrap } from '@/ui/focus-trap'
+import { useLabel } from '@/i18n'
 import { useState, useRef, useEffect } from 'react'
 import {
   getBindings,
@@ -20,6 +22,7 @@ const categories: { id: ShortcutBinding['category']; label: string }[] = [
 ]
 
 export function ShortcutPreferences({ onClose }: Props) {
+  const tr = useLabel()
   const [, forceUpdate] = useState(0)
   const [rebinding, setRebinding] = useState<string | null>(null)
   const rebindRef = useRef<string | null>(null)
@@ -50,8 +53,11 @@ export function ShortcutPreferences({ onClose }: Props) {
 
   const bindings = getBindings()
 
-  return (
+  const dialog = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr('Keyboard Shortcuts')}
       style={{
         position: 'fixed',
         inset: 0,
@@ -70,6 +76,7 @@ export function ShortcutPreferences({ onClose }: Props) {
           border: '1px solid var(--border-default)',
           borderRadius: 'var(--radius-lg)',
           width: 480,
+          maxWidth: '94vw',
           maxHeight: '70vh',
           display: 'flex',
           flexDirection: 'column',
@@ -95,7 +102,7 @@ export function ShortcutPreferences({ onClose }: Props) {
               color: 'var(--text-primary)',
             }}
           >
-            Keyboard Shortcuts
+            {tr('Keyboard Shortcuts')}
           </span>
           <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
             <button
@@ -120,9 +127,10 @@ export function ShortcutPreferences({ onClose }: Props) {
                 ;(e.currentTarget as HTMLElement).style.background = 'var(--bg-input)'
               }}
             >
-              Reset All
+              {tr('Reset All')}
             </button>
             <button
+              aria-label={tr('Close')}
               onClick={onClose}
               style={{
                 background: 'none',
@@ -168,7 +176,7 @@ export function ShortcutPreferences({ onClose }: Props) {
                     letterSpacing: '0.5px',
                   }}
                 >
-                  {cat.label}
+                  {tr(cat.label)}
                 </div>
                 {catBindings.map((binding) => (
                   <ShortcutRow
@@ -196,11 +204,12 @@ export function ShortcutPreferences({ onClose }: Props) {
             color: 'var(--text-secondary)',
           }}
         >
-          Click a shortcut key to rebind it. Press Escape to cancel.
+          {tr('Click a shortcut key to rebind it. Press Escape to cancel.')}
         </div>
       </div>
     </div>
   )
+  return <FocusTrap onEscape={onClose}>{dialog}</FocusTrap>
 }
 
 function ShortcutRow({
@@ -214,6 +223,7 @@ function ShortcutRow({
   onStartRebind: () => void
   onReset: () => void
 }) {
+  const tr = useLabel()
   const isCustom = binding.key !== binding.defaultKey
 
   return (
@@ -232,7 +242,7 @@ function ShortcutRow({
           color: 'var(--text-primary)',
         }}
       >
-        {binding.label}
+        {tr(binding.label)}
       </span>
       <button
         onClick={onStartRebind}
@@ -250,12 +260,12 @@ function ShortcutRow({
           height: 'var(--height-button-sm)',
         }}
       >
-        {isRebinding ? 'Press a key...' : formatCombo(binding.key)}
+        {isRebinding ? tr('Press a key...') : formatCombo(binding.key)}
       </button>
       {isCustom && (
         <button
           onClick={onReset}
-          title="Reset to default"
+          title={tr('Reset to default')}
           style={{
             background: 'none',
             border: 'none',

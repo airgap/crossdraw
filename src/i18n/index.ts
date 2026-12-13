@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import en from './en.json'
 import es from './es.json'
+import spanishLabels from './labels.es.json'
 
 const catalogs = { en, es } satisfies Record<string, typeof en>
 type Locale = keyof typeof catalogs
@@ -16,4 +17,15 @@ export function setLanguage(locale: Locale) {
 
 export function useMessages() {
   return useLanguage((s) => catalogs[s.locale])
+}
+
+// Registry labels double as English source strings. Document and workspace names stay verbatim.
+const labels = {
+  en: (label: string) => label,
+  es: (label: string) =>
+    Object.hasOwn(spanishLabels, label) ? spanishLabels[label as keyof typeof spanishLabels] : label,
+}
+
+export function useLabel() {
+  return useLanguage((state) => labels[state.locale])
 }

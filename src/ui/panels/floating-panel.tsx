@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import React, { Suspense, useCallback, useRef, useEffect } from 'react'
 import { usePanelLayoutStore, type FloatingPanel as FloatingPanelType } from './panel-layout-store'
 import { usePanelDragStore } from './panel-drag'
@@ -13,6 +14,7 @@ const MIN_HEIGHT = 150
 type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 
 export function FloatingPanel({ panel }: FloatingPanelProps) {
+  const tr = useLabel()
   const updatePosition = usePanelLayoutStore((s) => s.updateFloatingPosition)
   const updateSize = usePanelLayoutStore((s) => s.updateFloatingSize)
   const dockPanel = usePanelLayoutStore((s) => s.dockPanel)
@@ -180,12 +182,12 @@ export function FloatingPanel({ panel }: FloatingPanelProps) {
       >
         <span style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}>
           <span>{def.icon}</span>
-          {def.label}
+          {tr(def.label)}
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
           <button
             onClick={() => dockPanel(panel.tabId, 'right')}
-            title="Dock to right column"
+            title={tr('Dock to right column')}
             style={{
               background: 'none',
               border: 'none',
@@ -200,7 +202,7 @@ export function FloatingPanel({ panel }: FloatingPanelProps) {
           </button>
           <button
             onClick={() => closeFloating(panel.tabId)}
-            title="Close"
+            title={tr('Close')}
             style={{
               background: 'none',
               border: 'none',

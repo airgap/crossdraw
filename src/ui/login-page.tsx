@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useCallback } from 'react'
 import {
   login as oauthLogin,
@@ -11,6 +12,7 @@ type Mode = 'signin' | 'register'
 type Step = 'email' | 'otp'
 
 export function LoginPage({ onSkip }: { onSkip: () => void }) {
+  const tr = useLabel()
   const [mode, setMode] = useState<Mode>('signin')
   const [step, setStep] = useState<Step>('email')
   const [email, setEmail] = useState('')
@@ -83,33 +85,33 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
   return (
     <div style={containerStyle} onClick={onSkip}>
       <div style={cardStyle} onClick={(e) => e.stopPropagation()}>
-        <button onClick={onSkip} style={closeBtnStyle} aria-label="Close">
+        <button onClick={onSkip} style={closeBtnStyle} aria-label={tr('Close')}>
           &#x2715;
         </button>
         <h1 style={titleStyle}>Crossdraw</h1>
-        <p style={subtitleStyle}>A free online drawing tool</p>
+        <p style={subtitleStyle}>{tr('A free online drawing tool')}</p>
 
         {/* Skip — use without account */}
         <button onClick={onSkip} style={primaryBtnStyle}>
-          Start drawing
+          {tr('Start drawing')}
         </button>
 
         {/* Divider */}
         <div style={dividerStyle}>
           <div style={dividerLineStyle} />
-          <span style={dividerTextStyle}>or sign in</span>
+          <span style={dividerTextStyle}>{tr('or sign in')}</span>
           <div style={dividerLineStyle} />
         </div>
 
         {/* OAuth button */}
         <button onClick={handleOAuth} style={oauthBtnStyle}>
-          Continue with Lyku
+          {tr('Continue with Lyku')}
         </button>
 
         {/* Email step */}
         {step === 'email' && (
           <>
-            <label style={labelStyle}>Email</label>
+            <label style={labelStyle}>{tr('Email')}</label>
             <input
               type="email"
               value={email}
@@ -121,19 +123,19 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
             />
             {mode === 'register' && (
               <>
-                <label style={{ ...labelStyle, marginTop: 10 }}>Username</label>
+                <label style={{ ...labelStyle, marginTop: 10 }}>{tr('Username')}</label>
                 <input
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="Choose a username"
+                  placeholder={tr('Choose a username')}
                   style={inputStyle}
                 />
               </>
             )}
             <button onClick={handleSendCode} disabled={loading || !email.trim()} style={primaryBtnStyle}>
-              {loading ? 'Sending...' : 'Send code'}
+              {tr(loading ? 'Sending...' : 'Send code')}
             </button>
           </>
         )}
@@ -142,9 +144,9 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
         {step === 'otp' && (
           <>
             <p style={hintStyle}>
-              A 7-digit code was sent to <strong>{email}</strong>
+              {tr('A 7-digit code was sent to')} <strong>{email}</strong>
             </p>
-            <label style={labelStyle}>Code</label>
+            <label style={labelStyle}>{tr('Code')}</label>
             <input
               type="text"
               value={code}
@@ -156,7 +158,7 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
               inputMode="numeric"
             />
             <button onClick={handleVerify} disabled={loading || code.length < 7} style={primaryBtnStyle}>
-              {loading ? 'Verifying...' : 'Verify'}
+              {tr(loading ? 'Verifying...' : 'Verify')}
             </button>
             <button
               onClick={() => {
@@ -166,7 +168,7 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
               }}
               style={linkBtnStyle}
             >
-              Use a different email
+              {tr('Use a different email')}
             </button>
           </>
         )}
@@ -177,10 +179,10 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
         {/* Toggle sign in / register */}
         <div style={footerStyle}>
           <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-            {mode === 'signin' ? "Don't have an account?" : 'Already have an account?'}
+            {tr(mode === 'signin' ? "Don't have an account?" : 'Already have an account?')}
           </span>
           <button onClick={toggleMode} style={linkBtnStyle}>
-            {mode === 'signin' ? 'Create account' : 'Sign in'}
+            {tr(mode === 'signin' ? 'Create account' : 'Sign in')}
           </button>
         </div>
       </div>

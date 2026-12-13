@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState } from 'react'
 import { findLayerDeep, getActiveArtboard, useEditorStore } from '@/store/editor.store'
 import { getBrushSettings, setBrushSettings } from '@/tools/brush'
@@ -18,6 +19,7 @@ const button: React.CSSProperties = {
 }
 
 export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden: boolean; toggle: () => void }) {
+  const tr = useLabel()
   const [right, setRight] = useState(() => localStorage.getItem('crossdraw:rail-side') === 'right')
   const [lastTool, setLastTool] = useState<'brush' | 'pencil'>('brush')
   const [editing, setEditing] = useState<'Size' | 'Opacity' | null>(null)
@@ -44,17 +46,16 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
   const setTool = useEditorStore.getState().setActiveTool
   const style = { ...button, minHeight: touch ? 39 : 26 }
   const panels = (
-    <button type="button" style={style} onClick={toggle} aria-label={hidden ? 'Show panels' : 'Hide panels'}>
-      {hidden ? 'Show' : 'Hide'}
-      {!touch && ' panels'}
+    <button type="button" style={style} onClick={toggle} aria-label={tr(hidden ? 'Show panels' : 'Hide panels')}>
+      {touch ? tr(hidden ? 'Show' : 'Hide') : tr(hidden ? 'Show panels' : 'Hide panels')}
     </button>
   )
   const layer = (
     <span
-      title="Active layer"
+      title={tr('Active layer')}
       style={{ textTransform: 'capitalize', fontSize: 11, overflowWrap: 'anywhere', textAlign: 'center' }}
     >
-      {type}
+      {tr(type)}
     </span>
   )
   const dock = usePanelLayoutStore((s) => s.dockDrawingPanels)
@@ -83,7 +84,7 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
             if (hidden) toggle()
           }}
         >
-          Dock drawing panels
+          {tr('Dock drawing panels')}
         </button>
         {panels}
       </div>
@@ -118,7 +119,7 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
   return (
     <div
       role="group"
-      aria-label="Drawing controls"
+      aria-label={tr('Drawing controls')}
       style={{
         position: 'absolute',
         top: '50%',
@@ -143,7 +144,7 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
               aria-expanded={editing === 'Size'}
               onClick={() => setEditing(editing === 'Size' ? null : 'Size')}
             >
-              Size
+              {tr('Size')}
               <br />
               {size} px
             </button>
@@ -154,7 +155,7 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
                 aria-expanded={editing === 'Opacity'}
                 onClick={() => setEditing(editing === 'Opacity' ? null : 'Opacity')}
               >
-                Opacity
+                {tr('Opacity')}
                 <br />
                 {opacity}%
               </button>
@@ -162,7 +163,7 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
             {!erasing && (
               <input
                 type="color"
-                aria-label="Drawing color"
+                aria-label={tr('Drawing color')}
                 value={pencil ? pen.strokeColor : brush.color}
                 style={{ ...style, width: '100%' }}
                 onChange={(e) => {
@@ -180,26 +181,26 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
             onClick={toggleErase}
             aria-pressed={erasing}
           >
-            {erasing ? 'Draw' : 'Erase'}
+            {tr(erasing ? 'Draw' : 'Erase')}
           </button>
         )}
         <button type="button" style={style} disabled={!canUndo} onClick={useEditorStore.getState().undo}>
-          Undo
+          {tr('Undo')}
         </button>
         <button type="button" style={style} disabled={!canRedo} onClick={useEditorStore.getState().redo}>
-          Redo
+          {tr('Redo')}
         </button>
         {panels}
         <button
           type="button"
           style={style}
-          aria-label="Switch rail side"
+          aria-label={tr('Switch rail side')}
           onClick={() => {
             localStorage.setItem('crossdraw:rail-side', right ? 'left' : 'right')
             setRight(!right)
           }}
         >
-          {right ? '← Left' : 'Right →'}
+          {tr(right ? '← Left' : 'Right →')}
         </button>
       </div>
       {painting && editing && (editing === 'Size' || opacityAvailable) && (
@@ -217,7 +218,7 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
         >
           <input
             type="range"
-            aria-label={'Rail ' + editing}
+            aria-label={tr('Rail ' + editing)}
             style={{ width: 38, height: 170, writingMode: 'vertical-lr', direction: 'rtl', touchAction: 'none' }}
             min={editing === 'Size' && pencil ? 0.5 : 1}
             max={editing === 'Size' ? (pencil ? 50 : 200) : 100}
@@ -226,7 +227,7 @@ export function DrawingRail({ touch, hidden, toggle }: { touch: boolean; hidden:
             onChange={(e) => change(e.target.valueAsNumber)}
           />
           <button type="button" style={style} onClick={() => setEditing(null)}>
-            Done
+            {tr('Done')}
           </button>
         </div>
       )}

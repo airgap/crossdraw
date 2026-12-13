@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { editSource } from '@/ui/source-editor'
 import { chooseLinkedImage, refreshLinkedImages } from '@/layers/linked-image'
 import { choosePattern } from '@/ui/pattern-controls'
@@ -58,6 +59,7 @@ const lazyImport = {
 
 interface MenuItem {
   label: string
+  userLabel?: boolean
   shortcut?: string
   action?: () => void
   disabled?: boolean | (() => boolean)
@@ -162,6 +164,7 @@ function buildRecentFilesSubmenu(): MenuItem[] {
   }
 
   const items: MenuItem[] = recent.map((entry) => ({
+    userLabel: true,
     label: entry.name || entry.path.split(/[/\\]/).pop() || 'Untitled',
     action: () => openRecentFilePath(entry.path),
   }))
@@ -1978,6 +1981,7 @@ function buildMenus(): MenuDef[] {
       {
         label: 'Workspace',
         submenu: getWorkspacePresets().map((preset) => ({
+          userLabel: !preset.builtIn,
           label: preset.name + (preset.builtIn ? '' : ' (custom)'),
           action: () => loadWorkspacePreset(preset.id),
         })),
@@ -2239,6 +2243,7 @@ function buildMenus(): MenuDef[] {
 // ── Component ──
 
 export function MenuBar() {
+  const tr = useLabel()
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
   const [menuVersion, setMenuVersion] = useState(0)
@@ -2306,7 +2311,7 @@ export function MenuBar() {
     <div
       ref={barRef}
       role="menubar"
-      aria-label="Main menu"
+      aria-label={tr('Main menu')}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -2357,7 +2362,7 @@ export function MenuBar() {
               }
             }}
           >
-            {menu.label}
+            {tr(menu.label)}
           </div>
 
           {/* Dropdown */}
@@ -2415,7 +2420,7 @@ export function MenuBar() {
             <rect x="5" y="2" width="14" height="20" rx="2" />
             <line x1="12" y1="18" x2="12.01" y2="18" />
           </svg>
-          Get the apps
+          {tr('Get the apps')}
         </a>
         <UserProfile />
       </div>
@@ -2468,6 +2473,7 @@ function MenuDropdown({ items, onItemClick }: { items: MenuItem[]; onItemClick: 
 
 function MenuItemRow({ item, disabled, onClick }: { item: MenuItem; disabled: boolean; onClick: () => void }) {
   const [hovered, setHovered] = useState(false)
+  const tr = useLabel()
   const hasSubmenu = !!item.submenu && item.submenu.length > 0
 
   return (
@@ -2505,7 +2511,7 @@ function MenuItemRow({ item, disabled, onClick }: { item: MenuItem; disabled: bo
     >
       <span>
         {item.checked != null && (typeof item.checked === 'function' ? item.checked() : item.checked) ? '\u2713 ' : ''}
-        {item.label}
+        {item.userLabel ? item.label : tr(item.label)}
       </span>
       {item.shortcut && (
         <span

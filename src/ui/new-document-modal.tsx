@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { defaultUnit, pixelsPerUnit } from '@/math/units'
 import type { DocumentUnit } from '@/types'
@@ -68,6 +69,7 @@ export function NewDocumentModal({
     unit: DocumentUnit
   }) => void
 }) {
+  const tr = useLabel()
   const [settings, setSettings] = useState<NewDocumentSettings>({
     title: 'Untitled',
     width: 1920,
@@ -184,6 +186,9 @@ export function NewDocumentModal({
     >
       <FocusTrap onEscape={onClose}>
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr('New Document')}
           style={{
             background: 'var(--bg-surface)',
             border: '1px solid var(--border-subtle)',
@@ -198,17 +203,20 @@ export function NewDocumentModal({
           <div
             style={{ padding: '20px 24px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
           >
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: 'var(--text-primary)' }}>New Document</h2>
-            <button onClick={onClose} style={closeBtnStyle}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: 'var(--text-primary)' }}>
+              {tr('New Document')}
+            </h2>
+            <button aria-label={tr('Close')} onClick={onClose} style={closeBtnStyle}>
               &times;
             </button>
           </div>
 
           <div style={{ padding: '16px 24px 24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
             {/* Title */}
-            <Field label="Name">
+            <Field label={tr('Name')}>
               <input
                 ref={titleRef}
+                aria-label={tr('Name')}
                 type="text"
                 value={settings.title}
                 onChange={(e) => update({ title: e.target.value })}
@@ -217,7 +225,7 @@ export function NewDocumentModal({
             </Field>
 
             {/* Presets */}
-            <Field label="Preset">
+            <Field label={tr('Preset')}>
               <select
                 onChange={(e) => {
                   const idx = parseInt(e.target.value)
@@ -227,15 +235,15 @@ export function NewDocumentModal({
                 defaultValue=""
               >
                 <option value="" disabled>
-                  Choose a preset...
+                  {tr('Choose a preset...')}
                 </option>
                 {[...groups.entries()].map(([group, presets]) => (
-                  <optgroup key={group} label={group}>
+                  <optgroup key={group} label={tr(group)}>
                     {presets.map((p) => {
                       const idx = PRESETS.indexOf(p)
                       return (
                         <option key={idx} value={idx}>
-                          {p.label}
+                          {tr(p.label)}
                         </option>
                       )
                     })}
@@ -248,9 +256,10 @@ export function NewDocumentModal({
             <div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
                 <div style={{ flex: 1 }}>
-                  <label style={labelStyle}>Width</label>
+                  <label style={labelStyle}>{tr('Width')}</label>
                   <input
                     type="number"
+                    aria-label={tr('Width')}
                     value={widthDisplay}
                     onChange={(e) => {
                       const val = parseFloat(e.target.value)
@@ -271,7 +280,7 @@ export function NewDocumentModal({
                       setLinked(!linked)
                       aspectRatio.current = settings.width / settings.height
                     }}
-                    title={linked ? 'Unlink dimensions' : 'Link dimensions'}
+                    title={tr(linked ? 'Unlink dimensions' : 'Link dimensions')}
                     style={{
                       ...iconBtnStyle,
                       color: linked ? 'var(--accent)' : 'var(--text-tertiary)',
@@ -279,15 +288,16 @@ export function NewDocumentModal({
                   >
                     {linked ? '🔗' : '⛓️‍💥'}
                   </button>
-                  <button onClick={swapDimensions} title="Swap width and height" style={iconBtnStyle}>
+                  <button onClick={swapDimensions} title={tr('Swap width and height')} style={iconBtnStyle}>
                     ⇅
                   </button>
                 </div>
 
                 <div style={{ flex: 1 }}>
-                  <label style={labelStyle}>Height</label>
+                  <label style={labelStyle}>{tr('Height')}</label>
                   <input
                     type="number"
+                    aria-label={tr('Height')}
                     value={heightDisplay}
                     onChange={(e) => {
                       const val = parseFloat(e.target.value)
@@ -302,15 +312,16 @@ export function NewDocumentModal({
                 </div>
 
                 <div style={{ width: 100 }}>
-                  <label style={labelStyle}>Units</label>
+                  <label style={labelStyle}>{tr('Units')}</label>
                   <select
+                    aria-label={tr('Units')}
                     value={settings.unit}
                     onChange={(e) => update({ unit: e.target.value as NewDocumentSettings['unit'] })}
                     style={inputStyle}
                   >
                     {UNITS.map((u) => (
                       <option key={u.value} value={u.value}>
-                        {u.label}
+                        {tr(u.label)}
                       </option>
                     ))}
                   </select>
@@ -324,7 +335,7 @@ export function NewDocumentModal({
             {/* DPI */}
             <div style={{ display: 'flex', gap: 16 }}>
               <div style={{ flex: 1 }}>
-                <Field label="Resolution (DPI)">
+                <Field label={tr('Resolution (DPI)')}>
                   <select
                     value={settings.dpi}
                     onChange={(e) => update({ dpi: parseInt(e.target.value) })}
@@ -332,14 +343,14 @@ export function NewDocumentModal({
                   >
                     {DPI_OPTIONS.map((d) => (
                       <option key={d} value={d}>
-                        {d} DPI
+                        {d} {tr('DPI')}
                       </option>
                     ))}
                   </select>
                 </Field>
               </div>
               <div style={{ flex: 1 }}>
-                <Field label="Color Space">
+                <Field label={tr('Color Space')}>
                   <select
                     value={settings.colorspace}
                     onChange={(e) => update({ colorspace: e.target.value as NewDocumentSettings['colorspace'] })}
@@ -357,7 +368,7 @@ export function NewDocumentModal({
 
             {/* Background */}
             <div>
-              <label style={labelStyle}>Background</label>
+              <label style={labelStyle}>{tr('Background')}</label>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <label
                   style={{
@@ -374,7 +385,7 @@ export function NewDocumentModal({
                     checked={settings.transparentBackground}
                     onChange={(e) => update({ transparentBackground: e.target.checked })}
                   />
-                  Transparent
+                  {tr('Transparent')}
                 </label>
                 {!settings.transparentBackground && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 8 }}>
@@ -426,10 +437,10 @@ export function NewDocumentModal({
             {/* Actions */}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
               <button onClick={onClose} style={secondaryBtnStyle}>
-                Cancel
+                {tr('Cancel')}
               </button>
               <button onClick={handleCreate} style={primaryBtnStyle}>
-                Create
+                {tr('Create')}
               </button>
             </div>
           </div>

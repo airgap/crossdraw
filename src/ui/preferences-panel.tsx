@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { setLanguage, useLanguage, useMessages } from '@/i18n'
+import { setLanguage, useLanguage, useMessages, useLabel } from '@/i18n'
 import { documentUnits } from '@/math/units'
 import { DocumentUnits } from './document-units'
 import { useEditorStore } from '@/store/editor.store'
@@ -113,6 +113,7 @@ function ToggleSwitch({ checked, onChange }: { checked: boolean; onChange: (v: b
 // ── Main component ──
 
 export function PreferencesPanel() {
+  const tr = useLabel()
   const locale = useLanguage((s) => s.locale)
   const t = useMessages()
   // Theme
@@ -221,15 +222,15 @@ export function PreferencesPanel() {
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Theme</span>
+        <span style={labelStyle}>{tr('Theme')}</span>
         <select value={themePref} onChange={(e) => handleThemeChange(e.target.value)} style={selectStyle}>
-          <option value="system">System</option>
-          <option value="dark">Dark</option>
-          <option value="light">Light</option>
+          <option value="system">{tr('System')}</option>
+          <option value="dark">{tr('Dark')}</option>
+          <option value="light">{tr('Light')}</option>
           <option value="Nord Dark">Nord Dark</option>
           <option value="Nord Light">Nord Light</option>
-          <option value="Darker">Darker</option>
-          <option value="Black">Black</option>
+          <option value="Darker">{tr('Darker')}</option>
+          <option value="Black">{tr('Black')}</option>
           {allThemes
             .filter((t) => !isBuiltinTheme(t.name))
             .map((t) => (
@@ -252,9 +253,9 @@ export function PreferencesPanel() {
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Auto-save interval</span>
+        <span style={labelStyle}>{tr('Auto-save interval')}</span>
         <select value={autoSave} onChange={(e) => handleAutoSaveChange(e.target.value)} style={selectStyle}>
-          <option value="off">Off</option>
+          <option value="off">{tr('Off')}</option>
           <option value="60">1 min</option>
           <option value="300">5 min</option>
           <option value="600">10 min</option>
@@ -262,15 +263,15 @@ export function PreferencesPanel() {
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>AI features</span>
+        <span style={labelStyle}>{tr('AI features')}</span>
         <ToggleSwitch checked={aiOn} onChange={handleAIToggle} />
       </div>
 
       {/* ── Canvas ── */}
-      <div style={{ ...sectionHeaderStyle, marginTop: 16 }}>Canvas</div>
+      <div style={{ ...sectionHeaderStyle, marginTop: 16 }}>{tr('Canvas')}</div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Grid size</span>
+        <span style={labelStyle}>{tr('Grid size')}</span>
         <input
           type="number"
           min={1}
@@ -282,22 +283,22 @@ export function PreferencesPanel() {
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Snap to grid</span>
+        <span style={labelStyle}>{tr('Snap to grid')}</span>
         <ToggleSwitch checked={snapToGrid} onChange={toggleSnapToGrid} />
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Snap to guides</span>
+        <span style={labelStyle}>{tr('Snap to guides')}</span>
         <ToggleSwitch checked={snapToGuides} onChange={toggleSnapToGuides} />
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Snap to layers</span>
+        <span style={labelStyle}>{tr('Snap to layers')}</span>
         <ToggleSwitch checked={snapToLayers} onChange={toggleSnapToLayers} />
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Show pixel grid at zoom</span>
+        <span style={labelStyle}>{tr('Show pixel grid at zoom')}</span>
         <input
           type="number"
           min={1}
@@ -309,19 +310,19 @@ export function PreferencesPanel() {
       </div>
 
       {/* ── Performance ── */}
-      <div style={{ ...sectionHeaderStyle, marginTop: 16 }}>Performance</div>
+      <div style={{ ...sectionHeaderStyle, marginTop: 16 }}>{tr('Performance')}</div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Rendering quality</span>
+        <span style={labelStyle}>{tr('Rendering quality')}</span>
         <select value={renderQuality} onChange={(e) => handleRenderQuality(e.target.value)} style={selectStyle}>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
+          <option value="low">{tr('Low')}</option>
+          <option value="medium">{tr('Medium')}</option>
+          <option value="high">{tr('High')}</option>
         </select>
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>GPU acceleration</span>
+        <span style={labelStyle}>{tr('GPU acceleration')}</span>
         <ToggleSwitch checked={gpuAccel} onChange={handleGpuAccel} />
       </div>
     </div>
