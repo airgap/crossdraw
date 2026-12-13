@@ -210,6 +210,7 @@ export function attachTouchHandler(canvas: HTMLCanvasElement, cbs: TouchHandlerC
   canvas.addEventListener('pointerup', onPointerUp)
   canvas.addEventListener('pointerleave', onPointerLeave)
   canvas.addEventListener('pointercancel', onPointerUp)
+  canvas.addEventListener('lostpointercapture', onPointerUp)
   canvas.addEventListener('touchstart', preventDefaultTouch, { passive: false })
   canvas.addEventListener('touchmove', preventDefaultTouch, { passive: false })
   canvas.addEventListener('touchend', preventDefaultTouch, { passive: false })
@@ -232,6 +233,7 @@ export function detachTouchHandler() {
   canvas.removeEventListener('pointerup', onPointerUp)
   canvas.removeEventListener('pointerleave', onPointerLeave)
   canvas.removeEventListener('pointercancel', onPointerUp)
+  canvas.removeEventListener('lostpointercapture', onPointerUp)
   canvas.removeEventListener('touchstart', preventDefaultTouch)
   canvas.removeEventListener('touchmove', preventDefaultTouch)
   canvas.removeEventListener('touchend', preventDefaultTouch)
@@ -365,6 +367,12 @@ function onPointerMove(e: PointerEvent) {
 
   const tp = touchFromPointer(e)
   if (!activeTouches.has(tp.id)) return
+  // Android contact size may grow only after the first sample. Reject the whole gesture.
+  if (tp.pointerType === 'touch' && isPalm(tp)) {
+    cancelToolStroke()
+    resetGestureState()
+    return
+  }
   activeTouches.set(tp.id, tp)
 
   const count = activeTouches.size
@@ -415,7 +423,7 @@ function onPointerUp(e: PointerEvent) {
   if (!currentCallbacks) return
 
   const tp = touchFromPointer(e)
-  const cancelled = e.type === 'pointercancel'
+  const cancelled = e.type !== 'pointerup' || (tp.pointerType === 'touch' && isPalm(tp))
 
   if (tp.id === penId) {
     penId = null

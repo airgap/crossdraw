@@ -364,6 +364,7 @@ export function Viewport() {
   const brushPressure = useRef<number | undefined>(undefined)
   const brushRafId = useRef(0)
   const penContact = useRef<number | null>(null)
+  const penTip = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
   const penHover = useRef<'tip' | 'eraser' | null>(null)
   const penErase = useRef<{ started: boolean; ink?: { x: number; y: number; board: string } } | null>(null)
   const drawRef = useRef<() => void>(() => {})
@@ -380,7 +381,7 @@ export function Viewport() {
 
   // Stable refs for touch handler — avoids stale closures in the touch useEffect
   const handleMouseDownRef = useRef<(e: React.MouseEvent) => void>(() => {})
-  const handleMouseMoveRef = useRef<(e: React.MouseEvent) => void>(() => {})
+  const handleMouseMoveRef = useRef<(e: React.MouseEvent | PointerEvent) => void>(() => {})
   const handleMouseUpRef = useRef<(_e?: React.MouseEvent) => void>(() => {})
   const textDragStart = useRef<{ x: number; y: number; artboardId: string } | null>(null)
   const textDragEnd = useRef<{ x: number; y: number } | null>(null)
@@ -1745,6 +1746,7 @@ export function Viewport() {
           clientY: y,
           button,
           shiftKey,
+          timeStamp: pen?.timeStamp,
           nativeEvent: { clientX: x, clientY: y, button, shiftKey, altKey: false },
           preventDefault() {},
         } as unknown as React.MouseEvent
@@ -1757,6 +1759,7 @@ export function Viewport() {
           clientY: y,
           shiftKey,
           altKey: false,
+          timeStamp: pen?.timeStamp,
           nativeEvent: { clientX: x, clientY: y, shiftKey, altKey: false },
         } as unknown as React.MouseEvent
         handleMouseMoveRef.current(synth)
@@ -3634,6 +3637,8 @@ export function Viewport() {
       brushPressure.current = undefined
       return false
     }
+    penTip.current.x = pen.clientX
+    penTip.current.y = pen.clientY
     recordPenSample(pen)
     brushPressure.current = penPressure('pen', pen.pressure, pen.tiltX, pen.tiltY)
     const gesture = penErase.current
@@ -3662,6 +3667,34 @@ export function Viewport() {
   }
 
   function finishInput(pen: PointerEvent | undefined, cancelled: boolean) {
+    if (
+      pen &&
+      !cancelled &&
+      pen.pointerId === penContact.current &&
+      (isPencilDrawing() || isBrushDrawing() || isEraserDrawing())
+    ) {
+      // Lift reports zero pressure even when the tip travelled since the last move.
+      for (const sample of penSamples(pen)) {
+        if (sample !== pen && sample.pressure > 0) {
+          if (!moveInput(sample)) handleMouseMoveRef.current(sample)
+        } else if (penTip.current.x !== sample.clientX || penTip.current.y !== sample.clientY) {
+          if (penErase.current) {
+            const board = getActiveArtboard()
+            if (board && isEraserDrawing())
+              erasePoint(
+                screenToDocument(
+                  { x: sample.clientX, y: sample.clientY },
+                  useEditorStore.getState().viewport,
+                  getCanvasRect(),
+                ),
+                board,
+              )
+          } else handleMouseMoveRef.current(sample)
+          penTip.current.x = sample.clientX
+          penTip.current.y = sample.clientY
+        }
+      }
+    }
     if (pen) recordPenSample(pen)
     penContact.current = null
     const gesture = penErase.current

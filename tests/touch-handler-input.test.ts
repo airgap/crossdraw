@@ -143,6 +143,38 @@ describe('stylus priority', () => {
     expect(calls).toEqual([])
   })
 
+  test('a contact reclassified as a palm cancels provisional paint, timers and capture', () => {
+    const calls = attach()
+    canvas.fire('pointerdown', { pointerId: 1, clientX: 10 })
+    canvas.fire('pointermove', { pointerId: 1, clientX: 85, width: 46 })
+    runTimers()
+    canvas.fire('pointermove', { pointerId: 1, clientX: 120 })
+    canvas.fire('pointerup', { pointerId: 1 })
+    expect(calls).toEqual([
+      ['down', 10, 0, 0, false, 1, 'touch'],
+      ['up', 1, 'touch', true],
+    ])
+    expect(canvas.captured.size).toBe(0)
+    canvas.fire('pointerdown', { pointerId: 2, pointerType: 'pen' })
+    canvas.fire('pointerup', { pointerId: 2, pointerType: 'pen' })
+    expect(kinds(calls)).toEqual(['down', 'up', 'down', 'up'])
+  })
+
+  test('lost capture aborts an active stylus only once and leaves the next pan available', () => {
+    const calls = attach(() => false)
+    canvas.fire('pointerdown', { pointerId: 10, pointerType: 'pen' })
+    canvas.fire('lostpointercapture', { pointerId: 17 })
+    canvas.fire('lostpointercapture', { pointerId: 10, pointerType: 'pen', pressure: 0 })
+    canvas.fire('pointerup', { pointerId: 10, pointerType: 'pen' })
+    expect(calls).toEqual([
+      ['down', 0, 0, 0, false, 0.5, 'pen'],
+      ['up', 0, 'pen', true],
+    ])
+    canvas.fire('pointerdown', { pointerId: 1 })
+    canvas.fire('pointermove', { pointerId: 1, clientX: 55 })
+    expect(useEditorStore.getState().viewport.panX).toBe(55)
+  })
+
   test('a new pen can draw after focus loss without a prior pointerup', () => {
     const calls = attach()
     canvas.fire('pointerdown', { pointerId: 10, pointerType: 'pen', clientX: 20, clientY: 10 })
@@ -444,6 +476,20 @@ describe('touch history gestures', () => {
       canvas.fire('pointerup', { pointerId: 1, clientX: 41, timeStamp: 200 })
     }
     expect(calls).toEqual([['undo'], ['redo']])
+    expect(useEditorStore.getState().viewport).toMatchObject({ zoom: 1, panX: 0, panY: 0 })
+  })
+
+  test('a growing palm cannot trigger history, pan or zoom even when detected at release', () => {
+    const calls = history()
+    for (const when of ['pointermove', 'pointerup', 'lostpointercapture']) {
+      canvas.fire('pointerdown', { pointerId: 1, timeStamp: 0 })
+      canvas.fire('pointerdown', { pointerId: 2, clientX: 100, timeStamp: 1 })
+      canvas.fire(when, { pointerId: 1, height: 60, timeStamp: 2 })
+      canvas.fire('pointerup', { pointerId: 1, timeStamp: 3 })
+      canvas.fire('pointerup', { pointerId: 2, clientX: 100, timeStamp: 4 })
+    }
+    expect(calls).toEqual([])
+    expect(canvas.captured.size).toBe(0)
     expect(useEditorStore.getState().viewport).toMatchObject({ zoom: 1, panX: 0, panY: 0 })
   })
 
