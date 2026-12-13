@@ -117,7 +117,12 @@ function Swatch({ color, onClick }: { color: string; onClick: () => void }) {
   const tr = useLabel()
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-      <div style={{ ...swatchStyle, background: color }} title={`${tr('Click to apply')} ${color}`} onClick={onClick} />
+      <div
+        className="cd-swatch"
+        style={{ ...swatchStyle, background: color }}
+        title={`${tr('Click to apply')} ${color}`}
+        onClick={onClick}
+      />
       <span style={{ fontSize: 9, color: 'var(--text-tertiary)', fontFamily: 'monospace' }}>{color}</span>
     </div>
   )

@@ -115,6 +115,7 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
         {gradient.type !== 'mesh' &&
           gradient.stops.map((stop, i) => (
             <div
+              className="cd-swatch"
               key={i}
               onClick={(e) => {
                 e.stopPropagation()
@@ -148,6 +149,7 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
         <div style={{ padding: 4, background: '#222', borderRadius: 3, marginBottom: 4 }}>
           <div style={rowStyle}>
             <div
+              className="cd-swatch"
               style={{
                 width: 20,
                 height: 20,
@@ -355,6 +357,7 @@ function MeshGridEditor({
       >
         {points.map((pt, i) => (
           <div
+            className="cd-swatch"
             key={i}
             style={{
               position: 'relative',

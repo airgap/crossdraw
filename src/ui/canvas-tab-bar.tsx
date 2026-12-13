@@ -31,6 +31,7 @@ export function CanvasTabBar() {
     >
       {/* Overview tab */}
       <div
+        className="cd-hoverable"
         onClick={() => switchTab('overview')}
         style={{
           padding: '4px 12px',
@@ -55,6 +56,7 @@ export function CanvasTabBar() {
         return (
           <div
             key={ab.id}
+            className="cd-hoverable"
             onClick={() => switchTab(ab.id)}
             style={{
               padding: '4px 10px',

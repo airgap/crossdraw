@@ -164,6 +164,7 @@ export function GlobalColorsPanel() {
     >
       {/* Color swatch with native color picker */}
       <label
+        className="cd-swatch"
         style={{
           width: 20,
           height: 20,

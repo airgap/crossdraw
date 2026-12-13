@@ -222,7 +222,13 @@ function AnchorPointGrid({
         {ANCHOR_POINTS.map((pt) => {
           const isActive = Math.abs(anchorX - pt.x) < 0.01 && Math.abs(anchorY - pt.y) < 0.01
           return (
-            <div key={pt.label} style={dotStyle(isActive)} title={tr(pt.label)} onClick={() => onChange(pt.x, pt.y)} />
+            <div
+              key={pt.label}
+              className="cd-hoverable"
+              style={dotStyle(isActive)}
+              title={tr(pt.label)}
+              onClick={() => onChange(pt.x, pt.y)}
+            />
           )
         })}
       </div>
@@ -1195,6 +1201,7 @@ function VariableAxesSection({ artboardId, layer }: { artboardId: string; layer:
     <div style={sectionStyle}>
       <div
         style={{ ...labelStyle, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, userSelect: 'none' }}
+        className="cd-hoverable"
         onClick={() => setExpanded(!expanded)}
       >
         <span
@@ -1342,6 +1349,7 @@ function OpenTypeFeaturesSection({ artboardId, layer }: { artboardId: string; la
     <div style={sectionStyle}>
       <div
         style={{ ...labelStyle, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, userSelect: 'none' }}
+        className="cd-hoverable"
         onClick={() => setExpanded(!expanded)}
       >
         <span
@@ -5077,6 +5085,7 @@ function Extrude3DSection({
     <div style={sectionStyle}>
       <div
         style={{ ...labelStyle, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}
+        className="cd-hoverable"
         onClick={() => setExpanded(!expanded)}
       >
         <span style={{ fontSize: 10 }}>{expanded ? '\u25BC' : '\u25B6'}</span>

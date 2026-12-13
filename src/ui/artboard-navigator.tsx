@@ -174,6 +174,7 @@ export function ArtboardNavigator() {
           return (
             <div
               key={ab.id}
+              className="cd-hoverable"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -186,16 +187,6 @@ export function ArtboardNavigator() {
               }}
               onClick={() => (ab.isInfinite ? switchTab(ab.id) : panToArtboard(ab))}
               onDoubleClick={() => (ab.isInfinite ? undefined : zoomToFitArtboard(ab))}
-              onMouseEnter={(e) => {
-                if (!isActive) {
-                  ;(e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'
-                }
-              }}
-              onMouseLeave={(e) => {
-                ;(e.currentTarget as HTMLElement).style.background = isActive
-                  ? 'var(--bg-selected, rgba(59,130,246,0.12))'
-                  : 'transparent'
-              }}
             >
               {/* Artboard name + info */}
               <div style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}>

@@ -224,6 +224,8 @@ export function CanvasContextMenu() {
         return (
           <div
             key={i}
+            className="cd-hoverable"
+            aria-disabled={entry.disabled}
             onPointerDown={entry.disabled ? undefined : entry.action}
             style={{
               padding: '6px 12px',
@@ -233,12 +235,6 @@ export function CanvasContextMenu() {
               cursor: entry.disabled ? 'default' : 'pointer',
               opacity: entry.disabled ? 0.4 : 1,
               background: 'transparent',
-            }}
-            onPointerEnter={(e) => {
-              if (!entry.disabled) (e.currentTarget as HTMLDivElement).style.background = 'var(--bg-hover)'
-            }}
-            onPointerLeave={(e) => {
-              ;(e.currentTarget as HTMLDivElement).style.background = 'transparent'
             }}
           >
             <span>{tr(entry.label)}</span>

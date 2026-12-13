@@ -307,6 +307,7 @@ function LayerRow({
   return (
     <>
       <div
+        className="cd-hoverable"
         draggable={!isEditing}
         onDragStart={(e) => onDragStart(layer.id, visualIndex, e)}
         onDragEnd={onDragEnd}
@@ -336,12 +337,6 @@ function LayerRow({
           }
         }}
         onContextMenu={(e) => onContextMenu(layer, artboardId, e)}
-        onMouseEnter={(e) => {
-          if (!isSelected) (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'
-        }}
-        onMouseLeave={(e) => {
-          if (!isSelected) (e.currentTarget as HTMLElement).style.background = 'transparent'
-        }}
         style={{
           padding: '5px 8px',
           paddingLeft: 8 + depth * 16,
@@ -676,12 +671,6 @@ function ContextMenu({
               cursor: item.disabled ? 'default' : 'pointer',
               opacity: item.disabled ? 0.4 : 1,
               borderRadius: 0,
-            }}
-            onMouseEnter={(e) => {
-              if (!item.disabled) (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'
-            }}
-            onMouseLeave={(e) => {
-              ;(e.currentTarget as HTMLElement).style.background = 'none'
             }}
           >
             {tr(item.label)}

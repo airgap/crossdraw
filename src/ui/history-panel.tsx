@@ -150,12 +150,6 @@ function HistoryEntry({
   return (
     <button
       onClick={onClick}
-      onMouseEnter={(e) => {
-        if (!isActive) (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'
-      }}
-      onMouseLeave={(e) => {
-        if (!isActive) (e.currentTarget as HTMLElement).style.background = 'transparent'
-      }}
       style={{
         display: 'block',
         width: '100%',

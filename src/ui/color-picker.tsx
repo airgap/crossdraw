@@ -899,7 +899,13 @@ export function ColorPicker({ color, opacity = 1, onChange, onSecondaryChange, e
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
             {recentColors.map((c, i) => (
-              <div key={`${c}-${i}`} style={swatchStyle(c)} title={c} onClick={() => handleRecentClick(c)} />
+              <div
+                key={`${c}-${i}`}
+                className="cd-swatch"
+                style={swatchStyle(c)}
+                title={c}
+                onClick={() => handleRecentClick(c)}
+              />
             ))}
           </div>
         </div>
@@ -995,6 +1001,7 @@ export function ColorSwatch({ color, opacity = 1, onChange, size = 24 }: ColorSw
   return (
     <div ref={containerRef} style={{ position: 'relative', flexShrink: 0 }}>
       <div
+        className="cd-swatch"
         onClick={() => setOpen(!open)}
         style={{
           width: size,

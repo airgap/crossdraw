@@ -1779,12 +1779,25 @@ export function Viewport() {
   }, [])
 
   useEffect(() => {
+    let hovered: Element | null = null
+    function clearHover() {
+      hovered?.classList.remove('cd-pen-hover')
+      hovered = null
+    }
     function nativeHover(event: Event) {
       if (penContact.current !== null) return
       const { x, y, exit, erase } = event as Event & { x: number; y: number; exit: boolean; erase: boolean }
       const clientX = x * window.innerWidth
       const clientY = y * window.innerHeight
-      const overCanvas = !exit && window.document.elementFromPoint(clientX, clientY) === canvasRef.current
+      const target = exit ? null : window.document.elementFromPoint(clientX, clientY)
+      const overCanvas = target !== null && target === canvasRef.current
+      if (target !== hovered) {
+        clearHover()
+        if (!overCanvas && target) {
+          hovered = target
+          hovered.classList.add('cd-pen-hover')
+        }
+      }
       hoverPen(
         new PointerEvent(overCanvas ? 'pointermove' : 'pointerleave', {
           pointerType: 'pen',
@@ -1795,7 +1808,14 @@ export function Viewport() {
       )
     }
     window.addEventListener('crossdrawPenHover', nativeHover)
-    return () => window.removeEventListener('crossdrawPenHover', nativeHover)
+    window.addEventListener('pointerdown', clearHover, true)
+    window.addEventListener('blur', clearHover)
+    return () => {
+      clearHover()
+      window.removeEventListener('crossdrawPenHover', nativeHover)
+      window.removeEventListener('pointerdown', clearHover, true)
+      window.removeEventListener('blur', clearHover)
+    }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Touch handler attachment — wire pointer events into existing mouse logic

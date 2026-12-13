@@ -37,6 +37,15 @@ document.addEventListener(
   { passive: false },
 )
 
+// A hybrid display can keep :hover on the last tapped control until the mouse moves.
+document.addEventListener(
+  'pointerover',
+  (event) => {
+    document.documentElement.classList.toggle('cd-touch-input', event.pointerType === 'touch')
+  },
+  true,
+)
+
 // Prevent double-tap-to-zoom on the entire app
 let lastTouchEnd = 0
 document.addEventListener(

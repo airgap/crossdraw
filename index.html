@@ -65,7 +65,8 @@
       [role="toolbar"] > div:first-child::-webkit-scrollbar { display: none; }
 
       /* ── Transitions ───────────────────────────────── */
-      button, [role="button"], [role="menuitem"], input, select, textarea, .interactive {
+      button, a[href], summary, [role="button"], [role="menuitem"], [role="tab"],
+      input, select, textarea, .cd-hoverable, .cd-swatch, .interactive {
         transition: background-color 150ms ease,
                     border-color 150ms ease,
                     opacity 150ms ease,
@@ -107,12 +108,25 @@
         outline: none;
       }
 
-      /* ── Toolbar & status bar hover ──────────────── */
-      .cd-hoverable:hover {
-        background: var(--bg-hover) !important;
+      /* Keep inline selection fills and paint previews intact. */
+      :is(.cd-swatch, input[type="color"], input[type="checkbox"], input[type="radio"], [aria-pressed="true"]) {
+        --control-hover: 0 0 0 1px var(--bg-surface), 0 0 0 2px var(--accent-hover);
       }
-      .cd-hoverable[aria-pressed="true"]:hover {
-        background: var(--accent-hover, var(--accent)) !important;
+      :where(
+        button, a[href], summary, input, select, textarea, [role="button"], [role="menuitem"],
+        [role="tab"], [role="switch"], [role="option"], .cd-hoverable, .cd-swatch
+      ):is(
+        html:not(.cd-touch-input) :hover, .cd-pen-hover, :has(.cd-pen-hover)
+      ):not(:disabled, [aria-disabled="true"], [aria-hidden="true"], label:has(:disabled)) {
+        box-shadow: var(--control-hover,
+          inset 0 0 0 1px color-mix(in srgb, var(--accent, #4a9eff) 48%, transparent),
+          inset 0 0 0 100vmax color-mix(in srgb, var(--accent, #4a9eff) 14%, transparent));
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        button, a, summary, input, select, textarea, [role], .cd-hoverable, .cd-swatch {
+          transition: none !important;
+        }
       }
 
       /* ── Input base ────────────────────────────────── */

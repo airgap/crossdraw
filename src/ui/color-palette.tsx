@@ -149,6 +149,7 @@ function Swatch({
   const inputRef = useRef<HTMLInputElement>(null)
   return (
     <div
+      className="cd-swatch"
       title={`${color.name}: ${color.value} — ${tr('click: primary · shift-click: secondary · alt-click: edit · right-click: remove')}`}
       onClick={(e) => {
         if (e.altKey) {
