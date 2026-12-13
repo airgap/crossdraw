@@ -16,7 +16,7 @@ The preview retains up to 1,024 edits and 65,536 erased points in the undo stack
 
 The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Removing ink by undoing or erasing frees drawing capacity. Input files must be uncompressed v3 and at most 16 MiB. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
 
-Try the [layer fixture](fixtures/layers.crow). The blue stroke crosses over red. Reveal the hidden green stroke and raise red to the top. Undo twice to restore the original crossing and hide green again. Save a copy and reopen it to check that the hidden green layer is still available.
+Try the [layer fixture](fixtures/layers.crow). The blue stroke crosses over red. Reveal the hidden green stroke and raise red two places to the top. Undo three times to restore the original crossing and hide green again. Save a copy and reopen it to check that the hidden green layer is still available.
 
 ## Engine contract 0.1.0
 
