@@ -287,6 +287,8 @@ export function PropertiesPanel() {
   const runAutoLayout = useEditorStore((s) => s.runAutoLayout)
 
   const artboard = useEditorStore(() => getActiveArtboard())
+  const backgroundColor =
+    artboard && (artboard.backgroundColor === 'transparent' ? '#00000000' : artboard.backgroundColor)
   const selectedLayer =
     artboard && selection.layerIds.length > 0 ? findLayerDeep(artboard.layers, selection.layerIds[0]!) : undefined
 
@@ -1052,7 +1054,7 @@ export function PropertiesPanel() {
               />
             )}
           </>
-        ) : artboard ? (
+        ) : artboard && backgroundColor !== null ? (
           <div style={sectionStyle}>
             <div style={labelStyle}>
               {tr('Artboard (')}
@@ -1085,9 +1087,9 @@ export function PropertiesPanel() {
               <input
                 type="color"
                 style={{ width: 24, height: 20, padding: 0, border: 'none', cursor: 'pointer' }}
-                value={artboard.backgroundColor.slice(0, 7)}
+                value={backgroundColor.slice(0, 7)}
                 onChange={(e) => {
-                  const alpha = artboard.backgroundColor.length === 9 ? artboard.backgroundColor.slice(7, 9) : 'ff'
+                  const alpha = backgroundColor.length === 9 ? backgroundColor.slice(7, 9) : 'ff'
                   setArtboardBackground(artboard.id, e.target.value + (alpha === 'ff' ? '' : alpha))
                 }}
               />
@@ -1098,13 +1100,11 @@ export function PropertiesPanel() {
                 max="100"
                 style={smallInputStyle}
                 value={Math.round(
-                  (artboard.backgroundColor.length === 9
-                    ? parseInt(artboard.backgroundColor.slice(7, 9), 16) / 255
-                    : 1) * 100,
+                  (backgroundColor.length === 9 ? parseInt(backgroundColor.slice(7, 9), 16) / 255 : 1) * 100,
                 )}
                 onChange={(e) => {
                   const pct = Math.max(0, Math.min(100, Number(e.target.value)))
-                  const hex = artboard.backgroundColor.slice(0, 7)
+                  const hex = backgroundColor.slice(0, 7)
                   const alpha = Math.round((pct / 100) * 255)
                     .toString(16)
                     .padStart(2, '0')
