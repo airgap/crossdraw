@@ -35,7 +35,7 @@ export function LibraryPanel() {
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [expandedData, setExpandedData] = useState<LibraryData | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Error | string | null>(null)
   const [publishing, setPublishing] = useState(false)
 
   const subscribedLibraries = useEditorStore((s) => s.subscribedLibraries)
@@ -46,7 +46,7 @@ export function LibraryPanel() {
   const refresh = useCallback(async () => {
     const config = getCloudConfig()
     if (!config.serverUrl) {
-      setError(translateLabel('No cloud server configured. Set a server URL in cloud settings.'))
+      setError('No cloud server configured. Set a server URL in cloud settings.')
       return
     }
     setLoading(true)
@@ -55,7 +55,7 @@ export function LibraryPanel() {
       const result = await listLibraries(config)
       setLibraries(result)
     } catch (err) {
-      setError(err instanceof Error ? err.message : translateLabel('Failed to load libraries'))
+      setError(err instanceof Error ? err : 'Failed to load libraries')
     } finally {
       setLoading(false)
     }
@@ -68,7 +68,7 @@ export function LibraryPanel() {
   const handlePublish = useCallback(async () => {
     const config = getCloudConfig()
     if (!config.serverUrl) {
-      setError(translateLabel('No cloud server configured.'))
+      setError('No cloud server configured.')
       return
     }
 
@@ -92,7 +92,7 @@ export function LibraryPanel() {
       )
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : translateLabel('Failed to publish library'))
+      setError(err instanceof Error ? err : 'Failed to publish library')
     } finally {
       setPublishing(false)
     }
@@ -111,7 +111,7 @@ export function LibraryPanel() {
         const data = await getLibrary(id)
         setExpandedData(data)
       } catch (err) {
-        setError(err instanceof Error ? err.message : translateLabel('Failed to load library'))
+        setError(err instanceof Error ? err : 'Failed to load library')
         setExpandedId(null)
       }
     },
@@ -130,7 +130,7 @@ export function LibraryPanel() {
         }
         await refresh()
       } catch (err) {
-        setError(err instanceof Error ? err.message : translateLabel('Failed to delete library'))
+        setError(err instanceof Error ? err : 'Failed to delete library')
       }
     },
     [expandedId, refresh, unsubscribeFromLibrary],
@@ -220,7 +220,7 @@ export function LibraryPanel() {
             fontSize: 12,
           }}
         >
-          {error}
+          {error instanceof Error ? error.message : tr(error)}
         </div>
       )}
 

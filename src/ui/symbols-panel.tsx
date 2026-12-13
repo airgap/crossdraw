@@ -47,7 +47,7 @@ const sectionLabelStyle: React.CSSProperties = {
 
 export function SymbolsPanel() {
   const tr = useLabel()
-  const symbols = useEditorStore((s) => s.document.symbols ?? [])
+  const symbols = useEditorStore((s) => s.document.symbols) ?? []
   const selection = useEditorStore((s) => s.selection.layerIds)
   const viewport = useEditorStore((s) => s.viewport)
   const createSymbolDefinition = useEditorStore((s) => s.createSymbolDefinition)

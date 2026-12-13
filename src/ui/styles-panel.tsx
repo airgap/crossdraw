@@ -21,7 +21,7 @@ function findLayerDeep(layers: readonly Layer[], id: string): Layer | null {
 
 function TextStylesSection() {
   const tr = useLabel()
-  const styles = useEditorStore((s) => s.document.styles?.textStyles ?? [])
+  const styles = useEditorStore((s) => s.document.styles?.textStyles) ?? []
   const selection = useEditorStore((s) => s.selection)
   const addTextStyle = useEditorStore((s) => s.addTextStyle)
   const updateTextStyle = useEditorStore((s) => s.updateTextStyle)
@@ -232,7 +232,7 @@ function TextStylesSection() {
 
 function ColorStylesSection() {
   const tr = useLabel()
-  const styles = useEditorStore((s) => s.document.styles?.colorStyles ?? [])
+  const styles = useEditorStore((s) => s.document.styles?.colorStyles) ?? []
   const selection = useEditorStore((s) => s.selection)
   const addColorStyle = useEditorStore((s) => s.addColorStyle)
   const updateColorStyle = useEditorStore((s) => s.updateColorStyle)
@@ -433,7 +433,7 @@ function ColorStylesSection() {
 
 function EffectStylesSection() {
   const tr = useLabel()
-  const styles = useEditorStore((s) => s.document.styles?.effectStyles ?? [])
+  const styles = useEditorStore((s) => s.document.styles?.effectStyles) ?? []
   const selection = useEditorStore((s) => s.selection)
   const addEffectStyle = useEditorStore((s) => s.addEffectStyle)
   const updateEffectStyle = useEditorStore((s) => s.updateEffectStyle)

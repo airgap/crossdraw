@@ -1,3 +1,4 @@
+import { historyLabel } from '@/i18n/history'
 import { useLabel } from '@/i18n'
 import { useEffect, useReducer, useState } from 'react'
 import { sampleHistory, useHistoryBrush } from '@/tools/history-brush'
@@ -48,7 +49,7 @@ export function HistoryPanel() {
       sampleHistory(store.document.id, layer.imageChunkId, entry?.description ?? 'Initial state')
       store.setActiveTool('brush')
     } catch (error) {
-      addToast(String(error), 'error')
+      addToast(error instanceof Error ? tr(error.message) : String(error), 'error')
     }
   }
 
@@ -67,7 +68,7 @@ export function HistoryPanel() {
       </label>
       {source ? (
         <button onClick={() => useHistoryBrush.setState({ source: null })}>
-          {tr('Stop history brush')} · {source.label}
+          {tr('Stop history brush')} · {historyLabel(source.label, tr)}
         </button>
       ) : (
         <button
@@ -112,7 +113,7 @@ export function HistoryPanel() {
         {history.map((entry, i) => (
           <HistoryEntry
             key={i}
-            label={entry.description}
+            label={historyLabel(entry.description, tr)}
             preview={preview ? previews.get(entry) : undefined}
             isActive={i === historyIndex}
             isFuture={i > historyIndex}

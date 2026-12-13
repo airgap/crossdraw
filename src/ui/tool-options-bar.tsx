@@ -1,3 +1,4 @@
+import { toolLabel } from './toolbar'
 import { useLabel } from '@/i18n'
 import { openContentAwareScale } from '@/ui/content-aware-scale'
 import { v4 as presetId } from 'uuid'
@@ -846,57 +847,7 @@ function GradientOptions() {
 
 // ── Tool name labels ──
 
-const toolLabels: Record<string, string> = {
-  select: 'Select',
-  move: 'Move',
-  rectangle: 'Rectangle',
-  ellipse: 'Ellipse',
-  polygon: 'Polygon',
-  star: 'Star',
-  pen: 'Pen',
-  pencil: 'Pencil',
-  line: 'Line',
-  brush: 'Brush',
-  eraser: 'Eraser',
-  text: 'Text',
-  zoom: 'Zoom',
-  fill: 'Fill',
-  gradient: 'Gradient',
-  eyedropper: 'Eyedropper',
-  hand: 'Hand',
-  measure: 'Measure',
-  crop: 'Crop',
-  lasso: 'Lasso',
-  'polygonal-lasso': 'Polygonal Lasso',
-  'magnetic-lasso': 'Magnetic Lasso',
-  marquee: 'Marquee',
-  knife: 'Knife',
-  node: 'Node',
-  artboard: 'Artboard',
-  slice: 'Slice',
-  dodge: 'Dodge',
-  burn: 'Burn',
-  sponge: 'Sponge',
-  smudge: 'Smudge',
-  'healing-brush': 'Healing Brush',
-  'color-range': 'Color Range',
-  'sharpen-brush': 'Sharpen Brush',
-  'blur-brush': 'Blur Brush',
-  'red-eye': 'Red Eye Removal',
-  'spot-healing': 'Spot Healing Brush',
-  patch: 'Patch',
-  'content-aware-fill': 'Content-Aware Fill',
-  'content-aware-move': 'Content-Aware Move',
-  'content-aware-scale': 'Content-Aware Scale',
-  'quick-selection': 'Quick Selection',
-  'mixer-brush': 'Mixer Brush',
-  'perspective-transform': 'Perspective Transform',
-  liquify: 'Liquify',
-  'mesh-warp': 'Mesh Warp',
-  'puppet-warp': 'Puppet Warp',
-  'perspective-warp': 'Perspective Warp',
-  'cage-transform': 'Cage Transform',
-}
+const toolLabels: Record<string, string> = { pen: 'Pen', text: 'Text' }
 
 function SharpenBlurBrushOptions() {
   const [settings, setSettings] = useState(getSharpenBlurSettings)
@@ -1849,7 +1800,7 @@ export function ToolOptionsBar() {
   const activeTool = useEditorStore((s) => s.activeTool)
   const refineEdgeActive = useEditorStore((s) => s.refineEdgeActive)
 
-  const toolName = refineEdgeActive ? 'Select & Mask' : (toolLabels[activeTool] ?? activeTool)
+  const toolName = refineEdgeActive ? 'Select & Mask' : (toolLabels[activeTool] ?? toolLabel(activeTool))
 
   let options: React.ReactNode = null
 

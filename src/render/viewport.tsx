@@ -1,6 +1,6 @@
 import { draftKey, restoredViews } from '@/io/session-persist'
 import { displayTransform, workingProfile } from '@/io/rgb-profile'
-import { translateLabel } from '@/i18n'
+import { translateLabel, useLabel } from '@/i18n'
 import { addToast } from '@/ui/toast'
 import { editSource } from '@/ui/source-editor'
 import { smartCanvas } from '@/layers/smart-object'
@@ -316,6 +316,7 @@ function blendModeToComposite(mode: string): GlobalCompositeOperation {
 }
 
 export function Viewport() {
+  const tr = useLabel()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewport = useEditorStore((s) => s.viewport)
   const document = useEditorStore((s) => s.document)
@@ -3852,7 +3853,7 @@ export function Viewport() {
         ref={canvasRef}
         tabIndex={0}
         role="application"
-        aria-label="Design canvas"
+        aria-label={tr('Design canvas')}
         style={{
           width: '100%',
           height: '100%',
@@ -3903,7 +3904,7 @@ export function Viewport() {
       >
         <DocumentUnits />
         <form method="dialog">
-          <button type="submit" aria-label="Close" style={{ marginTop: 10 }}>
+          <button type="submit" aria-label={tr('Close')} style={{ marginTop: 10 }}>
             ×
           </button>
         </form>

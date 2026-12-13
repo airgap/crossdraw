@@ -4177,7 +4177,7 @@ function EffectsSection({
 
 function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; layer: SymbolInstanceLayer }) {
   const tr = useLabel()
-  const symbols = useEditorStore((s) => s.document.symbols ?? [])
+  const symbols = useEditorStore((s) => s.document.symbols) ?? []
   const setInstanceProperty = useEditorStore((s) => s.setInstanceProperty)
   const setInstanceVariant = useEditorStore((s) => s.setInstanceVariant)
 

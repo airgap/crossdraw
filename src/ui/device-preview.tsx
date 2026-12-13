@@ -1,4 +1,5 @@
 import { useLabel } from '@/i18n'
+import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
 import React, { useState, useMemo } from 'react'
 import { applyConstraints } from '@/tools/constraints'
 import type { Artboard, BaseLayer } from '@/types'
@@ -86,6 +87,15 @@ export function calcPreviewScale(
   return Math.min(1, availW / deviceWidth, availH / deviceHeight)
 }
 
+const panelPresetIds = DEVICE_PRESETS.map((p) => p.id)
+
+export function DevicePreviewPanel() {
+  const tr = useLabel()
+  const artboard = useEditorStore(() => getActiveArtboard())
+  if (!artboard) return <span>{tr('No artboard')}</span>
+  return <DevicePreview artboard={artboard} presetIds={panelPresetIds} />
+}
+
 export interface DevicePreviewProps {
   artboard: Artboard
   presetIds: string[]
@@ -123,7 +133,7 @@ export function DevicePreview({
       scale: calcPreviewScale(
         preset.width,
         preset.height,
-        containerWidth / Math.max(1, filteredPresets.length),
+        containerWidth / Math.min(4, filteredPresets.length),
         containerHeight,
       ),
     }))
@@ -135,6 +145,7 @@ export function DevicePreview({
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           gap: 'var(--space-2)',
           padding: 'var(--space-2)',
           borderBottom: '1px solid var(--border-subtle)',
@@ -155,7 +166,7 @@ export function DevicePreview({
               height: 'var(--height-button-sm)',
             }}
           >
-            {cat === 'all' ? tr('All') : cat.charAt(0).toUpperCase() + cat.slice(1)}
+            {tr(cat.charAt(0).toUpperCase() + cat.slice(1))}
           </button>
         ))}
       </div>
@@ -169,12 +180,13 @@ export function DevicePreview({
           overflow: 'auto',
           flex: 1,
           alignItems: 'flex-start',
+          flexWrap: 'wrap',
           justifyContent: 'center',
         }}
       >
         {layouts.map(({ preset, scale }) => (
           <div key={preset.id} style={{ textAlign: 'center', flexShrink: 0 }}>
-            <div style={{ fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>{preset.name}</div>
+            <div style={{ fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>{tr(preset.name)}</div>
             <div style={{ fontSize: 'var(--font-size-xs)', marginBottom: 8, color: 'var(--text-disabled)' }}>
               {preset.width} x {preset.height}
             </div>

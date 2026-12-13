@@ -240,7 +240,7 @@ export function ThemeEditorPanel() {
           <option value="system">{tr('System')}</option>
           {themes.map((t) => (
             <option key={t.name} value={t.name}>
-              {t.name}
+              {isBuiltinTheme(t.name) ? tr(t.name === 'dark' ? 'Dark' : t.name === 'light' ? 'Light' : t.name) : t.name}
             </option>
           ))}
         </select>
@@ -324,7 +324,7 @@ export function ThemeEditorPanel() {
           <div style={sectionHeader}>{tr(group.label)}</div>
           {group.keys.map((key) => (
             <div key={key} style={row}>
-              <span style={labelSt}>{keyToLabel(key)}</span>
+              <span style={labelSt}>{tr(keyToLabel(key))}</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <input
                   type="color"

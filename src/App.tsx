@@ -1,4 +1,4 @@
-import { translateLabel } from '@/i18n'
+import { translateLabel, useLabel } from '@/i18n'
 import { useEffect, useState, useCallback, lazy, Suspense } from 'react'
 import { Viewport } from '@/render/viewport'
 import { Toolbar } from '@/ui/toolbar'
@@ -42,6 +42,7 @@ function useHashRoute() {
 type BootState = 'loading' | 'login' | 'splash' | 'editor'
 
 export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | undefined> }) {
+  const tr = useLabel()
   const hash = useHashRoute()
   const [boot, setBoot] = useState<BootState>(hash === '#/download' ? 'editor' : 'loading')
   const [recovery, setRecovery] = useState<RecoveryStatus>('')
@@ -298,7 +299,7 @@ export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | u
           if (canvas) canvas.focus()
         }}
       >
-        Skip to canvas
+        {tr('Skip to canvas')}
       </a>
       <MenuBar />
       <ToolOptionsBar />

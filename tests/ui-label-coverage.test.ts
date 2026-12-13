@@ -1,4 +1,5 @@
-import { formatLabel } from '@/i18n'
+import { formatLabel, translateLabel, useLanguage } from '@/i18n'
+import { historyLabel } from '@/i18n/history'
 import { expect, test } from 'bun:test'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -70,7 +71,8 @@ const invariant = new Set([
 test('panel and dialog text, accessibility attributes and direct translation keys have Spanish coverage', () => {
   const root = join(import.meta.dir, '../src/ui')
   const problems: string[] = []
-  for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+  const files = readdirSync(root, { recursive: true, encoding: 'utf8' })
+  for (const file of [...files, '../App.tsx', '../render/viewport.tsx']) {
     if (!file.endsWith('.tsx')) continue
     const source = ts.createSourceFile(file, readFileSync(join(root, file), 'utf8'), ts.ScriptTarget.Latest, true)
     function record(n: ts.Node, label: string) {
@@ -79,6 +81,19 @@ test('panel and dialog text, accessibility attributes and direct translation key
     }
     function visit(n: ts.Node) {
       let text
+      if (ts.isVariableDeclaration(n) && ['toolLabels', 'STATUS_LABELS'].includes(n.name.getText()) && n.initializer) {
+        const map = ts.isSatisfiesExpression(n.initializer) ? n.initializer.expression : n.initializer
+        if (ts.isObjectLiteralExpression(map)) {
+          for (const item of map.properties) {
+            if (
+              ts.isPropertyAssignment(item) &&
+              ts.isStringLiteral(item.initializer) &&
+              !Object.hasOwn(labels, item.initializer.text)
+            )
+              record(item, item.initializer.text)
+          }
+        }
+      }
       if (ts.isJsxText(n)) text = n.text
       if (
         ts.isJsxAttribute(n) &&
@@ -123,4 +138,26 @@ test('localized values preserve names with punctuation, replacement tokens and a
   const name = 'Layers $& {offset} {name}'
   expect(formatLabel('{name}: {offset} px', { name, offset: 4 })).toBe(name + ': 4 px')
   expect(() => formatLabel('{unknown}', {})).toThrow('Missing translation value for unknown')
+})
+
+test('history displays translated operations and leaves quoted artwork names untouched', () => {
+  const locale = useLanguage.getState().locale
+  const name = 'Layers "Brush stroke" $& {count}\n{name}'
+  const description = 'Add layer "' + name + '"'
+  try {
+    useLanguage.setState({ locale: 'es' })
+    expect(historyLabel(description, translateLabel)).toBe('Añadir capa «' + name + '»')
+    expect(historyLabel('Convert "' + name + '" to Smart Object', translateLabel)).toBe(
+      'Convertir «' + name + '» en objeto inteligente',
+    )
+    expect(historyLabel('Brush stroke', translateLabel)).toBe('Pincelada')
+    expect(historyLabel('Transform 42 layers', translateLabel)).toBe('Transformar 42 capas')
+    expect(historyLabel('Set fill (7)', translateLabel)).toBe('Definir relleno (7)')
+    expect(historyLabel('Unknown "' + name + '"', translateLabel)).toBe('Unknown "' + name + '"')
+    useLanguage.setState({ locale: 'en' })
+    expect(historyLabel(description, translateLabel)).toBe(description)
+    expect(historyLabel('Brush stroke', translateLabel)).toBe('Brush stroke')
+  } finally {
+    useLanguage.setState({ locale })
+  }
 })

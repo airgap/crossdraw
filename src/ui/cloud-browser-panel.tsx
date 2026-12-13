@@ -255,7 +255,7 @@ export function CloudBrowserPanel() {
             flexShrink: 0,
           }}
         />
-        <span style={{ flex: 1, color: 'var(--text-secondary, #aaa)' }}>{STATUS_LABELS[status]}</span>
+        <span style={{ flex: 1, color: 'var(--text-secondary, #aaa)' }}>{tr(STATUS_LABELS[status])}</span>
         <button style={btnStyle} onClick={refresh} disabled={loading || !config.serverUrl}>
           {tr('Refresh')}
         </button>

@@ -10,7 +10,7 @@ type Filter = 'all' | 'unresolved' | 'resolved'
 export function CommentsPanel() {
   const tr = useLabel()
   const locale = useLanguage((s) => s.locale)
-  const comments = useEditorStore((s) => s.document.comments ?? [])
+  const comments = useEditorStore((s) => s.document.comments) ?? []
   const selectedCommentId = useEditorStore((s) => s.selectedCommentId)
   const selectComment = useEditorStore((s) => s.selectComment)
   const resolveComment = useEditorStore((s) => s.resolveComment)

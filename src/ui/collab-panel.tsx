@@ -97,7 +97,7 @@ export function CollabPanel() {
             flexShrink: 0,
           }}
         />
-        <span style={{ color: 'var(--text-primary)' }}>{STATUS_LABELS[connectionState]}</span>
+        <span style={{ color: 'var(--text-primary)' }}>{tr(STATUS_LABELS[connectionState])}</span>
       </div>
 
       {/* Session Configuration */}

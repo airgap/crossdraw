@@ -1,3 +1,4 @@
+import { historyLabel } from '@/i18n/history'
 import { toolLabel } from './toolbar'
 import { draftKey, listDrafts, restoreLastDocument, type DraftInfo, type RecoveryStatus } from '@/io/session-persist'
 import { useLanguage, useMessages, useLabel } from '@/i18n'
@@ -754,7 +755,7 @@ function TouchUndoRedo() {
           {history.map((entry, i) => (
             <HistoryDropdownItem
               key={i}
-              label={entry.description}
+              label={historyLabel(entry.description, tr)}
               isActive={i === historyIndex}
               isFuture={i > historyIndex}
               onTap={() => jumpTo(i)}

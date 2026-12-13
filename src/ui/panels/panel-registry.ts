@@ -14,7 +14,9 @@ const LazyProperties = React.lazy(() => import('@/ui/properties').then((m) => ({
 const LazyColorPalette = React.lazy(() => import('@/ui/color-palette').then((m) => ({ default: m.ColorPalette })))
 const LazyHistory = React.lazy(() => import('@/ui/history-panel').then((m) => ({ default: m.HistoryPanel })))
 const LazyMiniMap = React.lazy(() => import('@/ui/minimap').then((m) => ({ default: m.MiniMap })))
-const LazyDevicePreview = React.lazy(() => import('@/ui/device-preview').then((m) => ({ default: m.DevicePreview })))
+const LazyDevicePreview = React.lazy(() =>
+  import('@/ui/device-preview').then((m) => ({ default: m.DevicePreviewPanel })),
+)
 const LazyAlignPanel = React.lazy(() => import('@/ui/align-panel').then((m) => ({ default: m.AlignPanel })))
 const LazySymbolsPanel = React.lazy(() => import('@/ui/symbols-panel').then((m) => ({ default: m.SymbolsPanel })))
 const LazyPreferencesPanel = React.lazy(() =>

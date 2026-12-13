@@ -8,7 +8,7 @@ import { getInheritedVariables, getEffectiveValue, wouldCreateCycle } from '@/va
 
 export function VariablesPanel() {
   const tr = useLabel()
-  const collections = useEditorStore((s) => s.document.variableCollections ?? [])
+  const collections = useEditorStore((s) => s.document.variableCollections) ?? []
   const activeModeIds = useEditorStore((s) => s.activeModeIds)
   const addVariableCollection = useEditorStore((s) => s.addVariableCollection)
   const removeVariableCollection = useEditorStore((s) => s.removeVariableCollection)
