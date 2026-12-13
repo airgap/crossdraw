@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid'
 import type { Layer, SmartObjectLayer, RasterLayer, Effect, DesignDocument, Artboard } from '@/types'
-import { getRasterData } from '@/store/raster-data'
+import { getRasterData, storeRasterData } from '@/store/raster-data'
 
 // ─── Smart Object creation ─────────────────────────────────────
 
@@ -37,12 +37,22 @@ export function createSmartObject(layer: Layer): SmartObjectLayer {
     id: uuid(),
     name: `Smart Object (${layer.name})`,
     type: 'smart-object',
-    visible: true,
-    locked: false,
+    visible: layer.visible,
+    locked: layer.locked,
     opacity: layer.opacity,
     blendMode: layer.blendMode,
     transform: { ...layer.transform },
-    effects: [],
+    effects: structuredClone(layer.effects),
+    mask: layer.mask,
+    clipToBelow: layer.clipToBelow,
+    maskDefault: layer.maskDefault,
+    maskType: layer.maskType,
+    constraints: layer.constraints,
+    layoutSizing: layer.layoutSizing,
+    gridPlacement: layer.gridPlacement,
+    breakpointOverrides: layer.breakpointOverrides,
+    interactions: layer.interactions,
+
     sourceType: 'embedded',
     embeddedData: {
       format: 'png',
@@ -76,11 +86,14 @@ export function editSmartObject(smartObj: SmartObjectLayer): DesignDocument | nu
     blendMode: 'normal',
     transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
     effects: [],
-    imageChunkId: `smart-edit-${smartObj.id}`,
+    imageChunkId: `smart-edit-${uuid()}`,
     width: smartObj.embeddedData.originalWidth,
     height: smartObj.embeddedData.originalHeight,
   }
 
+  const image = base64ToImageData(smartObj.embeddedData.data, rasterLayer.width, rasterLayer.height)
+  if (!image) throw new Error('Invalid embedded pixels')
+  storeRasterData(rasterLayer.imageChunkId, image)
   const artboard: Artboard = {
     id: uuid(),
     name: 'Smart Object',
@@ -230,6 +243,10 @@ export function toggleSmartFilter(smartObj: SmartObjectLayer, effectId: string):
  * non-destructive editing capability.
  */
 export function rasterizeToRasterLayer(smartObj: SmartObjectLayer): RasterLayer {
+  const imageChunkId = `rasterized-${uuid()}`
+  const pixels = rasterizeSmartObject(smartObj)
+  if (!pixels) throw new Error('Invalid embedded pixels')
+  storeRasterData(imageChunkId, pixels)
   return {
     id: uuid(),
     name: smartObj.name.replace(/^Smart Object \(/, '').replace(/\)$/, '') || smartObj.name,
@@ -239,8 +256,18 @@ export function rasterizeToRasterLayer(smartObj: SmartObjectLayer): RasterLayer 
     opacity: smartObj.opacity,
     blendMode: smartObj.blendMode,
     transform: { ...smartObj.transform },
-    effects: [],
-    imageChunkId: `rasterized-${smartObj.id}`,
+    effects: structuredClone(smartObj.effects),
+    mask: smartObj.mask,
+    clipToBelow: smartObj.clipToBelow,
+    maskDefault: smartObj.maskDefault,
+    maskType: smartObj.maskType,
+    constraints: smartObj.constraints,
+    layoutSizing: smartObj.layoutSizing,
+    gridPlacement: smartObj.gridPlacement,
+    breakpointOverrides: smartObj.breakpointOverrides,
+    interactions: smartObj.interactions,
+
+    imageChunkId,
     width: smartObj.cachedWidth,
     height: smartObj.cachedHeight,
   }
@@ -252,12 +279,10 @@ export function rasterizeToRasterLayer(smartObj: SmartObjectLayer): RasterLayer 
  * Encode ImageData to a base64 data string (raw RGBA bytes encoded as base64).
  */
 export function imageDataToBase64(imageData: ImageData): string {
-  const bytes = new Uint8Array(imageData.data.buffer)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!)
-  }
-  return btoa(binary)
+  const parts: string[] = []
+  const bytes = imageData.data
+  for (let i = 0; i < bytes.length; i += 24576) parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))))
+  return parts.join('')
 }
 
 /**
@@ -275,7 +300,22 @@ export function base64ToImageData(base64: string, width: number, height: number)
       data[i] = binary.charCodeAt(i)
     }
     return new ImageData(data, width, height)
-  } catch {
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'InvalidCharacterError')) throw error
     return null
   }
+}
+
+const previews = new WeakMap<NonNullable<SmartObjectLayer['embeddedData']>, OffscreenCanvas>()
+
+export function smartCanvas(layer: SmartObjectLayer) {
+  if (!layer.embeddedData?.data) throw new Error('Missing smart object content')
+  const cached = previews.get(layer.embeddedData)
+  if (cached) return cached
+  const pixels = rasterizeSmartObject(layer)
+  if (!pixels) throw new Error('Invalid smart object dimensions')
+  const canvas = new OffscreenCanvas(pixels.width, pixels.height)
+  canvas.getContext('2d')!.putImageData(pixels, 0, 0)
+  previews.set(layer.embeddedData, canvas)
+  return canvas
 }

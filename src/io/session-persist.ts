@@ -1,7 +1,12 @@
+import { getRasterData } from '@/store/raster-data'
+import { beforeSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
+import { beforeMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
+import { checksum } from '@/io/checksum'
+import { beforeEraserStroke, isEraserDrawing } from '@/tools/eraser'
 import { useEditorStore } from '@/store/editor.store'
-import { encodeDocument, decodeDocument } from '@/io/file-format'
+import { encodeDocument, decodeDocument, parseDocument, beforePixelRestore } from '@/io/file-format'
 import { loadDocumentFonts } from '@/fonts/loader'
-import { isBrushDrawing } from '@/tools/brush'
+import { beforeBrushStroke, isBrushDrawing } from '@/tools/brush'
 import { isPencilDrawing } from '@/tools/pencil'
 import { addToast } from '@/ui/toast'
 import type { DesignDocument } from '@/types'
@@ -10,7 +15,34 @@ const STORE = 'session'
 const LAST = 'last-document'
 const CHECKPOINT_MS = 2000
 
-export type DraftInfo = { id: string; title: string; time: number }
+export type DraftInfo = {
+  id: string
+  title: string
+  time: number
+  thumbnail?: string
+  journal?: string[]
+  checksum?: number
+  previousTime?: number
+}
+type Revision = { bytes: ArrayBuffer; info: DraftInfo }
+
+function checkRevision({ bytes, info }: Revision) {
+  if (!(bytes instanceof ArrayBuffer)) throw new Error('Missing recovery data')
+  if (info.checksum !== undefined && info.checksum !== checksum(new Uint8Array(bytes)))
+    throw new Error('Draft checksum mismatch')
+  if (parseDocument(bytes).document.id !== info.id) throw new Error('Draft identity mismatch')
+}
+
+export function viewportThumbnail() {
+  const source = document.querySelector<HTMLCanvasElement>('canvas#canvas')
+  if (!source?.width || !source.height) return
+  const preview = document.createElement('canvas')
+  preview.width = 96
+  preview.height = Math.max(1, Math.min(128, Math.round((source.height * 96) / source.width)))
+  preview.getContext('2d')!.drawImage(source, 0, 0, preview.width, preview.height)
+  return preview.toDataURL('image/webp', 0.64)
+}
+
 export type RecoveryStatus = 'Pending' | 'Saving draft' | 'Draft saved' | 'Draft failed' | ''
 
 function openDB(): Promise<IDBDatabase> {
@@ -48,23 +80,82 @@ async function checkpoint(info: DraftInfo, bytes: ArrayBuffer) {
       // An interrupted write must leave the previous draft and its index together.
       const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' })
       const store = tx.objectStore(STORE)
-      store.put(bytes, ['draft', info.id])
-      store.put(info, ['info', info.id])
-      store.put(info.id, LAST)
+      const prior = store.get(['draft', info.id])
+      const metadata = store.get(['info', info.id])
+      let failure: unknown
+      metadata.onsuccess = () => {
+        const old = metadata.result as DraftInfo | undefined
+        if (old) {
+          info.previousTime = old.previousTime
+          const previous: Revision = { bytes: prior.result, info: old }
+          try {
+            checkRevision(previous)
+            store.put(previous, ['previous', info.id])
+            info.previousTime = old.time
+          } catch (error) {
+            // Never rotate a damaged revision over the last readable backup.
+            addToast(`Skipped damaged recovery revision. ${String(error)}`, 'warning')
+          }
+        }
+        store.put(bytes, ['draft', info.id])
+        store.put(info, ['info', info.id])
+        store.put(info.id, LAST)
+        const written = store.get(['draft', info.id])
+        written.onsuccess = () => {
+          try {
+            checkRevision({ bytes: written.result, info })
+          } catch (error) {
+            failure = error
+            tx.abort()
+          }
+        }
+      }
       tx.oncomplete = () => resolve()
-      tx.onabort = () => reject(tx.error)
+      tx.onabort = () => reject(failure ?? tx.error)
     })
   } finally {
     db.close()
   }
 }
 
-export async function restoreLastDocument(id?: string): Promise<boolean> {
-  // Older installations keep the .crow bytes directly under LAST.
+async function previousRevision(id: string) {
+  const previous = await read<Revision | undefined>((store) => store.get(['previous', id]))
+  if (!previous || previous.info.id !== id) throw new Error('No earlier revision available')
+  checkRevision(previous)
+  return previous.bytes
+}
+
+export async function restoreLastDocument(id?: string, previous = false): Promise<boolean> {
   const last = id ?? (await read<string | ArrayBuffer | undefined>((store) => store.get(LAST)))
   if (last === undefined) return false
-  const bytes = typeof last === 'string' ? await read<ArrayBuffer>((store) => store.get(['draft', last])) : last
-  if (!(bytes instanceof ArrayBuffer)) throw new Error('Missing recovery data')
+  let bytes: ArrayBuffer
+  if (typeof last !== 'string') {
+    bytes = last
+  } else if (previous) {
+    bytes = await previousRevision(last)
+  } else {
+    const db = await openDB()
+    try {
+      const store = db.transaction(STORE).objectStore(STORE)
+      const current = store.get(['draft', last])
+      const metadata = store.get(['info', last])
+      await new Promise<void>((resolve, reject) => {
+        store.transaction.oncomplete = () => resolve()
+        store.transaction.onabort = () => reject(store.transaction.error)
+      })
+      bytes = current.result
+      try {
+        const info = metadata.result as DraftInfo | undefined
+        if (!info || info.id !== last) throw new Error('Missing recovery metadata')
+        checkRevision({ bytes, info })
+      } catch (error) {
+        addToast(`Latest draft unavailable. Trying the previous revision. ${String(error)}`, 'warning')
+        bytes = await previousRevision(last)
+      }
+    } finally {
+      db.close()
+    }
+  }
   const doc = decodeDocument(bytes)
   useEditorStore.setState({
     document: doc,
@@ -86,6 +177,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
   let pending: DesignDocument | undefined
   let writes = Promise.resolve()
   let revision = 0
+  let journal: string[] = []
 
   function flush() {
     clearTimeout(timer)
@@ -95,7 +187,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     pending = undefined
     const version = revision
     report('Saving draft')
-    const info = { id: doc.id, title: doc.metadata.title, time: Date.now() }
+    const info: DraftInfo = { id: doc.id, title: doc.metadata.title, time: Date.now(), journal: journal.slice() }
     function failed(error: unknown) {
       if (version === revision) {
         pending = doc
@@ -105,7 +197,23 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     }
     // Pixel buffers live outside the immutable document and can change before an await.
     try {
-      const bytes = encodeDocument(doc)
+      // CPU brush previews share the live pixel buffer until a gesture commits.
+      const bytes = encodeDocument(
+        doc,
+        (id) =>
+          beforeBrushStroke(id) ??
+          beforeEraserStroke(id) ??
+          beforeSmudgeStroke(id) ??
+          beforeMixerStroke(id) ??
+          getRasterData(id),
+      )
+      info.checksum = checksum(new Uint8Array(bytes))
+      try {
+        if (!(isPencilDrawing() || isSmudgeDrawing() || isMixerDrawing() || isBrushDrawing() || isEraserDrawing()))
+          info.thumbnail = viewportThumbnail()
+      } catch (error) {
+        addToast(`Draft preview unavailable. ${String(error)}`, 'warning')
+      }
       writes = writes
         .then(() => checkpoint(info, bytes))
         .then(() => {
@@ -117,16 +225,25 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     return writes
   }
 
+  beforePixelRestore.add(flush)
   const unsubscribe = useEditorStore.subscribe((state, prev) => {
     if (state.document.id !== prev.document.id) {
       flush()
       revision++
       pending = undefined
+      journal = []
       report('')
     }
     if (state.document === prev.document && state.history === prev.history && state.historyIndex === prev.historyIndex)
       return
-    if (isPencilDrawing() || isBrushDrawing()) return
+    if (isPencilDrawing() || isSmudgeDrawing() || isMixerDrawing() || isBrushDrawing() || isEraserDrawing()) return
+    if (state.historyIndex !== prev.historyIndex || state.history !== prev.history) {
+      const action =
+        state.historyIndex < prev.historyIndex && state.history === prev.history
+          ? 'Undo ' + prev.history[prev.historyIndex]!.description
+          : state.history[state.historyIndex]?.description
+      if (action) journal = [...journal.slice(-31), action]
+    }
     pending = state.document
     revision++
     report('Pending')
@@ -140,6 +257,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pagehide', flush)
   return () => {
+    beforePixelRestore.delete(flush)
     unsubscribe()
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('pagehide', flush)

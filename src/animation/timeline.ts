@@ -1,3 +1,4 @@
+import { frameLayers } from './cels'
 import { v4 as uuid } from 'uuid'
 import type { AnimationFrame, AnimationTimeline, Artboard } from '@/types'
 
@@ -174,7 +175,7 @@ export function applyFrame(timeline: AnimationTimeline, index: number, artboard:
     })
   }
 
-  return { ...artboard, layers: applyToLayers(artboard.layers) }
+  return { ...artboard, layers: applyToLayers(timeline.cels ? frameLayers(artboard, index) : artboard.layers) }
 }
 
 // ── Playback ──
@@ -195,6 +196,7 @@ const playbackState: PlaybackState = {
 
 // Store ref to current timeline for playback tick
 let playbackTimeline: AnimationTimeline | null = null
+let finished: (() => void) | undefined
 
 function tick() {
   if (!playbackState.playing || !playbackTimeline) return
@@ -205,7 +207,9 @@ function tick() {
     if (tl.loop) {
       next = 0
     } else {
+      const done = finished
       stopPlayback()
+      done?.()
       return
     }
   }
@@ -223,9 +227,10 @@ function tick() {
 /**
  * Start frame-by-frame playback.
  */
-export function startPlayback(timeline: AnimationTimeline, onFrame: (index: number) => void): void {
+export function startPlayback(timeline: AnimationTimeline, onFrame: (index: number) => void, onEnd?: () => void): void {
   stopPlayback()
   playbackTimeline = timeline
+  finished = onEnd
   playbackState.playing = true
   playbackState.currentFrame = timeline.currentFrame
   playbackState.onFrame = onFrame
@@ -246,6 +251,7 @@ export function stopPlayback(): void {
   }
   playbackState.onFrame = null
   playbackTimeline = null
+  finished = undefined
 }
 
 /**

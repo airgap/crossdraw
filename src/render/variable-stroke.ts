@@ -58,13 +58,13 @@ export interface Point {
 // ─── Path flattening ─────────────────────────────────────────
 
 /** Number of line segments per curve when flattening. */
-const FLATTEN_STEPS = 20
+export const FLATTEN_STEPS = 20
 
 /**
  * Flatten a Path (with segments) into a polyline of {x, y} points.
  * Curves are approximated with line segments.
  */
-function flattenPath(path: Path): Point[] {
+export function flattenPath(path: Path): Point[] {
   const points: Point[] = []
   let cx = 0
   let cy = 0
@@ -258,7 +258,7 @@ function vectorAngle(ux: number, uy: number, vx: number, vy: number): number {
  * Compute cumulative arc lengths for a polyline.
  * Returns an array of the same length as `points`, where result[0] = 0.
  */
-function cumulativeArcLengths(points: Point[]): number[] {
+export function cumulativeArcLengths(points: Point[]): number[] {
   const lengths = new Array<number>(points.length)
   lengths[0] = 0
   for (let i = 1; i < points.length; i++) {
@@ -322,7 +322,7 @@ function resampleForProfile(
  * Interpolate the width multiplier at a given position (0-1) along the path
  * using the widthProfile control points.
  */
-function interpolateWidth(profile: [number, number][], t: number): number {
+export function interpolateWidth(profile: [number, number][], t: number): number {
   if (profile.length === 0) return 1
   if (profile.length === 1) return profile[0]![1]
 
@@ -461,8 +461,27 @@ export function buildVariableStrokeOutline(path: Path, stroke: Stroke): Point[] 
     }
   }
 
-  // 5. Closed outline: left curve forward, then right curve backward
-  return leftCurve.concat(rightCurve.reverse())
+  if (path.closed || stroke.linecap === 'butt') return leftCurve.concat(rightCurve.reverse())
+
+  // Filled outlines don't inherit the renderer's lineCap. Each endpoint has its own pressure radius.
+  function cap(center: Point, edge: Point) {
+    const dx = edge.x - center.x
+    const dy = edge.y - center.y
+    if (!dx && !dy) return []
+    if (stroke.linecap === 'square') {
+      return [
+        { x: center.x + dx + dy, y: center.y + dy - dx },
+        { x: center.x - dx + dy, y: center.y - dy - dx },
+      ]
+    }
+    return Array.from({ length: 23 }, (_, i) => {
+      const a = ((i + 1) * Math.PI) / 24
+      return { x: center.x + dx * Math.cos(a) + dy * Math.sin(a), y: center.y + dy * Math.cos(a) - dx * Math.sin(a) }
+    })
+  }
+  const end = cap(points.at(-1)!, leftCurve.at(-1)!)
+  const start = cap(points[0]!, rightCurve[0]!)
+  return leftCurve.concat(end, rightCurve.reverse(), start)
 }
 
 /**

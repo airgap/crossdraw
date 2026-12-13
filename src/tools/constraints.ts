@@ -42,9 +42,7 @@ export function applyConstraints(
     case 'left-right':
       // Pin both edges — stretch to fill
       x = t.x // left stays
-      const rightDist = oldWidth - (t.x + layerW * t.scaleX)
-      const newW = newWidth - t.x - rightDist
-      scaleX = t.scaleX * (newW / (layerW * t.scaleX))
+      if (layerW > 0) scaleX = Math.sign(t.scaleX) * Math.max(0, Math.abs(t.scaleX) + (newWidth - oldWidth) / layerW)
       break
     case 'center':
       // Maintain center position proportionally
@@ -69,9 +67,7 @@ export function applyConstraints(
       break
     case 'top-bottom':
       y = t.y
-      const bottomDist = oldHeight - (t.y + layerH * t.scaleY)
-      const newH = newHeight - t.y - bottomDist
-      scaleY = t.scaleY * (newH / (layerH * t.scaleY))
+      if (layerH > 0) scaleY = Math.sign(t.scaleY) * Math.max(0, Math.abs(t.scaleY) + (newHeight - oldHeight) / layerH)
       break
     case 'center':
       const cy = t.y + (layerH * t.scaleY) / 2

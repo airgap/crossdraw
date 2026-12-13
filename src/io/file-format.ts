@@ -1,6 +1,6 @@
 import { pack, unpack } from 'msgpackr'
 import type { DesignDocument } from '@/types'
-import { collectRasterChunks, restoreRasterChunks } from '@/store/raster-data'
+import { collectRasterChunks, restoreRasterChunks, rasterReferences, type RasterChunks } from '@/store/raster-data'
 import { migrateData, canMigrate } from '@/io/migrations'
 
 const MAGIC = 'DESIGN'
@@ -20,8 +20,8 @@ const FORMAT_VERSION = 3
  * Zstandard compression is deferred until we validate the round-trip
  * without it first (will add in a follow-up).
  */
-export function encodeDocument(doc: DesignDocument): ArrayBuffer {
-  const serializable = prepareForSerialization(doc)
+export function encodeDocument(doc: DesignDocument, pixels?: (id: string) => ImageData | undefined): ArrayBuffer {
+  const serializable = prepareForSerialization(doc, pixels)
   const payload = pack(serializable)
 
   const headerSize = 6 + 4 + 1 + 1 + 4 // magic + version + flags + reserved + payloadLen
@@ -52,10 +52,21 @@ export function encodeDocument(doc: DesignDocument): ArrayBuffer {
   return buffer
 }
 
+// A file may reuse every chunk ID of the document it replaces.
+export const beforePixelRestore = new Set<() => void>()
+
 /**
  * Decode a .crow binary buffer back to a DesignDocument.
  */
 export function decodeDocument(buffer: ArrayBuffer): DesignDocument {
+  const { document, chunks } = parseDocument(buffer)
+  for (const before of beforePixelRestore) before()
+  restoreRasterChunks(chunks)
+  return document
+}
+
+// Recovery checks must never replace pixels in an open document.
+export function parseDocument(buffer: ArrayBuffer) {
   const view = new DataView(buffer)
   const bytes = new Uint8Array(buffer)
 
@@ -71,13 +82,13 @@ export function decodeDocument(buffer: ArrayBuffer): DesignDocument {
     throw new Error(`Unsupported .crow version ${version} (max supported: ${FORMAT_VERSION})`)
   }
 
-  // Flags
-  // const flags = view.getUint8(10) — reserved for future use
+  if (buffer.byteLength < 16 || view.getUint16(10) !== 0) throw new Error('Invalid .crow header')
 
   // Payload
   const payloadLength = view.getUint32(12, true)
   const headerSize = 16
-  const payloadBytes = bytes.slice(headerSize, headerSize + payloadLength)
+  if (payloadLength !== bytes.length - headerSize) throw new Error('Invalid .crow payload length')
+  const payloadBytes = bytes.subarray(headerSize)
   let raw = unpack(payloadBytes) as Record<string, unknown>
 
   // Basic schema validation
@@ -102,22 +113,37 @@ export function decodeDocument(buffer: ArrayBuffer): DesignDocument {
     raw = migrateData(raw, version, FORMAT_VERSION)
   }
 
-  // Restore raster chunks into the data store
-  if (raw.rasterChunks && typeof raw.rasterChunks === 'object') {
-    restoreRasterChunks(raw.rasterChunks as Record<string, { width: number; height: number; data: Uint8Array }>)
-    delete raw.rasterChunks
+  const chunks: RasterChunks = Object.create(null)
+  const source = raw.rasterChunks as RasterChunks | undefined
+  delete raw.rasterChunks
+  const document = raw as unknown as DesignDocument
+  for (const id of rasterReferences(document)) {
+    // A stale buffer with the same ID can make an incomplete file look valid.
+    if (!source || !Object.prototype.hasOwnProperty.call(source, id)) throw new Error(`Missing raster data for "${id}"`)
+    const chunk = source[id]!
+    const { width, height, data } = chunk
+    if (
+      !Number.isSafeInteger(width) ||
+      width <= 0 ||
+      !Number.isSafeInteger(height) ||
+      height <= 0 ||
+      !(data instanceof Uint8Array) ||
+      data.byteLength !== width * height * 4
+    ) {
+      throw new Error(`Invalid raster data for "${id}"`)
+    }
+    chunks[id] = chunk
   }
-
-  return raw as unknown as DesignDocument
+  return { document, chunks }
 }
 
 /**
  * Prepare document for serialization. Includes raster chunk data
  * from the separate pixel store alongside the document metadata.
  */
-function prepareForSerialization(doc: DesignDocument): unknown {
+function prepareForSerialization(doc: DesignDocument, pixels?: (id: string) => ImageData | undefined): unknown {
   // Collect raster pixel data from the external store
-  const rasterChunks = collectRasterChunks(doc)
+  const rasterChunks = collectRasterChunks(doc, pixels)
 
   const cleaned = JSON.parse(
     JSON.stringify(doc, (_key, value) => {

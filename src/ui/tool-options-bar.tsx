@@ -1,4 +1,7 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { v4 as presetId } from 'uuid'
+import { PaintControls } from '@/ui/paint-controls'
+import { InkControls } from '@/ui/ink-controls'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { v4 as uuid } from 'uuid'
@@ -6,7 +9,7 @@ import type { Breakpoint } from '@/types'
 import { getBrushSettings, setBrushSettings } from '@/tools/brush'
 import { getScatterSettings, setScatterSettings } from '@/tools/scatter-brush'
 import type { ScatterBrushSettings, TexturePatternType } from '@/tools/scatter-brush'
-import { getAllPresets, applyPreset } from '@/tools/brush-presets'
+import { getAllPresets, getActivePreset, applyPreset, savePreset } from '@/tools/brush-presets'
 import { getEraserSettings, setEraserSettings } from '@/tools/eraser'
 import { getDodgeBurnSettings, setDodgeBurnSettings } from '@/tools/dodge-burn'
 import type { TonalRange, SpongeMode } from '@/tools/dodge-burn'
@@ -27,7 +30,9 @@ import { getContentAwareMoveSettings, setContentAwareMoveSettings } from '@/tool
 import { getContentAwareScaleSettings, setContentAwareScaleSettings } from '@/tools/content-aware-scale'
 import type { ContentAwareMoveMode, ContentAwareAdaptation } from '@/tools/content-aware-move'
 import { getQuickSelectionSettings, setQuickSelectionSettings } from '@/tools/quick-selection'
-import { getPressureMapping, setPressureMapping } from '@/tools/pressure'
+import { saveDynamics } from '@/tools/pressure'
+import { PressureOptions } from './pen-dynamics'
+import { chooseBrush, dynamicsProfile, refreshPaintOptions, usePaintOptions } from './paint-options'
 import { getSpotHealingSettings, setSpotHealingSettings } from '@/tools/spot-healing'
 import type { SpotHealingSettings } from '@/tools/spot-healing'
 import { getPatchSettings, setPatchSettings } from '@/tools/patch-tool'
@@ -220,6 +225,7 @@ function SelectInput({
     <span style={groupStyle}>
       <span style={labelStyle}>{label}</span>
       <select
+        aria-label={label}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         style={{ ...smallInputStyle, padding: '2px 4px', cursor: 'pointer' }}
@@ -324,10 +330,11 @@ function StarOptions() {
 }
 
 function PenPencilOptions() {
-  const [defaults, setDefaults] = useState(getPenDefaults)
+  usePaintOptions()
+  const defaults = getPenDefaults()
   const update = useCallback((patch: Partial<ReturnType<typeof getPenDefaults>>) => {
     setPenDefaults(patch)
-    setDefaults((prev) => ({ ...prev, ...patch }))
+    refreshPaintOptions()
   }, [])
 
   return (
@@ -367,17 +374,16 @@ function LineOptions() {
   )
 }
 
-function BrushPresetPicker({ onApply }: { onApply: () => void }) {
+function BrushPresetPicker() {
   const presets = getAllPresets()
   return (
     <SelectInput
       label="Preset"
-      value=""
+      value={getActivePreset()}
       options={[{ value: '', label: '\u2014 Presets \u2014' }, ...presets.map((p) => ({ value: p.id, label: p.name }))]}
       onChange={(v) => {
         if (v) {
-          applyPreset(v)
-          onApply()
+          chooseBrush(v)
         }
       }}
     />
@@ -551,26 +557,48 @@ function ScatterOptions() {
 }
 
 function BrushOptions() {
-  const [settings, setSettings] = useState(getBrushSettings)
-  const [, forceUpdate] = useState(0)
-
-  useEffect(() => {
-    setSettings(getBrushSettings())
-  }, [])
-
+  usePaintOptions()
+  const settings = getBrushSettings()
   const update = useCallback((patch: Partial<typeof settings>) => {
     setBrushSettings(patch)
-    setSettings((prev) => ({ ...prev, ...patch }))
-  }, [])
-
-  const handlePresetApply = useCallback(() => {
-    setSettings(getBrushSettings())
-    forceUpdate((n) => n + 1)
+    refreshPaintOptions()
   }, [])
 
   return (
     <>
-      <BrushPresetPicker onApply={handlePresetApply} />
+      <BrushPresetPicker />
+      <button
+        style={smallInputStyle}
+        onClick={() => {
+          const name = window.prompt('Name this brush')?.trim()
+          if (!name) return
+          const id = presetId()
+          savePreset({ id, name, category: 'custom', settings: { ...getBrushSettings(), ...getScatterSettings() } })
+          chooseBrush(id)
+        }}
+      >
+        Save brush
+      </button>
+      <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('smudge')}>
+        Smudge
+      </button>
+      <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('mixer-brush')}>
+        Mixer
+      </button>
+      <SelectInput
+        label="Speed"
+        value={getScatterSettings().speedCurve ?? 'constant'}
+        options={[
+          { value: 'constant', label: 'Constant width' },
+          { value: 'linear', label: 'Linear taper' },
+          { value: 'ease', label: 'Smooth taper' },
+        ]}
+        onChange={(speed) => {
+          setScatterSettings({ speedCurve: speed as 'constant' | 'linear' | 'ease' })
+          refreshPaintOptions()
+        }}
+      />
+      <PaintControls />
       <span style={{ width: 1, height: 16, background: 'var(--border-subtle)', flexShrink: 0 }} />
       <NumberInput label="Size" value={settings.size} min={1} max={200} onChange={(v) => update({ size: v })} />
       <SliderInput
@@ -610,21 +638,17 @@ function BrushOptions() {
         onChange={(v) => update({ spacing: v })}
       />
       <span style={{ width: 1, height: 16, background: 'var(--border-subtle)', flexShrink: 0 }} />
-      <ScatterOptions />
+      <ScatterOptions key={getActivePreset()} />
     </>
   )
 }
 
 function EraserOptions() {
-  const [settings, setSettings] = useState(getEraserSettings)
-
-  useEffect(() => {
-    setSettings(getEraserSettings())
-  }, [])
-
+  usePaintOptions()
+  const settings = getEraserSettings()
   const update = useCallback((patch: Partial<typeof settings>) => {
     setEraserSettings(patch)
-    setSettings((prev) => ({ ...prev, ...patch }))
+    refreshPaintOptions()
   }, [])
 
   return (
@@ -687,119 +711,11 @@ function Stabilization() {
       max={90}
       step={5}
       format={(v) => (v === 0 ? 'Off' : v + '%')}
-      onChange={(penStabilization) => useEditorStore.setState({ penStabilization })}
+      onChange={(penStabilization) => {
+        useEditorStore.setState({ penStabilization })
+        saveDynamics(dynamicsProfile(useEditorStore.getState().activeTool), penStabilization)
+      }}
     />
-  )
-}
-
-function PressureOptions({ sizeOnly = false }: { sizeOnly?: boolean }) {
-  const [mapping, setMapping] = useState(getPressureMapping)
-  const [expanded, setExpanded] = useState(false)
-
-  useEffect(() => {
-    setMapping(getPressureMapping())
-  }, [])
-
-  const update = useCallback((patch: Partial<typeof mapping>) => {
-    setPressureMapping(patch)
-    setMapping((prev) => ({ ...prev, ...patch }))
-  }, [])
-
-  return (
-    <>
-      <span style={groupStyle}>
-        <label
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-            fontSize: 11,
-            color: 'var(--text-secondary)',
-            cursor: 'pointer',
-          }}
-        >
-          <input type="checkbox" checked={mapping.enabled} onChange={(e) => update({ enabled: e.target.checked })} />
-          Pressure
-        </label>
-        {mapping.enabled && (
-          <button
-            onClick={() => setExpanded((v) => !v)}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              fontSize: 10,
-              padding: '0 2px',
-            }}
-          >
-            {expanded ? '\u25B4' : '\u25BE'}
-          </button>
-        )}
-      </span>
-      {mapping.enabled && expanded && (
-        <>
-          <SliderInput
-            label="Size Min"
-            value={mapping.sizeMin}
-            min={0}
-            max={100}
-            step={1}
-            format={(v) => `${v}%`}
-            onChange={(v) => update({ sizeMin: v })}
-          />
-          <SliderInput
-            label="Size Max"
-            value={mapping.sizeMax}
-            min={0}
-            max={100}
-            step={1}
-            format={(v) => `${v}%`}
-            onChange={(v) => update({ sizeMax: v })}
-          />
-          {!sizeOnly && (
-            <>
-              <SliderInput
-                label="Opacity Min"
-                value={mapping.opacityMin}
-                min={0}
-                max={100}
-                step={1}
-                format={(v) => `${v}%`}
-                onChange={(v) => update({ opacityMin: v })}
-              />
-              <SliderInput
-                label="Opacity Max"
-                value={mapping.opacityMax}
-                min={0}
-                max={100}
-                step={1}
-                format={(v) => `${v}%`}
-                onChange={(v) => update({ opacityMax: v })}
-              />
-              <SliderInput
-                label="Flow Min"
-                value={mapping.flowMin}
-                min={0}
-                max={100}
-                step={1}
-                format={(v) => `${v}%`}
-                onChange={(v) => update({ flowMin: v })}
-              />
-              <SliderInput
-                label="Flow Max"
-                value={mapping.flowMax}
-                min={0}
-                max={100}
-                step={1}
-                format={(v) => `${v}%`}
-                onChange={(v) => update({ flowMax: v })}
-              />
-            </>
-          )}
-        </>
-      )}
-    </>
   )
 }
 
@@ -881,7 +797,12 @@ function FillOptions() {
     setDefaults((prev) => ({ ...prev, ...patch }))
   }, [])
 
-  return <ColorSwatch label="Fill Color" value={defaults.fillColor} onChange={(v) => update({ fillColor: v })} />
+  return (
+    <>
+      <ColorSwatch label="Fill Color" value={defaults.fillColor} onChange={(v) => update({ fillColor: v })} />
+      <PaintControls fill />
+    </>
+  )
 }
 
 function GradientOptions() {
@@ -1896,6 +1817,10 @@ function CageTransformOptions() {
 // ── Main component ──
 
 export function ToolOptionsBar() {
+  useLayoutEffect(() => {
+    const preset = getActivePreset()
+    if (preset && applyPreset(preset)) refreshPaintOptions()
+  }, [])
   const activeTool = useEditorStore((s) => s.activeTool)
   const refineEdgeActive = useEditorStore((s) => s.refineEdgeActive)
 
@@ -1917,6 +1842,7 @@ export function ToolOptionsBar() {
       options = (
         <>
           <PenPencilOptions />
+          <InkControls />
           <PressureOptions sizeOnly />
           <Stabilization />
         </>

@@ -1,3 +1,7 @@
+import { computeScatterDabs, generateTexturePattern, getScatterSettings, setSeed } from '@/tools/scatter-brush'
+import { getSymmetryPoints, isSymmetryEnabled } from '@/tools/symmetry'
+import { paintSelection } from '@/tools/paint-region'
+import { restoreDab, useHistoryBrush } from '@/tools/history-brush'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import {
@@ -107,7 +111,16 @@ export function setBrushSettings(settings: Partial<BrushSettings>) {
 /**
  * Generate a circular brush dab as ImageData (kept for tests/compat).
  */
-export function createBrushDab(size: number, hardness: number, color: string, opacity: number): ImageData {
+export function createBrushDab(
+  size: number,
+  hardness: number,
+  color: string,
+  opacity: number,
+  angle = 0,
+  roundness = 1,
+): ImageData {
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
   const dim = Math.ceil(size)
   const center = dim / 2
   const r = parseColor(color)
@@ -117,7 +130,9 @@ export function createBrushDab(size: number, hardness: number, color: string, op
     for (let x = 0; x < dim; x++) {
       const dx = x + 0.5 - center
       const dy = y + 0.5 - center
-      const dist = Math.sqrt(dx * dx + dy * dy) / (size / 2)
+      const u = dx * cos + dy * sin
+      const v = (dy * cos - dx * sin) / Math.max(0.01, roundness)
+      const dist = Math.sqrt(u * u + v * v) / (size / 2)
       if (dist > 1) continue
 
       let alpha: number
@@ -150,6 +165,9 @@ function parseColor(hex: string): { r: number; g: number; b: number } {
 }
 
 // Track current stroke state
+let lastSample: { x: number; y: number; time: number } | null = null
+let alphaLock = false
+let selectionMask: Uint8Array | undefined
 let activeChunkId: string | null = null
 let newLayer: { boardId: string; layer: RasterLayer; selection: SelectionState } | null = null
 
@@ -186,6 +204,16 @@ export function beginStroke(): string | null {
     if (layer?.type === 'raster') rasterLayer = layer
   }
 
+  const source = useHistoryBrush.getState().source
+  if (
+    source &&
+    (source.documentId !== store.document.id ||
+      source.chunkId !== rasterLayer?.imageChunkId ||
+      source.pixels.width !== rasterLayer.width ||
+      source.pixels.height !== rasterLayer.height)
+  )
+    return null
+
   if (!rasterLayer) {
     const chunkId = uuid()
     const w = artboard.width
@@ -217,6 +245,10 @@ export function beginStroke(): string | null {
       preStrokeSnapshot = new ImageData(new Uint8ClampedArray(existing.data), existing.width, existing.height)
     activeChunkId = rasterLayer.imageChunkId
   }
+  // A repeated controlled stroke with the same preset must reproduce its grain.
+  setSeed(42)
+  alphaLock = rasterLayer.alphaLock === true
+  selectionMask = paintSelection(artboard.id, rasterLayer.width, rasterLayer.height)
   strokeStarted = false
   distRemainder = 0
   return activeChunkId
@@ -231,6 +263,7 @@ export function paintStroke(
   points: Array<{ x: number; y: number }>,
   brush?: Partial<BrushSettings>,
   pressure?: number,
+  timestamp = performance.now(),
 ) {
   // Validate active chunk's layer still exists in the current document
   if (activeChunkId) {
@@ -251,6 +284,17 @@ export function paintStroke(
   }
   const raw = { ...currentBrush, ...brush }
   const b = applyPressure(raw, pressure)
+  const speed = getScatterSettings().speedCurve
+  const sample = points.at(-1)
+  if (sample && speed && speed !== 'constant') {
+    if (lastSample && timestamp > lastSample.time) {
+      const distance = Math.hypot(sample.x - lastSample.x, sample.y - lastSample.y)
+      const ratio = Math.min(1, distance / ((timestamp - lastSample.time) * 1.2))
+      const factor = speed === 'linear' ? ratio : ratio * ratio * (3 - 2 * ratio)
+      b.size = Math.max(1, b.size * (1 - 0.7 * factor))
+    }
+    lastSample = { ...sample, time: timestamp }
+  }
 
   const smoothing = useEditorStore.getState().penStabilization / 100
   if (pressure !== undefined && smoothing > 0) {
@@ -272,20 +316,74 @@ function paintPoints(points: Array<{ x: number; y: number }>, b: BrushSettings) 
   const halfDab = dabSize / 2
   const spacingPx = Math.max(1, b.size * b.spacing)
 
-  if (hasOffscreenCanvas) {
-    const ctx = getRasterCanvasCtx(activeChunkId!)
-    if (!ctx) return
+  const source = useHistoryBrush.getState().source
+  if (source && source.chunkId === activeChunkId) {
+    const ctx = hasOffscreenCanvas ? getRasterCanvasCtx(activeChunkId!) : undefined
+    const dab = createBrushDab(b.size, b.hardness, b.color, b.opacity * b.flow)
+    stampPoints(points, spacingPx, halfDab, (x, y) => {
+      const left = Math.round(x - halfDab),
+        top = Math.round(y - halfDab)
+      const target = getRasterData(activeChunkId!)!
+      restoreDab(target, source.pixels, dab, left, top, alphaLock, selectionMask)
+      ctx?.putImageData(target, 0, 0, left, top, dab.width, dab.height)
+    })
+    return
+  }
+  const ctx = hasOffscreenCanvas ? getRasterCanvasCtx(activeChunkId!) : undefined
+  const scatter = getScatterSettings()
+  const scattered =
+    scatter.textureEnabled ||
+    scatter.count > 1 ||
+    scatter.scatterX ||
+    scatter.scatterY ||
+    scatter.angleJitter ||
+    scatter.roundnessJitter ||
+    scatter.sizeJitter ||
+    scatter.countJitter
+  if (scattered || isSymmetryEnabled()) {
+    const image = getRasterData(activeChunkId!)!
+    stampPoints(points, spacingPx, halfDab, (x, y) => {
+      for (const mark of computeScatterDabs(x, y, scatter, b.size)) {
+        const dab = createBrushDab(
+          Math.max(1, b.size * mark.size),
+          b.hardness,
+          b.color,
+          b.opacity * b.flow,
+          mark.angle,
+          mark.roundness,
+        )
+        if (scatter.textureEnabled) {
+          const texture = generateTexturePattern(scatter.texturePattern, dab.width, dab.height, scatter.textureScale)
+          const depth = scatter.textureDepth / 100
+          for (let i = 0; i < texture.length; i++) {
+            const j = i * 4 + 3
+            dab.data[j] = dab.data[j]! * (1 - depth + depth * texture[i]!)
+          }
+        }
+        for (const point of getSymmetryPoints(mark.x, mark.y, image.width / 2, image.height / 2)) {
+          const left = Math.round(point.x - dab.width / 2)
+          const top = Math.round(point.y - dab.height / 2)
+          stampDab(image, dab, dab.width, left, top)
+          ctx?.putImageData(image, 0, 0, left, top, dab.width, dab.height)
+        }
+      }
+    })
+  } else if (ctx && !selectionMask) {
     const dabCanvas = getCachedDabCanvas(b.size, b.hardness, b.color, b.opacity * b.flow)
+    ctx.save()
+    if (alphaLock) ctx.globalCompositeOperation = 'source-atop'
     stampPoints(points, spacingPx, halfDab, (x, y) => {
       ctx.drawImage(dabCanvas, x - halfDab, y - halfDab)
     })
+    ctx.restore()
   } else {
-    // Fallback: ImageData compositing (for bun test / non-browser)
-    const imageData = getRasterData(activeChunkId!)
-    if (!imageData) return
+    const imageData = getRasterData(activeChunkId!)!
     const dab = createBrushDab(b.size, b.hardness, b.color, b.opacity * b.flow)
     stampPoints(points, spacingPx, halfDab, (x, y) => {
-      stampDab(imageData, dab, dabSize, x - halfDab, y - halfDab)
+      const left = Math.round(x - halfDab)
+      const top = Math.round(y - halfDab)
+      stampDab(imageData, dab, dabSize, left, top)
+      ctx?.putImageData(imageData, 0, 0, left, top, dab.width, dab.height)
     })
   }
 }
@@ -346,9 +444,17 @@ function stampDab(target: ImageData, dab: ImageData, dabSize: number, ox: number
       if (tx < 0 || ty < 0 || tx >= target.width || ty >= target.height) continue
       const dabIdx = (dy * dabSize + dx) * 4
       const tgtIdx = (ty * target.width + tx) * 4
-      const dabAlpha = dab.data[dabIdx + 3]! / 255
+      const dabAlpha = (dab.data[dabIdx + 3]! / 255) * (selectionMask ? selectionMask[tgtIdx / 4]! / 255 : 1)
       if (dabAlpha === 0) continue
       const tgtAlpha = target.data[tgtIdx + 3]! / 255
+      if (alphaLock) {
+        if (tgtAlpha > 0) {
+          for (let c = 0; c < 3; c++) {
+            target.data[tgtIdx + c] = dab.data[dabIdx + c]! * dabAlpha + target.data[tgtIdx + c]! * (1 - dabAlpha)
+          }
+        }
+        continue
+      }
       const outAlpha = dabAlpha + tgtAlpha * (1 - dabAlpha)
       if (outAlpha === 0) continue
       target.data[tgtIdx] = Math.round(
@@ -366,6 +472,9 @@ function stampDab(target: ImageData, dab: ImageData, dabSize: number, ox: number
 }
 
 function resetStroke() {
+  lastSample = null
+  alphaLock = false
+  selectionMask = undefined
   tip = null
   filteredPoint = null
   activeChunkId = null
@@ -405,6 +514,15 @@ export function endStroke() {
   } else {
     const before = preStrokeSnapshot!
     resetStroke()
-    store.pushRasterHistory('Brush stroke', id, before, getRasterData(id)!)
+    store.pushRasterHistory(
+      useHistoryBrush.getState().source ? 'History brush' : 'Brush stroke',
+      id,
+      before,
+      getRasterData(id)!,
+    )
   }
+}
+
+export function beforeBrushStroke(id: string) {
+  if (id === activeChunkId && preStrokeSnapshot) return preStrokeSnapshot
 }

@@ -1,4 +1,8 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { drawHorizontalText } from '@/render/text-layout'
+import { clampScroll, interpolateLayers, scrollRegions } from './motion'
+import { getRasterCanvas } from '@/store/raster-data'
+import { resolveInstance } from '@/tools/symbols'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { getLayerBBox } from '@/math/bbox'
 import type { DesignDocument, Artboard, Layer, Interaction, Transition } from '@/types'
 
@@ -71,7 +75,8 @@ function getTransitionExitTo(type: Transition['type']): string {
 }
 
 /** Render an artboard to an offscreen canvas and return it as an ImageBitmap-backed canvas */
-function renderArtboardToCanvas(doc: DesignDocument, artboard: Artboard): HTMLCanvasElement {
+type Offsets = Record<string, { x: number; y: number }>
+function renderArtboardToCanvas(doc: DesignDocument, artboard: Artboard, offsets: Offsets = {}): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   canvas.width = artboard.width
   canvas.height = artboard.height
@@ -83,18 +88,19 @@ function renderArtboardToCanvas(doc: DesignDocument, artboard: Artboard): HTMLCa
 
   // Render layers
   for (const layer of artboard.layers) {
-    renderLayerSimple(ctx, layer, doc)
+    renderLayerSimple(ctx, layer, doc, offsets)
   }
 
   return canvas
 }
 
 /** Simplified layer renderer for prototype player (reuses the same rendering logic as viewport) */
-function renderLayerSimple(ctx: CanvasRenderingContext2D, layer: Layer, doc: DesignDocument) {
+function renderLayerSimple(ctx: CanvasRenderingContext2D, layer: Layer, doc: DesignDocument, offsets: Offsets) {
   if (!layer.visible) return
 
   ctx.save()
-  ctx.globalAlpha = layer.opacity
+  const alpha = ctx.globalAlpha * layer.opacity
+  ctx.globalAlpha = alpha
 
   const t = layer.transform
   ctx.translate(t.x, t.y)
@@ -111,7 +117,7 @@ function renderLayerSimple(ctx: CanvasRenderingContext2D, layer: Layer, doc: Des
       // Render fill
       if (layer.fill && layer.fill.type === 'solid' && layer.fill.color) {
         ctx.fillStyle = layer.fill.color
-        ctx.globalAlpha = layer.opacity * layer.fill.opacity
+        ctx.globalAlpha = alpha * layer.fill.opacity
         for (const path of layer.paths) {
           const p2d = new Path2D()
           for (const seg of path.segments) {
@@ -140,7 +146,7 @@ function renderLayerSimple(ctx: CanvasRenderingContext2D, layer: Layer, doc: Des
       if (layer.stroke) {
         ctx.strokeStyle = layer.stroke.color
         ctx.lineWidth = layer.stroke.width
-        ctx.globalAlpha = layer.opacity * layer.stroke.opacity
+        ctx.globalAlpha = alpha * layer.stroke.opacity
         ctx.lineCap = layer.stroke.linecap
         ctx.lineJoin = layer.stroke.linejoin
         for (const path of layer.paths) {
@@ -172,39 +178,33 @@ function renderLayerSimple(ctx: CanvasRenderingContext2D, layer: Layer, doc: Des
     case 'text': {
       ctx.font = `${layer.fontStyle === 'italic' ? 'italic ' : ''}${layer.fontWeight} ${layer.fontSize}px ${layer.fontFamily}`
       ctx.fillStyle = layer.color
-      ctx.textAlign = layer.textAlign
       ctx.textBaseline = 'top'
-      const lines = layer.text.split('\n')
-      const lineH = layer.fontSize * layer.lineHeight
-      for (let i = 0; i < lines.length; i++) {
-        ctx.fillText(lines[i]!, 0, i * lineH)
-      }
+      drawHorizontalText(ctx, layer, null)
       break
     }
     case 'group': {
+      if (layer.scrollRegion) {
+        ctx.beginPath()
+        ctx.rect(0, 0, layer.scrollRegion.width, layer.scrollRegion.height)
+        ctx.clip()
+        const offset = offsets[layer.id]
+        if (offset) ctx.translate(-offset.x, -offset.y)
+      }
       for (const child of layer.children) {
-        renderLayerSimple(ctx, child, doc)
+        renderLayerSimple(ctx, child, doc, offsets)
       }
       break
     }
     case 'raster': {
-      // Try to draw from raster store
-      try {
-        const { getRasterCanvas } = require('@/store/raster-data')
-        const rasterCanvas = getRasterCanvas(layer.imageChunkId)
-        if (rasterCanvas) {
-          ctx.drawImage(rasterCanvas, 0, 0)
-        }
-      } catch {
-        // Raster data not available
-      }
+      const rasterCanvas = getRasterCanvas(layer.imageChunkId)
+      if (rasterCanvas) ctx.drawImage(rasterCanvas, 0, 0)
       break
     }
     case 'symbol-instance': {
       const symDef = doc.symbols?.find((s) => s.id === layer.symbolId)
       if (symDef) {
-        for (const child of symDef.layers) {
-          renderLayerSimple(ctx, child, doc)
+        for (const child of resolveInstance(layer, symDef, doc.symbols!).children) {
+          renderLayerSimple(ctx, child, doc, offsets)
         }
       }
       break
@@ -214,19 +214,34 @@ function renderLayerSimple(ctx: CanvasRenderingContext2D, layer: Layer, doc: Des
   ctx.restore()
 }
 
-/** Recursively collect all layers with their absolute positions in the artboard */
-function collectInteractiveLayers(
+function toLocal(t: Layer['transform'], x: number, y: number) {
+  const matrix = new DOMMatrix().translate(t.x, t.y).scale(t.scaleX, t.scaleY).rotate(t.rotation)
+  matrix.multiplySelf(
+    new DOMMatrix([1, Math.tan(((t.skewY ?? 0) * Math.PI) / 180), Math.tan(((t.skewX ?? 0) * Math.PI) / 180), 1, 0, 0]),
+  )
+  return matrix.inverse().transformPoint({ x, y })
+}
+
+function clickTarget(
   layers: Layer[],
-  artboard: Artboard,
-  result: Array<{ layer: Layer; interactions: Interaction[] }>,
-) {
-  for (const layer of layers) {
-    if (layer.interactions && layer.interactions.length > 0) {
-      result.push({ layer, interactions: layer.interactions })
-    }
+  board: Artboard,
+  x: number,
+  y: number,
+  offsets: Offsets,
+): Interaction | undefined {
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const layer = layers[i]!
+    if (!layer.visible) continue
     if (layer.type === 'group') {
-      collectInteractiveLayers(layer.children, artboard, result)
+      const p = toLocal(layer.transform, x, y)
+      const region = layer.scrollRegion
+      if (region && (p.x < 0 || p.y < 0 || p.x > region.width || p.y > region.height)) continue
+      const offset = offsets[layer.id]
+      const nested = clickTarget(layer.children, board, p.x + (offset?.x ?? 0), p.y + (offset?.y ?? 0), offsets)
+      if (nested) return nested
     }
+    const interaction = layer.interactions?.find((i) => i.trigger === 'click')
+    if (interaction && hitTestLayer(layer, x, y, board)) return interaction
   }
 }
 
@@ -260,6 +275,19 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
   const [overlayPosition, setOverlayPosition] = useState<'center' | 'top' | 'bottom'>('center')
   const [overlayVisible, setOverlayVisible] = useState(false)
 
+  const [offsets, setOffsets] = useState<Offsets>({})
+  const [target, setTarget] = useState<Artboard | null>(null)
+  const [smart, setSmart] = useState<Artboard | null>(null)
+  const motion = useRef(0)
+  const drag = useRef<{
+    x: number
+    y: number
+    region: ReturnType<typeof scrollRegions>[number]
+    offset: { x: number; y: number }
+    id: number
+  } | null>(null)
+  const moved = useRef(false)
+  useEffect(() => () => cancelAnimationFrame(motion.current), [])
   const containerRef = useRef<HTMLDivElement>(null)
 
   const currentArtboard = doc.artboards.find((a) => a.id === currentArtboardId)
@@ -292,20 +320,38 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
   }, [currentArtboard])
 
   const navigateTo = useCallback(
-    (targetArtboardId: string, transition: Transition) => {
+    (targetArtboardId: string, transition: Transition, back = false) => {
       if (transitioning) return
       const targetArtboard = doc.artboards.find((a) => a.id === targetArtboardId)
       if (!targetArtboard) return
 
-      if (transition.type === 'instant') {
+      const finish = () => {
         setCurrentArtboardId(targetArtboardId)
-        setHistory((prev) => [...prev, { artboardId: targetArtboardId }])
+        setHistory((prev) => (back ? prev.slice(0, -1) : [...prev, { artboardId: targetArtboardId }]))
+        setTransitioning(false)
+        setTransitionStyle(null)
+        setSmart(null)
+        setTarget(null)
+        setOffsets({})
+      }
+      const duration = transition.duration
+      if (transition.type === 'instant' || duration <= 0) return finish()
+      setTransitioning(true)
+      setTarget(targetArtboard)
+      if (transition.type === 'smart-animate' && currentArtboard) {
+        const start = performance.now()
+        const step = (now: number) => {
+          const t = Math.max(0, (now - start) / duration)
+          if (t >= 1) return finish()
+          setSmart({
+            ...currentArtboard,
+            layers: interpolateLayers(currentArtboard.layers, targetArtboard.layers, t, transition),
+          })
+          motion.current = requestAnimationFrame(step)
+        }
+        motion.current = requestAnimationFrame(step)
         return
       }
-
-      setTransitioning(true)
-
-      const duration = transition.duration
       const easing = getEasing(transition.easing)
 
       if (transition.type === 'dissolve') {
@@ -384,29 +430,21 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
         })
       }
 
-      // After transition completes
-      setTimeout(() => {
-        setCurrentArtboardId(targetArtboardId)
-        setHistory((prev) => [...prev, { artboardId: targetArtboardId }])
-        setTransitioning(false)
-        setTransitionStyle(null)
-      }, duration + 20)
+      setTimeout(finish, duration + 20)
     },
-    [doc, transitioning],
+    [doc, transitioning, currentArtboard],
   )
 
   const goBack = useCallback(
     (transition: Transition) => {
       if (history.length <= 1) return
       const prevItem = history[history.length - 2]!
-      // Remove last entry
-      setHistory((prev) => prev.slice(0, -1))
       // Navigate to previous with a reversed transition
       const reversedTransition: Transition = {
         ...transition,
         type: reverseTransitionType(transition.type),
       }
-      navigateTo(prevItem.artboardId, reversedTransition)
+      navigateTo(prevItem.artboardId, reversedTransition, true)
     },
     [history, navigateTo],
   )
@@ -432,12 +470,17 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
           }
           break
         }
-        case 'scroll-to':
-          // Basic scroll-to: not implemented for canvas rendering
+        case 'scroll-to': {
+          const id = interaction.action.targetLayerId
+          for (const region of scrollRegions(currentArtboard!)) {
+            const item = region.items.find((l) => l.id === id)
+            if (item) setOffsets((prev) => ({ ...prev, [region.id]: clampScroll(region, item.x, item.y) }))
+          }
           break
+        }
       }
     },
-    [navigateTo, goBack],
+    [navigateTo, goBack, currentArtboard],
   )
 
   const handleCanvasClick = useCallback(
@@ -456,22 +499,11 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
       // Check if click is within artboard bounds
       if (clickX < 0 || clickX > currentArtboard.width || clickY < 0 || clickY > currentArtboard.height) return
 
-      // Find interactive layers (reverse order = topmost first)
-      const interactiveLayers: Array<{ layer: Layer; interactions: Interaction[] }> = []
-      collectInteractiveLayers(currentArtboard.layers, currentArtboard, interactiveLayers)
-
-      for (let i = interactiveLayers.length - 1; i >= 0; i--) {
-        const { layer, interactions } = interactiveLayers[i]!
-        if (hitTestLayer(layer, clickX, clickY, currentArtboard)) {
-          const clickInteraction = interactions.find((ix) => ix.trigger === 'click')
-          if (clickInteraction) {
-            handleInteraction(clickInteraction)
-            return
-          }
-        }
-      }
+      if (moved.current || transitioning) return
+      const interaction = clickTarget(currentArtboard.layers, currentArtboard, clickX, clickY, offsets)
+      if (interaction) handleInteraction(interaction)
     },
-    [currentArtboard, getScale, handleInteraction],
+    [currentArtboard, getScale, handleInteraction, offsets, transitioning],
   )
 
   if (!currentArtboard) {
@@ -500,18 +532,19 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
   }
 
   const scale = getScale()
-  const artboardCanvas = renderArtboardToCanvas(doc, currentArtboard)
+  const artboardCanvas = renderArtboardToCanvas(doc, smart ?? currentArtboard, offsets)
+  const targetCanvas = target && transitionStyle ? renderArtboardToCanvas(doc, target) : null
 
-  // If transitioning, also render the target artboard
-  let targetCanvas: HTMLCanvasElement | null = null
-  if (transitioning && transitionStyle) {
-    const nextId = history[history.length - 1]?.artboardId
-    if (nextId) {
-      const nextArtboard = doc.artboards.find((a) => a.id === nextId)
-      if (nextArtboard) {
-        targetCanvas = renderArtboardToCanvas(doc, nextArtboard)
-      }
-    }
+  const regions = scrollRegions(currentArtboard)
+  function locate(e: React.MouseEvent<HTMLDivElement>) {
+    if (transitioning || overlayVisible) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const x = (e.clientX - rect.left) / scale
+    const y = (e.clientY - rect.top) / scale
+    return [...regions].reverse().find((region) => {
+      const p = toLocal(region.transform, x, y)
+      return p.x >= 0 && p.x < region.width && p.y >= 0 && p.y < region.height
+    })
   }
 
   return (
@@ -563,6 +596,8 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
           </button>
           <button
             onClick={() => {
+              if (transitioning) return
+              setOffsets({})
               setCurrentArtboardId(startArtboardId)
               setHistory([{ artboardId: startArtboardId }])
             }}
@@ -599,7 +634,48 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
       >
         {/* Current artboard */}
         <div
+          onWheel={(e) => {
+            const region = locate(e)
+            if (!region) return
+            setOffsets((prev) => ({
+              ...prev,
+              [region.id]: clampScroll(
+                region,
+                (prev[region.id]?.x ?? 0) + e.deltaX / scale,
+                (prev[region.id]?.y ?? 0) + e.deltaY / scale,
+              ),
+            }))
+          }}
+          onPointerDown={(e) => {
+            moved.current = false
+            const region = locate(e)
+            if (!region) return
+            e.currentTarget.setPointerCapture(e.pointerId)
+            drag.current = {
+              id: e.pointerId,
+              x: e.clientX,
+              y: e.clientY,
+              region,
+              offset: offsets[region.id] ?? { x: 0, y: 0 },
+            }
+          }}
+          onPointerMove={(e) => {
+            const d = drag.current
+            if (!d || d.id !== e.pointerId) return
+            const dx = d.x - e.clientX,
+              dy = d.y - e.clientY
+            if (!moved.current && Math.hypot(dx, dy) < 5) return
+            moved.current = true
+            setOffsets((prev) => ({
+              ...prev,
+              [d.region.id]: clampScroll(d.region, d.offset.x + dx / scale, d.offset.y + dy / scale),
+            }))
+          }}
+          onLostPointerCapture={() => {
+            drag.current = null
+          }}
           style={{
+            touchAction: 'none',
             width: currentArtboard.width * scale,
             height: currentArtboard.height * scale,
             position: 'relative',
@@ -713,25 +789,19 @@ export function PrototypePlayer({ document: doc, startArtboardId, onClose }: Pro
 
 /** Render a canvas element as a scaled image */
 function ArtboardImage({ canvas, scale }: { canvas: HTMLCanvasElement; scale: number }) {
-  const imgRef = useRef<HTMLImageElement>(null)
-
-  useEffect(() => {
-    if (imgRef.current) {
-      imgRef.current.src = canvas.toDataURL()
-    }
+  const ref = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    const ctx = ref.current!.getContext('2d')!
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(canvas, 0, 0)
   }, [canvas])
-
   return (
-    <img
-      ref={imgRef}
-      alt="Artboard preview"
-      style={{
-        width: canvas.width * scale,
-        height: canvas.height * scale,
-        imageRendering: 'auto',
-        display: 'block',
-        pointerEvents: 'none',
-      }}
+    <canvas
+      ref={ref}
+      aria-label="Artboard preview"
+      width={canvas.width}
+      height={canvas.height}
+      style={{ width: canvas.width * scale, height: canvas.height * scale, display: 'block', pointerEvents: 'none' }}
     />
   )
 }

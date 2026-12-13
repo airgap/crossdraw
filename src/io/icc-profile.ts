@@ -1,3 +1,4 @@
+import { unzlibSync, zlibSync } from 'fflate'
 import type { ICCProfile } from '@/types'
 
 /**
@@ -73,6 +74,7 @@ export function extractICCFromPNG(data: Uint8Array): ICCProfile | null {
   let offset = 8
   while (offset + 8 < data.length) {
     const length = (data[offset]! << 24) | (data[offset + 1]! << 16) | (data[offset + 2]! << 8) | data[offset + 3]!
+    if (length < 0 || offset + length + 12 > data.length) throw new Error('Invalid PNG chunk size')
     const type = String.fromCharCode(data[offset + 4]!, data[offset + 5]!, data[offset + 6]!, data[offset + 7]!)
 
     if (type === 'iCCP') {
@@ -81,9 +83,10 @@ export function extractICCFromPNG(data: Uint8Array): ICCProfile | null {
       let nameEnd = 0
       while (nameEnd < chunkData.length && chunkData[nameEnd] !== 0) nameEnd++
       const profileName = new TextDecoder('ascii').decode(chunkData.slice(0, nameEnd))
-      // compression method at nameEnd+1 (should be 0 = zlib)
-      // compressed data starts at nameEnd+2
-      return { name: profileName }
+      if (chunkData[nameEnd + 1] !== 0) throw new Error('Unsupported PNG profile compression')
+      const bytes = unzlibSync(chunkData.subarray(nameEnd + 2), { out: new Uint8Array(16 * 1024 * 1024 + 1) })
+      if (bytes.length > 16 * 1024 * 1024 || bytes.length < 128) throw new Error('Invalid PNG profile size')
+      return { name: profileName, data: bytes.slice() }
     }
 
     if (type === 'IEND') break
@@ -101,14 +104,10 @@ export function buildICCPChunkData(profile: ICCProfile): Uint8Array | null {
   if (!profile.data) return null
 
   const nameBytes = new TextEncoder().encode(profile.name)
-  // iCCP: name + null + compression_method(0) + compressed_profile
-  // For simplicity, we store uncompressed (compression method = 0 means zlib, but we'd need actual zlib)
-  // This is a placeholder — real implementation would need zlib compression
-  const result = new Uint8Array(nameBytes.length + 2 + profile.data.length)
-  result.set(nameBytes, 0)
-  result[nameBytes.length] = 0 // null terminator
-  result[nameBytes.length + 1] = 0 // compression method = zlib
-  result.set(profile.data, nameBytes.length + 2)
+  const packed = zlibSync(profile.data)
+  const result = new Uint8Array(nameBytes.length + 2 + packed.length)
+  result.set(nameBytes)
+  result.set(packed, nameBytes.length + 2)
   return result
 }
 
@@ -119,4 +118,32 @@ export const ICC_PRESETS: Record<string, ICCProfile> = {
   sRGB: { name: 'sRGB IEC61966-2.1' },
   'Display P3': { name: 'Display P3' },
   'Adobe RGB': { name: 'Adobe RGB (1998)' },
+}
+
+export async function embedPNGProfile(blob: Blob, profile: ICCProfile) {
+  const data = buildICCPChunkData(profile)
+  if (!data) throw new Error('No ICC profile bytes')
+  const png = new Uint8Array(await blob.arrayBuffer())
+  const view = new DataView(png.buffer)
+  if (view.getUint32(0) !== 0x89504e47 || view.getUint32(12) !== 0x49484452) throw new Error('Invalid PNG header')
+  const chunk = new Uint8Array(12 + data.length)
+  const fields = new DataView(chunk.buffer)
+  fields.setUint32(0, data.length)
+  fields.setUint32(4, 0x69434350)
+  chunk.set(data, 8)
+  let crc = 0xffffffff
+  for (let i = 4; i < chunk.length - 4; i++) {
+    crc ^= chunk[i]!
+    for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1
+  }
+  fields.setUint32(chunk.length - 4, ~crc)
+  const parts: BlobPart[] = [png.subarray(0, 33), chunk]
+  for (let pos = 33; pos < png.length; ) {
+    const end = pos + 12 + view.getUint32(pos)
+    const type = String.fromCharCode(...png.subarray(pos + 4, pos + 8))
+    // Canvas can emit sRGB or its own profile, which would conflict with the assigned working space.
+    if (!['iCCP', 'sRGB', 'gAMA', 'cHRM'].includes(type)) parts.push(png.subarray(pos, end))
+    pos = end
+  }
+  return new Blob(parts, { type: 'image/png' })
 }

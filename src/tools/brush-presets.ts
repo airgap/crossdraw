@@ -22,6 +22,11 @@ export interface BrushPreset {
 // ── Storage key ──
 
 const STORAGE_KEY = 'crossdraw:brush-presets'
+const ACTIVE_PRESET = 'crossdraw:active-brush'
+
+export function getActivePreset() {
+  return localStorage.getItem(ACTIVE_PRESET) ?? ''
+}
 
 // ── Built-in presets ──
 
@@ -79,6 +84,35 @@ const builtInPresets: BrushPreset[] = [
     opacity: 1,
     flow: 1,
     spacing: 1,
+  }),
+
+  makePreset('builtin-sketch', 'Sketch', 'basic', {
+    size: 4,
+    hardness: 0.76,
+    opacity: 0.76,
+    flow: 0.54,
+    spacing: 0.16,
+  }),
+  makePreset('builtin-flats', 'Flats', 'basic', {
+    size: 34,
+    hardness: 1,
+    opacity: 1,
+    flow: 1,
+    spacing: 0.1,
+  }),
+  makePreset('builtin-shade', 'Shade', 'basic', {
+    size: 54,
+    hardness: 0.35,
+    opacity: 0.48,
+    flow: 0.42,
+    spacing: 0.12,
+  }),
+  makePreset('builtin-blend', 'Soft blend', 'basic', {
+    size: 68,
+    hardness: 0,
+    opacity: 0.28,
+    flow: 0.18,
+    spacing: 0.1,
   }),
 
   // ── Artistic ──
@@ -185,6 +219,8 @@ export function savePreset(preset: BrushPreset) {
 export function deletePreset(id: string) {
   const list = getCustomPresets().filter((p) => p.id !== id)
   saveCustomPresets(list)
+  if (getActivePreset() === id) localStorage.removeItem(ACTIVE_PRESET)
+  localStorage.removeItem('crossdraw:dynamics:brush/' + id)
 }
 
 // ── Apply ──
@@ -203,7 +239,8 @@ export function applyPreset(id: string): boolean {
 
   const { size, hardness, opacity, flow, color, spacing, ...scatter } = preset.settings
   setBrushSettings({ size, hardness, opacity, flow, color, spacing })
-  setScatterSettings(scatter)
+  setScatterSettings({ ...defaultScatterSettings, ...scatter })
+  localStorage.setItem(ACTIVE_PRESET, id)
   return true
 }
 

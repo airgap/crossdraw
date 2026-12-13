@@ -2,10 +2,15 @@
  * Rulers, grid, and guide rendering for the viewport canvas.
  */
 
+import { pixelsPerUnit } from '@/math/units'
+import type { DocumentUnit } from '@/types'
+
 const RULER_SIZE = 20
 
 export interface RulerRenderParams {
   ctx: CanvasRenderingContext2D
+  unit?: DocumentUnit
+  dpi?: number
   canvasWidth: number
   canvasHeight: number
   panX: number
@@ -45,7 +50,12 @@ function getTickSpacing(zoom: number): number {
 export function renderRulers(p: RulerRenderParams) {
   const { ctx, canvasWidth, canvasHeight, panX, panY, zoom } = p
 
-  const tickSpacing = getTickSpacing(zoom)
+  const unit = p.unit ?? 'px'
+  const scale = pixelsPerUnit(unit, p.dpi ?? 72)
+  const interval = getTickSpacing(zoom * scale)
+  const tickSpacing = interval * scale
+  const decimals = Math.max(0, -Math.floor(Math.log10(interval)))
+  const label = (px: number) => String(Number((px / scale).toFixed(decimals)))
 
   ctx.save()
 
@@ -79,7 +89,7 @@ export function renderRulers(p: RulerRenderParams) {
     ctx.lineTo(screenX, RULER_SIZE)
     ctx.stroke()
 
-    ctx.fillText(String(Math.round(docX)), screenX + 2, 2)
+    ctx.fillText(label(docX), screenX + 2, 2)
 
     // Sub-ticks
     const subSpacing = tickSpacing / 5
@@ -124,7 +134,7 @@ export function renderRulers(p: RulerRenderParams) {
     ctx.save()
     ctx.translate(2, screenY + 2)
     ctx.rotate(-Math.PI / 2)
-    ctx.fillText(String(Math.round(docY)), 0, 0)
+    ctx.fillText(label(docY), 0, 0)
     ctx.restore()
 
     const subSpacing = tickSpacing / 5
@@ -142,6 +152,8 @@ export function renderRulers(p: RulerRenderParams) {
   // ── Corner square ──
   ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg-panel').trim() || '#1e1e2e'
   ctx.fillRect(0, 0, RULER_SIZE, RULER_SIZE)
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim() || '#888'
+  ctx.fillText(unit, 4, 5)
 
   // ── Cursor markers ──
   const cursorScreenX = p.mouseDocX * zoom + panX

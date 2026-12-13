@@ -1478,13 +1478,10 @@ describe('quick-export boost', () => {
       }
     })
 
-    test('throws for "tiff" format', async () => {
-      try {
-        await performExport({ ...DEFAULT_EXPORT_SETTINGS, format: 'tiff' as any })
-        expect(true).toBe(false)
-      } catch (err: any) {
-        expect(err.message).toContain('Unsupported format')
-      }
+    test('throws for "bmp" format', async () => {
+      await expect(performExport({ ...DEFAULT_EXPORT_SETTINGS, format: 'bmp' as any })).rejects.toThrow(
+        'Unsupported format: bmp',
+      )
     })
   })
 

@@ -1,3 +1,4 @@
+import { SymbolContent } from '@/ui/symbol-content'
 import { useState } from 'react'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
@@ -388,6 +389,7 @@ function SymbolDetail({
         marginLeft: 12,
       }}
     >
+      <SymbolContent master={symbol} />
       {/* ── Component Properties ── */}
       <div style={sectionLabelStyle}>Component Properties</div>
       {props.length === 0 && (

@@ -1,7 +1,15 @@
 import { describe, test, expect, beforeEach, afterAll } from 'bun:test'
-import { getEraserSettings, setEraserSettings, beginEraserStroke, paintEraser, endEraserStroke } from '@/tools/eraser'
+import {
+  getEraserSettings,
+  setEraserSettings,
+  beginEraserStroke,
+  paintEraser,
+  endEraserStroke,
+  cancelEraserStroke,
+  isEraserDrawing,
+} from '@/tools/eraser'
 import { useEditorStore } from '@/store/editor.store'
-import { storeRasterData } from '@/store/raster-data'
+import { storeRasterData, getRasterData } from '@/store/raster-data'
 import type { RasterLayer } from '@/types'
 
 // Save originals
@@ -247,6 +255,34 @@ describe('Eraser Tool', () => {
       const result = beginEraserStroke()
       expect(result).toBe(chunkId1)
     })
+  })
+
+  test('cancel restores the pre-contact pixels and leaves undo history alone', () => {
+    const id = 'erase-cancel'
+    storeRasterData(id, createTestImageData(100, 100))
+    addRasterLayer(id)
+    const history = useEditorStore.getState().history.length
+    beginEraserStroke()
+    expect(isEraserDrawing()).toBe(true)
+    paintEraser([{ x: 12, y: 12 }], 20, 0.5)
+    getRasterData(id)!.data[3] = 0
+    cancelEraserStroke()
+    expect(isEraserDrawing()).toBe(false)
+    expect(getRasterData(id)!.data[3]).toBe(255)
+    expect(useEditorStore.getState().history.length).toBe(history)
+  })
+
+  test('a missing, locked, or hidden selection cannot redirect erase to another raster', () => {
+    const id = 'protected'
+    storeRasterData(id, createTestImageData(100, 100))
+    const layer = addRasterLayer(id)
+    useEditorStore.setState({ selection: { layerIds: ['not-a-raster'] } })
+    expect(beginEraserStroke()).toBeNull()
+    useEditorStore.getState().selectLayer(layer.id)
+    useEditorStore.getState().updateLayer(artboardId(), layer.id, { locked: true })
+    expect(beginEraserStroke()).toBeNull()
+    useEditorStore.getState().updateLayer(artboardId(), layer.id, { locked: false, visible: false })
+    expect(beginEraserStroke()).toBeNull()
   })
 
   describe('paintEraser', () => {

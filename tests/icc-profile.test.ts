@@ -1,3 +1,4 @@
+import { deflateSync, inflateSync } from 'node:zlib'
 import { describe, it, expect } from 'bun:test'
 import {
   parseICCProfile,
@@ -226,10 +227,11 @@ describe('extractICCFromPNG', () => {
 
   it('should extract profile name from iCCP chunk', () => {
     const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-    // iCCP chunk: "sRGB" + null + compression method + compressed data (dummy)
+    const bytes = new Uint8Array(128).fill(42)
+    const compressed = deflateSync(bytes)
     const profileName = 'sRGB'
     const nameBytes = new TextEncoder().encode(profileName)
-    const chunkDataLen = nameBytes.length + 1 + 1 + 4 // name + null + compressionMethod + some data
+    const chunkDataLen = nameBytes.length + 1 + 1 + compressed.length
 
     const totalSize = 8 + 4 + 4 + chunkDataLen + 4 // sig + length + type + data + CRC
     const data = new Uint8Array(totalSize)
@@ -261,7 +263,9 @@ describe('extractICCFromPNG', () => {
     data[off] = 0
     off += 1
 
+    data.set(compressed, off)
     const result = extractICCFromPNG(data)
+    expect(result!.data).toEqual(bytes)
     expect(result).not.toBeNull()
     expect(result!.name).toBe('sRGB')
   })
@@ -280,8 +284,8 @@ describe('buildICCPChunkData', () => {
 
     expect(result).not.toBeNull()
     const nameBytes = new TextEncoder().encode('TestProfile')
-    const expectedLen = nameBytes.length + 2 + profileData.length
-    expect(result!.length).toBe(expectedLen)
+    const unpacked = inflateSync(result!.subarray(nameBytes.length + 2))
+    expect(unpacked.length).toBe(profileData.length)
 
     // Check name
     for (let i = 0; i < nameBytes.length; i++) {
@@ -295,7 +299,7 @@ describe('buildICCPChunkData', () => {
 
     // Check profile data
     for (let i = 0; i < profileData.length; i++) {
-      expect(result![nameBytes.length + 2 + i]).toBe(profileData[i]!)
+      expect(unpacked[i]).toBe(profileData[i]!)
     }
   })
 
@@ -305,8 +309,7 @@ describe('buildICCPChunkData', () => {
     const result = buildICCPChunkData(profile)
 
     expect(result).not.toBeNull()
-    // 0 (name) + 0 (null) + 0 (compression) + 2 (data)
-    expect(result!.length).toBe(2 + profileData.length)
+    expect(new Uint8Array(inflateSync(result!.subarray(2)))).toEqual(profileData)
     expect(result![0]).toBe(0) // null terminator
     expect(result![1]).toBe(0) // compression method
   })

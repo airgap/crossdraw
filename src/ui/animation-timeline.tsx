@@ -1,3 +1,4 @@
+import { CelTimeline } from './cel-timeline'
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
@@ -432,6 +433,7 @@ export function AnimationTimeline() {
         userSelect: 'none',
       }}
     >
+      <CelTimeline />
       {/* Controls bar */}
       <div
         style={{

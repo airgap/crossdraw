@@ -1,15 +1,33 @@
+import { smartCanvas } from '@/layers/smart-object'
+import { renderPattern } from '@/render/pattern-fill'
+import { PaintReference } from '@/ui/paint-controls'
+import { usePaintSelection } from '@/tools/paint-region'
+import {
+  beginPaintFill,
+  cancelPaintFill,
+  drawPaintOverlay,
+  endPaintFill,
+  isFilling,
+  updatePaintFill,
+  usePaintFill,
+} from '@/tools/paint-fill'
 import { useRef, useEffect, useCallback } from 'react'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
+import { applyFrame } from '@/animation/timeline'
+import { computeOnionOverlayFrames, getOnionSkinSettings } from '@/animation/onion-skin'
 import { getAnimationOverrides } from '@/animation/animator'
 import { zoomAtPoint, screenToDocument } from '@/math/viewport'
 import { segmentsToPath2D } from '@/math/path'
 import { spatialIndex } from '@/math/hit-test'
 import { getLayerBBox, type BBox } from '@/math/bbox'
+import { resolveInstance } from '@/tools/symbols'
 import { getRasterCanvas, getRasterData } from '@/store/raster-data'
 import { applyEffects, hasActiveEffects } from '@/effects/render-effects'
 import { applyFilterLayerToCanvas } from '@/effects/filter-layer'
 import { applyAdjustment, applyAdjustmentToCanvas } from '@/effects/adjustments'
+import { drawHorizontalText } from '@/render/text-layout'
+import { compositeLayers } from '@/render/layer-stack'
 import { acquireCanvas, releaseCanvas } from '@/render/canvas-pool'
 import { createCanvasGradient, renderBoxGradient } from '@/render/gradient'
 import { renderMeshGradient } from '@/render/mesh-gradient'
@@ -82,6 +100,10 @@ import {
   getSecondaryColor,
 } from '@/tools/brush'
 import { penPressure } from '@/tools/pressure'
+import { eraseInkAt } from '@/tools/ink'
+import { recordPenSample } from '@/tools/pen-trace'
+import { DocumentUnits } from '@/ui/document-units'
+import { getPenDefaults } from '@/ui/tool-options-state'
 import { beginLineDrag, updateLineDrag, endLineDrag, isLineDragging } from '@/tools/line'
 import {
   beginPencilStroke,
@@ -90,7 +112,14 @@ import {
   cancelPencilStroke,
   isPencilDrawing,
 } from '@/tools/pencil'
-import { beginEraserStroke, paintEraser, endEraserStroke, getEraserSettings } from '@/tools/eraser'
+import {
+  beginEraserStroke,
+  paintEraser,
+  endEraserStroke,
+  getEraserSettings,
+  cancelEraserStroke,
+  isEraserDrawing,
+} from '@/tools/eraser'
 import { beginPixelStroke, paintPixelStroke, endPixelStroke, getPixelDrawSettings } from '@/tools/pixel-draw'
 import { beginPixelLine, commitPixelLine, getPixelLineStart } from '@/tools/pixel-line'
 import { beginPixelRect, commitPixelRect, getPixelRectStart } from '@/tools/pixel-rect'
@@ -163,7 +192,8 @@ import {
   getCloneSource,
   getCloneStampSettings,
 } from '@/tools/clone-stamp'
-import { beginMixerStroke, paintMixerStroke, endMixerStroke } from '@/tools/mixer-brush'
+import { beginSmudgeStroke, endSmudgeStroke, isSmudgeDrawing, paintSmudge } from '@/tools/smudge'
+import { beginMixerStroke, paintMixerStroke, endMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
 import { curvaturePenMouseDown, curvaturePenMouseMove, curvaturePenKeyDown } from '@/tools/curvature-pen'
 import { spiralMouseDown, spiralMouseDrag, spiralMouseUp, isSpiralDragging } from '@/tools/spiral'
 import { widthToolMouseDown, widthToolMouseDrag, widthToolMouseUp, isWidthToolDragging } from '@/tools/width-tool'
@@ -196,7 +226,6 @@ import type {
   SymbolInstanceLayer,
   SymbolDefinition,
   DesignDocument,
-  Fill,
   Interaction,
   BlendMode,
   FillLayer,
@@ -285,6 +314,9 @@ export function Viewport() {
   const setPan = useEditorStore((s) => s.setPan)
   const selectLayer = useEditorStore((s) => s.selectLayer)
   const deselectAll = useEditorStore((s) => s.deselectAll)
+  const unitMenu = useRef<HTMLDialogElement>(null)
+  const playbackBoard = useEditorStore((s) => s.playbackArtboardId)
+  const playbackFrame = useEditorStore((s) => s.animationCurrentFrame)
   const showRulers = useEditorStore((s) => s.showRulers)
   const showGrid = useEditorStore((s) => s.showGrid)
   const gridSize = useEditorStore((s) => s.gridSize)
@@ -325,8 +357,10 @@ export function Viewport() {
   const measureLine = useRef<{ startX: number; startY: number; endX: number; endY: number } | null>(null)
   const brushPressure = useRef<number | undefined>(undefined)
   const brushRafId = useRef(0)
-  const eraserPoints = useRef<Array<{ x: number; y: number }>>([])
-  const eraserRafId = useRef(0)
+  const penContact = useRef<number | null>(null)
+  const penHover = useRef<'tip' | 'eraser' | null>(null)
+  const penErase = useRef<{ started: boolean; ink?: { x: number; y: number; board: string } } | null>(null)
+  const drawRef = useRef<() => void>(() => {})
   const pixelDrawPoints = useRef<Array<{ x: number; y: number }>>([])
   const pixelDrawRafId = useRef(0)
   const pixelErasePoints = useRef<Array<{ x: number; y: number }>>([])
@@ -335,8 +369,6 @@ export function Viewport() {
   const pixelRightClick = useRef(false) // true when right-click drawing with secondary color
   const gradientEnd = useRef<{ x: number; y: number } | null>(null)
   const cloneStampRafId = useRef(0)
-  const mixerBrushPoints = useRef<Array<{ x: number; y: number }>>([])
-  const mixerBrushRafId = useRef(0)
   const quickMaskRafId = useRef(0)
   const quickMaskLastPoint = useRef<{ x: number; y: number } | null>(null)
 
@@ -387,7 +419,38 @@ export function Viewport() {
 
     // Render each artboard
     for (const artboard of artboardsToRender) {
-      renderArtboard(ctx, artboard, selection.layerIds, viewport.zoom)
+      const timeline = artboard.animation
+      const playing = artboard.id === playbackBoard
+      const index = playing ? playbackFrame : timeline?.currentFrame
+      const view = timeline && index !== undefined ? applyFrame(timeline, index, artboard) : artboard
+      renderArtboard(ctx, view, playing ? [] : selection.layerIds, viewport.zoom)
+      if (timeline?.onionSkin && !playing) {
+        const seen = new Set([timeline.frames[timeline.currentFrame]?.celId])
+        const ghosts = computeOnionOverlayFrames(timeline, timeline.currentFrame, artboard, {
+          ...getOnionSkinSettings(),
+          enabled: true,
+        })
+        for (const ghost of ghosts) {
+          const id = timeline.frames[ghost.frameIndex]!.celId
+          if (id && seen.has(id)) continue
+          seen.add(id)
+          const buffer = acquireCanvas(artboard.width, artboard.height)
+          const target = buffer.getContext('2d')!
+          target.clearRect(0, 0, artboard.width, artboard.height)
+          compositeLayers(target, ghost.artboard.layers, paintStackLayer)
+          target.save()
+          target.globalCompositeOperation = 'source-in'
+          target.fillStyle = ghost.tintColor
+          target.fillRect(0, 0, artboard.width, artboard.height)
+          target.restore()
+          ctx.save()
+          ctx.globalAlpha = ghost.opacity
+          ctx.drawImage(buffer, artboard.x, artboard.y)
+          ctx.restore()
+          releaseCanvas(buffer)
+        }
+      }
+      drawPaintOverlay(ctx, artboard, viewport.zoom)
     }
 
     // Dot grid for infinite artboards
@@ -584,11 +647,11 @@ export function Viewport() {
     }
 
     // Brush cursor (circle outline at mouse position)
-    if (activeTool === 'brush') {
-      const bs = getBrushSettings()
+    const erasing = penHover.current === 'eraser' || !!penErase.current
+    if (!erasing && (activeTool === 'brush' || (activeTool === 'pencil' && penHover.current))) {
       const mx = mouseDocPos.current.x
       const my = mouseDocPos.current.y
-      const r = bs.size / 2
+      const r = (activeTool === 'pencil' ? getPenDefaults().strokeWidth : getBrushSettings().size) / 2
       ctx.save()
       ctx.lineWidth = 1.5 / viewport.zoom
       // Outer ring (dark) + inner ring (light) for visibility on any background
@@ -610,7 +673,7 @@ export function Viewport() {
     }
 
     // Eraser cursor
-    if (activeTool === 'eraser') {
+    if (activeTool === 'eraser' || erasing) {
       const es = getEraserSettings()
       const mx = mouseDocPos.current.x
       const my = mouseDocPos.current.y
@@ -1288,6 +1351,8 @@ export function Viewport() {
     const artboard0 = getActiveArtboard()!
     if (artboard0) {
       const rulerParams = {
+        unit: document.metadata.unit,
+        dpi: document.metadata.dpi,
         ctx,
         canvasWidth: rect.width,
         canvasHeight: rect.height,
@@ -1334,6 +1399,8 @@ export function Viewport() {
     activeTool,
     selection,
     showRulers,
+    playbackBoard,
+    playbackFrame,
     showGrid,
     gridSize,
     activeSnapLines,
@@ -1352,6 +1419,19 @@ export function Viewport() {
     cancelAnimationFrame(rafId.current)
     rafId.current = requestAnimationFrame(render)
   }, [render])
+
+  useEffect(() => {
+    const fill = usePaintFill.subscribe(scheduleRender)
+    const selection = usePaintSelection.subscribe(scheduleRender)
+    return () => {
+      fill()
+      selection()
+    }
+  }, [scheduleRender])
+
+  useEffect(() => {
+    if (activeTool !== 'fill' && isFilling()) cancelPaintFill()
+  }, [activeTool])
 
   useEffect(() => {
     scheduleRender()
@@ -1451,6 +1531,7 @@ export function Viewport() {
   // Global keyboard listener for pen/node/text tools
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.isComposing || window.document.querySelector('dialog[open], [aria-modal="true"]')) return
       const target = e.target as HTMLElement
       if (
         target.tagName === 'INPUT' ||
@@ -1489,7 +1570,16 @@ export function Viewport() {
           render()
         }
       }
-      if (e.key === 'Escape' && (isPencilDrawing() || isBrushDrawing())) {
+      if (
+        e.key === 'Escape' &&
+        (isFilling() ||
+          isMixerDrawing() ||
+          isSmudgeDrawing() ||
+          isPencilDrawing() ||
+          isBrushDrawing() ||
+          isEraserDrawing() ||
+          penErase.current)
+      ) {
         e.preventDefault()
         cancelDrawing()
       }
@@ -1623,8 +1713,18 @@ export function Viewport() {
         const { activeTool, fingerDrawing } = useEditorStore.getState()
         return fingerDrawing || (activeTool !== 'brush' && activeTool !== 'pencil' && activeTool !== 'eraser')
       },
-      onPointerDown(x, y, button, shiftKey, pressure, pointerType) {
-        brushPressure.current = penPressure(pointerType, pressure)
+      onHistoryGesture(action) {
+        const state = useEditorStore.getState()
+        if (
+          !state.readOnlyMode &&
+          !getTextEditState().active &&
+          !window.document.querySelector('dialog[open], [aria-modal="true"]')
+        )
+          state[action]()
+      },
+      onPenHover: hoverPen,
+      onPointerDown(x, y, button, shiftKey, _pressure, _pointerType, pen) {
+        if (startInput(pen)) return
         const synth = {
           clientX: x,
           clientY: y,
@@ -1635,8 +1735,8 @@ export function Viewport() {
         } as unknown as React.MouseEvent
         handleMouseDownRef.current(synth)
       },
-      onPointerMove(x, y, shiftKey, pressure, pointerType) {
-        brushPressure.current = penPressure(pointerType, pressure)
+      onPointerMove(x, y, shiftKey, _pressure, _pointerType, pen) {
+        if (moveInput(pen)) return
         const synth = {
           clientX: x,
           clientY: y,
@@ -1646,8 +1746,17 @@ export function Viewport() {
         } as unknown as React.MouseEvent
         handleMouseMoveRef.current(synth)
       },
-      onPointerUp(_pressure, _pointerType, cancelled) {
-        if (cancelled && (isPencilDrawing() || isBrushDrawing())) {
+      onPointerUp(_pressure, _pointerType, cancelled, pen) {
+        if (finishInput(pen, cancelled)) return
+        if (
+          cancelled &&
+          (isFilling() ||
+            isMixerDrawing() ||
+            isSmudgeDrawing() ||
+            isPencilDrawing() ||
+            isBrushDrawing() ||
+            isEraserDrawing())
+        ) {
           cancelDrawing()
           return
         }
@@ -1815,13 +1924,21 @@ export function Viewport() {
     return () => canvas.removeEventListener('wheel', handler)
   }, []) // reads from store directly, no deps needed
 
+  function overRuler(e: React.MouseEvent) {
+    const rect = getCanvasRect()
+    return showRulers && (e.clientX - rect.left < RULER_SIZE || e.clientY - rect.top < RULER_SIZE)
+  }
+
   function handleMouseDown(e: React.MouseEvent) {
+    if (useEditorStore.getState().animationPlaying) return
     if (e.button === 1) {
       isPanning.current = true
       lastMouse.current = { x: e.clientX, y: e.clientY }
       e.preventDefault()
       return
     }
+
+    if (e.button === 2 && overRuler(e)) return
 
     // Allow right-click for pixel tools (secondary color drawing)
     const isPixelToolActive =
@@ -2036,20 +2153,28 @@ export function Viewport() {
       const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
       const artboard = getActiveArtboard()!
       if (artboard && beginStroke()) {
-        paintStroke([{ x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }], undefined, brushPressure.current)
+        paintStroke(
+          [{ x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }],
+          undefined,
+          brushPressure.current,
+          e.timeStamp,
+        )
         render()
         isDragging.current = true
       }
       return
     }
 
-    // Mixer Brush tool
-    if (activeTool === 'mixer-brush') {
-      const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
-      const artboard = getActiveArtboard()!
-      if (artboard && beginMixerStroke()) {
-        mixerBrushPoints.current = [{ x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }]
+    if (activeTool === 'mixer-brush' || activeTool === 'smudge') {
+      const point = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
+      const board = getActiveArtboard()
+      const mixer = activeTool === 'mixer-brush'
+      if (board && (mixer ? beginMixerStroke() : beginSmudgeStroke())) {
+        const points = [{ x: point.x - board.x, y: point.y - board.y }]
+        if (mixer) paintMixerStroke(points)
+        else paintSmudge(points)
         isDragging.current = true
+        redrawInput()
       }
       return
     }
@@ -2087,7 +2212,7 @@ export function Viewport() {
       const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
       const artboard = getActiveArtboard()!
       if (artboard && beginEraserStroke()) {
-        eraserPoints.current = [{ x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }]
+        erasePoint(docPoint, artboard)
         isDragging.current = true
       }
       return
@@ -2227,7 +2352,8 @@ export function Viewport() {
     // Fill bucket tool
     if (activeTool === 'fill') {
       const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
-      applyFillBucket(docPoint.x, docPoint.y)
+      if (usePaintFill.getState().mode === 'object') applyFillBucket(docPoint.x, docPoint.y)
+      else beginPaintFill(docPoint.x, docPoint.y)
       return
     }
 
@@ -2546,6 +2672,10 @@ export function Viewport() {
     // Track cursor position for ruler markers
     const docPt = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
     mouseDocPos.current = { x: docPt.x, y: docPt.y }
+    if (activeTool === 'fill' && isFilling()) {
+      updatePaintFill(docPt.x, docPt.y)
+      return
+    }
     updatePixelCursor()
 
     // Broadcast cursor position to collaborators
@@ -2591,12 +2721,7 @@ export function Viewport() {
       !isDragging.current
     ) {
       // Throttle cursor-only redraws to animation frame
-      if (!brushRafId.current) {
-        brushRafId.current = requestAnimationFrame(() => {
-          brushRafId.current = 0
-          render()
-        })
-      }
+      redrawInput()
     } else if (showRulers) {
       render()
     }
@@ -2682,13 +2807,8 @@ export function Viewport() {
       const point = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
       const artboard = getActiveArtboard()!
       // Throttle redraws only. Pointer-up can arrive before the next frame.
-      paintStroke([{ x: point.x - artboard.x, y: point.y - artboard.y }], undefined, brushPressure.current)
-      if (!brushRafId.current) {
-        brushRafId.current = requestAnimationFrame(() => {
-          brushRafId.current = 0
-          render()
-        })
-      }
+      paintStroke([{ x: point.x - artboard.x, y: point.y - artboard.y }], undefined, brushPressure.current, e.timeStamp)
+      redrawInput()
       return
     }
 
@@ -2706,24 +2826,8 @@ export function Viewport() {
       return
     }
 
-    // Eraser tool drag
-    if (activeTool === 'eraser' && isDragging.current) {
-      const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
-      const artboard = getActiveArtboard()!
-      if (artboard) {
-        const pt = { x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }
-        eraserPoints.current.push(pt)
-        if (!eraserRafId.current) {
-          eraserRafId.current = requestAnimationFrame(() => {
-            eraserRafId.current = 0
-            const len = eraserPoints.current.length
-            if (len >= 2) {
-              paintEraser(eraserPoints.current.slice(-2))
-              render()
-            }
-          })
-        }
-      }
+    if (activeTool === 'eraser' && isDragging.current && isEraserDrawing()) {
+      erasePoint(docPt, getActiveArtboard()!)
       return
     }
 
@@ -2784,24 +2888,12 @@ export function Viewport() {
       return
     }
 
-    // Mixer Brush tool drag
-    if (activeTool === 'mixer-brush' && isDragging.current) {
-      const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
-      const artboard = getActiveArtboard()!
-      if (artboard) {
-        const pt = { x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }
-        mixerBrushPoints.current.push(pt)
-        if (!mixerBrushRafId.current) {
-          mixerBrushRafId.current = requestAnimationFrame(() => {
-            mixerBrushRafId.current = 0
-            const len = mixerBrushPoints.current.length
-            if (len >= 2) {
-              paintMixerStroke(mixerBrushPoints.current.slice(-2))
-              render()
-            }
-          })
-        }
-      }
+    if (isDragging.current && (isMixerDrawing() || isSmudgeDrawing())) {
+      const board = getActiveArtboard()!
+      const points = [{ x: docPt.x - board.x, y: docPt.y - board.y }]
+      if (isMixerDrawing()) paintMixerStroke(points)
+      else paintSmudge(points)
+      redrawInput()
       return
     }
 
@@ -2997,6 +3089,10 @@ export function Viewport() {
   }
 
   function handleMouseUp(_e?: React.MouseEvent) {
+    if (activeTool === 'fill' && isFilling()) {
+      endPaintFill()
+      return
+    }
     if (isOrbiting3D.current) {
       isOrbiting3D.current = false
       if (canvasRef.current) canvasRef.current.style.cursor = viewport.view3d.enabled ? 'grab' : ''
@@ -3161,7 +3257,6 @@ export function Viewport() {
     // Eraser tool
     if (activeTool === 'eraser' && isDragging.current) {
       endEraserStroke()
-      eraserPoints.current = []
       isDragging.current = false
       render()
       return
@@ -3206,9 +3301,9 @@ export function Viewport() {
     }
 
     // Mixer Brush tool
-    if (activeTool === 'mixer-brush' && isDragging.current) {
+    if (isMixerDrawing() || isSmudgeDrawing()) {
       endMixerStroke()
-      mixerBrushPoints.current = []
+      endSmudgeStroke()
       isDragging.current = false
       render()
       return
@@ -3444,6 +3539,7 @@ export function Viewport() {
   }
 
   // Keep touch handler refs in sync with latest closures
+  drawRef.current = render
   handleMouseDownRef.current = handleMouseDown
   handleMouseMoveRef.current = handleMouseMove
   handleMouseUpRef.current = handleMouseUp
@@ -3477,44 +3573,162 @@ export function Viewport() {
                     ? 'crosshair'
                     : 'default'
 
-  // Pointer event wrappers — extract pressure from PointerEvent and forward
-  // to existing mouse handlers (PointerEvent extends MouseEvent).
+  function redrawInput() {
+    if (!brushRafId.current) {
+      brushRafId.current = requestAnimationFrame(() => {
+        brushRafId.current = 0
+        drawRef.current()
+      })
+    }
+  }
+
+  function erasePoint(point: { x: number; y: number }, board: { x: number; y: number }) {
+    paintEraser([{ x: point.x - board.x, y: point.y - board.y }], undefined, brushPressure.current)
+    redrawInput()
+  }
+
+  function eraserButton(e: PointerEvent) {
+    return e.button === 2 || e.button === 5 || !!(e.buttons & 34)
+  }
+
+  function hoverPen(e: PointerEvent) {
+    if (e.type === 'pointerleave') {
+      penHover.current = null
+    } else {
+      recordPenSample(e, true)
+      penHover.current = eraserButton(e) ? 'eraser' : 'tip'
+      mouseDocPos.current = screenToDocument(
+        { x: e.clientX, y: e.clientY },
+        useEditorStore.getState().viewport,
+        getCanvasRect(),
+      )
+    }
+    redrawInput()
+  }
+
+  // Latch the operation for this contact without changing the selected tool.
+  function startInput(pen?: PointerEvent) {
+    penHover.current = null
+    if (pen) {
+      penContact.current = pen.pointerId
+      if (eraserButton(pen)) penErase.current = { started: false }
+    }
+    return moveInput(pen)
+  }
+
+  function moveInput(pen?: PointerEvent) {
+    if (!pen) {
+      brushPressure.current = undefined
+      return false
+    }
+    recordPenSample(pen)
+    brushPressure.current = penPressure('pen', pen.pressure, pen.tiltX, pen.tiltY)
+    const gesture = penErase.current
+    if (!gesture) return false
+    const state = useEditorStore.getState()
+    const board = getActiveArtboard()
+    // A side button press while hovering may itself deliver pointerdown.
+    if (
+      !board ||
+      state.readOnlyMode ||
+      state.quickMaskActive ||
+      getTextEditState().active ||
+      (pen.pressure === 0 && !(pen.buttons & 1))
+    )
+      return true
+    const point = screenToDocument({ x: pen.clientX, y: pen.clientY }, state.viewport, getCanvasRect())
+    mouseDocPos.current = point
+    if (!gesture.started) {
+      gesture.started = true
+      if (state.selection.layerIds.length !== 1 || !beginEraserStroke()) {
+        gesture.ink = { ...point, board: board.id }
+      }
+    }
+    if (isEraserDrawing()) erasePoint(point, board)
+    return true
+  }
+
+  function finishInput(pen: PointerEvent | undefined, cancelled: boolean) {
+    if (pen) recordPenSample(pen)
+    penContact.current = null
+    const gesture = penErase.current
+    if (!gesture) return false
+    penErase.current = null
+    if (cancelled) cancelEraserStroke()
+    else if (gesture.ink) eraseInkAt(gesture.ink.x, gesture.ink.y, gesture.ink.board)
+    else endEraserStroke()
+    redrawInput()
+    return true
+  }
+
   function handlePointerDown(e: React.PointerEvent) {
-    brushPressure.current = penPressure(e.pointerType, e.pressure)
+    if (penContact.current !== null) return
+    if (startInput(e.pointerType === 'pen' ? e.nativeEvent : undefined)) {
+      e.preventDefault()
+      return
+    }
     handleMouseDown(e)
   }
   function handlePointerMove(e: React.PointerEvent) {
-    if (e.pointerType === 'pen' && (isBrushDrawing() || isPencilDrawing())) {
-      for (const sample of penSamples(e.nativeEvent)) {
-        brushPressure.current = sample.pressure
-        handleMouseMove(sample)
+    if (penContact.current !== null && penContact.current !== e.pointerId) return
+    if (e.pointerType === 'pen') {
+      if (penContact.current === null) {
+        hoverPen(e.nativeEvent)
+        return
       }
-      return
+      if (penErase.current || isBrushDrawing() || isPencilDrawing() || isEraserDrawing()) {
+        for (const sample of penSamples(e.nativeEvent)) {
+          if (!moveInput(sample)) handleMouseMove(sample)
+        }
+        return
+      }
+      moveInput(e.nativeEvent)
+    } else {
+      penHover.current = null
+      brushPressure.current = undefined
     }
-    brushPressure.current = penPressure(e.pointerType, e.pressure)
     handleMouseMove(e)
   }
   function handlePointerUp(e: React.PointerEvent) {
-    handleMouseUp(e)
+    if (penContact.current !== null && penContact.current !== e.pointerId) return
+    if (!finishInput(e.pointerType === 'pen' ? e.nativeEvent : undefined, false)) handleMouseUp(e)
   }
-  function handlePointerLeave(_e: React.PointerEvent) {
+  function handlePointerLeave(e: React.PointerEvent) {
+    if (penContact.current !== null && penContact.current !== e.pointerId) return
+    if (e.pointerType === 'pen') {
+      penHover.current = null
+      redrawInput()
+      if (finishInput(undefined, false)) return
+    }
     handleMouseLeave()
   }
   function cancelDrawing() {
-    if (!isPencilDrawing() && !isBrushDrawing()) return
+    if (isFilling()) cancelPaintFill()
+    penContact.current = null
+    penErase.current = null
     cancelPencilStroke()
     cancelBrushStroke()
+    endMixerStroke(true)
+    endSmudgeStroke(true)
+    cancelEraserStroke()
     isDragging.current = false
-    render()
+    redrawInput()
   }
 
   // A pointer released outside the window may never deliver pointer-up.
   useEffect(() => {
     function finishDrawing() {
+      if (isFilling()) cancelPaintFill()
       releaseTouchPointers()
-      if (!isPencilDrawing() && !isBrushDrawing()) return
+      penHover.current = null
+      if (finishInput(undefined, true)) return
+      if (!isPencilDrawing() && !isBrushDrawing() && !isEraserDrawing() && !isMixerDrawing() && !isSmudgeDrawing())
+        return
+      endMixerStroke()
+      endSmudgeStroke()
       endPencilStroke()
       endStroke()
+      cancelEraserStroke()
       isDragging.current = false
     }
     window.addEventListener('blur', finishDrawing)
@@ -3540,24 +3754,51 @@ export function Viewport() {
         onPointerMove={touchMode ? undefined : handlePointerMove}
         onPointerUp={touchMode ? undefined : handlePointerUp}
         onPointerLeave={touchMode ? undefined : handlePointerLeave}
-        onPointerCancel={touchMode ? undefined : cancelDrawing}
-        onDoubleClick={touchMode ? undefined : handleDoubleClick}
-        onContextMenu={
+        onPointerCancel={
           touchMode
             ? undefined
             : (e) => {
-                e.preventDefault()
-                // Don't open context menu when right-click drawing with pixel tools
-                const isPixelTool =
-                  activeTool === 'pixel-draw' ||
-                  activeTool === 'pixel-line' ||
-                  activeTool === 'pixel-rect' ||
-                  activeTool === 'pixel-ellipse' ||
-                  activeTool === 'pixel-erase'
-                if (!isPixelTool) openCanvasContextMenu(e.clientX, e.clientY)
+                if (penContact.current !== null && penContact.current !== e.pointerId) return
+                if (!finishInput(e.pointerType === 'pen' ? e.nativeEvent : undefined, true)) cancelDrawing()
               }
         }
+        onDoubleClick={touchMode ? undefined : handleDoubleClick}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          if ((e.nativeEvent as PointerEvent).pointerType === 'pen' || penErase.current) return
+          if (overRuler(e)) {
+            unitMenu.current!.showModal()
+            return
+          }
+          if (touchMode) return
+          // Don't open context menu when right-click drawing with pixel tools
+          const isPixelTool =
+            activeTool === 'pixel-draw' ||
+            activeTool === 'pixel-line' ||
+            activeTool === 'pixel-rect' ||
+            activeTool === 'pixel-ellipse' ||
+            activeTool === 'pixel-erase'
+          if (!isPixelTool) openCanvasContextMenu(e.clientX, e.clientY)
+        }}
       />
+      <dialog
+        ref={unitMenu}
+        onChange={() => unitMenu.current!.close()}
+        style={{
+          border: '1px solid var(--border-subtle)',
+          background: 'var(--bg-surface)',
+          color: 'var(--text-primary)',
+          borderRadius: 8,
+        }}
+      >
+        <DocumentUnits />
+        <form method="dialog">
+          <button type="submit" aria-label="Close" style={{ marginTop: 10 }}>
+            ×
+          </button>
+        </form>
+      </dialog>
+      <PaintReference />
       <div
         ref={pixelCursorRef}
         style={{
@@ -3746,55 +3987,6 @@ function measureChar(ctx: CanvasRenderingContext2D, ch: string): number {
   return w
 }
 
-function measureString(ctx: CanvasRenderingContext2D, str: string, letterSpacing: number): number {
-  if (letterSpacing === 0) {
-    // For zero letter spacing, measure the whole string at once (faster, uses kerning)
-    const key = ctx.font + '|' + str
-    const cached = charWidthCache.get(key)
-    if (cached !== undefined) return cached
-    const w = ctx.measureText(str).width
-    if (charWidthCache.size >= MAX_CHAR_CACHE) charWidthCache.clear()
-    charWidthCache.set(key, w)
-    return w
-  }
-  let width = 0
-  for (const ch of str) {
-    width += measureChar(ctx, ch) + letterSpacing
-  }
-  return width - letterSpacing // no extra spacing after last char
-}
-
-/**
- * Word-wrap text to fit within a given width.
- * Splits on spaces and explicit newlines.
- */
-function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, letterSpacing: number): string[] {
-  const paragraphs = text.split('\n')
-  const wrapped: string[] = []
-
-  for (const paragraph of paragraphs) {
-    if (paragraph === '') {
-      wrapped.push('')
-      continue
-    }
-    const words = paragraph.split(' ')
-    let currentLine = ''
-    for (let i = 0; i < words.length; i++) {
-      const word = words[i]!
-      const testLine = currentLine ? currentLine + ' ' + word : word
-      const testWidth = measureString(ctx, testLine, letterSpacing)
-      if (testWidth > maxWidth && currentLine !== '') {
-        wrapped.push(currentLine)
-        currentLine = word
-      } else {
-        currentLine = testLine
-      }
-    }
-    wrapped.push(currentLine)
-  }
-  return wrapped
-}
-
 /** Check if a character is CJK (should remain upright in vertical text). */
 function isCJKChar(ch: string): boolean {
   const code = ch.codePointAt(0) ?? 0
@@ -3808,36 +4000,17 @@ function isCJKChar(ch: string): boolean {
   )
 }
 
-/** Characters that hang outside the text box for optical margin alignment. */
-const OPTICAL_MARGIN_CHARS: Record<string, number> = {
-  '"': 1.0,
-  "'": 1.0,
-  '\u201C': 1.0, // left double quote
-  '\u201D': 1.0, // right double quote
-  '\u2018': 1.0, // left single quote
-  '\u2019': 1.0, // right single quote
-  '.': 0.5,
-  ',': 0.5,
-  '-': 0.5,
-  '\u2013': 0.7, // en-dash
-  '\u2014': 0.7, // em-dash
-  '(': 0.6,
-  ')': 0.6,
-}
-
-/**
- * Get the optical margin offset for a character at the start or end of a line.
- * Returns the pixel amount to shift the line outside the margin.
- */
-function getOpticalMarginOffset(ctx: CanvasRenderingContext2D, ch: string, _position: 'start' | 'end'): number {
-  const factor = OPTICAL_MARGIN_CHARS[ch]
-  if (factor == null) return 0
-  return measureChar(ctx, ch) * factor
-}
-
 function renderTextLayer(ctx: CanvasRenderingContext2D, layer: TextLayer) {
   ctx.save()
-  applyTransform(ctx, layer.transform)
+  const guide = layer.pathReference
+    ? useEditorStore
+        .getState()
+        .document.artboards.flatMap((a) => a.layers)
+        .find(
+          (candidate): candidate is VectorLayer => candidate.type === 'vector' && candidate.id === layer.pathReference,
+        )
+    : undefined
+  if (!guide) applyTransform(ctx, layer.transform)
 
   const style = layer.fontStyle === 'italic' ? 'italic ' : ''
   // The wght axis slider writes to fontVariationAxes, the weight dropdown
@@ -3857,7 +4030,7 @@ function renderTextLayer(ctx: CanvasRenderingContext2D, layer: TextLayer) {
   ctx.font = `${style}${weight}${layer.fontSize}px ${family}`
   ctx.fillStyle = layer.color
   ctx.textBaseline = 'top'
-  ctx.textAlign = layer.textAlign ?? 'left'
+  ctx.textAlign = layer.textAlign === 'justify' ? 'left' : (layer.textAlign ?? 'left')
 
   const lineH = layer.fontSize * (layer.lineHeight ?? 1.4)
   const letterSp = layer.letterSpacing ?? 0
@@ -3918,104 +4091,8 @@ function renderTextLayer(ctx: CanvasRenderingContext2D, layer: TextLayer) {
     return
   }
 
-  // ── Horizontal Text (columns support) ──
-  const numColumns = isAreaText && layer.columns != null && layer.columns > 1 ? layer.columns : 1
-  const columnGap = layer.columnGap ?? 16
-  const totalWidth = isAreaText ? layer.textWidth! : 0
-  const colWidth = numColumns > 1 ? (totalWidth - (numColumns - 1) * columnGap) / numColumns : totalWidth
-  const opticalMargins = layer.opticalMarginAlignment === true
-
-  let lines: string[]
-  if (isAreaText) {
-    lines = wrapTextLines(ctx, layer.text, colWidth, letterSp)
-    // Clip to text box bounds
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(0, 0, layer.textWidth!, layer.textHeight ?? lineH * lines.length)
-    ctx.clip()
-  } else {
-    lines = layer.text.split('\n')
-  }
-
-  if (numColumns > 1 && isAreaText) {
-    // Multi-column layout: distribute lines across columns
-    const maxLinesPerCol = layer.textHeight != null ? Math.floor(layer.textHeight / lineH) : lines.length
-    let lineIdx = 0
-    for (let col = 0; col < numColumns && lineIdx < lines.length; col++) {
-      const colX = col * (colWidth + columnGap)
-      const linesInCol = Math.min(maxLinesPerCol, lines.length - lineIdx)
-      for (let i = 0; i < linesInCol; i++) {
-        const y = i * lineH
-        const line = lines[lineIdx]!
-        renderHorizontalLine(ctx, line, colX, y, letterSp, opticalMargins, colWidth, layer.textAlign ?? 'left')
-        lineIdx++
-      }
-    }
-  } else {
-    // Single column rendering
-    const align = layer.textAlign ?? 'left'
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!
-      const y = i * lineH
-      // Skip lines below the clipping area for area text
-      if (isAreaText && layer.textHeight != null && y >= layer.textHeight) break
-      if (opticalMargins && isAreaText) {
-        renderHorizontalLine(ctx, line, 0, y, letterSp, true, colWidth, align)
-      } else if (pathReady && pathText) {
-        // Path-based variable font rendering. ctx.textAlign doesn't apply
-        // to path-filled glyphs, so compute the origin ourselves from the
-        // measured string width.
-        const w = pathText.measureWidth(line) + Math.max(0, line.length - 1) * letterSp
-        const x = align === 'center' ? -w / 2 : align === 'right' ? -w : 0
-        pathText.fillText(ctx, line, x, y, letterSp)
-      } else if (letterSp === 0) {
-        ctx.fillText(line, 0, y)
-      } else {
-        // Manual letter spacing
-        let x = 0
-        for (const ch of line) {
-          ctx.fillText(ch, x, y)
-          x += measureChar(ctx, ch) + letterSp
-        }
-      }
-    }
-  }
-
-  if (isAreaText) {
-    ctx.restore() // restore clip
-  }
-
+  drawHorizontalText(ctx, layer, pathReady ? pathText : null, guide)
   ctx.restore()
-}
-
-/**
- * Render a single horizontal text line with optional optical margin alignment.
- */
-function renderHorizontalLine(
-  ctx: CanvasRenderingContext2D,
-  line: string,
-  baseX: number,
-  y: number,
-  letterSp: number,
-  opticalMargins: boolean,
-  _columnWidth: number,
-  _textAlign: 'left' | 'center' | 'right',
-) {
-  let xOffset = baseX
-  if (opticalMargins && line.length > 0) {
-    const firstChar = line[0]!
-    const startHang = getOpticalMarginOffset(ctx, firstChar, 'start')
-    xOffset -= startHang
-  }
-  if (letterSp === 0) {
-    ctx.fillText(line, xOffset, y)
-  } else {
-    let x = xOffset
-    for (const ch of line) {
-      ctx.fillText(ch, x, y)
-      x += measureChar(ctx, ch) + letterSp
-    }
-  }
 }
 
 /**
@@ -4078,7 +4155,7 @@ function renderVerticalText(
         ctx.fillText(ch, 0, 0)
         ctx.restore()
         // Restore text settings for next character
-        ctx.textAlign = layer.textAlign ?? 'left'
+        ctx.textAlign = layer.textAlign === 'justify' ? 'left' : (layer.textAlign ?? 'left')
         ctx.textBaseline = 'top'
       }
     }
@@ -4319,175 +4396,23 @@ function renderRasterLayer(ctx: CanvasRenderingContext2D, layer: RasterLayer) {
   ctx.restore()
 }
 
-function renderGroupLayer(ctx: CanvasRenderingContext2D, group: GroupLayer) {
-  // Pass-through mode: children composite directly onto the parent canvas
-  // instead of being isolated into an offscreen group buffer first.
-  // This means the group's children interact with layers beneath the group
-  // as if the group didn't exist, preserving their individual blend modes.
-  if (group.blendMode === 'pass-through') {
-    ctx.save()
-    applyTransform(ctx, group.transform)
-
-    for (const child of group.children) {
-      renderLayer(ctx, child)
-    }
-
-    ctx.restore()
-    return
-  }
-
-  // Check if the group contains any filter or adjustment layers
-  const hasGroupFilters = group.children.some((c) => (c.type === 'adjustment' || c.type === 'filter') && c.visible)
-
-  if (hasGroupFilters) {
-    // Render group to an offscreen canvas so filter/adjustment layers can modify the composite
-    ctx.save()
-    applyTransform(ctx, group.transform)
-
-    // We need a bounding size; use the parent canvas dimensions
-    const w = ctx.canvas.width
-    const h = ctx.canvas.height
-    const offscreen = acquireCanvas(w, h)
-    const offCtx = offscreen.getContext('2d')!
-    offCtx.clearRect(0, 0, w, h)
-
-    for (const child of group.children) {
-      if (!child.visible) continue
-
-      if (child.type === 'adjustment') {
-        if (!applyAdjustmentToCanvas(offCtx, child as AdjustmentLayer, w, h)) {
-          const imageData = offCtx.getImageData(0, 0, w, h)
-          applyAdjustment(imageData, child as AdjustmentLayer)
-          offCtx.putImageData(imageData, 0, 0)
-        }
-      } else if (child.type === 'filter') {
-        applyFilterLayerToCanvas(offCtx, child as FilterLayer, w, h)
-      } else {
-        renderLayerWithEffects(offCtx as unknown as CanvasRenderingContext2D, child, w, h)
-      }
-    }
-
-    ctx.drawImage(offscreen, 0, 0)
-    releaseCanvas(offscreen)
-    ctx.restore()
-  } else {
-    ctx.save()
-    applyTransform(ctx, group.transform)
-
-    for (const child of group.children) {
-      renderLayer(ctx, child)
-    }
-
-    ctx.restore()
-  }
+function paintStackLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer) {
+  renderLayerWithEffects(ctx as unknown as CanvasRenderingContext2D, layer, ctx.canvas.width, ctx.canvas.height)
 }
 
-/**
- * Resolve the effective layers for a symbol instance, applying component
- * property values, active variant overrides, and per-layer overrides at
- * render time (never mutates stored data).
- */
+function renderGroupLayer(ctx: CanvasRenderingContext2D, group: GroupLayer) {
+  const { width, height } = ctx.canvas
+  const canvas = acquireCanvas(width, height)
+  const target = canvas.getContext('2d')!
+  target.clearRect(0, 0, width, height)
+  compositeLayers(target, group.children, paintStackLayer, [group.transform])
+  ctx.drawImage(canvas, 0, 0)
+  releaseCanvas(canvas)
+}
+
 export function resolveSymbolLayers(instance: SymbolInstanceLayer, symbolDef: SymbolDefinition): Layer[] {
-  const layers: Layer[] = JSON.parse(JSON.stringify(symbolDef.layers))
-
-  // 1. Collect effective property values: defaults -> variant -> instance overrides
-  const effectiveProps: Record<string, string | boolean> = {}
-  for (const prop of symbolDef.componentProperties ?? []) {
-    effectiveProps[prop.id] = prop.defaultValue
-  }
-  // Apply variant property values
-  if (instance.activeVariant && symbolDef.variants) {
-    const variant = symbolDef.variants.find((v) => v.name === instance.activeVariant)
-    if (variant) {
-      for (const [k, v] of Object.entries(variant.propertyValues)) {
-        effectiveProps[k] = v
-      }
-    }
-  }
-  // Apply instance-level property overrides (highest priority)
-  if (instance.propertyValues) {
-    for (const [k, v] of Object.entries(instance.propertyValues)) {
-      effectiveProps[k] = v
-    }
-  }
-
-  // 2. Apply component property effects to target layers
-  const layerMap = new Map<string, Layer>()
-  function indexLayers(ls: Layer[]) {
-    for (const l of ls) {
-      layerMap.set(l.id, l)
-      if (l.type === 'group') indexLayers(l.children)
-    }
-  }
-  indexLayers(layers)
-
-  for (const prop of symbolDef.componentProperties ?? []) {
-    const val = effectiveProps[prop.id]
-    if (prop.targetLayerId) {
-      const target = layerMap.get(prop.targetLayerId)
-      if (!target) continue
-      if (prop.type === 'boolean') {
-        target.visible = val === true || val === 'true'
-      } else if (prop.type === 'text' && target.type === 'text') {
-        ;(target as TextLayer).text = String(val)
-      }
-    }
-  }
-
-  // 3. Apply variant layer overrides
-  if (instance.activeVariant && symbolDef.variants) {
-    const variant = symbolDef.variants.find((v) => v.name === instance.activeVariant)
-    if (variant) {
-      for (const [layerId, overrides] of Object.entries(variant.layerOverrides)) {
-        const target = layerMap.get(layerId)
-        if (!target) continue
-        if (overrides.visible !== undefined) target.visible = overrides.visible
-        if (overrides.opacity !== undefined) target.opacity = overrides.opacity
-        if (overrides.fill !== undefined && target.type === 'vector') {
-          ;(target as VectorLayer).fill = overrides.fill as Fill | null
-        }
-        if (overrides.text !== undefined && target.type === 'text') {
-          ;(target as TextLayer).text = overrides.text
-        }
-      }
-    }
-  }
-
-  // 4. Resolve slot content — replace slot group children with injected content
-  function resolveSlots(ls: Layer[]) {
-    for (let i = 0; i < ls.length; i++) {
-      const l = ls[i]!
-      if (l.type === 'group') {
-        const group = l as GroupLayer
-        if (group.isSlot && group.slotName) {
-          const injected = instance.slotContent?.[group.slotName]
-          if (injected && injected.length > 0) {
-            // Replace group children with injected content (deep clone)
-            group.children = JSON.parse(JSON.stringify(injected))
-          }
-          // else: keep original children as default content
-        }
-        // Recurse into children (whether replaced or default)
-        resolveSlots(group.children)
-      }
-    }
-  }
-  resolveSlots(layers)
-
-  // 5. Apply instance-level per-layer overrides (existing overrides field)
-  if (instance.overrides) {
-    for (const [layerId, overrides] of Object.entries(instance.overrides)) {
-      const target = layerMap.get(layerId)
-      if (!target) continue
-      if (overrides.visible !== undefined) target.visible = overrides.visible
-      if (overrides.opacity !== undefined) target.opacity = overrides.opacity
-      if (overrides.fill !== undefined && target.type === 'vector') {
-        ;(target as VectorLayer).fill = overrides.fill as Fill | null
-      }
-    }
-  }
-
-  return layers
+  const definitions = useEditorStore.getState().document.symbols ?? []
+  return resolveInstance(instance, symbolDef, definitions).children
 }
 
 function renderSymbolInstanceLayer(ctx: CanvasRenderingContext2D, layer: SymbolInstanceLayer) {
@@ -4660,21 +4585,7 @@ function renderFillLayer(ctx: CanvasRenderingContext2D, layer: FillLayer) {
       }
     }
   } else if (layer.fillType === 'pattern' && layer.patternImageId) {
-    const patternCanvas = getRasterCanvas(layer.patternImageId)
-    if (patternCanvas) {
-      const pat = ctx.createPattern(patternCanvas, 'repeat')
-      if (pat) {
-        if (layer.patternScale && layer.patternScale !== 1) {
-          const scl = layer.patternScale
-          ctx.scale(scl, scl)
-          ctx.fillStyle = pat
-          ctx.fillRect(0, 0, w / scl, h / scl)
-        } else {
-          ctx.fillStyle = pat
-          ctx.fillRect(0, 0, w, h)
-        }
-      }
-    }
+    renderPattern(ctx, layer)
   }
   ctx.restore()
 }
@@ -4715,18 +4626,9 @@ function renderCloneLayer(ctx: CanvasRenderingContext2D, layer: CloneLayer) {
 
 function renderSmartObjectLayer(ctx: CanvasRenderingContext2D, layer: SmartObjectLayer) {
   if (!layer.embeddedData || !layer.embeddedData.data) return
-  const { base64ToImageData } = require('@/layers/smart-object') as typeof import('@/layers/smart-object')
-  const imageData = base64ToImageData(layer.embeddedData.data, layer.cachedWidth, layer.cachedHeight)
-  if (!imageData) return
-
   ctx.save()
   applyTransform(ctx, layer.transform, { width: layer.cachedWidth, height: layer.cachedHeight })
-
-  // Draw the decoded pixels via a temporary canvas
-  const tmpCanvas = new OffscreenCanvas(layer.cachedWidth, layer.cachedHeight)
-  const tmpCtx = tmpCanvas.getContext('2d')!
-  tmpCtx.putImageData(imageData, 0, 0)
-  ctx.drawImage(tmpCanvas, 0, 0)
+  ctx.drawImage(smartCanvas(layer), 0, 0)
   ctx.restore()
 }
 
@@ -4883,9 +4785,12 @@ function renderArtboard(ctx: CanvasRenderingContext2D, artboard: Artboard, selec
   ctx.fillRect(artboard.x, artboard.y, effectiveW, effectiveH)
   ctx.restore()
 
-  // Artboard background
-  ctx.fillStyle = artboard.backgroundColor
-  ctx.fillRect(artboard.x, artboard.y, effectiveW, effectiveH)
+  // Pass-through adjustments need the artboard pixels without the viewport's transparency checkerboard.
+  const useStack = effectiveLayers.some((layer) => layer.type === 'group' || layer.clipToBelow || layer.mask)
+  if (!useStack) {
+    ctx.fillStyle = artboard.backgroundColor
+    ctx.fillRect(artboard.x, artboard.y, effectiveW, effectiveH)
+  }
 
   // Artboard border
   ctx.strokeStyle = '#555'
@@ -4931,7 +4836,22 @@ function renderArtboard(ctx: CanvasRenderingContext2D, artboard: Artboard, selec
   // Check if any adjustment or filter layers present
   const hasAdjustments = effectiveLayers.some((l) => (l.type === 'adjustment' || l.type === 'filter') && l.visible)
 
-  if (hasAdjustments) {
+  if (useStack) {
+    const canvas = acquireCanvas(effectiveW, effectiveH)
+    const target = canvas.getContext('2d')!
+    target.clearRect(0, 0, effectiveW, effectiveH)
+    target.fillStyle = artboard.backgroundColor
+    target.fillRect(0, 0, effectiveW, effectiveH)
+    compositeLayers(target, effectiveLayers, paintStackLayer)
+    ctx.drawImage(canvas, artboard.x, artboard.y)
+    releaseCanvas(canvas)
+    ctx.save()
+    ctx.translate(artboard.x, artboard.y)
+    for (const layer of effectiveLayers) {
+      if (layer.type === 'vector' && selectedLayerIds.includes(layer.id)) renderSelectionOutline(ctx, layer)
+    }
+    ctx.restore()
+  } else if (hasAdjustments) {
     renderArtboardWithAdjustments(ctx, artboard, effectiveLayers, effectiveW, effectiveH, selectedLayerIds)
   } else {
     renderArtboardDirect(ctx, artboard, effectiveLayers, effectiveW, effectiveH, selectedLayerIds)

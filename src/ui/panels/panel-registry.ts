@@ -7,6 +7,8 @@ export interface PanelDefinition {
   component: React.LazyExoticComponent<React.ComponentType<any>> | React.FC<any>
 }
 
+const LazyBrushes = React.lazy(() => import('./drawing-panels').then((m) => ({ default: m.Brushes })))
+const LazyReference = React.lazy(() => import('./drawing-panels').then((m) => ({ default: m.Reference })))
 const LazyLayers = React.lazy(() => import('@/ui/layers-panel').then((m) => ({ default: m.LayersPanel })))
 const LazyProperties = React.lazy(() => import('@/ui/properties').then((m) => ({ default: m.PropertiesPanel })))
 const LazyColorPalette = React.lazy(() => import('@/ui/color-palette').then((m) => ({ default: m.ColorPalette })))
@@ -79,6 +81,8 @@ export const PANEL_DEFINITIONS: PanelDefinition[] = [
   { id: 'color-palette', label: 'Color Palette', icon: '\u{1F3A8}', component: LazyColorPalette },
   { id: 'align', label: 'Align & Distribute', icon: '\u2B1C', component: LazyAlignPanel },
   { id: 'history', label: 'History', icon: '\u{1F553}', component: LazyHistory },
+  { id: 'brushes', label: 'Brushes', icon: '✎', component: LazyBrushes },
+  { id: 'reference', label: 'Reference', icon: '▧', component: LazyReference },
   { id: 'minimap', label: 'Mini Map', icon: '\u{1F5FA}', component: LazyMiniMap },
   { id: 'device-preview', label: 'Device Preview', icon: '\u{1F4F1}', component: LazyDevicePreview },
   { id: 'symbols', label: 'Symbols', icon: '\u{1F9E9}', component: LazySymbolsPanel },

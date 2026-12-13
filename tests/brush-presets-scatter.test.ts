@@ -538,3 +538,46 @@ describe('Integration: presets with scatter', () => {
     expect(loaded[0]!.settings.texturePattern).toBe('burlap')
   })
 })
+
+import { getActivePreset } from '@/tools/brush-presets'
+import {
+  saveDynamics,
+  loadDynamics,
+  resetPressureMapping,
+  penPressure,
+  setPressureMapping,
+  getPressureMapping,
+} from '@/tools/pressure'
+
+test('brush calibration, tilt, hardness and smoothing remain independent and mouse use leaves both intact', () => {
+  resetPressureMapping()
+  try {
+    expect(applyPreset('builtin-hard-round')).toBe(true)
+    setPressureMapping({ calibration: 'light', tiltBoost: 50, hardnessMin: 20, opacityMin: 35, flowMin: 10 })
+    const light = penPressure('pen', 0.5)!
+    expect(light).toBeGreaterThan(0.5)
+    expect(penPressure('pen', 0.5, 45, 0)).toBeCloseTo(light * 1.25)
+    saveDynamics('brush/' + getActivePreset(), 45)
+    expect(applyPreset('builtin-soft-round')).toBe(true)
+    const soft = 'brush/' + getActivePreset()
+    expect(loadDynamics(soft)).toBe(0)
+    expect(getPressureMapping().tiltBoost).toBe(0)
+    setPressureMapping({ calibration: 'heavy' })
+    saveDynamics(soft, 15)
+    expect(penPressure('pen', 0.5)).toBeLessThan(0.5)
+    expect(penPressure('mouse', 0.5, 90, 0)).toBeUndefined()
+    expect(loadDynamics('brush/builtin-hard-round')).toBe(45)
+    expect(getPressureMapping()).toMatchObject({
+      calibration: 'light',
+      tiltBoost: 50,
+      hardnessMin: 20,
+      opacityMin: 35,
+      flowMin: 10,
+    })
+    expect(loadDynamics(soft)).toBe(15)
+    expect(getPressureMapping().calibration).toBe('heavy')
+  } finally {
+    resetPressureMapping()
+    localStorage.clear()
+  }
+})

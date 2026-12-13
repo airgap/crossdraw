@@ -1,4 +1,6 @@
 import { listDrafts, restoreLastDocument, type DraftInfo, type RecoveryStatus } from '@/io/session-persist'
+import { useLanguage, useMessages } from '@/i18n'
+import { DocumentUnits } from './document-units'
 import { addToast } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -18,6 +20,15 @@ const statusBtnStyle: React.CSSProperties = {
 const ZOOM_PRESETS = [25, 50, 75, 100, 150, 200, 400, 800, 1600, 3200, 6400]
 
 function Drafts({ status }: { status: RecoveryStatus }) {
+  const locale = useLanguage((s) => s.locale)
+  const t = useMessages()
+  const states: Record<RecoveryStatus, string> = {
+    '': t.drafts,
+    Pending: t.pending,
+    'Saving draft': t.saving,
+    'Draft saved': t.saved,
+    'Draft failed': t.failed,
+  }
   const [drafts, setDrafts] = useState<DraftInfo[]>([])
   const dialog = useRef<HTMLDialogElement>(null)
   const connected = useEditorStore((s) => !!s.collabProvider || s.readOnlyMode)
@@ -28,17 +39,17 @@ function Drafts({ status }: { status: RecoveryStatus }) {
       setDrafts(await listDrafts())
       dialog.current!.showModal()
     } catch (error) {
-      addToast(`Could not list drafts. ${String(error)}`, 'error')
+      addToast(`${t.listError} ${String(error)}`, 'error')
     }
   }
 
-  async function open(id: string) {
+  async function open(id: string, previous = false) {
     try {
-      await restoreLastDocument(id)
+      await restoreLastDocument(id, previous)
       dialog.current!.close()
     } catch (error) {
       dialog.current!.close()
-      addToast(`Could not open draft. ${String(error)}`, 'error')
+      addToast(`${t.openError} ${String(error)}`, 'error')
     }
   }
 
@@ -47,14 +58,14 @@ function Drafts({ status }: { status: RecoveryStatus }) {
       <button
         type="button"
         style={{ ...statusBtnStyle, color: status === 'Draft failed' ? 'var(--warning)' : 'inherit' }}
-        title="Local recovery drafts"
+        title={t.draftTitle}
         onClick={show}
       >
-        {status || 'Drafts'}
+        {states[status]}
       </button>
       <dialog
         ref={dialog}
-        aria-label="Local recovery drafts"
+        aria-label={t.draftTitle}
         style={{
           background: 'var(--bg-surface)',
           color: 'var(--text-primary)',
@@ -63,24 +74,47 @@ function Drafts({ status }: { status: RecoveryStatus }) {
           maxWidth: '90vw',
         }}
       >
-        <h2>Local recovery drafts</h2>
-        <p>Drafts stay on this device. Save a .crow file to keep a separate copy.</p>
-        {connected && <p>Leave the shared document before opening a local draft.</p>}
-        {drafts.length === 0 && <p>No drafts yet.</p>}
+        <h2>{t.draftTitle}</h2>
+        <p>{t.draftHint}</p>
+        {connected && <p>{t.draftConnected}</p>}
+        {drafts.length === 0 && <p>{t.draftEmpty}</p>}
         {drafts.map((draft) => (
-          <button
-            key={draft.id}
-            type="button"
-            style={{ display: 'block', width: '100%', padding: 12, textAlign: 'left' }}
-            disabled={connected || draft.id === current || (status !== '' && status !== 'Draft saved')}
-            onClick={() => open(draft.id)}
-          >
-            {draft.title} · {new Date(draft.time).toLocaleString()}
-            {draft.id === current && ' (current)'}
-          </button>
+          <div key={draft.id}>
+            <button
+              type="button"
+              style={{ display: 'block', width: '100%', padding: 12, textAlign: 'left' }}
+              disabled={connected || draft.id === current || (status !== '' && status !== 'Draft saved')}
+              onClick={() => open(draft.id)}
+            >
+              {draft.thumbnail && (
+                <img src={draft.thumbnail} alt="" style={{ verticalAlign: 'middle', marginRight: 8 }} />
+              )}
+              {draft.title} · {new Date(draft.time).toLocaleString(locale)}
+              {draft.id === current && ' (' + t.current + ')'}
+            </button>
+            {draft.journal?.length ? (
+              <details>
+                <summary>{t.recent}</summary>
+                <ol>
+                  {draft.journal.map((edit, index) => (
+                    <li key={index}>{edit}</li>
+                  ))}
+                </ol>
+              </details>
+            ) : null}
+            {draft.previousTime && (
+              <button
+                type="button"
+                disabled={connected || (status !== '' && status !== 'Draft saved')}
+                onClick={() => open(draft.id, true)}
+              >
+                {t.previous} · {new Date(draft.previousTime).toLocaleString(locale)}
+              </button>
+            )}
+          </div>
         ))}
         <form method="dialog">
-          <button style={{ marginTop: 12 }}>Close</button>
+          <button style={{ marginTop: 12 }}>{t.close}</button>
         </form>
       </dialog>
     </>
@@ -88,6 +122,11 @@ function Drafts({ status }: { status: RecoveryStatus }) {
 }
 
 export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
+  const t = useMessages()
+  const locale = useLanguage((s) => s.locale)
+  useEffect(() => {
+    window.document.documentElement.lang = locale
+  }, [locale])
   const viewport = useEditorStore((s) => s.viewport)
   const selection = useEditorStore((s) => s.selection)
   const document = useEditorStore((s) => s.document)
@@ -102,7 +141,7 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
     try {
       useEditorStore.setState({ fingerDrawing: localStorage.getItem('crossdraw:finger-drawing') === 'true' })
     } catch (error) {
-      addToast(`Could not read finger drawing preference. ${String(error)}`, 'error')
+      addToast(`${t.readFingerError} ${String(error)}`, 'error')
     }
   }, [])
   const toggleTouchMode = useEditorStore((s) => s.toggleTouchMode)
@@ -410,7 +449,7 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
       <div ref={settingsRef} style={{ position: 'relative' }}>
         <button
           onClick={() => setSettingsOpen(!settingsOpen)}
-          title="Settings"
+          title={t.settings}
           className="cd-hoverable"
           style={{
             ...statusBtnStyle,
@@ -447,6 +486,9 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
               zIndex: 1000,
             }}
           >
+            <div style={{ padding: '6px 12px' }}>
+              <DocumentUnits />
+            </div>
             <label
               className="cd-hoverable"
               style={{
@@ -465,7 +507,7 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
                 onChange={toggleTouchMode}
                 style={{ accentColor: 'var(--accent)', width: 14, height: 14, cursor: 'pointer' }}
               />
-              <span>Touch Mode</span>
+              <span>{t.touchMode}</span>
               {touchMode && (
                 <svg
                   width="10"
@@ -503,18 +545,16 @@ export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
                     try {
                       localStorage.setItem('crossdraw:finger-drawing', String(enabled))
                     } catch (error) {
-                      addToast(`Could not save finger drawing preference. ${String(error)}`, 'error')
+                      addToast(`${t.writeFingerError} ${String(error)}`, 'error')
                     }
                   }}
                 />
-                Draw with finger
+                {t.finger}
               </label>
             )}
             <div style={{ height: 1, background: 'var(--border-subtle)', margin: '4px 0' }} />
             <div style={{ padding: '4px 12px', fontSize: 9, color: 'var(--text-secondary)' }}>
-              {touchMode && !fingerDrawing
-                ? 'Brush, Pencil and Eraser use a pen. Drag one finger to pan or pinch to zoom.'
-                : 'Touch mode enables gestures and larger controls.'}
+              {touchMode && !fingerDrawing ? t.penHint : t.touchHint}
             </div>
           </div>
         )}

@@ -1,13 +1,29 @@
 import { exportArtboardToBlob } from '@/io/raster-export'
 import type { DesignDocument } from '@/types'
 
-/**
- * Export artboard as a PDF with embedded PNG image.
- * Uses a minimal PDF 1.4 structure without external dependencies.
- */
-export async function exportArtboardToPDF(doc: DesignDocument, artboardId?: string): Promise<Blob> {
+export async function exportArtboardToPDF(
+  doc: DesignDocument,
+  artboardId?: string,
+  options?: { allArtboards?: boolean; embedICC?: boolean; dpi?: number },
+): Promise<Blob> {
   const artboard = artboardId ? doc.artboards.find((a) => a.id === artboardId) : doc.artboards[0]
   if (!artboard) throw new Error('No artboard found')
+
+  // Keep a compact PDF 1.4 writer for a single opaque raster page.
+  if (
+    options ||
+    doc.metadata.dpi ||
+    artboard.layers.some((layer) => layer.type !== 'raster') ||
+    artboard.backgroundColor === 'transparent'
+  ) {
+    const { vectorPDF } = await import('@/io/pdf-vector')
+    return vectorPDF(
+      doc,
+      options?.allArtboards ? doc.artboards : [artboard],
+      options?.embedICC ?? false,
+      options?.dpi ?? 192,
+    )
+  }
 
   // Render to PNG at 2x
   const pngBlob = await exportArtboardToBlob(doc, { format: 'png', scale: 2 }, artboardId)

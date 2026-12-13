@@ -7,6 +7,7 @@ const ACTION_TYPES: InteractionAction['type'][] = ['navigate', 'overlay', 'back'
 const TRANSITION_TYPES: Transition['type'][] = [
   'instant',
   'dissolve',
+  'smart-animate',
   'slide-left',
   'slide-right',
   'slide-up',
@@ -150,6 +151,9 @@ export function InteractionPanel() {
   if (!layer) return null
 
   const interactions = layer.interactions ?? []
+  const scrollTargets = artboard.layers.flatMap((l) => (l.type === 'group' && l.scrollRegion ? l.children : []))
+  const updateRegion = (scrollRegion: GroupLayer['scrollRegion']) =>
+    useEditorStore.getState().updateLayer(artboard.id, layer.id, { scrollRegion })
 
   const handleAdd = () => {
     const firstArtboard = getActiveArtboard()
@@ -235,6 +239,38 @@ export function InteractionPanel() {
         </button>
       </div>
 
+      {layer.type === 'group' && artboard.layers.includes(layer) && (
+        <>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!layer.scrollRegion}
+              onChange={(e) =>
+                updateRegion(e.target.checked ? { width: artboard.width, height: artboard.height } : undefined)
+              }
+            />{' '}
+            Scroll region
+          </label>
+          {layer.scrollRegion && (
+            <div style={rowStyle}>
+              {(['width', 'height'] as const).map((axis) => (
+                <label key={axis}>
+                  {axis}
+                  <input
+                    type="number"
+                    min="1"
+                    style={{ ...selectStyle, width: '100%' }}
+                    value={layer.scrollRegion![axis]}
+                    onChange={(e) =>
+                      updateRegion({ ...layer.scrollRegion!, [axis]: Math.max(1, Number(e.target.value)) })
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+        </>
+      )}
       {interactions.length === 0 && <div style={emptyStyle}>No interactions. Click + to add one.</div>}
 
       {interactions.map((ix) => (
@@ -309,6 +345,25 @@ export function InteractionPanel() {
           )}
 
           {/* URL input */}
+          {ix.action.type === 'scroll-to' && (
+            <select
+              aria-label="Scroll target"
+              style={selectStyle}
+              value={ix.action.targetLayerId}
+              onChange={(e) =>
+                updateInteraction(artboard.id, layer.id, ix.id, {
+                  action: { type: 'scroll-to', targetLayerId: e.target.value },
+                })
+              }
+            >
+              <option value="">Select a scroll target</option>
+              {scrollTargets.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          )}
           {ix.action.type === 'url' && (
             <div style={rowStyle}>
               <label style={labelStyle}>URL</label>
@@ -339,7 +394,7 @@ export function InteractionPanel() {
                     }
                     style={{ ...selectStyle, flex: 1 }}
                   >
-                    {TRANSITION_TYPES.map((t) => (
+                    {TRANSITION_TYPES.filter((t) => t !== 'smart-animate' || ix.action.type !== 'overlay').map((t) => (
                       <option key={t} value={t}>
                         {t}
                       </option>

@@ -91,6 +91,57 @@ export function applyAutoLayout(
     return applyGridLayout(group, config, visibleChildren, layerBounds, groupWidth, groupHeight)
   }
 
+  if (config.wrap) {
+    const horizontal = config.direction === 'horizontal'
+    const limit = horizontal
+      ? groupWidth - config.paddingLeft - config.paddingRight
+      : groupHeight - config.paddingTop - config.paddingBottom
+    const lines: Array<{ children: Layer[]; used: number; cross: number }> = []
+    for (const child of visibleChildren) {
+      const { width, height } = getChildNaturalSize(child, layerBounds)
+      const main = horizontal ? width : height
+      let line = lines.at(-1)
+      if (!line || line.used + config.gap + main > limit) {
+        line = { children: [], used: 0, cross: 0 }
+        lines.push(line)
+      }
+      line.used += main + (line.children.length ? config.gap : 0)
+      line.cross = Math.max(line.cross, horizontal ? height : width)
+      line.children.push(child)
+    }
+    if (lines.length > 1) {
+      let offset = horizontal ? config.paddingTop : config.paddingLeft
+      let longest = 0
+      for (const line of lines) {
+        // Sizing, alignment and free space distribution apply independently per line.
+        const row = horizontal
+          ? layoutHorizontal(
+              group,
+              { ...config, paddingTop: offset, paddingBottom: 0 },
+              line.children,
+              layerBounds,
+              groupWidth,
+              offset + line.cross,
+            )
+          : layoutVertical(
+              group,
+              { ...config, paddingLeft: offset, paddingRight: 0 },
+              line.children,
+              layerBounds,
+              offset + line.cross,
+              groupHeight,
+            )
+        longest = Math.max(longest, horizontal ? row.groupWidth : row.groupHeight)
+        offset += line.cross + config.gap
+      }
+      const extent = offset - config.gap + (horizontal ? config.paddingBottom : config.paddingRight)
+      return {
+        groupWidth: group.layoutSizing?.horizontal === 'hug' ? (horizontal ? longest : extent) : groupWidth,
+        groupHeight: group.layoutSizing?.vertical === 'hug' ? (horizontal ? extent : longest) : groupHeight,
+      }
+    }
+  }
+
   if (config.direction === 'horizontal') {
     return layoutHorizontal(group, config, visibleChildren, layerBounds, groupWidth, groupHeight)
   } else {

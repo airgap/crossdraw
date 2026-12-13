@@ -1,30 +1,61 @@
+import { smartCanvas } from '@/layers/smart-object'
+import { renderPattern } from '@/render/pattern-fill'
+import { vectorPivot } from '@/render/vector-transform'
 import { segmentsToPath2D } from '@/math/path'
 import { getRasterCanvas } from '@/store/raster-data'
-import { applyAdjustment } from '@/effects/adjustments'
-import { applyFilterLayerToCanvas } from '@/effects/filter-layer'
+import { drawHorizontalText } from '@/render/text-layout'
+import { compositeLayers } from '@/render/layer-stack'
 import { createCanvasGradient, renderBoxGradient } from '@/render/gradient'
 import { renderMeshGradient } from '@/render/mesh-gradient'
 import { renderVariableStroke } from '@/render/variable-stroke'
 import { needsPathRendering, getPathText, ensurePathTextReady } from '@/fonts/glyph-paths'
 import { encodeGIF } from '@/io/gif-encoder'
+import { workingProfile } from '@/io/rgb-profile'
+import { embedPNGProfile } from '@/io/icc-profile'
 import { encodeTIFF } from '@/io/tiff-encoder'
-import type {
-  DesignDocument,
-  Layer,
-  VectorLayer,
-  RasterLayer,
-  GroupLayer,
-  AdjustmentLayer,
-  FilterLayer,
-  TextLayer,
-} from '@/types'
+import type { DesignDocument, Layer, VectorLayer, RasterLayer, GroupLayer, Artboard, TextLayer } from '@/types'
 
 export type ExportFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'tiff'
 
 export interface ExportOptions {
   format: ExportFormat
+  embedICC?: boolean
+  opaque?: boolean
   quality?: number // 0-1, for JPEG
   scale?: number // 1x, 2x (retina), etc.
+}
+
+export async function renderArtboardCanvas(artboard: Artboard, scale = 1) {
+  // Pre-load fonts for text layers that use variable axes or OT features
+  // so getPathText() returns ready=true synchronously during render.
+  const textFamilies = new Set<string>()
+  collectTextFamilies(artboard.layers, textFamilies)
+  if (textFamilies.size > 0) {
+    await Promise.all([...textFamilies].map((f) => ensurePathTextReady(f)))
+  }
+
+  return renderArtboardPixels(artboard, scale)
+}
+
+// SVG export is synchronous. Its raster portions share the PNG compositing path.
+export function renderArtboardPixels(artboard: Artboard, scale = 1) {
+  const canvas = new OffscreenCanvas(artboard.width * scale, artboard.height * scale)
+  const ctx = canvas.getContext('2d')!
+  ctx.save()
+  ctx.scale(scale, scale)
+
+  // Background
+  ctx.fillStyle = artboard.backgroundColor
+  ctx.fillRect(0, 0, artboard.width, artboard.height)
+
+  ctx.restore()
+  compositeLayers(
+    ctx,
+    artboard.layers,
+    (target, layer) => renderLayer(target, layer, artboard),
+    scale === 1 ? [] : [{ x: 0, y: 0, scaleX: scale, scaleY: scale, rotation: 0 }],
+  )
+  return canvas
 }
 
 export async function exportArtboardToBlob(
@@ -36,45 +67,15 @@ export async function exportArtboardToBlob(
 
   if (!artboard) throw new Error('No artboard found')
 
-  const scale = options.scale ?? 1
-  const canvas = new OffscreenCanvas(artboard.width * scale, artboard.height * scale)
+  const canvas = await renderArtboardCanvas(artboard, options.scale)
   const ctx = canvas.getContext('2d')!
-  ctx.scale(scale, scale)
 
-  // Pre-load fonts for text layers that use variable axes or OT features
-  // so getPathText() returns ready=true synchronously during render.
-  const textFamilies = new Set<string>()
-  collectTextFamilies(artboard.layers, textFamilies)
-  if (textFamilies.size > 0) {
-    await Promise.all([...textFamilies].map((f) => ensurePathTextReady(f)))
+  if (options.opaque) {
+    ctx.globalCompositeOperation = 'destination-over'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
   }
-
-  // Background
-  ctx.fillStyle = artboard.backgroundColor
-  ctx.fillRect(0, 0, artboard.width, artboard.height)
-
-  // Check for adjustment or filter layers that need pixel-level processing
-  const hasPixelLayers = artboard.layers.some((l) => (l.type === 'adjustment' || l.type === 'filter') && l.visible)
-
-  if (hasPixelLayers) {
-    // Render with pixel-level adjustments/filters
-    for (const layer of artboard.layers) {
-      if (!layer.visible) continue
-      if (layer.type === 'adjustment') {
-        const imageData = ctx.getImageData(0, 0, artboard.width * scale, artboard.height * scale)
-        applyAdjustment(imageData, layer as AdjustmentLayer)
-        ctx.putImageData(imageData, 0, 0)
-      } else if (layer.type === 'filter') {
-        applyFilterLayerToCanvas(ctx, layer as FilterLayer, artboard.width * scale, artboard.height * scale)
-      } else {
-        renderLayerWithMask(ctx, layer, artboard.width, artboard.height)
-      }
-    }
-  } else {
-    for (const layer of artboard.layers) {
-      renderLayerWithMask(ctx, layer, artboard.width, artboard.height)
-    }
-  }
+  const profile = options.embedICC ? workingProfile(doc.metadata) : undefined
 
   // GIF and TIFF need pixel-level access; encode from ImageData
   if (options.format === 'gif') {
@@ -85,7 +86,7 @@ export async function exportArtboardToBlob(
 
   if (options.format === 'tiff') {
     const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-    const tiffBytes = encodeTIFF(imgData)
+    const tiffBytes = encodeTIFF(imgData, profile?.data, (doc.metadata.dpi ?? 72) * (options.scale ?? 1))
     return new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' })
   }
 
@@ -96,53 +97,18 @@ export async function exportArtboardToBlob(
     webp: 'image/webp',
   }
   const mimeType = mimeMap[options.format] ?? 'image/png'
-  return canvas.convertToBlob({
+  const blob = await canvas.convertToBlob({
     type: mimeType,
     quality: options.quality ?? (options.format === 'jpeg' ? 0.92 : options.format === 'webp' ? 0.9 : undefined),
   })
+  return profile && options.format === 'png' ? embedPNGProfile(blob, profile) : blob
 }
 
 function blendToComposite(mode: string): GlobalCompositeOperation {
   return mode === 'normal' ? 'source-over' : (mode as GlobalCompositeOperation)
 }
 
-function renderLayerWithMask(
-  ctx: OffscreenCanvasRenderingContext2D,
-  layer: Layer,
-  artboardW: number,
-  artboardH: number,
-) {
-  if (!layer.visible) return
-  if (layer.type === 'adjustment' || layer.type === 'filter') return
-
-  if (layer.mask && layer.mask.type === 'vector') {
-    const temp = new OffscreenCanvas(artboardW, artboardH)
-    const tempCtx = temp.getContext('2d')!
-    // Set up clip from mask
-    const maskT = layer.mask.transform
-    tempCtx.save()
-    tempCtx.translate(maskT.x, maskT.y)
-    tempCtx.scale(maskT.scaleX, maskT.scaleY)
-    if (maskT.rotation) tempCtx.rotate((maskT.rotation * Math.PI) / 180)
-    for (const path of layer.mask.paths) {
-      tempCtx.clip(segmentsToPath2D(path.segments))
-    }
-    tempCtx.restore()
-    // Render layer content within clip
-    renderLayerContent(tempCtx, layer)
-    // Composite onto main canvas
-    ctx.save()
-    ctx.globalCompositeOperation = blendToComposite(layer.blendMode)
-    ctx.globalAlpha = layer.opacity
-    ctx.drawImage(temp, 0, 0)
-    ctx.globalCompositeOperation = 'source-over'
-    ctx.restore()
-  } else {
-    renderLayer(ctx, layer)
-  }
-}
-
-function renderLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer) {
+function renderLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer, artboard: Artboard) {
   if (!layer.visible) return
 
   ctx.save()
@@ -153,14 +119,19 @@ function renderLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer) {
     case 'vector':
       renderVectorLayer(ctx, layer)
       break
+    case 'smart-object':
     case 'raster':
       renderRasterLayer(ctx, layer)
       break
-    case 'group':
-      renderGroupLayer(ctx, layer)
+    case 'fill':
+      if (layer.fillType === 'pattern') renderPattern(ctx, layer)
+      if (layer.fillType === 'solid' && layer.color) {
+        ctx.fillStyle = layer.color
+        ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+      }
       break
     case 'text':
-      renderTextLayer(ctx, layer as TextLayer)
+      renderTextLayer(ctx, layer, artboard)
       break
   }
 
@@ -168,31 +139,18 @@ function renderLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer) {
   ctx.restore()
 }
 
-function renderLayerContent(ctx: OffscreenCanvasRenderingContext2D, layer: Layer) {
-  switch (layer.type) {
-    case 'vector':
-      renderVectorLayer(ctx, layer as VectorLayer)
-      break
-    case 'raster':
-      renderRasterLayer(ctx, layer as RasterLayer)
-      break
-    case 'group':
-      for (const child of (layer as GroupLayer).children) {
-        if (child.visible) renderLayerContent(ctx, child)
-      }
-      break
-    case 'text':
-      renderTextLayer(ctx, layer as TextLayer)
-      break
-  }
-}
-
 function renderVectorLayer(ctx: OffscreenCanvasRenderingContext2D, layer: VectorLayer) {
   ctx.save()
   const t = layer.transform
   ctx.translate(t.x, t.y)
+  const pivot = vectorPivot(layer)
+  if (pivot) ctx.translate(pivot.x, pivot.y)
   ctx.scale(t.scaleX, t.scaleY)
   if (t.rotation) ctx.rotate((t.rotation * Math.PI) / 180)
+  if (t.skewX || t.skewY) {
+    ctx.transform(1, Math.tan(((t.skewY ?? 0) * Math.PI) / 180), Math.tan(((t.skewX ?? 0) * Math.PI) / 180), 1, 0, 0)
+  }
+  if (pivot) ctx.translate(-pivot.x, -pivot.y)
 
   // Compute bounding box for gradient sizing
   let bboxX = 0,
@@ -277,8 +235,11 @@ function renderVectorLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Vector
   ctx.restore()
 }
 
-function renderRasterLayer(ctx: OffscreenCanvasRenderingContext2D, layer: RasterLayer) {
-  const rasterCanvas = getRasterCanvas(layer.imageChunkId)
+function renderRasterLayer(
+  ctx: OffscreenCanvasRenderingContext2D,
+  layer: RasterLayer | import('@/types').SmartObjectLayer,
+) {
+  const rasterCanvas = layer.type === 'raster' ? getRasterCanvas(layer.imageChunkId) : smartCanvas(layer)
   if (!rasterCanvas) return
 
   ctx.save()
@@ -290,43 +251,19 @@ function renderRasterLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Raster
   ctx.restore()
 }
 
-function renderGroupLayer(ctx: OffscreenCanvasRenderingContext2D, group: GroupLayer) {
-  const hasGroupFilters = group.children.some((c) => (c.type === 'adjustment' || c.type === 'filter') && c.visible)
-
-  if (hasGroupFilters) {
-    // Need offscreen compositing for pixel-level operations within the group
-    const w = ctx.canvas.width
-    const h = ctx.canvas.height
-    const offscreen = new OffscreenCanvas(w, h)
-    const offCtx = offscreen.getContext('2d')!
-
-    for (const child of group.children) {
-      if (!child.visible) continue
-      if (child.type === 'adjustment') {
-        const imageData = offCtx.getImageData(0, 0, w, h)
-        applyAdjustment(imageData, child as AdjustmentLayer)
-        offCtx.putImageData(imageData, 0, 0)
-      } else if (child.type === 'filter') {
-        applyFilterLayerToCanvas(offCtx, child as FilterLayer, w, h)
-      } else {
-        renderLayer(offCtx, child)
-      }
-    }
-
-    ctx.drawImage(offscreen, 0, 0)
-  } else {
-    for (const child of group.children) {
-      renderLayer(ctx, child)
-    }
-  }
-}
-
-function renderTextLayer(ctx: OffscreenCanvasRenderingContext2D, layer: TextLayer) {
+function renderTextLayer(ctx: OffscreenCanvasRenderingContext2D, layer: TextLayer, artboard: Artboard) {
   ctx.save()
-  const t = layer.transform
-  ctx.translate(t.x, t.y)
-  ctx.scale(t.scaleX, t.scaleY)
-  if (t.rotation) ctx.rotate((t.rotation * Math.PI) / 180)
+  const guide = layer.pathReference
+    ? artboard.layers.find(
+        (candidate): candidate is VectorLayer => candidate.type === 'vector' && candidate.id === layer.pathReference,
+      )
+    : undefined
+  if (!guide) {
+    const t = layer.transform
+    ctx.translate(t.x, t.y)
+    ctx.scale(t.scaleX, t.scaleY)
+    if (t.rotation) ctx.rotate((t.rotation * Math.PI) / 180)
+  }
 
   const style = layer.fontStyle === 'italic' ? 'italic ' : ''
   // Prefer wght axis value when present, fall back to fontWeight
@@ -338,10 +275,6 @@ function renderTextLayer(ctx: OffscreenCanvasRenderingContext2D, layer: TextLaye
   ctx.font = `${style}${weight}${layer.fontSize}px ${family}`
   ctx.fillStyle = layer.color
   ctx.textBaseline = 'top'
-  ctx.textAlign = layer.textAlign ?? 'left'
-
-  const lineH = layer.fontSize * (layer.lineHeight ?? 1.4)
-  const letterSp = layer.letterSpacing ?? 0
 
   // Path-based rendering for variable axes and OpenType features
   let pathAxes = layer.fontVariationAxes
@@ -354,25 +287,7 @@ function renderTextLayer(ctx: OffscreenCanvasRenderingContext2D, layer: TextLaye
     : null
   const pathReady = pathText !== null && pathText.ready
 
-  const lines = layer.text.split('\n')
-  const align = layer.textAlign ?? 'left'
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    const y = i * lineH
-    if (pathReady && pathText) {
-      const w = pathText.measureWidth(line) + Math.max(0, line.length - 1) * letterSp
-      const x = align === 'center' ? -w / 2 : align === 'right' ? -w : 0
-      pathText.fillText(ctx as unknown as CanvasRenderingContext2D, line, x, y, letterSp)
-    } else if (letterSp === 0) {
-      ctx.fillText(line, 0, y)
-    } else {
-      let x = 0
-      for (const ch of line) {
-        ctx.fillText(ch, x, y)
-        x += ctx.measureText(ch).width + letterSp
-      }
-    }
-  }
+  drawHorizontalText(ctx, layer, pathReady ? pathText : null, guide)
   ctx.restore()
 }
 

@@ -1,3 +1,5 @@
+import { v4 as uuid } from 'uuid'
+import { checksum } from '@/io/checksum'
 /**
  * Mesh Warp tool — NxM grid deformation for raster layers.
  *
@@ -8,7 +10,7 @@
  */
 
 import { bilinearSample } from '@/filters/distort'
-import { getRasterData, updateRasterCache, storeRasterData } from '@/store/raster-data'
+import { getRasterData, storeRasterData } from '@/store/raster-data'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -30,6 +32,9 @@ export interface MeshWarpState {
   /** Layer bounds */
   layerBounds: { x: number; y: number; width: number; height: number }
   /** Chunk ID of the raster layer */
+  originalChecksum: number
+  outputChecksum: number
+  layerId: string | null
   chunkId: string | null
   /** Original image snapshot */
   originalSnapshot: ImageData | null
@@ -50,6 +55,9 @@ const state: MeshWarpState = {
   rows: 0,
   cols: 0,
   layerBounds: { x: 0, y: 0, width: 0, height: 0 },
+  originalChecksum: 0,
+  outputChecksum: 0,
+  layerId: null,
   chunkId: null,
   originalSnapshot: null,
 }
@@ -204,6 +212,13 @@ export function applyMeshWarp(
           const dp01 = gridPoints[r + 1]![c]!
           const dp11 = gridPoints[r + 1]![c + 1]!
 
+          if (
+            x < Math.min(dp00.x, dp01.x, dp10.x, dp11.x) ||
+            x > Math.max(dp00.x, dp01.x, dp10.x, dp11.x) ||
+            y < Math.min(dp00.y, dp01.y, dp10.y, dp11.y) ||
+            y > Math.max(dp00.y, dp01.y, dp10.y, dp11.y)
+          )
+            continue
           const uv = inverseBilinear(x, y, dp00, dp10, dp01, dp11)
           if (!uv) continue
 
@@ -246,35 +261,34 @@ export function beginMeshWarp(bounds: { x: number; y: number; width: number; hei
   if (!artboard) return false
 
   const selectedId = store.selection.layerIds[0]
-  let chunkId: string | null = null
-  if (selectedId) {
-    const layer = artboard.layers.find((l) => l.id === selectedId)
-    if (layer?.type === 'raster' && 'imageChunkId' in layer) {
-      chunkId = (layer as { imageChunkId: string }).imageChunkId
-    }
+  const layer = artboard.layers.find((l) => l.id === selectedId)
+  if (
+    store.readOnlyMode ||
+    store.selection.layerIds.length !== 1 ||
+    layer?.type !== 'raster' ||
+    layer.locked ||
+    !layer.visible
+  )
+    return false
+  const mesh = layer.meshWarp
+  const source = getRasterData(mesh?.sourceChunkId ?? layer.imageChunkId)
+  const output = getRasterData(layer.imageChunkId)
+  if (!source || !output) throw new Error('Missing mesh pixels')
+  if (mesh && mesh.renderedChecksum !== checksum(output.data)) {
+    throw new Error('Pixels changed after warping. Bake the current result before starting a new mesh.')
   }
-
-  if (!chunkId) {
-    const raster = artboard.layers.find((l) => l.type === 'raster')
-    if (raster && 'imageChunkId' in raster) {
-      chunkId = (raster as { imageChunkId: string }).imageChunkId
-    }
-  }
-
-  if (!chunkId) return false
-
-  const imgData = getRasterData(chunkId)
-  if (!imgData) return false
-
-  state.originalSnapshot = new ImageData(new Uint8ClampedArray(imgData.data), imgData.width, imgData.height)
-  state.chunkId = chunkId
+  if (bounds.x !== 0 || bounds.y !== 0 || bounds.width !== source.width || bounds.height !== source.height)
+    throw new Error('Use local pixel bounds for the mesh.')
+  state.originalChecksum = checksum(source.data)
+  state.outputChecksum = checksum(output.data)
+  state.originalSnapshot = source
+  state.layerId = layer.id
+  state.chunkId = layer.imageChunkId
   state.layerBounds = { ...bounds }
-
-  const { gridRows, gridCols } = currentSettings
-  state.rows = gridRows
-  state.cols = gridCols
-  state.originalGrid = createGrid(bounds, gridRows, gridCols)
-  state.gridPoints = cloneGrid(state.originalGrid)
+  state.rows = mesh ? mesh.grid.length - 1 : currentSettings.gridRows
+  state.cols = mesh ? mesh.grid[0]!.length - 1 : currentSettings.gridCols
+  state.originalGrid = createGrid(bounds, state.rows, state.cols)
+  state.gridPoints = cloneGrid(mesh?.grid ?? state.originalGrid)
   state.active = true
 
   return true
@@ -289,38 +303,49 @@ export function dragGridPoint(row: number, col: number, x: number, y: number): v
   state.gridPoints[row]![col] = { x, y }
 }
 
-/**
- * Commit the mesh warp: apply warped image to raster data with undo.
- */
+export function meshPreview() {
+  if (!state.originalSnapshot) throw new Error('No active mesh')
+  return applyMeshWarp(state.originalSnapshot, state.gridPoints, state.originalGrid, state.rows, state.cols)
+}
+
 export function commitMeshWarp(): boolean {
   if (!state.active || !state.chunkId || !state.originalSnapshot) return false
-
-  const result = applyMeshWarp(state.originalSnapshot, state.gridPoints, state.originalGrid, state.rows, state.cols)
-
-  storeRasterData(state.chunkId, result)
-  updateRasterCache(state.chunkId)
-
-  useEditorStore.getState().pushRasterHistory('Mesh warp', state.chunkId, state.originalSnapshot, result)
-
-  state.active = false
-  state.chunkId = null
-  state.originalSnapshot = null
-  state.gridPoints = []
-  state.originalGrid = []
-
+  const board = getActiveArtboard()
+  const layer = board?.layers.find((l) => l.id === state.layerId)
+  const store = useEditorStore.getState()
+  if (!board || layer?.type !== 'raster' || layer.imageChunkId !== state.chunkId || layer.locked || store.readOnlyMode)
+    return false
+  const current = getRasterData(state.chunkId)
+  const original = getRasterData(layer.meshWarp?.sourceChunkId ?? state.chunkId)
+  if (
+    !current ||
+    !original ||
+    original !== state.originalSnapshot ||
+    checksum(original.data) !== state.originalChecksum ||
+    checksum(current.data) !== state.outputChecksum
+  )
+    return false
+  const result = meshPreview()
+  // Keep both the original and each committed render addressable across Undo and Redo.
+  const imageChunkId = uuid()
+  storeRasterData(imageChunkId, result)
+  store.updateLayer(board.id, layer.id, {
+    imageChunkId,
+    meshWarp: {
+      sourceChunkId: layer.meshWarp?.sourceChunkId ?? state.chunkId,
+      grid: cloneGrid(state.gridPoints),
+      renderedChecksum: checksum(result.data),
+    },
+  })
+  cancelMeshWarp()
   return true
 }
 
-/**
- * Cancel the mesh warp, restoring the original image.
- */
 export function cancelMeshWarp(): void {
-  if (state.chunkId && state.originalSnapshot) {
-    storeRasterData(state.chunkId, state.originalSnapshot)
-    updateRasterCache(state.chunkId)
-  }
-
+  state.rows = 0
+  state.cols = 0
   state.active = false
+  state.layerId = null
   state.chunkId = null
   state.originalSnapshot = null
   state.gridPoints = []

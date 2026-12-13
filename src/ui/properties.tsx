@@ -1,4 +1,10 @@
+import { ComicControls } from '@/ui/comic-controls'
+import { AdjustmentControls, ExtraStyles, StyleControls } from '@/ui/style-controls'
+import { PatternControls } from '@/ui/pattern-controls'
 import { v4 as uuid } from 'uuid'
+import { SymbolContent } from '@/ui/symbol-content'
+import { getLayerBBox } from '@/math/bbox'
+import { pixelsPerUnit } from '@/math/units'
 import { useState } from 'react'
 import { useEditorStore, getActiveArtboard, findLayerDeep } from '@/store/editor.store'
 import { FontPicker } from '@/ui/font-picker'
@@ -68,6 +74,7 @@ import type { BackgroundRemovalParams } from '@/filters/background-removal'
 import { generateRectangle } from '@/tools/shapes'
 import { WIDTH_PRESETS, WIDTH_PRESET_LABELS, matchWidthPreset } from '@/render/variable-stroke'
 import {
+  AlignJustify,
   AlignLeft,
   AlignCenter,
   AlignRight,
@@ -217,7 +224,44 @@ function AnchorPointGrid({
   )
 }
 
+function DimensionInput({
+  label,
+  pixels,
+  commit,
+}: {
+  label: string
+  pixels: number
+  commit: (pixels: number) => void
+}) {
+  const unit = useEditorStore((s) => s.document.metadata.unit ?? 'px')
+  const dpi = useEditorStore((s) => s.document.metadata.dpi ?? 72)
+  const [draft, setDraft] = useState<string | null>(null)
+  const scale = pixelsPerUnit(unit, dpi)
+  const display = Number((pixels / scale).toFixed(5))
+  return (
+    <input
+      type="number"
+      aria-label={label + ' (' + unit + ')'}
+      step="any"
+      style={smallInputStyle}
+      value={draft ?? display}
+      onChange={(e) => setDraft(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur()
+        if (e.key === 'Escape') setDraft(null)
+      }}
+      onBlur={(e) => {
+        const number = e.currentTarget.valueAsNumber
+        setDraft(null)
+        // A focus round trip must preserve subpixel geometry lost to display rounding.
+        if (draft !== null && Number.isFinite(number) && number !== display) commit(number * scale)
+      }}
+    />
+  )
+}
+
 export function PropertiesPanel() {
+  const unit = useEditorStore((s) => s.document.metadata.unit ?? 'px')
   const selection = useEditorStore((s) => s.selection)
   const setFill = useEditorStore((s) => s.setFill)
   const setStroke = useEditorStore((s) => s.setStroke)
@@ -235,9 +279,17 @@ export function PropertiesPanel() {
   const setLayoutSizing = useEditorStore((s) => s.setLayoutSizing)
   const runAutoLayout = useEditorStore((s) => s.runAutoLayout)
 
-  const artboard = getActiveArtboard()
+  const artboard = useEditorStore(() => getActiveArtboard())
   const selectedLayer =
     artboard && selection.layerIds.length > 0 ? findLayerDeep(artboard.layers, selection.layerIds[0]!) : undefined
+
+  const bounds =
+    selectedLayer && artboard && ['vector', 'group', 'raster'].includes(selectedLayer.type)
+      ? getLayerBBox(selectedLayer, artboard)
+      : null
+  const strokeWidth = selectedLayer?.type === 'vector' ? (selectedLayer.stroke?.width ?? 0) : 0
+  const width = bounds ? bounds.maxX - bounds.minX - strokeWidth : 0
+  const height = bounds ? bounds.maxY - bounds.minY - strokeWidth : 0
 
   return (
     <div
@@ -252,6 +304,9 @@ export function PropertiesPanel() {
       <div style={{ flex: 1, overflowY: 'auto', padding: 'var(--space-2)' }}>
         {selectedLayer ? (
           <>
+            {artboard && selectedLayer.type === 'group' && selectedLayer.comicFrame && (
+              <ComicControls board={artboard} group={selectedLayer} />
+            )}
             {/* Name */}
             <div style={sectionStyle}>
               <div style={labelStyle}>Layer</div>
@@ -285,35 +340,59 @@ export function PropertiesPanel() {
 
             {/* Transform */}
             <div style={sectionStyle}>
-              <div style={labelStyle}>Transform</div>
+              <div style={labelStyle}>Transform ({unit})</div>
               <div style={rowStyle}>
                 <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>X</span>
-                <input
-                  type="number"
-                  style={smallInputStyle}
-                  value={Math.round(selectedLayer.transform.x * 100) / 100}
-                  onChange={(e) => {
-                    if (!artboard) return
-                    updateLayer(artboard.id, selectedLayer.id, {
-                      transform: { ...selectedLayer.transform, x: Number(e.target.value) },
-                    })
+                <DimensionInput
+                  label="Layer X"
+                  pixels={selectedLayer.transform.x}
+                  commit={(value) => {
+                    updateLayer(artboard!.id, selectedLayer.id, { transform: { ...selectedLayer.transform, x: value } })
                   }}
                 />
                 <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>Y</span>
-                <input
-                  type="number"
-                  style={smallInputStyle}
-                  value={Math.round(selectedLayer.transform.y * 100) / 100}
-                  onChange={(e) => {
-                    if (!artboard) return
-                    updateLayer(artboard.id, selectedLayer.id, {
-                      transform: { ...selectedLayer.transform, y: Number(e.target.value) },
-                    })
+                <DimensionInput
+                  label="Layer Y"
+                  pixels={selectedLayer.transform.y}
+                  commit={(value) => {
+                    updateLayer(artboard!.id, selectedLayer.id, { transform: { ...selectedLayer.transform, y: value } })
                   }}
                 />
               </div>
+              {width > 0 && height > 0 && (
+                <div style={rowStyle}>
+                  <span>W</span>
+                  <DimensionInput
+                    label="Layer width"
+                    pixels={width}
+                    commit={(value) => {
+                      if (value > 0)
+                        updateLayer(artboard!.id, selectedLayer.id, {
+                          transform: {
+                            ...selectedLayer.transform,
+                            scaleX: (selectedLayer.transform.scaleX * value) / width,
+                          },
+                        })
+                    }}
+                  />
+                  <span>H</span>
+                  <DimensionInput
+                    label="Layer height"
+                    pixels={height}
+                    commit={(value) => {
+                      if (value > 0)
+                        updateLayer(artboard!.id, selectedLayer.id, {
+                          transform: {
+                            ...selectedLayer.transform,
+                            scaleY: (selectedLayer.transform.scaleY * value) / height,
+                          },
+                        })
+                    }}
+                  />
+                </div>
+              )}
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>W</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>X%</span>
                 <input
                   type="number"
                   style={smallInputStyle}
@@ -325,7 +404,7 @@ export function PropertiesPanel() {
                     })
                   }}
                 />
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>H</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>Y%</span>
                 <input
                   type="number"
                   style={smallInputStyle}
@@ -395,6 +474,41 @@ export function PropertiesPanel() {
                 }}
               />
             </div>
+
+            {artboard?.layers.some((layer) => layer.id === selectedLayer.id) && (
+              <div style={sectionStyle}>
+                <div style={labelStyle}>Artboard constraints</div>
+                <div style={rowStyle}>
+                  {(['horizontal', 'vertical'] as const).map((axis) => (
+                    <select
+                      key={axis}
+                      style={inputStyle}
+                      aria-label={axis + ' pin'}
+                      value={selectedLayer.constraints?.[axis] ?? (axis === 'horizontal' ? 'left' : 'top')}
+                      onChange={(e) =>
+                        updateLayer(artboard.id, selectedLayer.id, {
+                          constraints: {
+                            horizontal: 'left',
+                            vertical: 'top',
+                            ...selectedLayer.constraints,
+                            [axis]: e.target.value,
+                          },
+                        })
+                      }
+                    >
+                      {(axis === 'horizontal'
+                        ? ['left', 'right', 'left-right', 'center', 'scale']
+                        : ['top', 'bottom', 'top-bottom', 'center', 'scale']
+                      ).map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Appearance */}
             <div style={sectionStyle}>
@@ -596,9 +710,11 @@ export function PropertiesPanel() {
                 </div>
                 <div style={rowStyle}>
                   <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Align</span>
-                  {(['left', 'center', 'right'] as const).map((a) => (
+                  {(['left', 'center', 'right', 'justify'] as const).map((a) => (
                     <button
                       key={a}
+                      title={a === 'justify' ? 'Justify wrapped lines in area text' : a}
+                      disabled={a === 'justify' && selectedLayer.textMode !== 'area'}
                       style={{
                         ...btnStyle,
                         fontWeight: (selectedLayer.textAlign ?? 'left') === a ? 700 : 400,
@@ -611,12 +727,63 @@ export function PropertiesPanel() {
                         <AlignLeft size={12} />
                       ) : a === 'center' ? (
                         <AlignCenter size={12} />
+                      ) : a === 'justify' ? (
+                        <AlignJustify size={12} />
                       ) : (
                         <AlignRight size={12} />
                       )}
                     </button>
                   ))}
                 </div>
+                {(['wordSpacing', 'baselineShift'] as const).map((key) => (
+                  <label key={key} style={rowStyle}>
+                    <span style={{ fontSize: 11 }}>{key === 'wordSpacing' ? 'Word spacing' : 'Baseline shift'}</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      style={smallInputStyle}
+                      value={selectedLayer[key] ?? 0}
+                      onChange={(e) => updateLayer(artboard.id, selectedLayer.id, { [key]: Number(e.target.value) })}
+                    />
+                    px
+                  </label>
+                ))}
+                {selectedLayer.textMode !== 'area' && (
+                  <label style={rowStyle}>
+                    Follow path
+                    <select
+                      value={selectedLayer.pathReference ?? ''}
+                      style={{ maxWidth: '60%' }}
+                      onChange={(e) =>
+                        updateLayer(artboard.id, selectedLayer.id, { pathReference: e.target.value || null })
+                      }
+                    >
+                      <option value="">None</option>
+                      {artboard.layers
+                        .filter((l) => l.type === 'vector')
+                        .map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
+                {selectedLayer.pathReference && (
+                  <label style={rowStyle}>
+                    Start
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={selectedLayer.pathOffset ?? 0}
+                      onChange={(e) =>
+                        updateLayer(artboard.id, selectedLayer.id, { pathOffset: Number(e.target.value) })
+                      }
+                    />
+                  </label>
+                )}
                 {selectedLayer.textMode === 'area' && (
                   <>
                     <div style={rowStyle}>
@@ -813,6 +980,10 @@ export function PropertiesPanel() {
               <Extrude3DSection artboardId={artboard.id} layer={selectedLayer} updateLayer={updateLayer} />
             )}
 
+            {artboard && (selectedLayer.type === 'fill' || selectedLayer.type === 'raster') && (
+              <PatternControls board={artboard} layer={selectedLayer} />
+            )}
+
             {/* Effects */}
             {artboard && (
               <EffectsSection
@@ -845,29 +1016,27 @@ export function PropertiesPanel() {
           </>
         ) : artboard ? (
           <div style={sectionStyle}>
-            <div style={labelStyle}>Artboard</div>
+            <div style={labelStyle}>Artboard ({unit})</div>
             <div style={rowStyle}>
               <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Name</span>
               <span style={{ fontSize: 11 }}>{artboard.name}</span>
             </div>
             <div style={rowStyle}>
               <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>W</span>
-              <input
-                type="number"
-                min="1"
-                max="16384"
-                style={smallInputStyle}
-                value={artboard.width}
-                onChange={(e) => resizeArtboard(artboard.id, Math.max(1, Number(e.target.value)), artboard.height)}
+              <DimensionInput
+                label="Artboard width"
+                pixels={artboard.width}
+                commit={(value) => {
+                  if (value >= 1 && value <= 16384) resizeArtboard(artboard.id, Math.round(value), artboard.height)
+                }}
               />
               <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>H</span>
-              <input
-                type="number"
-                min="1"
-                max="16384"
-                style={smallInputStyle}
-                value={artboard.height}
-                onChange={(e) => resizeArtboard(artboard.id, artboard.width, Math.max(1, Number(e.target.value)))}
+              <DimensionInput
+                label="Artboard height"
+                pixels={artboard.height}
+                commit={(value) => {
+                  if (value >= 1 && value <= 16384) resizeArtboard(artboard.id, artboard.width, Math.round(value))
+                }}
               />
             </div>
             <div style={rowStyle}>
@@ -1480,6 +1649,7 @@ function StrokeSection({
   setStrokeForLayers: (a: string, ids: string[], s: Stroke | null) => void
 }) {
   const stroke = layer.stroke
+  const unit = useEditorStore((s) => s.document.metadata.unit ?? 'px')
 
   // Apply to all selected layers when there's a multi-selection, single layer otherwise.
   const applyStroke = (s: Stroke | null) => {
@@ -1546,16 +1716,14 @@ function StrokeSection({
               value={stroke.width}
               onChange={(e) => applyStroke({ ...stroke, width: Math.max(0.5, Number(e.target.value)) })}
             />
-            <input
-              type="number"
-              min="0.5"
-              max="100"
-              step="0.5"
-              style={smallInputStyle}
-              value={stroke.width}
-              onChange={(e) => applyStroke({ ...stroke, width: Math.max(0.5, Number(e.target.value)) })}
+            <DimensionInput
+              label="Stroke width"
+              pixels={stroke.width}
+              commit={(value) => {
+                if (value >= 0.5 && value <= 100) applyStroke({ ...stroke, width: value })
+              }}
             />
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>px</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>{unit}</span>
           </div>
           <div style={rowStyle}>
             <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Profile</span>
@@ -2470,6 +2638,7 @@ function FilterLayerSection({
         </>
       )}
 
+      <AdjustmentControls params={fp} change={updateFP} />
       {/* Color Adjust */}
       {fp.kind === 'color-adjust' && (
         <>
@@ -3189,6 +3358,7 @@ function EffectsSection({
           </button>
         </div>
       </div>
+      <ExtraStyles add={(effect) => addEffect(artboardId, layer.id, effect)} />
       {(layer.effects ?? []).map((effect) => (
         <div key={effect.id} style={{ marginTop: 4, padding: 4, background: '#222', borderRadius: 3, fontSize: 11 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
@@ -3207,6 +3377,7 @@ function EffectsSection({
               ×
             </button>
           </div>
+          <StyleControls effect={effect} change={(update) => updateEffect(artboardId, layer.id, effect.id, update)} />
           {effect.params.kind === 'blur' && (
             <div style={rowStyle}>
               <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Radius</span>
@@ -4005,6 +4176,7 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
         {symbolDef.layers.length !== 1 ? 's' : ''}
       </div>
 
+      <SymbolContent master={symbolDef} instance={layer} artboardId={artboardId} />
       {/* Variant switcher */}
       {variants.length > 0 && (
         <div style={{ marginBottom: 8 }}>
@@ -4407,11 +4579,25 @@ function AutoLayoutSection({
                 <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
+                    aria-label="Wrap"
                     checked={config.wrap}
                     onChange={(e) => updateConfig({ wrap: e.target.checked })}
                   />
                   <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>{config.wrap ? 'On' : 'Off'}</span>
                 </label>
+                {config.wrap && (
+                  <input
+                    type="number"
+                    style={smallInputStyle}
+                    aria-label="Wrap size in pixels"
+                    min={1}
+                    placeholder="Artboard"
+                    value={config.wrapSize ?? ''}
+                    onChange={(e) =>
+                      updateConfig({ wrapSize: e.target.value ? Math.max(1, e.target.valueAsNumber) : undefined })
+                    }
+                  />
+                )}
               </div>
             </>
           )}

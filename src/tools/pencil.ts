@@ -1,6 +1,7 @@
 import { v4 as uuid } from 'uuid'
 import type { Segment, SelectionState, Stroke, VectorLayer } from '@/types'
 import { useEditorStore } from '@/store/editor.store'
+import { commitInkGesture, commitInkMark, inkPen, startInk, type InkGesture } from '@/tools/ink'
 import { getPressureMapping } from '@/tools/pressure'
 import { getPenDefaults } from '@/ui/tool-options-state'
 
@@ -15,6 +16,7 @@ interface PressureSample {
 }
 
 interface PencilState {
+  ink: InkGesture | undefined
   active: boolean
   artboardId: string
   preview: { layerId: string; selectionBefore: SelectionState } | null
@@ -28,6 +30,7 @@ interface PencilState {
 }
 
 const state: PencilState = {
+  ink: undefined,
   active: false,
   artboardId: '',
   preview: null,
@@ -45,6 +48,7 @@ function discardPreview(preview: NonNullable<PencilState['preview']>) {
 }
 
 function resetState() {
+  state.ink = undefined
   state.active = false
   state.preview = null
   state.points = []
@@ -133,6 +137,8 @@ function pencilStroke(widthProfile: [number, number][] | undefined): Stroke {
       [0, 1],
       [1, 1],
     ]
+  if (state.ink && state.traveled) inkPen(stroke, state.ink)
+  else if (state.ink) stroke.opacity = state.ink.opacity
   return stroke
 }
 
@@ -181,8 +187,12 @@ export function beginPencilStroke(docX: number, docY: number, artboardId: string
   if (state.active) cancelPencilStroke()
   if (useEditorStore.getState().readOnlyMode) return
   resetState()
+  const ink = startInk(artboardId, docX, docY)
+  if (ink === false) return
+  state.ink = ink
   state.active = true
   state.artboardId = artboardId
+  if (ink && ink.mode !== 'draw') return
   state.points = [{ x: docX, y: docY }]
   if (pressure !== undefined) {
     const mapping = getPressureMapping()
@@ -194,6 +204,10 @@ export function beginPencilStroke(docX: number, docY: number, artboardId: string
 export function updatePencilStroke(docX: number, docY: number, pressure?: number) {
   if (!state.active) return
 
+  if (state.ink && state.ink.mode !== 'draw') {
+    state.ink.to = state.ink.local(docX, docY)
+    return
+  }
   const smoothing = useEditorStore.getState().penStabilization / 100
   if (pressure !== undefined && smoothing > 0) {
     state.tip = { x: docX, y: docY, pressure }
@@ -216,13 +230,17 @@ function appendPoint(docX: number, docY: number, pressure?: number) {
 
   // Build segments from raw points (live preview)
   const segments: Segment[] = state.points.map((p, i) => {
-    const lx = p.x - artboard.x
-    const ly = p.y - artboard.y
+    const local = state.ink?.local(p.x, p.y)
+    const lx = local?.x ?? p.x - artboard.x
+    const ly = local?.y ?? p.y - artboard.y
     return i === 0 ? { type: 'move' as const, x: lx, y: ly } : { type: 'line' as const, x: lx, y: ly }
   })
 
   // Round caps on a zero-length segment make a stationary pen tap visible.
-  if (segments.length === 1) segments.push({ type: 'line', x: docX - artboard.x, y: docY - artboard.y })
+  if (segments.length === 1) {
+    const p = segments[0]!
+    if (p.type === 'move') segments.push({ type: 'line', x: p.x, y: p.y })
+  }
 
   if (!state.preview) {
     const layer: VectorLayer = {
@@ -233,7 +251,7 @@ function appendPoint(docX: number, docY: number, pressure?: number) {
       locked: false,
       opacity: 1,
       blendMode: 'normal',
-      transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
+      transform: state.ink?.group.transform ?? { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
       effects: [],
       paths: [{ id: uuid(), segments, closed: false }],
       fill: null,
@@ -243,7 +261,7 @@ function appendPoint(docX: number, docY: number, pressure?: number) {
     // so redo replays the completed curve rather than this first partial path.
     state.preview = { layerId: layer.id, selectionBefore: store.selection }
     store.addLayerSilent(state.artboardId, layer)
-    store.selectLayer(layer.id)
+    if (!state.ink) store.selectLayer(layer.id)
   } else {
     const updates: Partial<VectorLayer> = { paths: [{ id: uuid(), segments, closed: false }] }
     updates.stroke = pencilStroke(buildWidthProfile())
@@ -253,6 +271,12 @@ function appendPoint(docX: number, docY: number, pressure?: number) {
 
 export function endPencilStroke() {
   if (!state.active) return
+  const ink = state.ink
+  if (ink && ink.mode !== 'draw') {
+    resetState()
+    commitInkGesture(ink)
+    return
+  }
   // Filtering lags behind the tip. The final point must land at the last real sample.
   if (state.tip) appendPoint(state.tip.x, state.tip.y, state.tip.pressure)
   const { preview, artboardId, points } = state
@@ -264,17 +288,26 @@ export function endPencilStroke() {
   const artboard = useEditorStore.getState().document.artboards.find((a) => a.id === artboardId)
   const previewLayer = artboard?.layers.find((l) => l.id === preview.layerId)
   if (!artboard || previewLayer?.type !== 'vector') return resetState()
-  const paths =
-    points.length > 2
-      ? [{ id: uuid(), segments: fitCurves(simplify(points, 2), artboard), closed: false }]
-      : previewLayer.paths
+  let paths = previewLayer.paths
+  if (points.length > 2) {
+    const simplified = simplify(points, 2)
+    const segments = ink
+      ? fitCurves(
+          simplified.map((p) => ink.local(p.x, p.y)),
+          { x: 0, y: 0 },
+        )
+      : fitCurves(simplified, artboard)
+    paths = [{ id: uuid(), segments, closed: false }]
+  }
   const stroke = state.sizeRange ? pencilStroke(buildWidthProfile()) : previewLayer.stroke
   // Rewind to the pre-stroke document so the history entry's patches contain the final curve
   discardPreview(preview)
   // Recovery subscribers skip snapshots while drawing, so the stroke must be inactive
   // before addLayer notifies them or the committed path would never be checkpointed.
   resetState()
-  useEditorStore.getState().addLayer(artboardId, { ...previewLayer, paths, stroke }, preview.selectionBefore)
+  const layer = { ...previewLayer, paths, stroke }
+  if (ink) commitInkMark(ink, layer)
+  else useEditorStore.getState().addLayer(artboardId, layer, preview.selectionBefore)
 }
 
 /** Abort the in-progress stroke without creating history, restoring the prior selection. */

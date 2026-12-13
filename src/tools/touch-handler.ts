@@ -36,10 +36,20 @@ export interface TouchHandlerCallbacks {
     shiftKey: boolean,
     pressure: number,
     pointerType: string,
+    pen?: PointerEvent,
   ) => void
-  onPointerMove: (x: number, y: number, shiftKey: boolean, pressure: number, pointerType: string) => void
+  onPointerMove: (
+    x: number,
+    y: number,
+    shiftKey: boolean,
+    pressure: number,
+    pointerType: string,
+    pen?: PointerEvent,
+  ) => void
   /** `cancelled` is true when the system aborted the pointer or a pinch/stylus took over, not a deliberate release. */
-  onPointerUp: (pressure: number, pointerType: string, cancelled: boolean) => void
+  onPointerUp: (pressure: number, pointerType: string, cancelled: boolean, pen?: PointerEvent) => void
+  onPenHover?: (event: PointerEvent) => void
+  onHistoryGesture?: (action: 'undo' | 'redo') => void
   onContextMenu: (x: number, y: number) => void
   onDoubleTap: (x: number, y: number) => void
   getCanvasRect: () => DOMRect
@@ -86,6 +96,13 @@ let pinchStartMidX = 0
 let pinchStartMidY = 0
 /** Whether we're in a pinch gesture (suppresses single-finger events during transition). */
 let isPinching = false
+let tap: { origins: Map<number, TouchPoint>; started: number } | null = null
+
+function trackTap(tp: TouchPoint, time: number) {
+  if (!tap) return
+  const origin = tap.origins.get(tp.id)
+  if (!origin || time - tap.started > 300 || dist(origin, tp) > 8) tap = null
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -130,7 +147,12 @@ export function penSamples(e: PointerEvent): PointerEvent[] {
   const samples = e.getCoalescedEvents()
   const last = samples.at(-1)
   if (!last) return [e]
-  return last.clientX === e.clientX && last.clientY === e.clientY && last.pressure === e.pressure
+  return last.clientX === e.clientX &&
+    last.clientY === e.clientY &&
+    last.pressure === e.pressure &&
+    last.tiltX === e.tiltX &&
+    last.tiltY === e.tiltY &&
+    last.buttons === e.buttons
     ? samples
     : [...samples, e]
 }
@@ -154,6 +176,7 @@ function cancelToolStroke() {
 function resetGestureState() {
   for (const id of activeTouches.keys()) releasePointer(id)
   activeTouches.clear()
+  tap = null
   clearLongPress()
   pinchStartDist = 0
   isPinching = false
@@ -185,6 +208,7 @@ export function attachTouchHandler(canvas: HTMLCanvasElement, cbs: TouchHandlerC
   canvas.addEventListener('pointerdown', onPointerDown)
   canvas.addEventListener('pointermove', onPointerMove)
   canvas.addEventListener('pointerup', onPointerUp)
+  canvas.addEventListener('pointerleave', onPointerLeave)
   canvas.addEventListener('pointercancel', onPointerUp)
   canvas.addEventListener('touchstart', preventDefaultTouch, { passive: false })
   canvas.addEventListener('touchmove', preventDefaultTouch, { passive: false })
@@ -206,6 +230,7 @@ export function detachTouchHandler() {
   canvas.removeEventListener('pointerdown', onPointerDown)
   canvas.removeEventListener('pointermove', onPointerMove)
   canvas.removeEventListener('pointerup', onPointerUp)
+  canvas.removeEventListener('pointerleave', onPointerLeave)
   canvas.removeEventListener('pointercancel', onPointerUp)
   canvas.removeEventListener('touchstart', preventDefaultTouch)
   canvas.removeEventListener('touchmove', preventDefaultTouch)
@@ -233,7 +258,11 @@ function preventDefaultTouch(e: TouchEvent) {
 // Pointer event handlers
 // ---------------------------------------------------------------------------
 
-function onPenDown(tp: TouchPoint) {
+function onPointerLeave(e: PointerEvent) {
+  if (e.pointerType === 'pen' && penId === null) currentCallbacks?.onPenHover?.(e)
+}
+
+function onPenDown(tp: TouchPoint, e: PointerEvent) {
   if (penId !== null) return
 
   // Stylus takes priority: abort any finger stroke, pinch or pending long press,
@@ -244,17 +273,18 @@ function onPenDown(tp: TouchPoint) {
   penId = tp.id
   capturePointer(tp.id)
   currentPressure = tp.pressure
-  currentCallbacks!.onPointerDown(tp.x, tp.y, 0, false, currentPressure, 'pen')
+  currentCallbacks!.onPointerDown(tp.x, tp.y, 0, false, currentPressure, 'pen', e)
 }
 
 function onPointerDown(e: PointerEvent) {
   if (!currentCallbacks) return
   e.preventDefault()
 
+  if (e.pointerType === 'mouse' && e.button === 2) return
   const tp = touchFromPointer(e)
 
   if (tp.pointerType === 'pen') {
-    onPenDown(tp)
+    onPenDown(tp, e)
     return
   }
   if (penId !== null) return
@@ -264,6 +294,14 @@ function onPointerDown(e: PointerEvent) {
   capturePointer(e.pointerId)
 
   const count = activeTouches.size
+
+  if (count === 1 && currentCallbacks.onHistoryGesture && tp.pointerType === 'touch') {
+    tap = { origins: new Map(), started: e.timeStamp }
+  }
+  if (tap) {
+    if (tp.pointerType !== 'touch' || count > 3 || tap.origins.size !== count - 1) tap = null
+    else tap.origins.set(tp.id, tp)
+  }
 
   if (count === 1) {
     if (tp.pointerType === 'touch' && currentCallbacks.allowFingerDrawing?.() === false) {
@@ -313,10 +351,14 @@ function onPointerMove(e: PointerEvent) {
   if (!currentCallbacks) return
 
   if (e.pointerType === 'pen') {
+    if (penId === null) {
+      if (!activeTouches.size) currentCallbacks.onPenHover?.(e)
+      return
+    }
     if (e.pointerId !== penId) return
     for (const sample of penSamples(e)) {
       currentPressure = sample.pressure
-      currentCallbacks.onPointerMove(sample.clientX, sample.clientY, false, currentPressure, 'pen')
+      currentCallbacks.onPointerMove(sample.clientX, sample.clientY, false, currentPressure, 'pen', sample)
     }
     return
   }
@@ -327,6 +369,9 @@ function onPointerMove(e: PointerEvent) {
 
   const count = activeTouches.size
 
+  trackTap(tp, e.timeStamp)
+  // Suppress pinch drift and tiny pans during the tap window.
+  if (tap && (isPinching || panPointerId === tp.id)) return
   if (count === 1 && !isPinching) {
     // Any movement cancels long press
     clearLongPress()
@@ -376,11 +421,13 @@ function onPointerUp(e: PointerEvent) {
     penId = null
     releasePointer(tp.id)
     currentPressure = 1
-    currentCallbacks.onPointerUp(tp.pressure, 'pen', cancelled)
+    currentCallbacks.onPointerUp(tp.pressure, 'pen', cancelled, e)
     return
   }
 
   if (!activeTouches.has(tp.id)) return
+  if (cancelled) tap = null
+  trackTap(tp, e.timeStamp)
   activeTouches.delete(tp.id)
 
   clearLongPress()
@@ -389,6 +436,12 @@ function onPointerUp(e: PointerEvent) {
   if (activeTouches.size === 0) {
     pinchStartDist = 0
     currentPressure = 1
+    const fingers = tap?.origins.size
+    tap = null
+    if (isPinching) {
+      lastTapTime = 0
+      if (fingers === 2 || fingers === 3) currentCallbacks.onHistoryGesture!(fingers === 2 ? 'undo' : 'redo')
+    }
     // A pinch already cancelled any tool stroke when it started
     if (!isPinching) {
       if (tp.id === toolPointerId) {

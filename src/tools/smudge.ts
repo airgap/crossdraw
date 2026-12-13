@@ -1,6 +1,6 @@
+import { paintSelection } from '@/tools/paint-region'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
-import { getRasterData, syncCanvasToImageData, updateRasterCache } from '@/store/raster-data'
-import type { RasterLayer } from '@/types'
+import { storeRasterData, getRasterData, syncCanvasToImageData, updateRasterCache } from '@/store/raster-data'
 
 export interface SmudgeSettings {
   size: number // brush diameter
@@ -9,6 +9,8 @@ export interface SmudgeSettings {
   spacing: number // dab spacing fraction
 }
 
+let alphaLock = false
+let selection: Uint8Array | undefined
 let activeChunkId: string | null = null
 let preStrokeSnapshot: ImageData | null = null
 let lastStampX = 0
@@ -37,35 +39,26 @@ export function setSmudgeSettings(settings: Partial<SmudgeSettings>) {
   Object.assign(currentSmudge, settings)
 }
 
+export function isSmudgeDrawing() {
+  return activeChunkId !== null
+}
+
 export function beginSmudgeStroke(): string | null {
+  if (activeChunkId) endSmudgeStroke(true)
   const store = useEditorStore.getState()
   const artboard = getActiveArtboard()
-  if (!artboard) return null
-
-  // Find existing raster layer
-  let rasterLayer: RasterLayer | undefined
+  if (!artboard || store.readOnlyMode || store.selection.layerIds.length > 1) return null
   const selectedId = store.selection.layerIds[0]
-  if (selectedId) {
-    const layer = artboard.layers.find((l) => l.id === selectedId)
-    if (layer?.type === 'raster') rasterLayer = layer as RasterLayer
-  }
-
-  // If no raster layer selected, find first raster layer
-  if (!rasterLayer) {
-    rasterLayer = artboard.layers.find((l) => l.type === 'raster') as RasterLayer | undefined
-  }
-
-  // No raster layer to smudge — nothing to do
-  if (!rasterLayer) return null
-
+  const rasterLayer = artboard.layers.find((l) => (selectedId ? l.id === selectedId : l.type === 'raster'))
+  if (rasterLayer?.type !== 'raster' || rasterLayer.locked || !rasterLayer.visible) return null
+  const t = rasterLayer.transform
+  if (t.x || t.y || t.scaleX !== 1 || t.scaleY !== 1 || t.rotation || t.skewX || t.skewY) return null
+  const existing = getRasterData(rasterLayer.imageChunkId)
+  if (!existing) throw new Error(`Missing raster data for "${rasterLayer.imageChunkId}"`)
   activeChunkId = rasterLayer.imageChunkId
-
-  const existing = getRasterData(activeChunkId)
-  if (existing) {
-    preStrokeSnapshot = new ImageData(new Uint8ClampedArray(existing.data), existing.width, existing.height)
-  } else {
-    preStrokeSnapshot = null
-  }
+  alphaLock = rasterLayer.alphaLock === true
+  selection = paintSelection(artboard.id, existing.width, existing.height)
+  preStrokeSnapshot = new ImageData(existing.data.slice(), existing.width, existing.height)
   strokeStarted = false
   distRemainder = 0
   pickupBuffer = null
@@ -125,6 +118,7 @@ function samplePickup(imageData: ImageData, cx: number, cy: number, diameter: nu
       }
 
       const srcIdx = (ty * imageData.width + tx) * 4
+      if ((selection && !selection[srcIdx / 4]) || (alphaLock && !imageData.data[srcIdx + 3])) continue
       const ma = maskAlpha(dist, hardness)
       pickupBuffer[bufIdx] = imageData.data[srcIdx]! * ma
       pickupBuffer[bufIdx + 1] = imageData.data[srcIdx + 1]! * ma
@@ -169,6 +163,7 @@ function smudgeDab(
 
       const bufIdx = (py * dim + px) * 4
       const srcIdx = (ty * imageData.width + tx) * 4
+      if ((selection && !selection[srcIdx / 4]) || (alphaLock && !imageData.data[srcIdx + 3])) continue
 
       // Current pixel values
       const curR = imageData.data[srcIdx]!
@@ -191,7 +186,7 @@ function smudgeDab(
       imageData.data[srcIdx] = Math.round(Math.max(0, Math.min(255, newR)))
       imageData.data[srcIdx + 1] = Math.round(Math.max(0, Math.min(255, newG)))
       imageData.data[srcIdx + 2] = Math.round(Math.max(0, Math.min(255, newB)))
-      imageData.data[srcIdx + 3] = Math.round(Math.max(0, Math.min(255, newA)))
+      if (!alphaLock) imageData.data[srcIdx + 3] = Math.round(Math.max(0, Math.min(255, newA)))
 
       // Update pickup: finger also picks up color as it moves
       // pickupPixel = lerp(pickupPixel, currentPixel, 0.5)
@@ -251,20 +246,27 @@ export function paintSmudge(points: Array<{ x: number; y: number }>) {
   updateRasterCache(activeChunkId!)
 }
 
-export function endSmudgeStroke() {
-  if (activeChunkId) {
-    syncCanvasToImageData(activeChunkId)
-    if (preStrokeSnapshot) {
-      const afterData = getRasterData(activeChunkId)
-      if (afterData) {
-        useEditorStore.getState().pushRasterHistory('Smudge stroke', activeChunkId, preStrokeSnapshot, afterData)
-      }
-    }
-    preStrokeSnapshot = null
-    activeChunkId = null
+export function endSmudgeStroke(cancel = false) {
+  if (!activeChunkId) return
+  const id = activeChunkId
+  const before = preStrokeSnapshot!
+  preStrokeSnapshot = null
+  activeChunkId = null
+  selection = undefined
+  alphaLock = false
+  if (cancel) {
+    storeRasterData(id, before)
+    useEditorStore.setState((state) => ({ document: { ...state.document } }))
+  } else {
+    syncCanvasToImageData(id)
+    useEditorStore.getState().pushRasterHistory('Smudge stroke', id, before, getRasterData(id)!)
   }
   strokeStarted = false
   distRemainder = 0
   pickupBuffer = null
   pickupSize = 0
+}
+
+export function beforeSmudgeStroke(id: string) {
+  if (id === activeChunkId && preStrokeSnapshot) return preStrokeSnapshot
 }

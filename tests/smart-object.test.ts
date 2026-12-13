@@ -210,7 +210,12 @@ describe('createSmartObject', () => {
 describe('editSmartObject', () => {
   test('returns a DesignDocument with embedded data', () => {
     const smart = makeSmartObject({
-      embeddedData: { format: 'png', data: 'AAAA', originalWidth: 50, originalHeight: 50 },
+      embeddedData: {
+        format: 'png',
+        data: imageDataToBase64(new ImageData(50, 50)),
+        originalWidth: 50,
+        originalHeight: 50,
+      },
     })
     const doc = editSmartObject(smart)
 
@@ -406,7 +411,15 @@ describe('smart filters', () => {
 
 describe('rasterizeToRasterLayer', () => {
   test('converts smart object to raster layer', () => {
-    const smart = makeSmartObject({ name: 'Smart Object (Photo)' })
+    const smart = makeSmartObject({
+      embeddedData: {
+        format: 'png',
+        data: imageDataToBase64(new ImageData(100, 100)),
+        originalWidth: 100,
+        originalHeight: 100,
+      },
+      name: 'Smart Object (Photo)',
+    })
     const raster = rasterizeToRasterLayer(smart)
 
     expect(raster.type).toBe('raster')
@@ -420,6 +433,12 @@ describe('rasterizeToRasterLayer', () => {
 
   test('preserves visibility, opacity, blend mode', () => {
     const smart = makeSmartObject({
+      embeddedData: {
+        format: 'png',
+        data: imageDataToBase64(new ImageData(100, 100)),
+        originalWidth: 100,
+        originalHeight: 100,
+      },
       name: 'Smart Object (Layer)',
       visible: false,
       locked: true,
@@ -435,7 +454,15 @@ describe('rasterizeToRasterLayer', () => {
   })
 
   test('uses full name when no parens wrapper', () => {
-    const smart = makeSmartObject({ name: 'My Layer' })
+    const smart = makeSmartObject({
+      embeddedData: {
+        format: 'png',
+        data: imageDataToBase64(new ImageData(100, 100)),
+        originalWidth: 100,
+        originalHeight: 100,
+      },
+      name: 'My Layer',
+    })
     const raster = rasterizeToRasterLayer(smart)
     expect(raster.name).toBe('My Layer')
   })
@@ -513,4 +540,12 @@ describe('SmartObjectLayer type', () => {
     expect(smart.smartFilters![0]!.type).toBe('blur')
     expect(smart.smartFilters![1]!.type).toBe('shadow')
   })
+})
+
+test('a broken embedded source never yields a raster with a dangling chunk', () => {
+  const bad = makeSmartObject({
+    embeddedData: { format: 'png', data: 'AAAA', originalWidth: 100, originalHeight: 100 },
+  })
+  expect(() => editSmartObject(bad)).toThrow('Invalid embedded pixels')
+  expect(() => rasterizeToRasterLayer(bad)).toThrow('Invalid embedded pixels')
 })

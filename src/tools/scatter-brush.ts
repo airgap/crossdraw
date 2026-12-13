@@ -8,6 +8,7 @@
 // ── Types ──
 
 export interface ScatterBrushSettings {
+  speedCurve?: 'constant' | 'linear' | 'ease'
   scatterX: number // 0-500 (percentage) — random offset perpendicular to stroke
   scatterY: number // 0-500
   count: number // dabs per stamp position (1-16)
@@ -28,6 +29,7 @@ export interface ScatterBrushSettings {
 export type TexturePatternType = 'noise' | 'canvas' | 'burlap' | 'brick' | 'crosshatch'
 
 export const defaultScatterSettings: ScatterBrushSettings = {
+  speedCurve: 'constant',
   scatterX: 0,
   scatterY: 0,
   count: 1,

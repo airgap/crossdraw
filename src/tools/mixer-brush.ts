@@ -1,6 +1,6 @@
+import { paintSelection } from '@/tools/paint-region'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
-import { getRasterData, updateRasterCache, syncCanvasToImageData } from '@/store/raster-data'
-import type { RasterLayer } from '@/types'
+import { storeRasterData, getRasterData, updateRasterCache, syncCanvasToImageData } from '@/store/raster-data'
 
 const hasOffscreenCanvas = typeof OffscreenCanvas !== 'undefined'
 
@@ -45,6 +45,8 @@ export function setMixerBrushSettings(settings: Partial<MixerBrushSettings>) {
 }
 
 // Stroke state
+let alphaLock = false
+let selection: Uint8Array | undefined
 let activeChunkId: string | null = null
 let preStrokeSnapshot: ImageData | null = null
 let lastStampX = 0
@@ -153,6 +155,7 @@ function mixerDab(imageData: ImageData, cx: number, cy: number, settings: MixerB
       const ma = maskAlpha(dist, settings.hardness)
       const bufIdx = (py * dim + px) * 4
       const srcIdx = (ty * imageData.width + tx) * 4
+      if ((selection && !selection[srcIdx / 4]) || (alphaLock && !imageData.data[srcIdx + 3])) continue
 
       // Current canvas pixel
       const canR = imageData.data[srcIdx]!
@@ -194,7 +197,7 @@ function mixerDab(imageData: ImageData, cx: number, cy: number, settings: MixerB
       imageData.data[srcIdx] = Math.round(Math.max(0, Math.min(255, newR)))
       imageData.data[srcIdx + 1] = Math.round(Math.max(0, Math.min(255, newG)))
       imageData.data[srcIdx + 2] = Math.round(Math.max(0, Math.min(255, newB)))
-      imageData.data[srcIdx + 3] = Math.round(Math.max(0, Math.min(255, newA)))
+      if (!alphaLock) imageData.data[srcIdx + 3] = Math.round(Math.max(0, Math.min(255, newA)))
 
       // Step 5: Deplete reservoir
       reservoir[bufIdx + 3] = resA * (1 - depleteFactor * ma)
@@ -202,36 +205,26 @@ function mixerDab(imageData: ImageData, cx: number, cy: number, settings: MixerB
   }
 }
 
+export function isMixerDrawing() {
+  return activeChunkId !== null
+}
+
 export function beginMixerStroke(): string | null {
+  if (activeChunkId) endMixerStroke(true)
   const store = useEditorStore.getState()
   const artboard = getActiveArtboard()
-  if (!artboard) return null
-
-  // Find existing raster layer
-  let rasterLayer: RasterLayer | undefined
+  if (!artboard || store.readOnlyMode || store.selection.layerIds.length > 1) return null
   const selectedId = store.selection.layerIds[0]
-  if (selectedId) {
-    const layer = artboard.layers.find((l) => l.id === selectedId)
-    if (layer?.type === 'raster') rasterLayer = layer as RasterLayer
-  }
-
-  // If no raster layer selected, find first raster layer
-  if (!rasterLayer) {
-    rasterLayer = artboard.layers.find((l) => l.type === 'raster') as RasterLayer | undefined
-  }
-
-  // No raster layer to paint on
-  if (!rasterLayer) return null
-
+  const rasterLayer = artboard.layers.find((l) => (selectedId ? l.id === selectedId : l.type === 'raster'))
+  if (rasterLayer?.type !== 'raster' || rasterLayer.locked || !rasterLayer.visible) return null
+  const t = rasterLayer.transform
+  if (t.x || t.y || t.scaleX !== 1 || t.scaleY !== 1 || t.rotation || t.skewX || t.skewY) return null
+  const existing = getRasterData(rasterLayer.imageChunkId)
+  if (!existing) throw new Error(`Missing raster data for "${rasterLayer.imageChunkId}"`)
   activeChunkId = rasterLayer.imageChunkId
-
-  const existing = getRasterData(activeChunkId)
-  if (existing) {
-    preStrokeSnapshot = new ImageData(new Uint8ClampedArray(existing.data), existing.width, existing.height)
-  } else {
-    preStrokeSnapshot = null
-  }
-
+  alphaLock = rasterLayer.alphaLock === true
+  selection = paintSelection(artboard.id, existing.width, existing.height)
+  preStrokeSnapshot = new ImageData(existing.data.slice(), existing.width, existing.height)
   strokeStarted = false
   distRemainder = 0
 
@@ -291,20 +284,27 @@ export function paintMixerStroke(points: Array<{ x: number; y: number }>) {
   }
 }
 
-export function endMixerStroke() {
-  if (activeChunkId) {
-    syncCanvasToImageData(activeChunkId)
-    if (preStrokeSnapshot) {
-      const afterData = getRasterData(activeChunkId)
-      if (afterData) {
-        useEditorStore.getState().pushRasterHistory('Mixer brush stroke', activeChunkId, preStrokeSnapshot, afterData)
-      }
-    }
-    preStrokeSnapshot = null
-    activeChunkId = null
+export function endMixerStroke(cancel = false) {
+  if (!activeChunkId) return
+  const id = activeChunkId
+  const before = preStrokeSnapshot!
+  preStrokeSnapshot = null
+  activeChunkId = null
+  selection = undefined
+  alphaLock = false
+  if (cancel) {
+    storeRasterData(id, before)
+    useEditorStore.setState((state) => ({ document: { ...state.document } }))
+  } else {
+    syncCanvasToImageData(id)
+    useEditorStore.getState().pushRasterHistory('Mixer brush stroke', id, before, getRasterData(id)!)
   }
   strokeStarted = false
   distRemainder = 0
   reservoir = null
   reservoirSize = 0
+}
+
+export function beforeMixerStroke(id: string) {
+  if (id === activeChunkId && preStrokeSnapshot) return preStrokeSnapshot
 }

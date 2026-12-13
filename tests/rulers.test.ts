@@ -397,3 +397,12 @@ describe('renderSnapLines', () => {
     expect(dashCalls.length).toBeGreaterThan(0)
   })
 })
+
+test('physical ruler labels use document DPI, including fractional ticks', () => {
+  const { ctx, calls } = mockCtx()
+  renderRulers(makeParams({ ctx, unit: 'in', dpi: 300, zoom: 1, panX: 100 }))
+  const labels = calls.filter((c) => c.method === 'fillText').map((c) => c.args)
+  expect(labels).toContainEqual(['in', 4, 5])
+  expect(labels).toContainEqual(['0.2', 162, 2])
+  expect(labels).toContainEqual(['1', 402, 2])
+})

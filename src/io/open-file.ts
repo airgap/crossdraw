@@ -2,13 +2,14 @@ import { v4 as uuid } from 'uuid'
 import { useEditorStore } from '@/store/editor.store'
 import { storeRasterData } from '@/store/raster-data'
 import { importSVG } from '@/io/svg-import'
+import { addToast } from '@/ui/toast'
 import { importPSD } from '@/io/psd-import'
 import { decodeDocument } from '@/io/file-format'
 import { isAnimatedGIF, decodeGIF } from '@/io/gif-decoder'
 import { loadDocumentFonts } from '@/fonts/loader'
-import type { RasterLayer, AnimationFrame, AnimationTimeline } from '@/types'
+import type { ICCProfile, RasterLayer, AnimationFrame, AnimationTimeline } from '@/types'
 
-const OPEN_ACCEPT = '.crow,.psd,.png,.jpg,.jpeg,.gif,.webp,.svg'
+const OPEN_ACCEPT = '.crow,.psd,.pdf,.tif,.tiff,.png,.jpg,.jpeg,.gif,.webp,.svg'
 
 /**
  * Open a file picker and load the selected file as a new document.
@@ -21,6 +22,7 @@ export async function openFile(): Promise<void> {
   input.multiple = false
 
   return new Promise((resolve) => {
+    input.oncancel = () => resolve()
     input.onchange = async () => {
       const file = input.files?.[0]
       if (file) {
@@ -43,6 +45,48 @@ export async function openFileAsDocument(file: File): Promise<void> {
       await openDesignFile(file)
     } else if (name.endsWith('.psd')) {
       await openPSDAsDocument(file)
+    } else if (name.endsWith('.pdf') || file.type === 'application/pdf') {
+      const { importPDF, selectPDFPages } = await import('@/io/pdf-import')
+      const doc = await importPDF(
+        await file.arrayBuffer(),
+        (count) => {
+          if (count === 1) return [1]
+          const spec = window.prompt(
+            `Import pages from 1 to ${count}. Enter numbers or ranges, for example 1,3-5.`,
+            `1-${count}`,
+          )
+          if (spec === null) throw new DOMException('Import cancelled', 'AbortError')
+          return selectPDFPages(spec, count)
+        },
+        (warnings) =>
+          window.confirm(
+            [
+              `Import “${file.name}” as a new drawing? Each page becomes an artboard.`,
+              ...warnings,
+              'Compare the converted drawing with the original PDF before saving.',
+              ...(useEditorStore.getState().isDirty
+                ? ['Continuing replaces your unsaved drawing. Cancel to save it first.']
+                : []),
+            ].join('\n\n'),
+          ),
+      )
+      doc.metadata.title = file.name.replace(/\.pdf$/i, '')
+      useEditorStore.setState({
+        document: doc,
+        history: [],
+        historyIndex: -1,
+        selection: { layerIds: [] },
+        isDirty: true,
+        filePath: null,
+        cloudFileId: null,
+        activeTabId: 'overview',
+        tabViewports: {},
+      })
+      loadDocumentFonts(doc)
+    } else if (/\.tiff?$/.test(name) || file.type === 'image/tiff') {
+      const { readTIFF } = await import('@/io/tiff-import')
+      const { imageData, iccProfile, dpi } = readTIFF(await file.arrayBuffer())
+      openPixels(file, imageData, iccProfile, dpi)
     } else if (name.endsWith('.svg') || file.type === 'image/svg+xml') {
       await openSVGAsDocument(file)
     } else if (name.endsWith('.gif') || file.type === 'image/gif') {
@@ -56,6 +100,8 @@ export async function openFileAsDocument(file: File): Promise<void> {
       await openImageAsDocument(file)
     }
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return
+    addToast(`Could not open ${file.name}: ${err instanceof Error ? err.message : err}`, 'error')
     console.error(`Failed to open ${file.name}:`, err)
   }
 }
@@ -63,6 +109,9 @@ export async function openFileAsDocument(file: File): Promise<void> {
 async function openDesignFile(file: File): Promise<void> {
   const buffer = await file.arrayBuffer()
   const doc = decodeDocument(buffer)
+  const current = useEditorStore.getState()
+  // Keep the unsaved original accessible when opening an older Save Copy.
+  if (current.isDirty && doc.id === current.document.id) doc.id = uuid()
   useEditorStore.setState({
     document: doc,
     history: [],
@@ -70,14 +119,28 @@ async function openDesignFile(file: File): Promise<void> {
     selection: { layerIds: [] },
     isDirty: false,
     filePath: null,
+    cloudFileId: null,
+    activeTabId: 'overview',
+    tabViewports: {},
   })
   loadDocumentFonts(doc)
 }
 
 async function openPSDAsDocument(file: File): Promise<void> {
   const buffer = await file.arrayBuffer()
-  const doc = await importPSD(buffer)
   const title = file.name.replace(/\.[^.]+$/, '') || 'PSD Import'
+  const doc = await importPSD(buffer, (warnings) => {
+    const dirty = useEditorStore.getState().isDirty
+    return window.confirm(
+      [
+        `Open “${file.name}” as a converted copy?`,
+        ...warnings,
+        'ibisPaint vectors may be rasterized. Brush settings and replay history are unavailable.',
+        `Compare with your reference PNG before saving “${title}.crow”. The PSD stays unchanged.`,
+        ...(dirty ? ['Continuing replaces your unsaved drawing. Cancel to save it first.'] : []),
+      ].join('\n\n'),
+    )
+  })
   doc.metadata.title = title
 
   useEditorStore.setState({
@@ -85,8 +148,11 @@ async function openPSDAsDocument(file: File): Promise<void> {
     history: [],
     historyIndex: -1,
     selection: { layerIds: [] },
-    isDirty: false,
+    isDirty: true,
     filePath: null,
+    cloudFileId: null,
+    activeTabId: 'overview',
+    tabViewports: {},
   })
   loadDocumentFonts(doc)
 }
@@ -104,6 +170,9 @@ async function openSVGAsDocument(file: File): Promise<void> {
     selection: { layerIds: [] },
     isDirty: false,
     filePath: null,
+    cloudFileId: null,
+    activeTabId: 'overview',
+    tabViewports: {},
   })
 }
 
@@ -208,17 +277,29 @@ async function openAnimatedGIFAsDocument(fileName: string, buffer: ArrayBuffer):
     selection: { layerIds: [] },
     isDirty: false,
     filePath: null,
+    cloudFileId: null,
+    activeTabId: 'overview',
+    tabViewports: {},
   })
 }
 
 async function openImageAsDocument(file: File): Promise<void> {
-  const bitmap = await createImageBitmap(file)
+  let profile: ICCProfile | undefined
+  if (file.type === 'image/png' || /\.png$/i.test(file.name)) {
+    const { extractICCFromPNG } = await import('@/io/icc-profile')
+    profile = extractICCFromPNG(new Uint8Array(await file.arrayBuffer())) ?? undefined
+  }
+  const bitmap = await createImageBitmap(file, profile ? { colorSpaceConversion: 'none' } : undefined)
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
   const ctx = canvas.getContext('2d')!
   ctx.drawImage(bitmap, 0, 0)
   const imageData = ctx.getImageData(0, 0, bitmap.width, bitmap.height)
   bitmap.close()
 
+  openPixels(file, imageData, profile)
+}
+
+function openPixels(file: File, imageData: ImageData, iccProfile?: ICCProfile, dpi?: number) {
   const chunkId = uuid()
   storeRasterData(chunkId, imageData)
 
@@ -249,6 +330,8 @@ async function openImageAsDocument(file: File): Promise<void> {
         created: new Date().toISOString(),
         modified: new Date().toISOString(),
         colorspace: 'srgb',
+        iccProfile,
+        dpi,
         width: imageData.width,
         height: imageData.height,
       },
@@ -275,5 +358,8 @@ async function openImageAsDocument(file: File): Promise<void> {
     selection: { layerIds: [] },
     isDirty: false,
     filePath: null,
+    cloudFileId: null,
+    activeTabId: 'overview',
+    tabViewports: {},
   })
 }

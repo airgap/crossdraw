@@ -1,3 +1,7 @@
+import { endStroke } from '@/tools/brush'
+import { endEraserStroke } from '@/tools/eraser'
+import { endPencilStroke } from '@/tools/pencil'
+import { addToast, ToastContainer } from '@/ui/toast'
 import { useEffect, useRef, useState } from 'react'
 import { v4 as uuid } from 'uuid'
 import { Viewport } from '@/render/viewport'
@@ -143,9 +147,13 @@ function post(msg: FrameMessage, targetOrigin = '*') {
   window.parent.postMessage(msg, targetOrigin)
 }
 
-async function loadImageIntoDocument(bytes: Uint8Array, name?: string) {
+async function loadImageIntoDocument(bytes: Uint8Array, current: () => boolean, name?: string) {
   const blob = new Blob([bytes.buffer as ArrayBuffer])
   const bitmap = await createImageBitmap(blob)
+  if (!current()) {
+    bitmap.close()
+    return false
+  }
   const w = bitmap.width
   const h = bitmap.height
   const canvas = new OffscreenCanvas(w, h)
@@ -158,10 +166,10 @@ async function loadImageIntoDocument(bytes: Uint8Array, name?: string) {
   storeRasterData(chunkId, imageData)
 
   const store = useEditorStore.getState()
-  store.newDocument({ title: name ?? 'Attachment', width: w, height: h })
+  store.newDocument({ title: name ?? 'Attachment', width: w, height: h, backgroundColor: 'transparent' })
 
   const artboard = getActiveArtboard()
-  if (!artboard) return false
+  if (!artboard) throw new Error('Missing image artboard')
 
   const layer: RasterLayer = {
     id: uuid(),
@@ -177,13 +185,26 @@ async function loadImageIntoDocument(bytes: Uint8Array, name?: string) {
     width: w,
     height: h,
   }
-  store.addLayer(artboard.id, layer)
+  store.addLayerSilent(artboard.id, layer)
   store.selectLayer(layer.id)
   useEditorStore.setState({ isDirty: false })
   return true
 }
 
+function finishDrawing() {
+  endStroke()
+  endEraserStroke()
+  endPencilStroke()
+}
+
+function sendProject() {
+  finishDrawing()
+  const buffer = encodeDocument(useEditorStore.getState().document)
+  post({ type: 'crossdraw:save', payload: { buffer: Array.from(new Uint8Array(buffer)) } }, parentOrigin)
+}
+
 async function exportCurrentArtboard(format: ExportFormat = 'png', quality?: number, scale = 1) {
+  finishDrawing()
   const doc = useEditorStore.getState().document
   const blob = await exportArtboardToBlob(doc, { format, quality, scale })
   const buf = await blob.arrayBuffer()
@@ -206,6 +227,8 @@ export function EmbedApp() {
   const [ready, setReady] = useState(false)
   const [imageName, setImageName] = useState<string | undefined>(undefined)
   const announcedReady = useRef(false)
+  const loadVersion = useRef(0)
+  const [loading, setLoading] = useState(false)
 
   useEffect(() => {
     if (ready) return
@@ -217,7 +240,7 @@ export function EmbedApp() {
       width: 512,
       height: 512,
       colorspace: 'srgb',
-      backgroundColor: '#ffffff',
+      backgroundColor: 'transparent',
       dpi: 72,
     })
     setupKeyboardShortcuts()
@@ -245,12 +268,18 @@ export function EmbedApp() {
   // Handle inbound messages from the host.
   useEffect(() => {
     const handler = async (event: MessageEvent<HostMessage>) => {
+      if (
+        event.source !== window.parent ||
+        event.origin === 'null' ||
+        (parentOrigin !== '*' && parentOrigin !== event.origin)
+      )
+        return
       const data = event.data
       if (!data || typeof data !== 'object' || typeof data.type !== 'string') return
       if (!data.type.startsWith('crossdraw:')) return
 
       // Remember origin of the first parent message for targeted replies.
-      if (parentOrigin === '*' && event.origin && event.origin !== 'null') {
+      if (parentOrigin === '*') {
         parentOrigin = event.origin
       }
 
@@ -266,12 +295,20 @@ export function EmbedApp() {
         }
         case 'crossdraw:load-image': {
           const bytes = toUint8(data.payload.bytes)
-          setImageName(data.payload.name)
-          await loadImageIntoDocument(bytes, data.payload.name)
+          const version = ++loadVersion.current
+          setLoading(true)
+          try {
+            if (await loadImageIntoDocument(bytes, () => version === loadVersion.current, data.payload.name))
+              setImageName(data.payload.name)
+          } finally {
+            if (version === loadVersion.current) setLoading(false)
+          }
           break
         }
         case 'crossdraw:load': {
-          const bytes = toUint8(data.payload.buffer).buffer as ArrayBuffer
+          loadVersion.current++
+          setLoading(false)
+          const bytes = toUint8(data.payload.buffer).slice().buffer
           const doc = decodeDocument(bytes)
           useEditorStore.setState({
             document: doc,
@@ -280,6 +317,9 @@ export function EmbedApp() {
             selection: { layerIds: [] },
             isDirty: false,
             filePath: null,
+            cloudFileId: null,
+            activeTabId: 'overview',
+            tabViewports: {},
           })
           break
         }
@@ -293,23 +333,45 @@ export function EmbedApp() {
           break
         }
         case 'crossdraw:export': {
-          const doc = useEditorStore.getState().document
-          const buffer = encodeDocument(doc)
-          post({ type: 'crossdraw:save', payload: { buffer: Array.from(new Uint8Array(buffer)) } }, parentOrigin)
+          sendProject()
           break
         }
       }
     }
-    window.addEventListener('message', handler)
-    return () => window.removeEventListener('message', handler)
+    const receive = (event: MessageEvent<HostMessage>) => {
+      handler(event).catch((error) => addToast(`Could not process drawing. ${String(error)}`, 'error'))
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
   }, [])
 
-  const onDone = async () => {
-    const { bytes, mimeType } = await exportCurrentArtboard('png')
-    post({ type: 'crossdraw:save-image', payload: { bytes, mimeType, name: imageName } }, parentOrigin)
+  function onCancel() {
+    loadVersion.current++
+    post({ type: 'crossdraw:cancel' }, parentOrigin)
   }
 
-  const onCancel = () => post({ type: 'crossdraw:cancel' }, parentOrigin)
+  async function onDone() {
+    if (loading || parentOrigin === '*') return
+    try {
+      if (mode !== 'attachment') return sendProject()
+      const { bytes, mimeType } = await exportCurrentArtboard('png')
+      post({ type: 'crossdraw:save-image', payload: { bytes, mimeType, name: imageName } }, parentOrigin)
+    } catch (error) {
+      addToast(`Could not send drawing. ${String(error)}`, 'error')
+    }
+  }
+
+  useEffect(() => {
+    function handleSave(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        void onDone()
+      }
+    }
+    window.addEventListener('keydown', handleSave, true)
+    return () => window.removeEventListener('keydown', handleSave, true)
+  })
 
   if (!ready) {
     return <div style={loadingStyle}>Loading editor…</div>
@@ -328,13 +390,14 @@ export function EmbedApp() {
       {modeConfig.statusBar && <StatusBar />}
       <CanvasContextMenu />
 
-      {mode === 'attachment' && (
+      <ToastContainer />
+      {mode !== 'full' && (
         <div style={ctaBarStyle}>
           <button style={cancelBtnStyle} onClick={onCancel}>
             Cancel
           </button>
-          <button style={doneBtnStyle} onClick={onDone}>
-            Done
+          <button style={doneBtnStyle} disabled={loading} onClick={onDone}>
+            {mode === 'attachment' ? 'Done' : 'Save project'}
           </button>
         </div>
       )}

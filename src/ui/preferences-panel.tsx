@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
+import { setLanguage, useLanguage, useMessages } from '@/i18n'
+import { documentUnits } from '@/math/units'
+import { DocumentUnits } from './document-units'
 import { useEditorStore } from '@/store/editor.store'
 import { getThemePreference, setTheme, getAllThemes, isBuiltinTheme, type ThemePreference } from '@/ui/theme'
 import { isAIEnabled, setAIEnabled } from '@/ui/panels/panel-registry'
@@ -110,6 +113,8 @@ function ToggleSwitch({ checked, onChange }: { checked: boolean; onChange: (v: b
 // ── Main component ──
 
 export function PreferencesPanel() {
+  const locale = useLanguage((s) => s.locale)
+  const t = useMessages()
   // Theme
   const [themePref, setThemePref] = useState<ThemePreference>(getThemePreference)
   const [allThemes, setAllThemes] = useState(getAllThemes)
@@ -198,7 +203,22 @@ export function PreferencesPanel() {
       }}
     >
       {/* ── General ── */}
-      <div style={sectionHeaderStyle}>General</div>
+      <div style={sectionHeaderStyle}>{t.general}</div>
+      <label style={rowStyle}>
+        <span style={labelStyle}>{t.language}</span>
+        <select
+          aria-label={t.language}
+          style={selectStyle}
+          value={locale}
+          onChange={(e) => setLanguage(e.target.value as typeof locale)}
+        >
+          <option value="en">English</option>
+          <option value="es">Español</option>
+        </select>
+      </label>
+      <div style={rowStyle}>
+        <DocumentUnits />
+      </div>
 
       <div style={rowStyle}>
         <span style={labelStyle}>Theme</span>
@@ -221,12 +241,13 @@ export function PreferencesPanel() {
       </div>
 
       <div style={rowStyle}>
-        <span style={labelStyle}>Default unit</span>
+        <span style={labelStyle}>{t.defaultUnit}</span>
         <select value={defaultUnit} onChange={(e) => handleUnitChange(e.target.value)} style={selectStyle}>
-          <option value="px">px</option>
-          <option value="pt">pt</option>
-          <option value="mm">mm</option>
-          <option value="in">in</option>
+          {documentUnits.map((unit) => (
+            <option key={unit} value={unit}>
+              {unit}
+            </option>
+          ))}
         </select>
       </div>
 

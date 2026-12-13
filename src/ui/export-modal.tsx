@@ -12,9 +12,11 @@ import {
   formatFileSize,
   estimateExportDimensions,
 } from '@/ui/quick-export'
+import { addToast } from '@/ui/toast'
+import { writeFileCopy } from '@/io/write-artwork'
 import { FocusTrap } from '@/ui/focus-trap'
 
-const FORMAT_TABS: ExportFormatType[] = ['png', 'jpeg', 'svg', 'pdf', 'webp']
+const FORMAT_TABS: ExportFormatType[] = ['png', 'jpeg', 'svg', 'pdf', 'webp', 'tiff']
 const SCALE_OPTIONS = [0.5, 1, 2, 3, 4]
 const DPI_OPTIONS = [72, 150, 300]
 const SVG_PRECISION_OPTIONS = [1, 2, 3, 4, 5, 6]
@@ -72,16 +74,16 @@ export function ExportModal() {
       try {
         // Generate a small preview
         const previewScale = Math.min(1, 300 / Math.max(artboardW, artboardH))
-        let previewBlob: Blob
-
-        if (settings.format === 'svg') {
-          // For SVG, render as PNG for preview
-          previewBlob = await exportArtboardToBlob(doc, { format: 'png', scale: previewScale }, artboard.id)
-        } else if (settings.format === 'pdf') {
-          previewBlob = await exportArtboardToBlob(doc, { format: 'png', scale: previewScale }, artboard.id)
-        } else {
-          previewBlob = await exportArtboardToBlob(doc, { format: 'png', scale: previewScale }, artboard.id)
-        }
+        const managed = settings.embedICC && ['png', 'pdf', 'tiff'].includes(settings.format)
+        const previewDoc =
+          managed && settings.profile && settings.profile !== 'document'
+            ? { ...doc, metadata: { ...doc.metadata, colorspace: settings.profile, iccProfile: undefined } }
+            : doc
+        const previewBlob = await exportArtboardToBlob(
+          previewDoc,
+          { format: 'png', scale: previewScale, embedICC: managed },
+          artboard.id,
+        )
 
         // Also generate actual-size blob for file size estimate
         const actualBlob = await performExport(settings, artboard.id)
@@ -109,6 +111,11 @@ export function ExportModal() {
     settings.transparent,
     settings.webpLossless,
     settings.pdfDPI,
+    settings.embedICC,
+    settings.profile,
+    settings.svgEmbedFonts,
+    settings.svgOutlineFonts,
+    settings.region,
   ])
 
   // Cleanup preview URL on unmount
@@ -130,6 +137,7 @@ export function ExportModal() {
       const scaleSuffix = settings.scale !== 1 ? `@${settings.scale}x` : ''
       const extMap: Record<ExportFormatType, string> = {
         png: 'png',
+        tiff: 'tiff',
         jpeg: 'jpg',
         svg: 'svg',
         pdf: 'pdf',
@@ -140,11 +148,14 @@ export function ExportModal() {
       if (settings.format === 'svg') {
         const text = await blob.text()
         downloadSVG(text, filename)
+      } else if (settings.format === 'pdf') {
+        await writeFileCopy(await blob.arrayBuffer(), filename, '.pdf')
       } else {
-        downloadBlob(blob, filename)
+        await downloadBlob(blob, filename)
       }
     } catch (err) {
-      console.error('Export failed:', err)
+      if (err instanceof Error && err.name === 'AbortError') return
+      addToast(`Export failed: ${err instanceof Error ? err.message : err}`, 'error')
     } finally {
       setExporting(false)
     }
@@ -207,7 +218,7 @@ export function ExportModal() {
               </div>
 
               {/* Format-specific options */}
-              {settings.format === 'png' && (
+              {(settings.format === 'png' || settings.format === 'tiff') && (
                 <PNGOptions
                   settings={settings}
                   update={update}
@@ -219,6 +230,34 @@ export function ExportModal() {
               {settings.format === 'jpeg' && <JPEGOptions settings={settings} update={update} />}
               {settings.format === 'svg' && <SVGOptions settings={settings} update={update} />}
               {settings.format === 'pdf' && <PDFOptions settings={settings} update={update} />}
+              {['png', 'pdf', 'tiff'].includes(settings.format) && (
+                <div style={sectionStyle}>
+                  <ToggleRow
+                    label="Embed ICC profile"
+                    checked={settings.embedICC}
+                    onChange={(v) => update({ embedICC: v })}
+                  />
+                  {settings.embedICC && (
+                    <>
+                      <label style={labelStyle} htmlFor="profile">
+                        Assign profile to exported colors
+                      </label>
+                      <select
+                        id="profile"
+                        style={selectStyle}
+                        value={settings.profile ?? 'document'}
+                        onChange={(e) => update({ profile: e.target.value as ExportSettings['profile'] })}
+                      >
+                        <option value="document">Document profile</option>
+                        <option value="srgb">sRGB</option>
+                        <option value="p3">Display P3</option>
+                        <option value="adobe-rgb">Adobe RGB</option>
+                      </select>
+                      <small>Assignment keeps the RGB values. The preview uses the selected profile.</small>
+                    </>
+                  )}
+                </div>
+              )}
               {settings.format === 'webp' && <WebPOptions settings={settings} update={update} />}
 
               {/* Export region */}
@@ -366,10 +405,6 @@ function PNGOptions({
       <div style={sectionStyle}>
         <ToggleRow label="Transparency" checked={settings.transparent} onChange={(v) => update({ transparent: v })} />
       </div>
-
-      <div style={sectionStyle}>
-        <ToggleRow label="Embed ICC Profile" checked={settings.embedICC} onChange={(v) => update({ embedICC: v })} />
-      </div>
     </>
   )
 }
@@ -438,7 +473,12 @@ function SVGOptions({ settings, update }: { settings: ExportSettings; update: (p
         <ToggleRow
           label="Embed Fonts"
           checked={settings.svgEmbedFonts}
-          onChange={(v) => update({ svgEmbedFonts: v })}
+          onChange={(v) => update({ svgEmbedFonts: v, svgOutlineFonts: false })}
+        />
+        <ToggleRow
+          label="Convert text to outlines"
+          checked={!!settings.svgOutlineFonts}
+          onChange={(v) => update({ svgOutlineFonts: v, svgEmbedFonts: false })}
         />
       </div>
     </>
@@ -448,7 +488,8 @@ function SVGOptions({ settings, update }: { settings: ExportSettings; update: (p
 function PDFOptions({ settings, update }: { settings: ExportSettings; update: (p: Partial<ExportSettings>) => void }) {
   return (
     <div style={sectionStyle}>
-      <label style={labelStyle}>DPI</label>
+      <label style={labelStyle}>DPI for rasterized pages</label>
+      <small>Pages with masks, clipping, effects or advanced blends may be flattened. Text uses subset fonts.</small>
       <select value={settings.pdfDPI} onChange={(e) => update({ pdfDPI: Number(e.target.value) })} style={selectStyle}>
         {DPI_OPTIONS.map((d) => (
           <option key={d} value={d}>

@@ -648,6 +648,8 @@ export function initShortcuts() {
   if (cleanupFn) cleanupFn()
 
   const handler = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.isComposing || window.document?.querySelector?.('dialog[open], [aria-modal="true"]'))
+      return
     // Don't intercept when typing in inputs
     const target = e.target as HTMLElement
     if (

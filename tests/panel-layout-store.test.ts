@@ -534,3 +534,29 @@ describe('panel-layout-store', () => {
     })
   })
 })
+
+test('tablet and desktop layouts survive round trips without sharing widths, tabs or floating panels', () => {
+  localStorage.clear()
+  getState().resetLayout()
+  getState().dockDrawingPanels()
+  getState().resizeColumn('right', 315)
+  getState().switchLayout(true)
+  try {
+    expect(getState().rightColumn.width).toBe(260)
+    expect(getState().leftColumn).toBeNull()
+    getState().popOut('layers', 75, 85)
+    getState().resizeColumn('right', 195)
+    getState().switchLayout(false)
+    expect(getState().rightColumn.width).toBe(315)
+    expect(getState().floatingPanels).toHaveLength(0)
+    expect(getState().leftColumn!.groups.map((g) => g.activeTab)).toEqual(['reference', 'minimap'])
+    expect(getState().rightColumn.groups.map((g) => g.activeTab)).toEqual(['layers', 'brushes'])
+    getState().switchLayout(true)
+    expect(getState().floatingPanels[0]).toMatchObject({ tabId: 'layers', x: 75, y: 85 })
+    expect(getState().rightColumn.width).toBe(195)
+  } finally {
+    getState().switchLayout(false)
+    getState().resetLayout()
+    localStorage.clear()
+  }
+})

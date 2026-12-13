@@ -31,6 +31,8 @@ export interface PressureMapping {
   hardnessMax: number
   /** Whether pressure mapping is enabled at all */
   enabled: boolean
+  calibration: 'light' | 'linear' | 'heavy'
+  tiltBoost: number
 }
 
 // ---------------------------------------------------------------------------
@@ -47,6 +49,8 @@ const defaultMapping: PressureMapping = {
   hardnessMin: 100,
   hardnessMax: 100,
   enabled: true,
+  calibration: 'linear',
+  tiltBoost: 0,
 }
 
 let currentMapping: PressureMapping = { ...defaultMapping }
@@ -94,10 +98,44 @@ export function notifyPressure(rawPressure: number) {
 }
 
 // A real pen can report exactly 0.5. Mouse and finger samples carry no pen pressure.
-export function penPressure(pointerType: string, pressure: number): number | undefined {
+export function penPressure(pointerType: string, pressure: number, tiltX = 0, tiltY = 0): number | undefined {
   if (pointerType !== 'pen') return undefined
   tabletDetected = true
-  return pressure
+  return calibratedPressure(pressure, tiltX, tiltY)
+}
+
+export function calibratedPressure(pressure: number, tiltX = 0, tiltY = 0) {
+  const { calibration, tiltBoost } = currentMapping
+  const exponent = calibration === 'light' ? 0.6 : calibration === 'heavy' ? 1.7 : 1
+  const tilt = Math.min(1, Math.hypot(tiltX, tiltY) / 90)
+  return Math.min(1, Math.max(0, pressure) ** exponent * (1 + (tilt * tiltBoost) / 100))
+}
+
+export function saveDynamics(profile: string, smoothing: number) {
+  localStorage.setItem('crossdraw:dynamics:' + profile, JSON.stringify({ mapping: currentMapping, smoothing }))
+}
+
+export function loadDynamics(profile: string): number {
+  const raw = localStorage.getItem('crossdraw:dynamics:' + profile)
+  resetPressureMapping()
+  if (raw === null) return 0
+  const { mapping, smoothing } = JSON.parse(raw)
+  if (
+    !Number.isFinite(smoothing) ||
+    smoothing < 0 ||
+    smoothing > 90 ||
+    !['light', 'linear', 'heavy'].includes(mapping.calibration) ||
+    typeof mapping.enabled !== 'boolean'
+  ) {
+    throw new Error(`Invalid pen dynamics for ${profile}`)
+  }
+  for (const key of Object.keys(defaultMapping) as (keyof PressureMapping)[]) {
+    if (typeof defaultMapping[key] !== 'number') continue
+    const value = mapping[key]
+    if (!Number.isFinite(value) || value < 0 || value > 100) throw new Error(`Invalid ${key} for ${profile}`)
+  }
+  setPressureMapping(mapping)
+  return smoothing
 }
 
 export function applyPressure(base: BrushSettings, pressure?: number): BrushSettings {
@@ -127,5 +165,5 @@ export function applyPressure(base: BrushSettings, pressure?: number): BrushSett
  */
 export function applyPressureFromEvent(base: BrushSettings, rawPressure: number): BrushSettings {
   notifyPressure(rawPressure)
-  return applyPressure(base, rawPressure)
+  return applyPressure(base, calibratedPressure(rawPressure))
 }

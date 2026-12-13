@@ -27,7 +27,7 @@ const TYPE_RATIONAL = 5 // 8 bytes (num/denom)
 /**
  * Encode an ImageData as an uncompressed TIFF file (RGBA, 8 bits per channel).
  */
-export function encodeTIFF(imageData: ImageData): Uint8Array {
+export function encodeTIFF(imageData: ImageData, profile?: Uint8Array, dpi = 72): Uint8Array {
   const { width, height, data } = imageData
   const samplesPerPixel = 4 // RGBA
   const bitsPerSample = 8
@@ -37,7 +37,7 @@ export function encodeTIFF(imageData: ImageData): Uint8Array {
   //  [8..]     IFD entries
   //  After IFD: overflow data (BitsPerSample array, resolution rationals, strip data)
 
-  const ifdEntryCount = 13
+  const ifdEntryCount = profile ? 14 : 13
   const ifdSize = 2 + ifdEntryCount * 12 + 4 // count(2) + entries + next-IFD pointer(4)
   const ifdOffset = 8
 
@@ -55,6 +55,9 @@ export function encodeTIFF(imageData: ImageData): Uint8Array {
   // YResolution: RATIONAL = 8 bytes
   const yResOffset = overflowOffset
   overflowOffset += 8
+
+  const profileOffset = overflowOffset
+  if (profile) overflowOffset += profile.length + (profile.length % 2)
 
   // Strip data starts here
   const stripDataOffset = overflowOffset
@@ -117,6 +120,11 @@ export function encodeTIFF(imageData: ImageData): Uint8Array {
   writeEntry(TAG_RESOLUTION_UNIT, TYPE_SHORT, 1, 2) // 296, 2 = DPI
   writeEntry(TAG_EXTRA_SAMPLES, TYPE_SHORT, 1, 2) // 338, 2 = unassociated alpha
 
+  if (profile) {
+    writeEntry(34675, 7, profile.length, profileOffset)
+    u8.set(profile, profileOffset)
+  }
+
   // Next IFD offset (0 = no more IFDs)
   view.setUint32(pos, 0, true)
   pos += 4
@@ -128,16 +136,16 @@ export function encodeTIFF(imageData: ImageData): Uint8Array {
     pos += 2
   }
 
-  // ── Overflow: XResolution (RATIONAL 72/1) ──
+  // ── Overflow: XResolution (RATIONAL) ──
   pos = xResOffset
-  view.setUint32(pos, 72, true)
+  view.setUint32(pos, Math.round(dpi), true)
   pos += 4
   view.setUint32(pos, 1, true)
   pos += 4
 
-  // ── Overflow: YResolution (RATIONAL 72/1) ──
+  // ── Overflow: YResolution (RATIONAL) ──
   pos = yResOffset
-  view.setUint32(pos, 72, true)
+  view.setUint32(pos, Math.round(dpi), true)
   pos += 4
   view.setUint32(pos, 1, true)
   pos += 4

@@ -422,9 +422,14 @@ describe('Pencil Tool', () => {
     }
 
     function writablePicker(onWrite: () => void) {
+      let written: ArrayBuffer
       return async () => ({
+        getFile: async () => new Blob([written]),
         createWritable: async () => ({
-          write: async () => onWrite(),
+          write: async (bytes: ArrayBuffer) => {
+            written = bytes
+            onWrite()
+          },
           close: async () => {},
         }),
       })

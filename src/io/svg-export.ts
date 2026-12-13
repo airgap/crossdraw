@@ -1,7 +1,30 @@
+import { renderArtboardPixels } from '@/io/raster-export'
+import { addToast } from '@/ui/toast'
+import { smartCanvas } from '@/layers/smart-object'
+import { vectorPivot } from '@/render/vector-transform'
+import { zlibSync } from 'fflate'
 import { segmentsToSVGPath } from '@/math/path'
-import { getRasterCanvas } from '@/store/raster-data'
+import { getRasterCanvas, getRasterData } from '@/store/raster-data'
 import { buildVariableStrokeOutline, type Point } from '@/render/variable-stroke'
-import type { DesignDocument, VectorLayer, TextLayer, RasterLayer, GroupLayer, Layer, Gradient } from '@/types'
+import type {
+  DesignDocument,
+  VectorLayer,
+  TextLayer,
+  RasterLayer,
+  GroupLayer,
+  Layer,
+  Gradient,
+  Transform,
+} from '@/types'
+
+function needsComposite(layer: Layer): boolean {
+  if (!layer.visible) return false
+  if (layer.clipToBelow || layer.type === 'adjustment' || layer.type === 'filter') return true
+  if (layer.mask?.visible && (layer.mask.type !== 'vector' || layer.maskType === 'alpha' || !!layer.maskDefault))
+    return true
+  if (layer.effects?.some((effect) => effect.enabled)) return true
+  return layer.type === 'group' && layer.children.some(needsComposite)
+}
 
 export function exportArtboardToSVG(doc: DesignDocument, artboardId?: string): string {
   const artboard = artboardId ? doc.artboards.find((a) => a.id === artboardId) : doc.artboards[0]
@@ -13,9 +36,29 @@ export function exportArtboardToSVG(doc: DesignDocument, artboardId?: string): s
     `<svg xmlns="http://www.w3.org/2000/svg" width="${artboard.width}" height="${artboard.height}" viewBox="0 0 ${artboard.width} ${artboard.height}">`,
   )
 
+  // A clipped or adjusted layer depends on its backdrop. Preserve editable vectors above the last dependency.
+  let through = artboard.layers.length - 1
+  while (through >= 0 && !needsComposite(artboard.layers[through]!)) through--
+  const native = artboard.layers.slice(through + 1)
+  if (through >= 0) {
+    const canvas = renderArtboardPixels({ ...artboard, layers: artboard.layers.slice(0, through + 1) })
+    const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+    const data = imageDataToBase64PNG(pixels, canvas.width, canvas.height)
+    lines.push(`  <image width="${artboard.width}" height="${artboard.height}" href="${data}" />`)
+    addToast(
+      'SVG includes a 1× image for layers that depend on masks, clipping or effects. Save a .crow file to keep them editable.',
+      'warning',
+      8000,
+    )
+  } else {
+    lines.push(
+      `  <rect width="${artboard.width}" height="${artboard.height}" fill="${escapeXml(artboard.backgroundColor)}" />`,
+    )
+  }
+
   // Collect gradient definitions (recursively)
   const gradients: Gradient[] = []
-  collectGradients(artboard.layers, gradients)
+  collectGradients(native, gradients)
 
   if (gradients.length > 0) {
     lines.push('  <defs>')
@@ -25,12 +68,7 @@ export function exportArtboardToSVG(doc: DesignDocument, artboardId?: string): s
     lines.push('  </defs>')
   }
 
-  // Background
-  lines.push(
-    `  <rect width="${artboard.width}" height="${artboard.height}" fill="${escapeXml(artboard.backgroundColor)}" />`,
-  )
-
-  for (const layer of artboard.layers) {
+  for (const layer of native) {
     renderLayerSVG(lines, layer, '  ')
   }
 
@@ -106,18 +144,62 @@ function collectGradients(layers: Layer[], out: Gradient[]) {
 }
 
 /** Build SVG transform attribute parts from a layer transform. */
-function buildTransformParts(t: { x: number; y: number; scaleX: number; scaleY: number; rotation: number }): string[] {
+function buildTransformParts(t: Transform, pivot?: Point | null): string[] {
   const parts: string[] = []
   if (t.x !== 0 || t.y !== 0) parts.push(`translate(${t.x} ${t.y})`)
+  if (pivot) parts.push(`translate(${pivot.x} ${pivot.y})`)
   if (t.scaleX !== 1 || t.scaleY !== 1) parts.push(`scale(${t.scaleX} ${t.scaleY})`)
   if (t.rotation) parts.push(`rotate(${t.rotation})`)
+  if (t.skewX || t.skewY) {
+    const sx = Math.tan(((t.skewX ?? 0) * Math.PI) / 180)
+    const sy = Math.tan(((t.skewY ?? 0) * Math.PI) / 180)
+    parts.push(`matrix(1 ${sy} ${sx} 1 0 0)`)
+  }
+  if (pivot) parts.push(`translate(${-pivot.x} ${-pivot.y})`)
   return parts
 }
 
 /** Dispatch to the correct renderer for a layer type. */
 function renderLayerSVG(lines: string[], layer: Layer, indent: string) {
   if (!layer.visible) return
+  if (layer.mask?.visible && layer.mask.type === 'vector') {
+    // Clip in the parent coordinate system. Comic frames keep the panel boundary in group-local coordinates.
+    const transforms = layer.type === 'group' && layer.comicFrame ? buildTransformParts(layer.transform) : []
+    transforms.push(...buildTransformParts(layer.mask.transform))
+    const transform = transforms.length ? ` transform="${transforms.join(' ')}"` : ''
+    for (const [i, path] of layer.mask.paths.entries()) {
+      const clip = `clip-${escapeXml(layer.id)}${i ? '-' + i : ''}`
+      const rule = path.fillRule === 'evenodd' ? ' clip-rule="evenodd"' : ''
+      lines.push(
+        `${indent}<defs><clipPath id="${clip}"><path d="${segmentsToSVGPath(path.segments)}"${transform}${rule}/></clipPath></defs>`,
+      )
+      lines.push(`${indent}<g clip-path="url(#${clip})">`)
+    }
+    renderLayerSVG(lines, { ...layer, mask: undefined }, indent + '  ')
+    for (const _ of layer.mask.paths) lines.push(`${indent}</g>`)
+    return
+  }
   switch (layer.type) {
+    case 'fill': {
+      if (layer.fillType === 'solid' && layer.color) {
+        lines.push(
+          `${indent}<rect width="100%" height="100%" fill="${escapeXml(layer.color)}" opacity="${layer.opacity}"/>`,
+        )
+      }
+      if (layer.fillType === 'pattern' && layer.patternImageId) {
+        const tile = getRasterData(layer.patternImageId)
+        if (!tile) throw new Error('Missing pattern image')
+        const src = imageDataToBase64PNG(tile, tile.width, tile.height)
+        const id = `pattern-${escapeXml(layer.id)}`
+        const size = `width="${tile.width}" height="${tile.height}"`
+        const transform = `rotate(${layer.patternRotation ?? 0}) scale(${layer.patternScale ?? 1})`
+        lines.push(
+          `${indent}<defs><pattern id="${id}" patternUnits="userSpaceOnUse" ${size} patternTransform="${transform}"><image ${size} href="${src}"/></pattern></defs>`,
+        )
+        lines.push(`${indent}<rect width="100%" height="100%" fill="url(#${id})" opacity="${layer.opacity}"/>`)
+      }
+      break
+    }
     case 'vector':
       renderVectorLayerSVG(lines, layer, indent)
       break
@@ -127,6 +209,7 @@ function renderLayerSVG(lines: string[], layer: Layer, indent: string) {
     case 'text':
       renderTextLayerSVG(lines, layer)
       break
+    case 'smart-object':
     case 'raster':
       renderRasterLayerSVG(lines, layer)
       break
@@ -147,7 +230,7 @@ function renderGroupLayerSVG(lines: string[], group: GroupLayer, indent: string)
 }
 
 function renderVectorLayerSVG(lines: string[], layer: VectorLayer, baseIndent: string = '  ') {
-  const transforms = buildTransformParts(layer.transform)
+  const transforms = buildTransformParts(layer.transform, vectorPivot(layer))
 
   const hasGroup = transforms.length > 0 || layer.opacity < 1
   const groupAttrs: string[] = []
@@ -156,27 +239,6 @@ function renderVectorLayerSVG(lines: string[], layer: VectorLayer, baseIndent: s
 
   if (hasGroup) {
     lines.push(`${baseIndent}<g ${groupAttrs.join(' ')}>`)
-  }
-
-  // ClipPath: if layer has a vector mask, emit a clipPath def
-  if (layer.mask && layer.mask.type === 'vector') {
-    const clipId = `clip-${layer.id}`
-    const maskLayer = layer.mask
-    lines.push(`${baseIndent}<defs><clipPath id="${clipId}">`)
-    for (const mp of maskLayer.paths) {
-      lines.push(`${baseIndent}  <path d="${segmentsToSVGPath(mp.segments)}" />`)
-    }
-    lines.push(`${baseIndent}</clipPath></defs>`)
-    if (hasGroup) {
-      // Need to add clip-path to the group
-      // Search backwards for the <g> we just opened
-      for (let i = lines.length - 1; i >= 0; i--) {
-        if (lines[i]?.includes('<g ')) {
-          lines[i] = lines[i]!.replace('<g ', `<g clip-path="url(#${clipId})" `)
-          break
-        }
-      }
-    }
   }
 
   for (const path of layer.paths) {
@@ -241,122 +303,76 @@ function outlineToSVGPath(outline: Point[]): string {
   return parts.join(' ')
 }
 
-function renderRasterLayerSVG(lines: string[], layer: RasterLayer) {
-  const canvas = getRasterCanvas(layer.imageChunkId)
+function renderRasterLayerSVG(lines: string[], layer: RasterLayer | import('@/types').SmartObjectLayer) {
+  const canvas = layer.type === 'raster' ? getRasterCanvas(layer.imageChunkId) : smartCanvas(layer)
   if (!canvas) return
 
-  // Convert to base64 data URL
-  const tempCanvas = new OffscreenCanvas(layer.width, layer.height)
+  const width = layer.type === 'raster' ? layer.width : layer.cachedWidth
+  const height = layer.type === 'raster' ? layer.height : layer.cachedHeight
+  const tempCanvas = new OffscreenCanvas(width, height)
   const ctx = tempCanvas.getContext('2d')!
   ctx.drawImage(canvas, 0, 0)
 
   // Use canvas to get data URL synchronously via a regular canvas
   // OffscreenCanvas doesn't have toDataURL, so we encode the pixel data manually
-  const imageData = ctx.getImageData(0, 0, layer.width, layer.height)
-  const dataUrl = imageDataToBase64PNG(imageData, layer.width, layer.height)
+  const imageData = ctx.getImageData(0, 0, width, height)
+  const dataUrl = imageDataToBase64PNG(imageData, width, height)
 
   const t = layer.transform
   const attrs: string[] = []
   attrs.push(`x="${t.x}"`)
   attrs.push(`y="${t.y}"`)
-  attrs.push(`width="${layer.width}"`)
-  attrs.push(`height="${layer.height}"`)
+  attrs.push(`width="${width}"`)
+  attrs.push(`height="${height}"`)
   if (layer.opacity < 1) attrs.push(`opacity="${layer.opacity}"`)
 
-  const transforms: string[] = []
-  if (t.scaleX !== 1 || t.scaleY !== 1) transforms.push(`scale(${t.scaleX} ${t.scaleY})`)
-  if (t.rotation) transforms.push(`rotate(${t.rotation})`)
-  if (transforms.length > 0) attrs.push(`transform="${transforms.join(' ')}"`)
+  const transforms = buildTransformParts({ ...t, x: 0, y: 0 })
+  if (transforms.length > 0) {
+    transforms.unshift(`translate(${t.x} ${t.y})`)
+    transforms.push(`translate(${-t.x} ${-t.y})`)
+    attrs.push(`transform="${transforms.join(' ')}"`)
+  }
 
   attrs.push(`href="${dataUrl}"`)
   lines.push(`  <image ${attrs.join(' ')} />`)
 }
 
-/**
- * Encode ImageData to a base64 PNG data URL.
- * Uses a minimal PNG encoder (uncompressed) for environments without canvas.toDataURL.
- */
-function imageDataToBase64PNG(imageData: ImageData, width: number, height: number): string {
-  // Build raw RGBA rows with filter byte
-  const raw: number[] = []
+export function imageDataToBase64PNG(imageData: ImageData, width: number, height: number): string {
+  const stride = width * 4
+  const rows = new Uint8Array((stride + 1) * height)
   for (let y = 0; y < height; y++) {
-    raw.push(0) // filter: none
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4
-      raw.push(imageData.data[i]!, imageData.data[i + 1]!, imageData.data[i + 2]!, imageData.data[i + 3]!)
-    }
+    rows.set(imageData.data.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1)
   }
-  // Use deflate-less approach: store blocks (no compression)
-  const deflated = deflateStore(new Uint8Array(raw))
-
-  const crc32Table = buildCrc32Table()
-  const png: number[] = []
-
-  // PNG signature
-  png.push(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
-
-  // IHDR
-  const ihdr = new Uint8Array(13)
-  const ihdrView = new DataView(ihdr.buffer)
-  ihdrView.setUint32(0, width)
-  ihdrView.setUint32(4, height)
-  ihdr[8] = 8 // bit depth
-  ihdr[9] = 6 // color type: RGBA
-  ihdr[10] = 0 // compression
-  ihdr[11] = 0 // filter
-  ihdr[12] = 0 // interlace
-  writeChunk(png, 'IHDR', ihdr, crc32Table)
-
-  // IDAT
-  writeChunk(png, 'IDAT', deflated, crc32Table)
-
-  // IEND
-  writeChunk(png, 'IEND', new Uint8Array(0), crc32Table)
-
-  // Convert to base64
-  const bytes = new Uint8Array(png)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!)
-  return 'data:image/png;base64,' + btoa(binary)
+  const deflated = zlibSync(rows)
+  const png = new Uint8Array(8 + 3 * 12 + 13 + deflated.length)
+  const view = new DataView(png.buffer)
+  png.set([137, 80, 78, 71, 13, 10, 26, 10])
+  const header = new Uint8Array(13)
+  const fields = new DataView(header.buffer)
+  fields.setUint32(0, width)
+  fields.setUint32(4, height)
+  header[8] = 8
+  header[9] = 6
+  let offset = 8
+  for (const [type, data] of [
+    ['IHDR', header],
+    ['IDAT', deflated],
+    ['IEND', new Uint8Array()],
+  ] as const) {
+    view.setUint32(offset, data.length)
+    png.set(new TextEncoder().encode(type), offset + 4)
+    png.set(data, offset + 8)
+    const end = offset + 8 + data.length
+    view.setUint32(end, crc32(png.subarray(offset + 4, end), pngCrcTable))
+    offset = end + 4
+  }
+  // The JS argument limit is smaller than a single typical IDAT chunk.
+  const segments: string[] = []
+  for (let i = 0; i < png.length; i += 24576) segments.push(btoa(String.fromCharCode(...png.subarray(i, i + 24576))))
+  return 'data:image/png;base64,' + segments.join('')
 }
 
-function deflateStore(data: Uint8Array): Uint8Array {
-  // zlib header + uncompressed DEFLATE blocks
-  const maxBlock = 65535
-  const numBlocks = Math.ceil(data.length / maxBlock) || 1
-  const out = new Uint8Array(2 + data.length + numBlocks * 5 + 4) // zlib header + blocks + adler32
-  let pos = 0
-  out[pos++] = 0x78 // CMF
-  out[pos++] = 0x01 // FLG
-  let remaining = data.length
-  let offset = 0
-  while (remaining > 0) {
-    const blockLen = Math.min(remaining, maxBlock)
-    const last = remaining <= maxBlock ? 1 : 0
-    out[pos++] = last
-    out[pos++] = blockLen & 0xff
-    out[pos++] = (blockLen >> 8) & 0xff
-    out[pos++] = ~blockLen & 0xff
-    out[pos++] = (~blockLen >> 8) & 0xff
-    out.set(data.subarray(offset, offset + blockLen), pos)
-    pos += blockLen
-    offset += blockLen
-    remaining -= blockLen
-  }
-  // Adler-32
-  let a = 1,
-    b = 0
-  for (let i = 0; i < data.length; i++) {
-    a = (a + data[i]!) % 65521
-    b = (b + a) % 65521
-  }
-  const adler = ((b << 16) | a) >>> 0
-  out[pos++] = (adler >> 24) & 0xff
-  out[pos++] = (adler >> 16) & 0xff
-  out[pos++] = (adler >> 8) & 0xff
-  out[pos++] = adler & 0xff
-  return out.subarray(0, pos)
-}
+const pngCrcTable = buildCrc32Table()
 
 function buildCrc32Table(): Uint32Array {
   const table = new Uint32Array(256)
@@ -376,23 +392,6 @@ function crc32(data: Uint8Array, table: Uint32Array): number {
     crc = table[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8)
   }
   return (crc ^ 0xffffffff) >>> 0
-}
-
-function writeChunk(out: number[], type: string, data: Uint8Array, table: Uint32Array) {
-  // Length (4 bytes big-endian)
-  const len = data.length
-  out.push((len >> 24) & 0xff, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff)
-  // Type (4 ASCII bytes)
-  const typeBytes = new Uint8Array([type.charCodeAt(0), type.charCodeAt(1), type.charCodeAt(2), type.charCodeAt(3)])
-  out.push(...typeBytes)
-  // Data
-  out.push(...data)
-  // CRC over type + data
-  const crcData = new Uint8Array(4 + data.length)
-  crcData.set(typeBytes, 0)
-  crcData.set(data, 4)
-  const c = crc32(crcData, table)
-  out.push((c >> 24) & 0xff, (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff)
 }
 
 function renderTextLayerSVG(lines: string[], layer: TextLayer) {

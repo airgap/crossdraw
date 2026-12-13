@@ -1,3 +1,4 @@
+import { layoutText } from '@/render/text-layout'
 import { useEditorStore } from '@/store/editor.store'
 import { v4 as uuid } from 'uuid'
 import type { TextLayer } from '@/types'
@@ -510,99 +511,6 @@ export function textEditKeyDown(e: KeyboardEvent): boolean {
 }
 
 /**
- * Word-wrap text to fit within a given width for area text.
- * Returns wrapped display lines and a mapping from each source character index
- * to its (x, y, lineIdx) position on the wrapped output.
- */
-function wrapTextForOverlay(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-  lineH: number,
-): { lines: string[]; charPositions: Array<{ x: number; y: number; lineIdx: number }> } {
-  const paragraphs = text.split('\n')
-  const lines: string[] = []
-  const charPositions: Array<{ x: number; y: number; lineIdx: number }> = []
-  let srcIdx = 0
-
-  for (let pi = 0; pi < paragraphs.length; pi++) {
-    const para = paragraphs[pi]!
-    if (para === '') {
-      // Empty paragraph — still occupies a visual line
-      const li = lines.length
-      lines.push('')
-      charPositions[srcIdx] = { x: 0, y: li * lineH, lineIdx: li }
-      srcIdx++ // advance past the newline character
-      continue
-    }
-
-    const words = para.split(' ')
-    let currentLine = ''
-    let currentLineStartSrc = srcIdx
-
-    for (let wi = 0; wi < words.length; wi++) {
-      const word = words[wi]!
-      const separator = wi > 0 ? ' ' : ''
-      const testLine = currentLine + separator + word
-      const testWidth = ctx.measureText(testLine).width
-
-      if (testWidth > maxWidth && currentLine !== '') {
-        // Emit the current line and start a new one
-        const li = lines.length
-        lines.push(currentLine)
-        // Map char positions for this completed line
-        let x = 0
-        for (let ci = 0; ci < currentLine.length; ci++) {
-          charPositions[currentLineStartSrc + ci] = { x, y: li * lineH, lineIdx: li }
-          x = ctx.measureText(currentLine.slice(0, ci + 1)).width
-        }
-        // End-of-line position
-        charPositions[currentLineStartSrc + currentLine.length] = { x, y: li * lineH, lineIdx: li }
-
-        currentLineStartSrc += currentLine.length
-        // The space that caused the break: we consumed it but it maps to end of prev line
-        if (wi > 0) {
-          // The space before this word is at currentLineStartSrc
-          // It doesn't display, but advance past it
-          currentLineStartSrc++ // skip the space
-        }
-        currentLine = word
-      } else {
-        currentLine = testLine
-      }
-    }
-
-    // Emit remaining text of this paragraph
-    if (currentLine !== '' || lines.length === 0 || pi < paragraphs.length) {
-      const li = lines.length
-      lines.push(currentLine)
-      let x = 0
-      for (let ci = 0; ci < currentLine.length; ci++) {
-        charPositions[currentLineStartSrc + ci] = { x, y: li * lineH, lineIdx: li }
-        x = ctx.measureText(currentLine.slice(0, ci + 1)).width
-      }
-      charPositions[currentLineStartSrc + currentLine.length] = { x, y: li * lineH, lineIdx: li }
-    }
-
-    srcIdx += para.length
-    // Account for the newline between paragraphs (except after last paragraph)
-    if (pi < paragraphs.length - 1) {
-      srcIdx++ // the newline char
-    }
-  }
-
-  // Ensure end position exists
-  if (!charPositions[text.length]) {
-    const lastLine = lines.length - 1
-    const y = lastLine * lineH
-    const x = ctx.measureText(lines[lastLine] ?? '').width
-    charPositions[text.length] = { x, y, lineIdx: lastLine }
-  }
-
-  return { lines, charPositions }
-}
-
-/**
  * Render the text editing cursor and selection overlay.
  */
 export function renderTextEditOverlay(
@@ -628,7 +536,6 @@ export function renderTextEditOverlay(
   ctx.font = `${style}${weight}${layer.fontSize}px ${layer.fontFamily}`
   ctx.textBaseline = 'top'
 
-  const text = layer.text
   const lineH = layer.fontSize * (layer.lineHeight ?? 1.4)
 
   const isAreaText = layer.textMode === 'area' && layer.textWidth != null && layer.textWidth > 0
@@ -640,47 +547,20 @@ export function renderTextEditOverlay(
     lineIdx: number
   }
 
-  let charPositions: CharPos[]
-  let lines: string[]
-  let maxWidth: number
-  let totalHeight: number
-
-  if (isAreaText) {
-    const wrapped = wrapTextForOverlay(ctx, text, layer.textWidth!, lineH)
-    lines = wrapped.lines
-    charPositions = wrapped.charPositions
-    maxWidth = layer.textWidth!
-    totalHeight = layer.textHeight ?? lines.length * lineH
-  } else {
-    lines = text.split('\n')
-    charPositions = []
-    let charIdx = 0
-    for (let li = 0; li < lines.length; li++) {
-      const line = lines[li]!
-      const y = li * lineH
-      let x = 0
-      for (let ci = 0; ci < line.length; ci++) {
-        charPositions[charIdx] = { x, y, lineIdx: li }
-        x = ctx.measureText(line.slice(0, ci + 1)).width
-        charIdx++
-      }
-      // After last char of this line (or newline position)
-      charPositions[charIdx] = { x, y, lineIdx: li }
-      charIdx++ // for the newline char itself (except last line)
+  const charPositions: CharPos[] = []
+  const runs = layoutText(layer, (text) => ctx.measureText(text).width)
+  let maxWidth = 0
+  for (const run of runs) {
+    maxWidth = Math.max(maxWidth, run.width)
+    for (let i = 0; i <= run.text.length; i++) {
+      const x =
+        run.x +
+        ctx.measureText(run.text.slice(0, i)).width +
+        Math.min(i, Math.max(0, run.text.length - 1)) * (layer.letterSpacing ?? 0)
+      charPositions[run.start + i] = { x, y: run.y, lineIdx: run.line }
     }
-    // Ensure end position exists
-    if (!charPositions[text.length]) {
-      const lastLine = lines.length - 1
-      const y = lastLine * lineH
-      const x = ctx.measureText(lines[lastLine]!).width
-      charPositions[text.length] = { x, y, lineIdx: lastLine }
-    }
-    maxWidth = 0
-    for (const line of lines) {
-      maxWidth = Math.max(maxWidth, ctx.measureText(line).width)
-    }
-    totalHeight = lines.length * lineH
   }
+  const totalHeight = ((runs.at(-1)?.line ?? 0) + 1) * lineH
 
   // Draw selection highlight
   if (hasSelection()) {

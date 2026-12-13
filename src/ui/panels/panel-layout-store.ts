@@ -36,6 +36,7 @@ export interface PanelLayoutState {
 // ── Constants ──
 
 const STORAGE_KEY = 'crossdraw:panel-layout'
+let layoutKey = STORAGE_KEY
 const MIN_COLUMN_WIDTH = 180
 const MAX_COLUMN_WIDTH = 400
 export const MIN_GROUP_HEIGHT = 80
@@ -63,21 +64,13 @@ function makeDefaultLayout(): PanelLayoutState {
 // ── Persistence ──
 
 function loadFromStorage(): PanelLayoutState | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) return JSON.parse(raw)
-  } catch {
-    /* empty */
-  }
-  return null
+  if (typeof localStorage === 'undefined') return null
+  const raw = localStorage.getItem(layoutKey)
+  return raw === null ? null : JSON.parse(raw)
 }
 
 function saveToStorage(state: PanelLayoutState) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-  } catch {
-    /* empty */
-  }
+  if (typeof localStorage !== 'undefined') localStorage.setItem(layoutKey, JSON.stringify(state))
 }
 
 // ── Validation ──
@@ -116,6 +109,8 @@ function validateLayout(layout: PanelLayoutState): PanelLayoutState {
 // ── Store actions ──
 
 interface PanelLayoutActions {
+  switchLayout: (touchMode: boolean) => void
+  dockDrawingPanels: () => void
   // Tab focus
   focusTab: (tabId: string) => void
 
@@ -202,6 +197,21 @@ function getInitialState(): PanelLayoutState {
 
 export const usePanelLayoutStore = create<PanelLayoutStore>((set, get) => ({
   ...getInitialState(),
+
+  switchLayout(touchMode) {
+    const next = touchMode ? STORAGE_KEY + ':tablet' : STORAGE_KEY
+    if (next === layoutKey) return
+    layoutKey = next
+    set(getInitialState())
+  },
+
+  dockDrawingPanels() {
+    const { moveTab } = get()
+    moveTab('reference', 'left', 0)
+    moveTab('minimap', 'left', 1)
+    moveTab('layers', 'right', 0)
+    moveTab('brushes', 'right', 1)
+  },
 
   focusTab(tabId: string) {
     const state = get()

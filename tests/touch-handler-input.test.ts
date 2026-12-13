@@ -426,3 +426,56 @@ describe('touch-only gestures preserved', () => {
     ])
   })
 })
+
+describe('touch history gestures', () => {
+  function history() {
+    const { cbs, calls } = createCallbacks(() => false)
+    cbs.onHistoryGesture = (action) => calls.push([action])
+    attachTouchHandler(canvas as unknown as HTMLCanvasElement, cbs)
+    return calls
+  }
+
+  test('a short two or three finger tap fires once after the last finger lifts, with no viewport drift', () => {
+    const calls = history()
+    for (const n of [2, 3, 4]) {
+      for (let i = 1; i <= n; i++) canvas.fire('pointerdown', { pointerId: i, clientX: i * 40, timeStamp: i * 25 })
+      canvas.fire('pointermove', { pointerId: 1, clientX: 44, timeStamp: 120 })
+      for (let i = n; i > 1; i--) canvas.fire('pointerup', { pointerId: i, clientX: i * 40, timeStamp: 150 })
+      canvas.fire('pointerup', { pointerId: 1, clientX: 41, timeStamp: 200 })
+    }
+    expect(calls).toEqual([['undo'], ['redo']])
+    expect(useEditorStore.getState().viewport).toMatchObject({ zoom: 1, panX: 0, panY: 0 })
+  })
+
+  test('a pinch, long hold, cancelled contact or pen takeover never changes history', () => {
+    const calls = history()
+    for (const event of ['pinch', 'hold', 'cancel', 'pen']) {
+      canvas.fire('pointerdown', { pointerId: 1, timeStamp: 0 })
+      canvas.fire('pointerdown', { pointerId: 2, clientX: 100, timeStamp: 20 })
+      if (event === 'pinch') canvas.fire('pointermove', { pointerId: 2, clientX: 130, timeStamp: 60 })
+      if (event === 'pen') {
+        canvas.fire('pointerdown', { pointerId: 3, pointerType: 'pen', timeStamp: 80 })
+        canvas.fire('pointerup', { pointerId: 3, pointerType: 'pen', timeStamp: 90 })
+      }
+      canvas.fire(event === 'cancel' ? 'pointercancel' : 'pointerup', { pointerId: 2, clientX: 100, timeStamp: 110 })
+      canvas.fire('pointerup', { pointerId: 1, timeStamp: event === 'hold' ? 500 : 140 })
+    }
+    expect(kinds(calls)).toEqual(['down', 'up'])
+    expect(useEditorStore.getState().viewport.zoom).toBeCloseTo(1.3)
+  })
+
+  test('hover and barrel metadata reach consumers without a hover stroke', () => {
+    const { cbs, calls } = createCallbacks()
+    cbs.onPenHover = (e) => calls.push(['hover', e.tiltX, e.tiltY])
+    cbs.onPointerDown = (_x, _y, _button, _shift, _pressure, _type, pen) => calls.push(['down', pen!.buttons])
+    attachTouchHandler(canvas as unknown as HTMLCanvasElement, cbs)
+    canvas.fire('pointermove', { pointerType: 'pen', pressure: 0, tiltX: 26, tiltY: -11 })
+    canvas.fire('pointerdown', { pointerType: 'pen', pressure: 0.2, buttons: 32 })
+    canvas.fire('pointercancel', { pointerType: 'pen', pressure: 0 })
+    expect(calls).toEqual([
+      ['hover', 26, -11],
+      ['down', 32],
+      ['up', 0, 'pen', true],
+    ])
+  })
+})

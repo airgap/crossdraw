@@ -73,31 +73,32 @@ type PixelLayer = {
   type: string
   imageChunkId?: string
   patternImageId?: string
+  meshWarp?: { sourceChunkId: string }
   mask?: PixelLayer
   children?: PixelLayer[]
   slotDefaultContent?: PixelLayer[]
   slotContent?: Record<string, PixelLayer[]>
 }
 
-export function collectRasterChunks(doc: {
-  artboards: { layers: PixelLayer[] }[]
+type PixelDocument = {
+  artboards: { layers: PixelLayer[]; animation?: { cels?: Record<string, PixelLayer[]> } }[]
   symbols?: { layers: PixelLayer[] }[]
-  assets?: { patterns: { imageChunkId: string }[] }
-}): Record<string, { width: number; height: number; data: Uint8Array }> {
-  const chunks: Record<string, { width: number; height: number; data: Uint8Array }> = Object.create(null)
+  assets?: { patterns?: { imageChunkId: string }[] }
+}
 
+export type RasterChunks = Record<string, { width: number; height: number; data: Uint8Array }>
+
+export function rasterReferences(doc: PixelDocument) {
+  const references = new Set<string>()
   function collect(id: string) {
-    if (chunks[id]) return
-    const image = store.get(id)
-    if (!image) throw new Error(`Missing raster data for "${id}"`)
-    const { width, height, data } = image
-    chunks[id] = { width, height, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) }
+    if (typeof id !== 'string' || !id) throw new Error('Invalid pixel reference')
+    references.add(id)
   }
-
   function visit(layer: PixelLayer) {
     if (layer.type === 'raster') {
       if (!layer.imageChunkId) throw new Error('Raster layer has no pixel reference')
       collect(layer.imageChunkId)
+      if (layer.meshWarp) collect(layer.meshWarp.sourceChunkId)
     }
     if (layer.type === 'fill' && layer.patternImageId) collect(layer.patternImageId)
     if (layer.mask) visit(layer.mask)
@@ -108,14 +109,29 @@ export function collectRasterChunks(doc: {
     }
   }
 
-  for (const board of doc.artboards) board.layers.forEach(visit)
+  for (const board of doc.artboards) {
+    board.layers.forEach(visit)
+    if (board.animation?.cels) for (const layers of Object.values(board.animation.cels)) layers.forEach(visit)
+  }
   doc.symbols?.forEach((symbol) => symbol.layers.forEach(visit))
-  doc.assets?.patterns.forEach((pattern) => collect(pattern.imageChunkId))
+  doc.assets?.patterns?.forEach((pattern) => collect(pattern.imageChunkId))
+  return references
+}
+
+export function collectRasterChunks(doc: PixelDocument, pixels = getRasterData): RasterChunks {
+  const chunks: RasterChunks = Object.create(null)
+  for (const id of rasterReferences(doc)) {
+    const image = pixels(id)
+    if (!image) throw new Error(`Missing raster data for "${id}"`)
+    const { width, height, data } = image
+    chunks[id] = { width, height, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) }
+  }
   return chunks
 }
 
 /** Restore raster chunks from deserialized data into the store. */
-export function restoreRasterChunks(chunks: Record<string, { width: number; height: number; data: Uint8Array }>) {
+export function restoreRasterChunks(chunks: RasterChunks) {
+  const staged = new Map<string, ImageData>()
   for (const [id, chunk] of Object.entries(chunks)) {
     const pixelData = new Uint8ClampedArray(chunk.data)
     let imageData: ImageData
@@ -130,6 +146,7 @@ export function restoreRasterChunks(chunks: Record<string, { width: number; heig
         colorSpace: 'srgb',
       } as unknown as ImageData
     }
-    storeRasterData(id, imageData)
+    staged.set(id, imageData)
   }
+  for (const [id, image] of staged) storeRasterData(id, image)
 }

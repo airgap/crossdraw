@@ -79,7 +79,11 @@ export interface CommentReply {
   createdAt: string
 }
 
+export type DocumentUnit = 'px' | 'in' | 'cm' | 'mm' | 'pt'
+
 export interface DocumentMetadata {
+  dpi?: number
+  unit?: DocumentUnit
   title: string
   author: string
   created: string // ISO8601
@@ -168,6 +172,7 @@ export interface FillLayer extends BaseLayer {
   color?: string
   gradient?: Gradient
   patternScale?: number
+  patternRotation?: number
   patternImageId?: string
 }
 
@@ -201,6 +206,7 @@ export interface SmartObjectLayer extends BaseLayer {
 }
 
 export interface BaseLayer {
+  comicRole?: 'frame' | 'tone' | 'lettering'
   id: string
   name: string
   visible: boolean
@@ -210,7 +216,11 @@ export interface BaseLayer {
   transform: Transform
   /** @deprecated Use FilterLayer in the layer stack instead */
   effects?: Effect[]
+  /** A run of clipped siblings shares the nearest unclipped sibling’s coverage. */
+  clipToBelow?: boolean
   mask?: Layer
+  /** PSD user masks can have white coverage outside their stored rectangle. */
+  maskDefault?: number
   /** Mask type: 'vector' uses path clipping (default), 'alpha' uses luminance as alpha. */
   maskType?: 'vector' | 'alpha'
   constraints?: {
@@ -232,7 +242,7 @@ export interface BaseLayer {
       transform?: Partial<Transform>
       /** For text layers */
       fontSize?: number
-      textAlign?: 'left' | 'center' | 'right'
+      textAlign?: 'left' | 'center' | 'right' | 'justify'
     }
   >
   /** Prototype interactions attached to this layer. */
@@ -391,6 +401,8 @@ export interface VectorLayer extends BaseLayer {
 
 export interface RasterLayer extends BaseLayer {
   type: 'raster'
+  alphaLock?: boolean
+  meshWarp?: { sourceChunkId: string; grid: { x: number; y: number }[][]; renderedChecksum: number }
   /** Key into the raster data store (pixel data stored outside Immer) */
   imageChunkId: string
   width: number
@@ -400,10 +412,14 @@ export interface RasterLayer extends BaseLayer {
 }
 
 export interface GroupLayer extends BaseLayer {
+  comicFrame?: { kind: 'panel' | 'balloon'; width: number; height: number; gutter: number }
+  /** Ink uses ordinary vector children so readers without ink tools retain the artwork. */
+  inkLayer?: true
   type: 'group'
   children: Layer[]
   /** Auto-layout configuration. When set, children are arranged automatically. */
   autoLayout?: AutoLayoutConfig
+  scrollRegion?: { width: number; height: number }
   /** Marks this group as a content slot within a symbol definition. */
   isSlot?: boolean
   /** Name identifying this slot (used as key in SymbolInstanceLayer.slotContent). */
@@ -443,6 +459,7 @@ export interface AutoLayoutConfig {
   alignItems: 'start' | 'center' | 'end' | 'stretch' // cross-axis alignment
   justifyContent: 'start' | 'center' | 'end' | 'space-between' // main-axis distribution
   wrap: boolean // wrap to next line
+  wrapSize?: number
   layoutMode?: 'flex' | 'grid' // default 'flex' for backwards compatibility
   gridConfig?: GridLayoutConfig
 }
@@ -492,6 +509,7 @@ export type FilterParams =
   | BrightnessContrastEffectParams
   | ShadowHighlightEffectParams
   | ExposureEffectParams
+  | { kind: 'gradient-map'; color: string; endColor: string }
   | PhotoFilterEffectParams
   | BlackWhiteMixerEffectParams
   | WaveEffectParams
@@ -577,7 +595,9 @@ export interface TextLayer extends BaseLayer {
   fontSize: number
   fontWeight: 'normal' | 'bold'
   fontStyle: 'normal' | 'italic'
-  textAlign: 'left' | 'center' | 'right'
+  textAlign: 'left' | 'center' | 'right' | 'justify'
+  wordSpacing?: number
+  baselineShift?: number
   lineHeight: number
   letterSpacing: number
   color: string
@@ -803,6 +823,9 @@ export interface Effect {
     | 'find-edges'
     | 'solarize'
     | 'wind'
+    | 'gradient-map'
+    | 'edge-stroke'
+    | 'inner-glow'
     | 'bevel-emboss'
     | 'color-overlay'
     | 'gradient-overlay'
@@ -856,6 +879,9 @@ export interface Effect {
     | FindEdgesEffectParams
     | SolarizeEffectParams
     | WindEffectParams
+    | { kind: 'gradient-map'; color: string; endColor: string }
+    | { kind: 'edge-stroke'; color: string; endColor?: string; size: number; position: 'inside' | 'outside' | 'center' }
+    | { kind: 'inner-glow'; color: string; size: number; choke: number; blendMode: 'normal' | 'multiply' | 'screen' }
     | BevelEmbossEffectParams
     | ColorOverlayEffectParams
     | GradientOverlayEffectParams
@@ -1360,7 +1386,7 @@ export interface SymbolInstanceLayer extends BaseLayer {
   type: 'symbol-instance'
   symbolId: string
   /** Override properties per nested layer id. */
-  overrides?: Record<string, Partial<{ visible: boolean; opacity: number; fill: Fill | null }>>
+  overrides?: Record<string, Partial<{ visible: boolean; opacity: number; fill: Fill | null; text: string }>>
   /** Component property values for this instance. */
   propertyValues?: Record<string, string | boolean>
   /** Active variant name. */
@@ -1401,7 +1427,16 @@ export type InteractionAction =
   | { type: 'url'; url: string }
 
 export interface Transition {
-  type: 'instant' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down' | 'push-left' | 'push-right'
+  type:
+    | 'instant'
+    | 'smart-animate'
+    | 'dissolve'
+    | 'slide-left'
+    | 'slide-right'
+    | 'slide-up'
+    | 'slide-down'
+    | 'push-left'
+    | 'push-right'
   duration: number // ms
   easing: 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out'
 }
@@ -1420,6 +1455,7 @@ export interface BrushSettings {
 // --- Frame-by-frame animation timeline ---
 
 export interface AnimationFrame {
+  celId?: string
   id: string
   name: string
   duration: number // ms, 0 = use default from fps
@@ -1428,6 +1464,8 @@ export interface AnimationFrame {
 }
 
 export interface AnimationTimeline {
+  cels?: Record<string, Layer[]>
+  onionSkin?: boolean
   frames: AnimationFrame[]
   fps: number // default 12
   loop: boolean

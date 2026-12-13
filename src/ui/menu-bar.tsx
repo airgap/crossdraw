@@ -1,3 +1,6 @@
+import { editSource } from '@/ui/source-editor'
+import { chooseLinkedImage, refreshLinkedImages } from '@/layers/linked-image'
+import { choosePattern } from '@/ui/pattern-controls'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { getWorkspacePresets, saveWorkspacePreset, loadWorkspacePreset, resetWorkspace } from '@/ui/workspace-presets'
@@ -28,7 +31,6 @@ const lazyImport = {
   batchExport: () => import('@/io/batch-export'),
   designTokens: () => import('@/io/design-tokens'),
   importImage: () => import('@/tools/import-image'),
-  psdImport: () => import('@/io/psd-import'),
   sketchImport: () => import('@/io/sketch-import'),
   figmaImport: () => import('@/io/figma-import'),
   booleanOps: () => import('@/tools/boolean-ops'),
@@ -178,6 +180,7 @@ function buildRecentFilesSubmenu(): MenuItem[] {
 function buildMenus(): MenuDef[] {
   const store = () => useEditorStore.getState()
 
+  const sourceLayer = () => getActiveArtboard()?.layers.find((l) => l.id === store().selection.layerIds[0])
   const fileMenu: MenuDef = {
     label: 'File',
     items: [
@@ -207,6 +210,19 @@ function buildMenus(): MenuDef[] {
         action: () => store().saveAs(),
       },
       {
+        label: 'Save Copy…',
+        shortcut: '',
+        action: () => store().saveCopy(),
+      },
+      {
+        label: 'Export layered PSD…',
+        shortcut: '',
+        action: async () => {
+          const { downloadPSD } = await import('@/io/psd-export')
+          await downloadPSD(store().document)
+        },
+      },
+      {
         label: 'Save to Cloud',
         shortcut: '',
         action: () => store().saveToCloud(),
@@ -231,24 +247,8 @@ function buildMenus(): MenuDef[] {
           input.onchange = async () => {
             const file = input.files?.[0]
             if (!file) return
-            try {
-              const buffer = await file.arrayBuffer()
-              const { importPSD } = await lazyImport.psdImport()
-              const doc = await importPSD(buffer)
-              const title = file.name.replace(/\.[^.]+$/, '') || 'PSD Import'
-              doc.metadata.title = title
-              useEditorStore.setState({
-                document: doc,
-                history: [],
-                historyIndex: -1,
-                selection: { layerIds: [] },
-                isDirty: false,
-                filePath: null,
-              })
-            } catch (err) {
-              console.error('PSD import failed:', err)
-              addToast(`PSD import failed: ${err instanceof Error ? err.message : err}`, 'error')
-            }
+            const { openFileAsDocument } = await import('@/io/open-file')
+            await openFileAsDocument(file)
           }
           input.click()
         },
@@ -889,6 +889,15 @@ function buildMenus(): MenuDef[] {
     label: 'Layer',
     items: [
       {
+        label: 'Add comic panel',
+        action: async () => (await import('@/tools/comic-frame')).insertComicFrame('panel'),
+      },
+      {
+        label: 'Add speech balloon',
+        action: async () => (await import('@/tools/comic-frame')).insertComicFrame('balloon'),
+      },
+      { label: '', divider: true },
+      {
         label: 'Group',
         shortcut: 'Ctrl+G',
         action: () => {
@@ -1000,11 +1009,7 @@ function buildMenus(): MenuDef[] {
           },
           {
             label: 'Pattern...',
-            action: () => {
-              const s = store()
-              const artboard = getActiveArtboard()
-              if (artboard) s.addFillLayer(artboard.id, 'pattern', { patternScale: 1 })
-            },
+            action: choosePattern,
             disabled: () => !getActiveArtboard(),
           },
         ],
@@ -1026,17 +1031,57 @@ function buildMenus(): MenuDef[] {
       },
       { label: '', divider: true },
       {
+        label: 'Edit mesh…',
+        disabled: () => sourceLayer()?.type !== 'raster' || !!sourceLayer()?.locked,
+        action: () => {
+          const layer = sourceLayer()
+          if (layer?.type === 'raster') editSource(layer)
+        },
+      },
+      {
+        label: 'Bake mesh',
+        disabled: () => {
+          const layer = sourceLayer()
+          return layer?.type !== 'raster' || !layer.meshWarp || layer.locked
+        },
+        action: () => {
+          const layer = sourceLayer()
+          if (layer?.type === 'raster' && layer.meshWarp)
+            store().updateLayer(getActiveArtboard()!.id, layer.id, { meshWarp: undefined })
+        },
+      },
+      {
         label: 'Smart Objects',
         submenu: [
           {
             label: 'Convert to Smart Object',
-            action: () => {
-              const s = store()
-              const artboard = getActiveArtboard()
-              if (!artboard) return
-              const layerId = s.selection.layerIds[0]
-              if (!layerId) return
-              s.convertToSmartObject(artboard.id, layerId)
+            action: async () => {
+              const board = getActiveArtboard()
+              const layer = sourceLayer()
+              if (!board || !layer || layer.locked) return
+              try {
+                if (layer.type === 'raster') return store().convertToSmartObject(board.id, layer.id)
+                if (
+                  !window.confirm(
+                    'Create an embedded pixel copy at artboard resolution? Undo restores the original layer.',
+                  )
+                )
+                  return
+                const { renderArtboardCanvas } = await import('@/io/raster-export')
+                const canvas = await renderArtboardCanvas({
+                  ...board,
+                  backgroundColor: 'transparent',
+                  layers: [{ ...layer, opacity: 1, visible: true, blendMode: 'normal' }],
+                })
+                if (!getActiveArtboard()?.layers.includes(layer)) throw new Error('Selected layer changed.')
+                store().convertToSmartObject(
+                  board.id,
+                  layer.id,
+                  canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height),
+                )
+              } catch (error) {
+                addToast(String(error), 'error')
+              }
             },
             disabled: () => {
               const s = store()
@@ -1050,17 +1095,18 @@ function buildMenus(): MenuDef[] {
           {
             label: 'Edit Contents',
             action: () => {
-              // Editing smart object contents would open a sub-document
-              // This is a UI entry point; actual editing is handled by the smart-object module
+              const layer = sourceLayer()
+              if (layer?.type === 'smart-object') editSource(layer)
             },
-            disabled: () => {
-              const s = store()
-              if (!getActiveArtboard() || s.selection.layerIds.length === 0) return true
-              const artboard = getActiveArtboard()!
-              const layerId = s.selection.layerIds[0]!
-              const layer = artboard.layers.find((l) => l.id === layerId)
-              return !layer || layer.type !== 'smart-object'
+            disabled: () => sourceLayer()?.type !== 'smart-object' || !!sourceLayer()?.locked,
+          },
+          {
+            label: 'Link or refresh image…',
+            action: () => {
+              const layer = sourceLayer()
+              if (layer?.type === 'smart-object') return chooseLinkedImage(layer)
             },
+            disabled: () => sourceLayer()?.type !== 'smart-object' || !!sourceLayer()?.locked,
           },
           {
             label: 'Rasterize',
@@ -1070,7 +1116,11 @@ function buildMenus(): MenuDef[] {
               if (!artboard) return
               const layerId = s.selection.layerIds[0]
               if (!layerId) return
-              s.rasterizeSmartObject(artboard.id, layerId)
+              try {
+                s.rasterizeSmartObject(artboard.id, layerId)
+              } catch (error) {
+                addToast(String(error), 'error')
+              }
             },
             disabled: () => {
               const s = store()
@@ -1415,6 +1465,40 @@ function buildMenus(): MenuDef[] {
             action: () => addFilterLayerToArtboard('color-balance', { shadows: 0, midtones: 0, highlights: 0 }),
           },
           { label: '', divider: true },
+          {
+            label: 'Gradient Map',
+            action: () => addFilterLayerToArtboard('gradient-map'),
+          },
+          {
+            label: 'Photo Filter',
+            action: () => addFilterLayerToArtboard('photo-filter'),
+          },
+          {
+            label: 'Selective Color',
+            action: () => addFilterLayerToArtboard('selective-color'),
+          },
+          {
+            label: 'Color Lookup…',
+            action: () => {
+              const board = getActiveArtboard()
+              const input = document.createElement('input')
+              input.type = 'file'
+              input.accept = '.cube'
+              input.onchange = async () => {
+                const file = input.files?.[0]
+                if (!file) return
+                try {
+                  const { parseCubeLUT } = await import('@/filters/lut')
+                  const lut = parseCubeLUT(await file.text())
+                  if (getActiveArtboard() === board)
+                    addFilterLayerToArtboard('lut', { size: lut.size, lutData: Array.from(lut.data) })
+                } catch (error) {
+                  addToast(`Could not open color lookup — ${(error as Error).message}`, 'error')
+                }
+              }
+              input.click()
+            },
+          },
           {
             label: 'Posterize',
             action: () => addFilterLayerToArtboard('color-adjust', { adjustType: 'posterize', levels: 4 }),
@@ -2176,6 +2260,10 @@ export function MenuBar() {
   const barRef = useRef<HTMLDivElement>(null)
   const [menuVersion, setMenuVersion] = useState(0)
   const menus = useRef(buildMenus())
+  useEffect(() => {
+    window.addEventListener('focus', refreshLinkedImages)
+    return () => window.removeEventListener('focus', refreshLinkedImages)
+  }, [])
   // Rebuild menus when AI toggle changes
   useEffect(() => {
     const handler = () => {
@@ -2226,9 +2314,9 @@ export function MenuBar() {
   }, [])
 
   const handleItemClick = useCallback((item: MenuItem) => {
-    if (isDisabled(item) || !item.action) return
+    if (isDisabled(item)) return
     setOpenMenu(null)
-    item.action()
+    item.action?.()
   }, [])
 
   return (

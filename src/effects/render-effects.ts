@@ -1,3 +1,4 @@
+import { applyEdgeStyle } from '@/effects/ink-effects'
 import type {
   Effect,
   BlurParams,
@@ -246,6 +247,11 @@ export function applyEffects(sourceCanvas: OffscreenCanvas, effects: Effect[]): 
         break
       case 'lens-blur':
         current = applyLensBlurEffect(current, effect.params as LensBlurEffectParams)
+        break
+      case 'gradient-map':
+      case 'edge-stroke':
+      case 'inner-glow':
+        current = putPixels(current, applyEdgeStyle(getPixels(current), effect.params, effect.opacity))
         break
       case 'bevel-emboss':
         current = applyBevelEmbossEffect(current, effect.params as BevelEmbossEffectParams)

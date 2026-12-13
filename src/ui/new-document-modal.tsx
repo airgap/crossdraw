@@ -1,11 +1,13 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
+import { defaultUnit, pixelsPerUnit } from '@/math/units'
+import type { DocumentUnit } from '@/types'
 import { FocusTrap } from '@/ui/focus-trap'
 
 interface NewDocumentSettings {
   title: string
   width: number
   height: number
-  unit: 'px' | 'in' | 'cm' | 'mm'
+  unit: DocumentUnit
   dpi: number
   colorspace: 'srgb' | 'p3' | 'adobe-rgb'
   backgroundColor: string
@@ -37,6 +39,7 @@ const UNITS: { value: NewDocumentSettings['unit']; label: string }[] = [
   { value: 'in', label: 'Inches' },
   { value: 'cm', label: 'Centimeters' },
   { value: 'mm', label: 'Millimeters' },
+  { value: 'pt', label: 'Points' },
 ]
 const COLORSPACES: { value: NewDocumentSettings['colorspace']; label: string }[] = [
   { value: 'srgb', label: 'sRGB' },
@@ -44,34 +47,8 @@ const COLORSPACES: { value: NewDocumentSettings['colorspace']; label: string }[]
   { value: 'adobe-rgb', label: 'Adobe RGB' },
 ]
 
-function pxToUnit(px: number, unit: NewDocumentSettings['unit'], dpi: number): number {
-  switch (unit) {
-    case 'px':
-      return px
-    case 'in':
-      return px / dpi
-    case 'cm':
-      return (px / dpi) * 2.54
-    case 'mm':
-      return (px / dpi) * 25.4
-  }
-}
-
-function unitToPx(val: number, unit: NewDocumentSettings['unit'], dpi: number): number {
-  switch (unit) {
-    case 'px':
-      return Math.round(val)
-    case 'in':
-      return Math.round(val * dpi)
-    case 'cm':
-      return Math.round((val / 2.54) * dpi)
-    case 'mm':
-      return Math.round((val / 25.4) * dpi)
-  }
-}
-
 function formatUnitValue(px: number, unit: NewDocumentSettings['unit'], dpi: number): string {
-  const val = pxToUnit(px, unit, dpi)
+  const val = px / pixelsPerUnit(unit, dpi)
   if (unit === 'px') return String(val)
   return val.toFixed(2)
 }
@@ -88,13 +65,14 @@ export function NewDocumentModal({
     colorspace: 'srgb' | 'p3' | 'adobe-rgb'
     backgroundColor: string
     dpi: number
+    unit: DocumentUnit
   }) => void
 }) {
   const [settings, setSettings] = useState<NewDocumentSettings>({
     title: 'Untitled',
     width: 1920,
     height: 1080,
-    unit: 'px',
+    unit: defaultUnit(),
     dpi: 72,
     colorspace: 'srgb',
     backgroundColor: '#ffffff',
@@ -174,6 +152,7 @@ export function NewDocumentModal({
       colorspace: settings.colorspace,
       backgroundColor: settings.transparentBackground ? 'transparent' : settings.backgroundColor,
       dpi: settings.dpi,
+      unit: settings.unit,
     })
   }
 
@@ -275,7 +254,7 @@ export function NewDocumentModal({
                     value={widthDisplay}
                     onChange={(e) => {
                       const val = parseFloat(e.target.value)
-                      if (!isNaN(val)) setWidth(unitToPx(val, settings.unit, settings.dpi))
+                      if (!isNaN(val)) setWidth(Math.round(val * pixelsPerUnit(settings.unit, settings.dpi)))
                     }}
                     onBlur={() => {
                       aspectRatio.current = settings.width / settings.height
@@ -312,7 +291,7 @@ export function NewDocumentModal({
                     value={heightDisplay}
                     onChange={(e) => {
                       const val = parseFloat(e.target.value)
-                      if (!isNaN(val)) setHeight(unitToPx(val, settings.unit, settings.dpi))
+                      if (!isNaN(val)) setHeight(Math.round(val * pixelsPerUnit(settings.unit, settings.dpi)))
                     }}
                     onBlur={() => {
                       aspectRatio.current = settings.width / settings.height

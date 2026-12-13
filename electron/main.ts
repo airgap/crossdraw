@@ -237,7 +237,10 @@ ipcMain.handle('file:open-dialog', async () => {
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, {
     filters: [
-      { name: 'All Supported', extensions: ['crow', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] },
+      {
+        name: 'All Supported',
+        extensions: ['crow', 'psd', 'pdf', 'tif', 'tiff', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'],
+      },
       { name: 'Crossdraw Files', extensions: ['crow'] },
       { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] },
       { name: 'SVG', extensions: ['svg'] },

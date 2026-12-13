@@ -1,9 +1,20 @@
+import { createSmartObject, rasterizeToRasterLayer, updateSmartObject, imageDataToBase64 } from '@/layers/smart-object'
+import { endSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
+import { endMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
+import { defaultSelectiveColorParams } from '@/filters/selective-color'
+import { useHistoryBrush } from '@/tools/history-brush'
+import { detachedInstance } from '@/tools/symbols'
+import { applyConstraints } from '@/tools/constraints'
+import { defaultUnit } from '@/math/units'
+import { cancelEraserStroke, endEraserStroke, isEraserDrawing } from '@/tools/eraser'
+import { writeArtwork } from '@/io/write-artwork'
 import { create } from 'zustand'
 import { MIN_ZOOM, MAX_ZOOM } from '@/math/viewport-constants'
 import { v4 as uuid } from 'uuid'
 import { enablePatches, produce, produceWithPatches, applyPatches, type Patch } from 'immer'
 import type {
   DesignDocument,
+  DocumentUnit,
   Artboard,
   Layer,
   VectorLayer,
@@ -61,6 +72,7 @@ import { defaultVariableValue as varDefaultValue, wouldCreateCycle } from '@/var
 import { generateBlend, createBlendGroup } from '@/tools/blend-tool'
 import { generateRepeaterInstances, createRepeaterGroup } from '@/tools/repeater'
 import { createDefaultPerspectiveConfig } from '@/render/perspective-grid'
+import { copyCel, frameLayers, prepareCels, selectCel } from '@/animation/cels'
 import { createTimeline, startPlayback, stopPlayback } from '@/animation/timeline'
 
 enablePatches()
@@ -231,6 +243,7 @@ export interface EditorState {
 
   // Frame-by-frame animation
   animationPlaying: boolean
+  playbackArtboardId?: string
   animationCurrentFrame: number
   animationFps: number
 
@@ -242,6 +255,7 @@ export interface EditorState {
 export interface EditorActions {
   // Document
   newDocument: (opts?: NewDocumentOptions) => void
+  setDocumentUnit: (unit: DocumentUnit) => void
 
   // Artboard
   addArtboard: (name: string, width: number, height: number) => void
@@ -255,7 +269,14 @@ export interface EditorActions {
    * Add a layer with an undo entry. When `selectionBefore` is given, the new layer is
    * selected and undo/redo restore `selectionBefore` / the new layer's selection.
    */
-  addLayer: (artboardId: string, layer: Layer, selectionBefore?: SelectionState) => void
+  editInk: (
+    artboardId: string,
+    groupId: string,
+    description: string,
+    edit: (children: Layer[]) => void,
+    selectedPath?: string,
+  ) => void
+  addLayer: (artboardId: string, layer: Layer, selectionBefore?: SelectionState, beforeLayerId?: string) => void
   /** Insert without creating an undo entry — for in-progress previews that commit via addLayer. */
   addLayerSilent: (artboardId: string, layer: Layer) => void
   /** Remove a top-level layer without creating an undo entry — for discarding previews. */
@@ -325,7 +346,7 @@ export interface EditorActions {
   addCloneLayer: (artboardId: string, sourceLayerId: string, offsetX?: number, offsetY?: number) => void
 
   // Smart objects
-  convertToSmartObject: (artboardId: string, layerId: string) => void
+  convertToSmartObject: (artboardId: string, layerId: string, rendered?: ImageData) => void
   rasterizeSmartObject: (artboardId: string, layerId: string) => void
 
   // Masks
@@ -366,6 +387,7 @@ export interface EditorActions {
   // File save
   save: () => Promise<void>
   saveAs: () => Promise<void>
+  saveCopy: () => Promise<void>
 
   // Pixel preview
   togglePixelPreview: () => void
@@ -397,6 +419,7 @@ export interface EditorActions {
   toggleTouchMode: () => void
 
   // Symbols
+  detachInstance: (artboardId: string, instanceId: string) => void
   createSymbolDefinition: (name: string, layerIds: string[]) => void
   deleteSymbolDefinition: (symbolId: string) => void
   createSymbolInstance: (artboardId: string, symbolId: string) => void
@@ -576,6 +599,8 @@ export interface EditorActions {
   // Frame-by-frame animation timeline
   initTimeline: (artboardId: string, fps?: number) => void
   addAnimationFrame: (artboardId: string, afterIndex?: number) => void
+  holdAnimationFrame: (artboardId: string, index: number) => void
+  toggleOnionSkin: (artboardId: string) => void
   duplicateAnimationFrame: (artboardId: string, index: number) => void
   deleteAnimationFrame: (artboardId: string, index: number) => void
   reorderAnimationFrame: (artboardId: string, from: number, to: number) => void
@@ -597,6 +622,7 @@ export interface EditorActions {
 }
 
 interface NewDocumentOptions {
+  unit?: DocumentUnit
   title?: string
   width?: number
   height?: number
@@ -611,6 +637,8 @@ function createDefaultDocument(opts: NewDocumentOptions = {}): DesignDocument {
   return {
     id: uuid(),
     metadata: {
+      unit: opts.unit ?? defaultUnit(),
+      dpi: opts.dpi ?? 72,
       title,
       author: '',
       created: new Date().toISOString(),
@@ -657,6 +685,25 @@ function createDefaultVectorLayer(name = 'Layer'): VectorLayer {
 }
 
 const MAX_HISTORY = 200
+const RASTER_HISTORY_BYTES = 128 * 1024 * 1024
+
+function appendHistory(state: EditorState, entry: HistoryEntry) {
+  const entries = state.history.slice(0, state.historyIndex + 1)
+  entries.push(entry)
+  let bytes = 0
+  let start = entries.length
+  while (start > 0 && entries.length - start < MAX_HISTORY) {
+    const candidate = entries[start - 1]!
+    for (const id of [candidate.rasterBeforeId, candidate.rasterAfterId]) {
+      if (id !== undefined) bytes += getSnapshot(id)!.data.byteLength
+    }
+    // Retain the most recent undo even if a single edit exceeds the budget.
+    if (bytes > RASTER_HISTORY_BYTES && start < entries.length) break
+    start--
+  }
+  const history = entries.slice(start)
+  return { history, historyIndex: history.length - 1, isDirty: true }
+}
 
 /** Compute bounding box of pixels that differ between two ImageData buffers. */
 function computeDirtyBBox(a: ImageData, b: ImageData): { x: number; y: number; w: number; h: number } | null {
@@ -707,9 +754,9 @@ function extractRegion(
 /** Apply a raster snapshot region back onto the live ImageData + render cache. */
 function applyRasterSnapshot(snapshotId: number) {
   const snap = getSnapshot(snapshotId)
-  if (!snap) return
+  if (!snap) throw new Error('Missing raster history region')
   const target = getRasterData(snap.chunkId)
-  if (!target) return
+  if (!target) throw new Error('Missing raster history target')
   const td = target.data
   const tw = target.width
   const { x, y, width: w, height: h, data: sd } = snap
@@ -723,6 +770,44 @@ function applyRasterSnapshot(snapshotId: number) {
 }
 
 export const useEditorStore = create<EditorState & EditorActions>()((set, get) => {
+  async function saveFile(mode: 'save' | 'as' | 'copy') {
+    endStroke()
+    endSmudgeStroke()
+    endMixerStroke()
+    endEraserStroke()
+    endPencilStroke()
+    const { document, filePath, history, historyIndex } = get()
+    try {
+      const buffer = encodeDocument(document)
+      let path = filePath
+      if (isElectron()) {
+        const api = window.electronAPI!
+        path = mode === 'save' && filePath ? filePath : await api.fileSaveDialog()
+        if (!path) return
+        if (mode === 'copy' && path === filePath) throw new Error('Choose a different destination for the copy.')
+        await api.fileSave(path, buffer)
+      } else {
+        const name = document.metadata.title || 'Untitled'
+        const result = await writeArtwork(buffer, name + (mode === 'copy' ? ' copy.crow' : '.crow'))
+        if (result === 'cancelled') return
+        if (result === 'download') {
+          addToast('Download requested. Reopen the file to verify it.', 'info')
+          return
+        }
+      }
+      if (mode === 'copy') {
+        addToast('Copy saved.', 'success')
+        return
+      }
+      const latest = get()
+      if (latest.document === document && latest.history === history && latest.historyIndex === historyIndex)
+        set({ filePath: path, isDirty: false })
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return
+      addToast(`Failed to save: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+
   /**
    * Apply a mutation to `document` via Immer, record patches for undo/redo.
    */
@@ -739,24 +824,14 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     const [nextDoc, patches, inversePatches] = produceWithPatches(state.document, recipe)
     if (patches.length === 0) return // no-op
 
-    // Truncate any future history (if we undid and then made a new change)
-    const history = state.history.slice(0, state.historyIndex + 1)
-    history.push(
-      selection
-        ? { description, patches, inversePatches, selectionBefore: selection.before, selectionAfter: selection.after }
-        : { description, patches, inversePatches },
-    )
-
-    // Cap history length
-    const overflow = history.length - MAX_HISTORY
-    const trimmedHistory = overflow > 0 ? history.slice(overflow) : history
-    const newIndex = trimmedHistory.length - 1
-
     set({
       document: nextDoc,
-      history: trimmedHistory,
-      historyIndex: newIndex,
-      isDirty: true,
+      ...appendHistory(
+        state,
+        selection
+          ? { description, patches, inversePatches, selectionBefore: selection.before, selectionAfter: selection.after }
+          : { description, patches, inversePatches },
+      ),
       ...(selection ? { selection: selection.after } : {}),
     })
 
@@ -817,6 +892,10 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     groupW = Math.max(groupW + group.autoLayout.paddingLeft + group.autoLayout.paddingRight, 100)
     groupH = Math.max(groupH + group.autoLayout.paddingTop + group.autoLayout.paddingBottom, 100)
 
+    if (group.autoLayout.wrap && group.autoLayout.layoutMode !== 'grid') {
+      if (group.autoLayout.direction === 'horizontal') groupW = group.autoLayout.wrapSize ?? artboard.width
+      else groupH = group.autoLayout.wrapSize ?? artboard.height
+    }
     applyAutoLayout(group, bounds, groupW, groupH)
 
     // Propagate up: if this group's parent is also an auto-layout group, re-run it
@@ -921,7 +1000,11 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Document
     newDocument(opts) {
+      get().stopAnimationPlayback()
       cancelPencilStroke()
+      endSmudgeStroke(true)
+      endMixerStroke(true)
+      cancelEraserStroke()
       cancelBrushStroke()
       set({
         document: createDefaultDocument(opts),
@@ -932,6 +1015,13 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         filePath: null,
         activeTabId: 'overview',
         tabViewports: {},
+      })
+    },
+
+    setDocumentUnit(unit) {
+      if ((get().document.metadata.unit ?? 'px') === unit) return
+      mutateDocument('Change document units', (draft) => {
+        draft.metadata.unit = unit
       })
     },
 
@@ -967,8 +1057,26 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       mutateDocument('Resize artboard', (draft) => {
         const artboard = findArtboard(draft, id)
         if (artboard) {
-          artboard.width = Math.max(1, width)
-          artboard.height = Math.max(1, height)
+          const newWidth = Math.max(1, width)
+          const newHeight = Math.max(1, height)
+          for (const layer of artboard.layers) {
+            if (!layer.constraints) continue
+            const transform = applyConstraints(
+              layer,
+              layer.constraints,
+              artboard.width,
+              artboard.height,
+              newWidth,
+              newHeight,
+            )
+            Object.assign(layer.transform, transform)
+          }
+          artboard.width = newWidth
+          artboard.height = newHeight
+          for (const layer of artboard.layers) {
+            if (layer.type === 'group' && layer.autoLayout?.wrap && !layer.autoLayout.wrapSize)
+              runAutoLayoutOnGroup(artboard, layer.id)
+          }
         }
       })
     },
@@ -991,12 +1099,30 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     // Layer
-    addLayer(artboardId, layer, selectionBefore) {
+    editInk(artboardId, groupId, description, edit, selectedPath) {
+      const after: SelectionState = { layerIds: [groupId] }
+      if (selectedPath) after.pathIds = [selectedPath]
+      mutateDocument(
+        description,
+        (draft) => {
+          const group = findArtboard(draft, artboardId)?.layers.find((l) => l.id === groupId)
+          if (group?.type === 'group' && group.inkLayer && group.visible && !group.locked) edit(group.children)
+        },
+        { before: get().selection, after },
+      )
+    },
+
+    addLayer(artboardId, layer, selectionBefore, beforeLayerId) {
       mutateDocument(
         `Add layer "${layer.name}"`,
         (draft) => {
           const artboard = findArtboard(draft, artboardId)
-          if (artboard) artboard.layers.push(layer)
+          if (!artboard) return
+          if (beforeLayerId) {
+            const index = artboard.layers.findIndex((l) => l.id === beforeLayerId)
+            if (index < 0) throw new Error('Missing reference layer')
+            artboard.layers.splice(index, 0, layer)
+          } else artboard.layers.push(layer)
         },
         selectionBefore ? { before: selectionBefore, after: { layerIds: [layer.id] } } : undefined,
       )
@@ -1462,6 +1588,14 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         },
         'hue-sat': { kind: 'hue-sat', hue: 0, saturation: 0, lightness: 0 },
         'color-balance': { kind: 'color-balance', shadows: 0, midtones: 0, highlights: 0 },
+        'gradient-map': { kind: 'gradient-map', color: '#17203b', endColor: '#ffe8bd' },
+        'photo-filter': { kind: 'photo-filter', color: '#ec8a33', density: 30, preserveLuminosity: true },
+        'selective-color': { kind: 'selective-color', ...defaultSelectiveColorParams() },
+        lut: {
+          kind: 'lut',
+          size: 2,
+          lutData: [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1],
+        },
         // Effect types
         blur: { kind: 'blur', radius: 4, quality: 'medium' },
         shadow: { kind: 'shadow', offsetX: 4, offsetY: 4, blurRadius: 8, spread: 0, color: '#00000088', opacity: 0.5 },
@@ -1577,16 +1711,27 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     // Smart objects
-    convertToSmartObject(artboardId, layerId) {
+    convertToSmartObject(artboardId, layerId, rendered) {
       const state = get()
       const artboard = state.document.artboards.find((a) => a.id === artboardId)
       if (!artboard) return
-      const source = findLayerDeep(artboard.layers, layerId)
-      if (!source) return
+      const source = artboard.layers.find((l) => l.id === layerId)
+      if (!source || source.locked || state.readOnlyMode) return
 
-      // Import inline to avoid circular deps at module scope
-      const { createSmartObject } = require('@/layers/smart-object') as typeof import('@/layers/smart-object')
-      const smartObj = createSmartObject(source)
+      if (!rendered && source.type !== 'raster') {
+        if (source.type !== 'vector' || source.paths.length)
+          throw new Error('Render the artwork before converting it to an embedded image.')
+        rendered = new ImageData(artboard.width, artboard.height)
+      }
+      let smartObj = createSmartObject(source)
+      if (rendered) {
+        smartObj = updateSmartObject(smartObj, imageDataToBase64(rendered), rendered.width, rendered.height)
+        smartObj.transform = { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 }
+        smartObj.effects = []
+        smartObj.mask = undefined
+      }
+      if (source.type === 'raster' && !smartObj.embeddedData?.data) throw new Error('Missing smart object source')
+      smartObj.id = source.id
 
       mutateDocument(`Convert "${source.name}" to Smart Object`, (draft) => {
         const ab = findArtboard(draft, artboardId)
@@ -1602,11 +1747,11 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       const state = get()
       const artboard = state.document.artboards.find((a) => a.id === artboardId)
       if (!artboard) return
-      const source = findLayerDeep(artboard.layers, layerId)
-      if (!source || source.type !== 'smart-object') return
+      const source = artboard.layers.find((l) => l.id === layerId)
+      if (!source || source.type !== 'smart-object' || source.locked || state.readOnlyMode) return
 
-      const { rasterizeToRasterLayer } = require('@/layers/smart-object') as typeof import('@/layers/smart-object')
       const rasterLayer = rasterizeToRasterLayer(source as SmartObjectLayer)
+      rasterLayer.id = source.id
 
       mutateDocument(`Rasterize Smart Object "${source.name}"`, (draft) => {
         const ab = findArtboard(draft, artboardId)
@@ -1722,7 +1867,10 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       if (tool !== 'text' && tool !== 'frame-text' && getTextEditState().active) {
         endTextEdit()
       }
+      if (tool !== 'eraser') endEraserStroke()
       if (tool !== 'brush') endStroke()
+      if (tool !== 'smudge') endSmudgeStroke()
+      if (tool !== 'mixer-brush') endMixerStroke()
       if (tool !== 'pencil' && isPencilDrawing()) {
         endPencilStroke()
       }
@@ -1777,7 +1925,10 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Undo/redo
     undo() {
+      if (isEraserDrawing()) return cancelEraserStroke()
       if (isBrushDrawing()) return cancelBrushStroke()
+      if (isSmudgeDrawing()) return endSmudgeStroke(true)
+      if (isMixerDrawing()) return endMixerStroke(true)
       // The in-progress stroke is not in history yet, so undo retracts just that stroke
       if (isPencilDrawing()) {
         cancelPencilStroke()
@@ -1804,6 +1955,9 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     redo() {
+      endSmudgeStroke(true)
+      endMixerStroke(true)
+      cancelEraserStroke()
       cancelBrushStroke()
       // Redo patches address layer indices of the pre-stroke document, which the preview shifts
       cancelPencilStroke()
@@ -1844,162 +1998,24 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       const beforeId = storeSnapshot(extractRegion(chunkId, beforeData, bbox))
       const afterId = storeSnapshot(extractRegion(chunkId, afterData, bbox))
 
-      // Truncate future history and collect snapshot IDs to clean up
-      const truncated = state.history.slice(state.historyIndex + 1)
-      const idsToDelete: number[] = []
-      for (const e of truncated) {
-        if (e.rasterBeforeId != null) idsToDelete.push(e.rasterBeforeId)
-        if (e.rasterAfterId != null) idsToDelete.push(e.rasterAfterId)
-      }
-      if (idsToDelete.length > 0) deleteSnapshots(idsToDelete)
-
-      const history = state.history.slice(0, state.historyIndex + 1)
-      history.push({
-        description,
-        patches: [],
-        inversePatches: [],
-        rasterBeforeId: beforeId,
-        rasterAfterId: afterId,
-      })
-
-      // Cap history and clean up evicted entries
-      const overflow = history.length - MAX_HISTORY
-      if (overflow > 0) {
-        const evicted = history.splice(0, overflow)
-        const evictIds: number[] = []
-        for (const e of evicted) {
-          if (e.rasterBeforeId != null) evictIds.push(e.rasterBeforeId)
-          if (e.rasterAfterId != null) evictIds.push(e.rasterAfterId)
-        }
-        if (evictIds.length > 0) deleteSnapshots(evictIds)
-      }
-
-      set({
-        history,
-        historyIndex: history.length - 1,
-        isDirty: true,
-      })
+      set(
+        appendHistory(state, {
+          description,
+          patches: [],
+          inversePatches: [],
+          rasterBeforeId: beforeId,
+          rasterAfterId: afterId,
+        }),
+      )
     },
 
     setDirty(dirty) {
       set({ isDirty: dirty })
     },
 
-    async save() {
-      endStroke()
-      endPencilStroke()
-      const state = get()
-      const doc = state.document
-
-      if (isElectron()) {
-        const api = window.electronAPI!
-        if (state.filePath) {
-          // Save to known path
-          try {
-            const buffer = encodeDocument(doc)
-            await api.fileSave(state.filePath, buffer)
-            set({ isDirty: false })
-          } catch (err) {
-            console.error('Failed to save:', err)
-            alert(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`)
-          }
-        } else {
-          // No path yet — fall through to saveAs
-          await get().saveAs()
-        }
-      } else {
-        // Browser: use File System Access API or download fallback
-        try {
-          const buffer = encodeDocument(doc)
-          const suggestedName = `${doc.metadata.title || 'Untitled'}.crow`
-          if ('showSaveFilePicker' in window) {
-            const handle = await (window as any).showSaveFilePicker({
-              suggestedName,
-              types: [
-                {
-                  description: 'Crossdraw files',
-                  accept: { 'application/octet-stream': ['.crow'] },
-                },
-              ],
-            })
-            const writable = await handle.createWritable()
-            await writable.write(buffer)
-            await writable.close()
-            set({ isDirty: false })
-          } else {
-            // Download fallback
-            const blob = new Blob([buffer], { type: 'application/octet-stream' })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement('a')
-            a.href = url
-            a.download = suggestedName
-            a.click()
-            URL.revokeObjectURL(url)
-            set({ isDirty: false })
-          }
-        } catch (err) {
-          // User cancelled the picker — not an error
-          if (err instanceof Error && err.name === 'AbortError') return
-          console.error('Failed to save:', err)
-          addToast(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error')
-        }
-      }
-    },
-
-    async saveAs() {
-      endStroke()
-      endPencilStroke()
-      const state = get()
-      const doc = state.document
-
-      if (isElectron()) {
-        const api = window.electronAPI!
-        try {
-          const newPath = await api.fileSaveDialog()
-          if (!newPath) return // user cancelled
-          const buffer = encodeDocument(doc)
-          await api.fileSave(newPath, buffer)
-          set({ filePath: newPath, isDirty: false })
-        } catch (err) {
-          console.error('Failed to save:', err)
-          alert(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`)
-        }
-      } else {
-        // Browser: always use showSaveFilePicker / download fallback
-        try {
-          const buffer = encodeDocument(doc)
-          const suggestedName = `${doc.metadata.title || 'Untitled'}.crow`
-          if ('showSaveFilePicker' in window) {
-            const handle = await (window as any).showSaveFilePicker({
-              suggestedName,
-              types: [
-                {
-                  description: 'Crossdraw files',
-                  accept: { 'application/octet-stream': ['.crow'] },
-                },
-              ],
-            })
-            const writable = await handle.createWritable()
-            await writable.write(buffer)
-            await writable.close()
-            set({ isDirty: false })
-          } else {
-            const blob = new Blob([buffer], { type: 'application/octet-stream' })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement('a')
-            a.href = url
-            a.download = suggestedName
-            a.click()
-            URL.revokeObjectURL(url)
-            set({ isDirty: false })
-          }
-        } catch (err) {
-          if (err instanceof Error && err.name === 'AbortError') return
-          console.error('Failed to save:', err)
-          addToast(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error')
-        }
-      }
-    },
+    save: () => saveFile('save'),
+    saveAs: () => saveFile('as'),
+    saveCopy: () => saveFile('copy'),
 
     togglePixelPreview() {
       set({ pixelPreview: !get().pixelPreview })
@@ -2081,6 +2097,20 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     // Symbols
+    detachInstance(artboardId, instanceId) {
+      const state = get()
+      const board = findArtboard(state.document, artboardId)
+      if (!board || state.readOnlyMode) return
+      const instance = findLayerDeep(board.layers, instanceId)
+      if (instance?.type !== 'symbol-instance' || instance.locked) return
+      const group = detachedInstance(instance, state.document.symbols ?? [])
+      mutateDocument('Detach symbol instance', (draft) => {
+        const artboard = findArtboard(draft, artboardId)!
+        const siblings = findParentGroup(artboard.layers, instanceId)?.children ?? artboard.layers
+        siblings[siblings.findIndex((l) => l.id === instanceId)] = group
+      })
+    },
+
     createSymbolDefinition(name, layerIds) {
       const state = get()
       // Find the active artboard
@@ -3450,58 +3480,104 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         if (!artboard) return
         if (artboard.animation) return // already initialized
         artboard.animation = createTimeline(fps)
+        prepareCels(artboard.animation)
       })
       set({ animationFps: fps })
     },
 
     addAnimationFrame(artboardId, afterIndex?) {
-      mutateDocument('Add animation frame', (draft) => {
-        const artboard = findArtboard(draft, artboardId)
-        if (!artboard || !artboard.animation) return
-        const tl = artboard.animation
-        const sourceFrame = tl.frames[tl.currentFrame]
-        const layerVisibility = sourceFrame ? { ...sourceFrame.layerVisibility } : {}
-        const insertAt = afterIndex !== undefined ? afterIndex + 1 : tl.frames.length
-        const newFrame = {
+      mutateDocument(
+        'Add animation frame',
+        (draft) => {
+          const artboard = findArtboard(draft, artboardId)
+          if (!artboard || !artboard.animation) return
+          const tl = artboard.animation
+          const insertAt = afterIndex === undefined ? tl.frames.length : afterIndex + 1
+          if (insertAt < 0 || insertAt > tl.frames.length) return
+          prepareCels(tl)
+          const id = uuid()
+          tl.cels![id] = []
+          tl.frames.splice(insertAt, 0, {
+            id,
+            celId: id,
+            name: 'Frame ' + (tl.frames.length + 1),
+            duration: 0,
+            layerVisibility: {},
+          })
+          if (insertAt <= tl.currentFrame) tl.currentFrame++
+          selectCel(artboard, insertAt)
+        },
+        { before: get().selection, after: { layerIds: [] } },
+      )
+    },
+
+    toggleOnionSkin(artboardId) {
+      mutateDocument('Toggle onion skin', (draft) => {
+        const tl = findArtboard(draft, artboardId)?.animation
+        if (tl) tl.onionSkin = !tl.onionSkin
+      })
+    },
+
+    holdAnimationFrame(artboardId, index) {
+      mutateDocument('Hold animation cel', (draft) => {
+        const board = findArtboard(draft, artboardId)
+        if (!board?.animation?.frames[index]) return
+        const tl = board.animation
+        prepareCels(tl)
+        const source = tl.frames[index]!
+        tl.frames.splice(index + 1, 0, {
+          ...source,
           id: uuid(),
-          name: `Frame ${tl.frames.length + 1}`,
-          duration: 0,
-          layerVisibility,
-        }
-        tl.frames.splice(insertAt, 0, newFrame)
-        tl.currentFrame = insertAt
+          name: source.name + ' hold',
+          layerVisibility: { ...source.layerVisibility },
+          layerOpacity: source.layerOpacity ? { ...source.layerOpacity } : undefined,
+        })
+        if (index < tl.currentFrame) tl.currentFrame++
+        selectCel(board, index + 1)
       })
     },
 
     duplicateAnimationFrame(artboardId, index) {
+      const original = findArtboard(get().document, artboardId)
+      if (!original?.animation?.frames[index] || get().readOnlyMode) return
+      const copy = copyCel(frameLayers(original, index))
       mutateDocument('Duplicate animation frame', (draft) => {
-        const artboard = findArtboard(draft, artboardId)
-        if (!artboard || !artboard.animation) return
-        const tl = artboard.animation
-        if (index < 0 || index >= tl.frames.length) return
+        const board = findArtboard(draft, artboardId)!
+        const tl = board.animation!
+        prepareCels(tl)
         const source = tl.frames[index]!
-        const newFrame = {
-          id: uuid(),
-          name: `${source.name} copy`,
-          duration: source.duration,
+        const id = uuid()
+        tl.cels![id] = copy
+        tl.frames.splice(index + 1, 0, {
+          ...source,
+          id,
+          celId: id,
+          name: source.name + ' copy',
           layerVisibility: { ...source.layerVisibility },
           layerOpacity: source.layerOpacity ? { ...source.layerOpacity } : undefined,
-        }
-        tl.frames.splice(index + 1, 0, newFrame)
-        tl.currentFrame = index + 1
+        })
+        if (index < tl.currentFrame) tl.currentFrame++
+        selectCel(board, index + 1)
       })
     },
 
     deleteAnimationFrame(artboardId, index) {
-      mutateDocument('Delete animation frame', (draft) => {
-        const artboard = findArtboard(draft, artboardId)
-        if (!artboard || !artboard.animation) return
-        const tl = artboard.animation
-        if (tl.frames.length <= 1) return
-        if (index < 0 || index >= tl.frames.length) return
-        tl.frames.splice(index, 1)
-        tl.currentFrame = Math.min(tl.currentFrame, tl.frames.length - 1)
-      })
+      mutateDocument(
+        'Delete animation frame',
+        (draft) => {
+          const artboard = findArtboard(draft, artboardId)
+          if (!artboard || !artboard.animation) return
+          const tl = artboard.animation
+          if (tl.frames.length <= 1) return
+          if (index < 0 || index >= tl.frames.length) return
+          const id = tl.frames[index]!.celId
+          if (index === tl.currentFrame) selectCel(artboard, index === tl.frames.length - 1 ? index - 1 : index + 1)
+          tl.frames.splice(index, 1)
+          if (index < tl.currentFrame) tl.currentFrame--
+          if (id && !tl.frames.some((f) => f.celId === id)) delete tl.cels![id]
+        },
+        { before: get().selection, after: { layerIds: [] } },
+      )
     },
 
     reorderAnimationFrame(artboardId, from, to) {
@@ -3533,13 +3609,17 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     goToFrame(artboardId, index) {
-      mutateDocument('Go to frame', (draft) => {
-        const artboard = findArtboard(draft, artboardId)
-        if (!artboard || !artboard.animation) return
-        const tl = artboard.animation
-        if (index < 0 || index >= tl.frames.length) return
-        tl.currentFrame = index
-      })
+      mutateDocument(
+        'Go to frame',
+        (draft) => {
+          const artboard = findArtboard(draft, artboardId)
+          if (!artboard || !artboard.animation) return
+          const tl = artboard.animation
+          if (index < 0 || index >= tl.frames.length) return
+          selectCel(artboard, index)
+        },
+        { before: get().selection, after: { layerIds: [] } },
+      )
       set({ animationCurrentFrame: index })
     },
 
@@ -3586,20 +3666,21 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       const artboard = state.document.artboards.find((a) => a.id === artboardId)
       if (!artboard || !artboard.animation) return
 
-      startPlayback(artboard.animation, (index) => {
-        set({ animationCurrentFrame: index, animationPlaying: true })
-        mutateDocument('Advance frame', (draft) => {
-          const ab = findArtboard(draft, artboardId)
-          if (ab?.animation) ab.animation.currentFrame = index
-        })
+      startPlayback(
+        artboard.animation,
+        (index) => set({ animationCurrentFrame: index }),
+        () => get().stopAnimationPlayback(),
+      )
+      set({
+        animationPlaying: true,
+        playbackArtboardId: artboardId,
+        animationCurrentFrame: artboard.animation.currentFrame,
       })
-
-      set({ animationPlaying: true, animationCurrentFrame: artboard.animation.currentFrame })
     },
 
     stopAnimationPlayback() {
       stopPlayback()
-      set({ animationPlaying: false })
+      set({ animationPlaying: false, playbackArtboardId: undefined })
     },
 
     nextFrame(artboardId) {
@@ -3710,3 +3791,18 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 })
 
 export { createDefaultVectorLayer }
+
+// Document switches and vector edits can discard raster history too.
+useEditorStore.subscribe((next, previous) => {
+  if (next.document.id !== previous.document.id || (next.history.length === 0 && previous.history !== next.history))
+    useHistoryBrush.setState({ source: null })
+  if (next.history === previous.history) return
+  const retained = new Set(next.history)
+  const removed: number[] = []
+  for (const entry of previous.history) {
+    if (retained.has(entry)) continue
+    if (entry.rasterBeforeId !== undefined) removed.push(entry.rasterBeforeId)
+    if (entry.rasterAfterId !== undefined) removed.push(entry.rasterAfterId)
+  }
+  deleteSnapshots(removed)
+})

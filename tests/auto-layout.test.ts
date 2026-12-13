@@ -411,3 +411,32 @@ describe('Auto Layout Engine', () => {
     })
   })
 })
+
+test('wrap packs exact fits, excludes hidden children and sizes each row or column independently', () => {
+  const children = [
+    makeVectorChild('a', 'A', 30, 40),
+    makeVectorChild('b', 'B', 30, 20),
+    makeVectorChild('hidden', 'H', 100, 100),
+    makeVectorChild('c', 'C', 60, 50),
+  ]
+  children[2]!.visible = false
+  const config = { ...createDefaultAutoLayout(), wrap: true }
+  const group = makeGroup(children, config)
+  group.layoutSizing = { horizontal: 'hug', vertical: 'hug' }
+  const bounds = computeLayerBounds(children)
+  expect(applyAutoLayout(group, bounds, 84, 200)).toEqual({ groupWidth: 84, groupHeight: 114 })
+  expect(children.map((c) => [c.transform.x, c.transform.y])).toEqual([
+    [8, 8],
+    [46, 8],
+    [0, 0],
+    [8, 56],
+  ])
+  config.direction = 'vertical'
+  expect(applyAutoLayout(group, bounds, 200, 84)).toEqual({ groupWidth: 114, groupHeight: 84 })
+  expect(children.map((c) => [c.transform.x, c.transform.y])).toEqual([
+    [8, 8],
+    [8, 56],
+    [0, 0],
+    [46, 8],
+  ])
+})

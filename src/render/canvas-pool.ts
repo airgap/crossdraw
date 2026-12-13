@@ -40,3 +40,7 @@ export function releaseCanvas(canvas: OffscreenCanvas) {
     pool.push(canvas)
   }
 }
+
+export function clearCanvasPool() {
+  pool.length = 0
+}

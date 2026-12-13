@@ -1,16 +1,6 @@
-/**
- * PSD (Adobe Photoshop) file import.
- *
- * Parses the PSD binary format and converts it into a Crossdraw DesignDocument.
- * Handles: file header, layer info (names, bounds, opacity, visibility),
- * channel image data (raw + RLE/PackBits), layer masks, and group layer structure.
- *
- * Limitations: text layers, smart objects, layer effects, and adjustment layers
- * are imported as rasterised layers.  Only RGB color mode is supported.
- */
-
 import { v4 as uuid } from 'uuid'
-import type { DesignDocument, Layer, RasterLayer, GroupLayer, BlendMode } from '@/types'
+import type { DesignDocument, Layer, RasterLayer, BlendMode, LevelsParams, ICCProfile } from '@/types'
+import { parseICCProfile } from '@/io/icc-profile'
 import { storeRasterData } from '@/store/raster-data'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -96,7 +86,17 @@ class PSDReader {
   }
 
   skip(n: number): void {
-    this.offset += n
+    this.offset = this.end(n)
+  }
+
+  end(size: number, limit = this.length): number {
+    const end = this.offset + size
+    if (size < 0 || end > limit || !Number.isSafeInteger(end)) throw new Error('Invalid PSD block length')
+    return end
+  }
+
+  size(long: boolean): number {
+    return long ? this.u32() * 0x100000000 + this.u32() : this.u32()
   }
 
   /** Check if we've gone past the end. */
@@ -107,7 +107,7 @@ class PSDReader {
 
 // ── PSD blend mode mapping ──────────────────────────────────────────────────
 
-const BLEND_MODE_MAP: Record<string, BlendMode> = {
+export const BLEND_MODE_MAP: Record<string, BlendMode> = {
   norm: 'normal',
   dark: 'darken',
   lite: 'lighten',
@@ -130,327 +130,425 @@ const BLEND_MODE_MAP: Record<string, BlendMode> = {
   lLit: 'linear-light',
   pLit: 'pin-light',
   hMix: 'hard-mix',
-  diss: 'normal', // dissolve → fallback to normal
+  dkCl: 'darker-color',
+  lgCl: 'lighter-color',
+  fsub: 'subtract',
+  fdiv: 'divide',
+  diss: 'dissolve',
   pass: 'pass-through',
 }
 
-function mapBlendMode(key: string): BlendMode {
-  return BLEND_MODE_MAP[key] ?? 'normal'
+const adjustments = new Set([
+  'brit',
+  'curv',
+  'expA',
+  'vibA',
+  'hue2',
+  'hue ',
+  'blnc',
+  'blwh',
+  'phfl',
+  'mixr',
+  'clrL',
+  'nvrt',
+  'post',
+  'thrs',
+  'grdm',
+  'selc',
+])
+const largeKeys = new Set([
+  'LMsk',
+  'Lr16',
+  'Lr32',
+  'Layr',
+  'Mt16',
+  'Mt32',
+  'Mtrn',
+  'Alph',
+  'FMsk',
+  'lnk2',
+  'FEid',
+  'FXid',
+  'PxSD',
+  'cinf',
+  'lnkE',
+])
+
+interface Bounds {
+  top: number
+  left: number
+  width: number
+  height: number
 }
 
-// ── RLE (PackBits) decompression ────────────────────────────────────────────
+interface PSDLayerInfo extends Bounds {
+  name: string
+  channels: { id: number; length: number; data?: Uint8Array }[]
+  blendMode: BlendMode
+  opacity: number
+  visible: boolean
+  sectionDivider: number
+  mask?: Bounds & { defaultColor: number; flags: number }
+  clipped: boolean
+  levels?: LevelsParams
+}
 
-function decompressPackBits(reader: PSDReader, unpackedLength: number): Uint8Array {
-  const result = new Uint8Array(unpackedLength)
-  let pos = 0
-  while (pos < unpackedLength) {
-    const n = reader.i8()
-    if (n >= 0) {
-      // Copy next n+1 bytes literally
-      const count = n + 1
-      for (let i = 0; i < count && pos < unpackedLength; i++) {
-        result[pos++] = reader.u8()
+function readBounds(r: PSDReader): Bounds {
+  const top = r.i32()
+  const left = r.i32()
+  const height = r.i32() - top
+  const width = r.i32() - left
+  if (width < 0 || height < 0) throw new Error('Invalid PSD layer bounds')
+  return { top, left, width, height }
+}
+
+async function readPixels(r: PSDReader, end: number, width: number, rows: number, depth: number, isPSB: boolean) {
+  const stride = width * (depth / 8)
+  const length = stride * rows
+  if (length > 512 * 1024 * 1024) throw new Error('PSD image data exceeds 512 MiB')
+  const compression = r.u16()
+  if (compression === 0) {
+    r.end(length, end)
+    return r.bytes(length)
+  }
+  if (compression > 3) throw new Error(`Unsupported PSD compression ${compression}`)
+  const out = new Uint8Array(length)
+  if (compression === 1) {
+    r.end(rows * (isPSB ? 4 : 2), end)
+    const counts = Uint32Array.from({ length: rows }, () => (isPSB ? r.u32() : r.u16()))
+    let pos = 0
+    for (const count of counts) {
+      const rowEnd = r.end(count, end)
+      const target = pos + stride
+      while (r.offset < rowEnd) {
+        const n = r.i8()
+        if (n === -128) continue
+        const run = Math.abs(n) + 1
+        if (pos + run > target) throw new Error('Invalid PSD PackBits run')
+        if (n < 0) out.fill(r.u8(), pos, pos + run)
+        else for (let i = 0; i < run; i++) out[pos + i] = r.u8()
+        pos += run
       }
-    } else if (n > -128) {
-      // Repeat next byte 1-n times
-      const count = 1 - n
-      const val = reader.u8()
-      for (let i = 0; i < count && pos < unpackedLength; i++) {
-        result[pos++] = val
+      if (pos !== target || r.offset !== rowEnd) throw new Error('Invalid PSD PackBits row')
+    }
+    return out
+  }
+
+  // ZIP streams include a zlib header and checksum. Bound decompression by the declared geometry.
+  const bytes = r.bytes(end - r.offset)
+  const stream = new Blob([bytes.buffer as ArrayBuffer]).stream().pipeThrough(new DecompressionStream('deflate'))
+  const reader = stream.getReader()
+  let pos = 0
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    if (pos + value.length > length) {
+      await reader.cancel()
+      throw new Error('PSD ZIP output exceeds channel bounds')
+    }
+    out.set(value, pos)
+    pos += value.length
+  }
+  if (pos !== length) throw new Error('Incomplete PSD ZIP channel')
+  if (compression === 3) {
+    const view = new DataView(out.buffer)
+    for (let start = 0; start < length; start += stride) {
+      if (depth === 8) {
+        for (let i = start + 1; i < start + stride; i++) out[i] = out[i]! + out[i - 1]!
+      } else {
+        for (let i = start + 2; i < start + stride; i += 2) view.setUint16(i, view.getUint16(i) + view.getUint16(i - 2))
       }
     }
-    // n === -128 is a no-op
   }
-  return result
+  return out
 }
 
-// ── Per-layer parsed info ───────────────────────────────────────────────────
-
-interface MaskBounds {
-  top: number
-  left: number
-  bottom: number
-  right: number
-  defaultColor: number // 0 or 255
+function readLevels(r: PSDReader, end: number): LevelsParams | undefined {
+  // Crossdraw Levels has a single RGB input range. Per-channel and output ranges need separate controls.
+  if (r.u16() !== 2 || end - r.offset < 4 * 10) return
+  let levels: LevelsParams | undefined
+  for (let c = 0; c < 4; c++) {
+    const blackPoint = r.u16()
+    const whitePoint = r.u16()
+    const outBlack = r.u16()
+    const outWhite = r.u16()
+    const gamma = r.u16() / 100
+    if (outBlack !== 0 || outWhite !== 255 || blackPoint >= whitePoint || whitePoint > 255 || !gamma) return
+    if (c && (blackPoint !== 0 || whitePoint !== 255 || gamma !== 1)) return
+    if (!c) levels = { blackPoint, whitePoint, gamma }
+  }
+  return levels
 }
 
-interface PSDLayerInfo {
-  name: string
-  top: number
-  left: number
-  bottom: number
-  right: number
-  channelCount: number
-  channels: { id: number; dataLength: number; _data?: Uint8Array }[]
-  blendMode: BlendMode
-  opacity: number // 0-1
-  visible: boolean
-  flags: number
-  /** Section divider type: 0=none, 1=open folder, 2=closed folder, 3=bounding end */
-  sectionDivider: number
-  /** Layer mask bounds (if present) — used for channel -2 dimensions */
-  maskBounds: MaskBounds | null
-  /** Clipping base flag: 0=base, 1=non-base (clipping layer) */
-  clipping: number
+function readRecord(r: PSDReader, blockEnd: number, isPSB: boolean, warnings: Set<string>, index: number) {
+  const bounds = readBounds(r)
+  const channelCount = r.u16()
+  if (channelCount > 56) throw new Error('Invalid PSD layer channel count')
+  const channels = Array.from({ length: channelCount }, () => ({ id: r.i16(), length: r.size(isPSB) }))
+  if (r.ascii(4) !== '8BIM') throw new Error('Invalid PSD layer signature')
+  let blendKey = r.ascii(4)
+  const opacity = r.u8() / 255
+  const clipped = r.u8() === 1
+  const visible = !(r.u8() & 2)
+  r.skip(1)
+  const extraEnd = r.end(r.u32(), blockEnd)
+  const maskLength = r.u32()
+  const maskEnd = r.end(maskLength, extraEnd)
+  let mask: PSDLayerInfo['mask']
+  if (maskLength) {
+    if (maskLength < 18) throw new Error('Incomplete PSD mask bounds')
+    mask = { ...readBounds(r), defaultColor: r.u8(), flags: r.u8() }
+    if (mask.flags & 16) warnings.add('Mask density and feather settings are omitted.')
+    if (mask.flags & 1) {
+      mask.top += bounds.top
+      mask.left += bounds.left
+    }
+    r.offset = maskEnd
+  }
+  r.skip(r.u32())
+  const nameLen = r.u8()
+  let name = nameLen ? r.ascii(nameLen) : `Layer ${index + 1}`
+  r.skip((3 - (nameLen % 4)) % 4)
+  let sectionDivider = 0
+  let levels: LevelsParams | undefined
+  while (extraEnd - r.offset >= 12) {
+    const signature = r.ascii(4)
+    if (signature !== '8BIM' && signature !== '8B64') throw new Error('Invalid PSD layer tag')
+    const key = r.ascii(4)
+    const len = r.size(isPSB && largeKeys.has(key))
+    const end = r.end(len, extraEnd)
+    if (key === 'lsct' || key === 'lsdk') {
+      sectionDivider = r.u32()
+      if (len >= 12 && r.ascii(4) === '8BIM') blendKey = r.ascii(4)
+    } else if (key === 'luni') {
+      const bytes = r.u32() * 2
+      r.end(bytes, end)
+      name = new TextDecoder('utf-16be').decode(r.bytes(bytes)).replace(/\0+$/, '')
+    } else if (key === 'TySh' || key === 'tySh') {
+      warnings.add('Text layers use their raster previews.')
+    } else if (['SoLd', 'SoLE', 'PlLd', 'plLd'].includes(key)) {
+      warnings.add('Smart objects use raster previews. Embedded originals and links are omitted.')
+    } else if (['vmsk', 'vsms', 'SoCo', 'GdFl', 'PtFl', 'vstk'].includes(key)) {
+      warnings.add('Shapes, fills and vector masks may lose their paths or appearance.')
+    } else if (['lrFX', 'lfx2', 'lmfx'].includes(key)) {
+      warnings.add('Layer effects are omitted.')
+    } else if (key === 'levl') {
+      levels = readLevels(r, end)
+      if (!levels) warnings.add('Advanced Levels settings are omitted.')
+    } else if (adjustments.has(key)) {
+      warnings.add('Unsupported adjustments are omitted.')
+    } else if (key === 'iOpa' && r.u8() !== 255) {
+      warnings.add('Separate fill opacity is omitted.')
+    }
+    if (r.offset > end) throw new Error('Invalid PSD tag length')
+    r.offset = end + (len % 2)
+  }
+  if (r.offset > extraEnd) throw new Error('Invalid PSD layer record length')
+  r.offset = extraEnd
+  if (!BLEND_MODE_MAP[blendKey]) warnings.add(`Unknown blend mode “${blendKey}” becomes Normal.`)
+  const blendMode = BLEND_MODE_MAP[blendKey] ?? 'normal'
+  return { ...bounds, name, channels, blendMode, opacity, visible, clipped, sectionDivider, mask, levels }
 }
 
-// ── Main import function ────────────────────────────────────────────────────
+async function readLayerBlock(r: PSDReader, end: number, isPSB: boolean, depth: number, warnings: Set<string>) {
+  const count = Math.abs(r.i16())
+  const layers: PSDLayerInfo[] = Array.from({ length: count }, (_, i) => readRecord(r, end, isPSB, warnings, i))
+  let decoded = 0
+  for (const layer of layers) {
+    for (const channel of layer.channels) {
+      const chanEnd = r.end(channel.length, end)
+      if (channel.id < -2 || channel.id > 2) {
+        warnings.add('Additional color or mask channels are omitted.')
+      } else {
+        const bounds = channel.id === -2 ? layer.mask : layer
+        if (!bounds) throw new Error('Missing PSD mask rectangle')
+        if (bounds.width && bounds.height) {
+          decoded += (bounds.width * bounds.height * depth) / 8
+          if (decoded > 512 * 1024 * 1024) throw new Error('PSD layers exceed 512 MiB of image data')
+          if (channel.length < 2) throw new Error('Incomplete PSD channel')
+          channel.data = await readPixels(r, chanEnd, bounds.width, bounds.height, depth, isPSB)
+          if (r.offset !== chanEnd) throw new Error('Invalid PSD channel length')
+        }
+      }
+      r.offset = chanEnd
+    }
+  }
+  return layers
+}
 
-export async function importPSD(buffer: ArrayBuffer): Promise<DesignDocument> {
+export async function importPSD(
+  buffer: ArrayBuffer,
+  review?: (warnings: readonly string[]) => boolean,
+): Promise<DesignDocument> {
   const r = new PSDReader(buffer)
-
-  // ── 1. File Header ──────────────────────────────────────────────────────
+  const warnings = new Set<string>()
   const signature = r.ascii(4)
-  if (signature !== '8BPS') {
-    throw new Error(`Not a PSD file (invalid signature "${signature}")`)
-  }
-
+  if (signature !== '8BPS') throw new Error(`Not a PSD file (invalid signature "${signature}")`)
   const version = r.u16()
-  if (version !== 1 && version !== 2) {
-    throw new Error(`Unsupported PSD version ${version}`)
-  }
+  if (version !== 1 && version !== 2) throw new Error(`Unsupported PSD version ${version}`)
   const isPSB = version === 2
-
-  r.skip(6) // reserved
-
-  r.u16() // numChannels — not used for layer-based import
+  r.skip(6)
+  const numChannels = r.u16()
   const height = r.u32()
   const width = r.u32()
   const depth = r.u16()
   const colorMode = r.u16()
-
-  if (colorMode !== 3) {
-    throw new Error(`Only RGB color mode is supported (got mode ${colorMode})`)
+  if (colorMode !== 3) throw new Error(`Only RGB color mode is supported (got mode ${colorMode})`)
+  if (depth !== 8 && depth !== 16) throw new Error(`Only 8-bit and 16-bit channels are supported (got ${depth})`)
+  if (depth === 16) warnings.add('16-bit channels are reduced to 8 bits.')
+  if (!width || !height || width * height > 128 * 1024 * 1024 || numChannels < 3 || numChannels > 56)
+    throw new Error('Invalid or oversized PSD document')
+  r.skip(r.u32())
+  let iccProfile: ICCProfile | undefined
+  let dpi: number | undefined
+  const resourcesEnd = r.end(r.u32())
+  while (r.offset < resourcesEnd) {
+    if (r.ascii(4) !== '8BIM') throw new Error('Invalid PSD image resource')
+    const id = r.u16()
+    r.pascalString()
+    const len = r.u32()
+    r.end(len + (len % 2), resourcesEnd)
+    if (id === 1005 && len === 16) {
+      const horizontal = r.u32() / 65536
+      r.skip(4)
+      const vertical = r.u32() / 65536
+      r.skip(4)
+      if (horizontal > 0) dpi = horizontal
+      if (horizontal !== vertical)
+        warnings.add('Different horizontal and vertical resolutions are converted to one print resolution.')
+    } else if (id === 1039) {
+      const bytes = r.bytes(len)
+      iccProfile = parseICCProfile(bytes)
+      if (
+        String.fromCharCode(...bytes.subarray(16, 20)) !== 'RGB ' ||
+        String.fromCharCode(...bytes.subarray(36, 40)) !== 'acsp'
+      )
+        throw new Error('Invalid RGB profile in PSD')
+      warnings.add(`Embedded profile “${iccProfile.name}” is preserved. Preview assumes sRGB and may differ.`)
+    } else r.skip(len)
+    r.skip(len % 2)
   }
-  if (depth !== 8 && depth !== 16) {
-    throw new Error(`Only 8-bit and 16-bit channels are supported (got ${depth})`)
-  }
-
-  // ── 2. Color Mode Data ────────────────────────────────────────────────
-  const colorModeLen = r.u32()
-  r.skip(colorModeLen)
-
-  // ── 3. Image Resources ────────────────────────────────────────────────
-  const imageResourcesLen = r.u32()
-  r.skip(imageResourcesLen)
-
-  // ── 4. Layer and Mask Information ─────────────────────────────────────
-  const layerMaskInfoLen = isPSB ? Number(r.u32()) * 0x100000000 + r.u32() : r.u32()
-  const layerMaskEnd = r.offset + layerMaskInfoLen
-
-  const psdLayers: PSDLayerInfo[] = []
-
-  if (layerMaskInfoLen > 0) {
-    // Layer info sub-section
-    const layerInfoLen = isPSB ? Number(r.u32()) * 0x100000000 + r.u32() : r.u32()
-    const layerInfoEnd = r.offset + layerInfoLen
-
-    if (layerInfoLen > 0) {
-      let layerCount = r.i16()
-      // Negative count means first alpha channel contains transparency
-      if (layerCount < 0) layerCount = -layerCount
-      // ── Parse each layer record ───────────────────────────────────
-      for (let i = 0; i < layerCount; i++) {
-        const top = r.i32()
-        const left = r.i32()
-        const bottom = r.i32()
-        const right = r.i32()
-        const channelCount = r.u16()
-
-        const channels: { id: number; dataLength: number; _data?: Uint8Array }[] = []
-        for (let c = 0; c < channelCount; c++) {
-          const id = r.i16()
-          const dataLength = isPSB ? Number(r.u32()) * 0x100000000 + r.u32() : r.u32()
-          channels.push({ id, dataLength })
-        }
-
-        // Blend mode signature
-        const blendSig = r.ascii(4)
-        if (blendSig !== '8BIM') {
-          throw new Error(`Invalid blend mode signature "${blendSig}"`)
-        }
-        const blendKey = r.ascii(4)
-        const blendMode = mapBlendMode(blendKey)
-        const opacityRaw = r.u8()
-        const opacity = opacityRaw / 255
-        const clipping = r.u8()
-        const flags = r.u8()
-        r.skip(1) // filler
-
-        const visible = (flags & 0x02) === 0 // bit 1 set means invisible
-
-        // Extra data
-        const extraDataLen = r.u32()
-        const extraDataEnd = r.offset + extraDataLen
-
-        // Layer mask data — parse bounds for channel -2 sizing
-        const layerMaskDataLen = r.u32()
-        const layerMaskDataEnd = r.offset + layerMaskDataLen
-        let maskBounds: MaskBounds | null = null
-        if (layerMaskDataLen >= 16) {
-          const maskTop = r.i32()
-          const maskLeft = r.i32()
-          const maskBottom = r.i32()
-          const maskRight = r.i32()
-          const defaultColor = layerMaskDataLen >= 17 ? r.u8() : 0
-          maskBounds = { top: maskTop, left: maskLeft, bottom: maskBottom, right: maskRight, defaultColor }
-        }
-        r.offset = layerMaskDataEnd
-
-        // Blending ranges
-        const blendingRangesLen = r.u32()
-        r.skip(blendingRangesLen)
-
-        // Layer name — Pascal string padded to multiple of 4
-        const nameLen = r.u8()
-        const name = nameLen > 0 ? r.ascii(nameLen) : `Layer ${i + 1}`
-        // Pad to multiple of 4 from the start of the name field
-        const nameFieldLen = nameLen + 1
-        const padding = (4 - (nameFieldLen % 4)) % 4
-        r.skip(padding)
-
-        // Parse additional layer information (tagged blocks) for section dividers
-        let sectionDivider = 0
-        while (r.offset < extraDataEnd - 4) {
-          const tagSig = r.ascii(4)
-          if (tagSig !== '8BIM' && tagSig !== '8B64') {
-            // Not a valid tag, rewind and break
-            r.offset -= 4
-            break
-          }
-          const tagKey = r.ascii(4)
-          let tagLen: number
-          // 8B64 uses 8-byte lengths for certain keys in PSB, but for simplicity
-          // and PSD v1, use 4-byte lengths
-          if (isPSB && tagSig === '8B64') {
-            tagLen = Number(r.u32()) * 0x100000000 + r.u32()
-          } else {
-            tagLen = r.u32()
-          }
-          const tagEnd = r.offset + tagLen
-          // Pad to even
-          const paddedEnd = tagEnd + (tagEnd % 2)
-
-          if (tagKey === 'lsct' || tagKey === 'lsdk') {
-            // Section divider
-            sectionDivider = r.u32()
-          }
-
-          r.offset = paddedEnd
-        }
-
-        r.offset = extraDataEnd
-
-        psdLayers.push({
-          name,
-          top,
-          left,
-          bottom,
-          right,
-          channelCount,
-          channels,
-          blendMode,
-          opacity,
-          visible,
-          flags,
-          sectionDivider,
-          maskBounds,
-          clipping,
-        })
-      }
-
-      // ── Parse channel image data for each layer ─────────────────
-      for (const layer of psdLayers) {
-        const lw = layer.right - layer.left
-        const lh = layer.bottom - layer.top
-
-        // Mask dimensions (for channel -2)
-        const mw = layer.maskBounds ? layer.maskBounds.right - layer.maskBounds.left : 0
-        const mh = layer.maskBounds ? layer.maskBounds.bottom - layer.maskBounds.top : 0
-
-        for (const chan of layer.channels) {
-          // Determine the pixel dimensions for this channel
-          const isMaskChannel = chan.id === -2
-          const chanW = isMaskChannel ? mw : lw
-          const chanH = isMaskChannel ? mh : lh
-
-          // Track start offset for bounded reads
-          const chanStartOffset = r.offset
-
-          if (chanW <= 0 || chanH <= 0) {
-            // Empty channel — skip data
-            r.skip(chan.dataLength)
-            continue
-          }
-
-          const compression = r.u16()
-          const pixelCount = chanW * chanH
-          const bytesPerPixel = depth === 16 ? 2 : 1
-          const unpackedLen = pixelCount * bytesPerPixel
-
-          if (compression === 0) {
-            // Raw
-            chan._data = r.bytes(unpackedLen)
-          } else if (compression === 1) {
-            // RLE — read scan line byte counts first
-            const scanLineCounts = new Array(chanH)
-            for (let row = 0; row < chanH; row++) {
-              scanLineCounts[row] = isPSB ? r.u32() : r.u16()
-            }
-            chan._data = decompressPackBits(r, unpackedLen)
-          } else {
-            // ZIP or unknown — skip the rest of the channel data
-            // dataLength includes the 2-byte compression field we already read
-            r.skip(chan.dataLength - 2)
-            chan._data = new Uint8Array(unpackedLen) // transparent
-          }
-
-          // Ensure reader position matches expected end to prevent offset drift
-          const expectedEnd = chanStartOffset + chan.dataLength
-          if (r.offset !== expectedEnd && chan.dataLength > 0) {
-            r.offset = expectedEnd
-          }
-        }
-      }
+  const maskEnd = r.end(r.size(isPSB))
+  let records: PSDLayerInfo[] = []
+  if (maskEnd > r.offset) {
+    const infoEnd = r.end(r.size(isPSB), maskEnd)
+    if (infoEnd > r.offset) records = await readLayerBlock(r, infoEnd, isPSB, depth, warnings)
+    r.offset = infoEnd
+    if (maskEnd - r.offset >= 4) r.offset = r.end(r.u32(), maskEnd)
+    // 16-bit files can place the entire layer table in a global tagged block.
+    while (!records.length && maskEnd - r.offset >= 12) {
+      const sig = r.ascii(4)
+      if (sig !== '8BIM' && sig !== '8B64') throw new Error('Invalid global PSD layer tag')
+      const key = r.ascii(4)
+      const len = r.size(isPSB && largeKeys.has(key))
+      const end = r.end(len, maskEnd)
+      if (key === 'Layr' || key === 'Lr16')
+        records = await readLayerBlock(r, end, isPSB, key === 'Lr16' ? 16 : depth, warnings)
+      r.offset = end + ((4 - (len % 4)) % 4)
     }
+    r.offset = maskEnd
+  }
+  if (!records.length && r.remaining()) {
+    const planes = await readPixels(r, r.length, width, height * numChannels, depth, isPSB)
+    const length = width * height * (depth / 8)
+    const channels = Array.from({ length: Math.min(numChannels, 4) }, (_, i) => ({
+      id: i === 3 ? -1 : i,
+      length,
+      data: planes.subarray(i * length, (i + 1) * length),
+    }))
+    records.push({
+      name: 'Background',
+      top: 0,
+      left: 0,
+      width,
+      height,
+      channels,
+      blendMode: 'normal',
+      opacity: 1,
+      visible: true,
+      sectionDivider: 0,
+      clipped: false,
+    })
+    warnings.add('Only the merged image is available.')
+  }
 
-    // Skip to end of layer info sub-section
-    r.offset = layerInfoEnd
-
-    // ── 4b. Global layer mask info ───────────────────────────────────
-    if (r.offset < layerMaskEnd) {
-      const globalMaskLen = r.u32()
-      if (globalMaskLen > 0) {
-        r.skip(globalMaskLen)
+  // Keep conversion transactional. A malformed final layer or cancelled review must leave the raster store untouched.
+  const pending = new Map<string, ImageData>()
+  const stack: Layer[][] = [[]]
+  for (const record of records) {
+    if (record.sectionDivider === 3) {
+      stack.push([])
+      continue
+    }
+    let layer: Layer
+    const common = {
+      id: uuid(),
+      name: record.name,
+      visible: record.visible,
+      locked: false,
+      opacity: record.opacity,
+      blendMode: record.blendMode,
+      clipToBelow: record.clipped,
+      transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
+      effects: [],
+    }
+    if (record.sectionDivider === 1 || record.sectionDivider === 2) {
+      if (stack.length === 1) throw new Error('Unbalanced PSD group')
+      layer = { ...common, type: 'group', children: stack.pop()! }
+    } else if (record.levels) {
+      layer = { ...common, type: 'adjustment', adjustmentType: 'levels', params: record.levels }
+    } else {
+      if (!record.width || !record.height) {
+        warnings.add('Empty layers without pixel data are omitted.')
+        continue
       }
+      const planes = new Map(record.channels.map((c) => [c.id, c.data]))
+      const red = planes.get(0),
+        green = planes.get(1),
+        blue = planes.get(2),
+        alpha = planes.get(-1)
+      if (!red || !green || !blue) throw new Error(`Missing RGB channels in “${record.name}”`)
+      const rgba = new Uint8ClampedArray(record.width * record.height * 4)
+      for (let i = 0, p = 0; i < rgba.length; i += 4, p += depth / 8) {
+        rgba[i] = red[p]!
+        rgba[i + 1] = green[p]!
+        rgba[i + 2] = blue[p]!
+        rgba[i + 3] = alpha ? alpha[p]! : 255
+      }
+      layer = { ...common, ...raster(record, rgba, pending) }
     }
-
-    // ── 4c. Additional layer information (tagged blocks) ─────────────
-    // Some PSDs (16-bit, 32-bit, newer Photoshop versions) store layer
-    // data here instead of the main layer info section.
-    if (psdLayers.length === 0 && r.offset < layerMaskEnd) {
-      parseAdditionalLayerInfo(r, layerMaskEnd, psdLayers, isPSB, depth)
-    }
+    const mask = record.mask
+    const maskPlane = record.channels.find((c) => c.id === -2)?.data
+    if (mask && maskPlane) {
+      const rgba = new Uint8ClampedArray(mask.width * mask.height * 4)
+      const invert = (mask.flags & 4) !== 0
+      for (let i = 0, p = 0; i < rgba.length; i += 4, p += depth / 8) {
+        const value = maskPlane[p]!
+        rgba[i] = rgba[i + 1] = rgba[i + 2] = invert ? 255 - value : value
+        rgba[i + 3] = 255
+      }
+      layer.maskType = 'alpha'
+      layer.maskDefault = invert ? 255 - mask.defaultColor : mask.defaultColor
+      layer.mask = {
+        ...common,
+        id: uuid(),
+        ...raster(mask, rgba, pending),
+        name: 'Layer mask',
+        clipToBelow: false,
+        blendMode: 'normal',
+        visible: !(mask.flags & 2),
+        opacity: 1,
+      }
+    } else if (mask) warnings.add('Mask without pixel data is omitted.')
+    stack.at(-1)!.push(layer)
   }
-
-  // Skip remaining layer/mask info
-  r.offset = layerMaskEnd
-
-  // ── 5. Build Crossdraw document ───────────────────────────────────────
-
-  const is16bit = depth === 16
-
-  // If no layers were parsed, fall back to the composite image data
-  if (psdLayers.length === 0 && r.remaining() > 0) {
-    readCompositeAsLayer(r, width, height, depth, psdLayers)
-  }
-
-  const layers = buildLayers(psdLayers, width, height, is16bit)
-
+  if (stack.length !== 1) throw new Error('Unbalanced PSD group')
+  const layers = stack[0]!
+  if (review && !layers.length) throw new Error('No readable layers or merged image in PSD')
+  if (review && !review([...warnings])) throw new DOMException('PSD import cancelled', 'AbortError')
+  for (const [id, image] of pending) storeRasterData(id, image)
   const now = new Date().toISOString()
-  const artboardId = uuid()
-
-  const doc: DesignDocument = {
+  return {
     id: uuid(),
     metadata: {
       title: 'PSD Import',
@@ -460,533 +558,31 @@ export async function importPSD(buffer: ArrayBuffer): Promise<DesignDocument> {
       colorspace: 'srgb',
       width,
       height,
+      iccProfile,
+      dpi,
     },
-    artboards: [
-      {
-        id: artboardId,
-        name: 'Artboard 1',
-        x: 0,
-        y: 0,
-        width,
-        height,
-        backgroundColor: '#ffffff',
-        layers,
-      },
-    ],
-    assets: {
-      gradients: [],
-      patterns: [],
-      colors: [],
-    },
-  }
-
-  return doc
-}
-
-// ── Parse additional layer information blocks ───────────────────────────────
-
-/**
- * Scan the additional layer information section for Layr/Lr16/Lr32 tagged
- * blocks.  These contain the same layer-record + channel-data structure as
- * the main layer info section but are used by 16/32-bit PSDs and newer
- * Photoshop versions that moved layer data here.
- */
-function parseAdditionalLayerInfo(
-  r: PSDReader,
-  endOffset: number,
-  psdLayers: PSDLayerInfo[],
-  isPSB: boolean,
-  depth: number,
-) {
-  while (r.offset < endOffset - 12) {
-    const tagSig = r.ascii(4)
-    if (tagSig !== '8BIM' && tagSig !== '8B64') {
-      // Not a valid tagged block — stop scanning
-      break
-    }
-
-    const tagKey = r.ascii(4)
-
-    // Length: 8B64 uses 8-byte lengths for large-resource keys in PSB
-    const useLongLength =
-      isPSB &&
-      tagSig === '8B64' &&
-      [
-        'LMsk',
-        'Lr16',
-        'Lr32',
-        'Layr',
-        'Mt16',
-        'Mt32',
-        'Mtrn',
-        'Alph',
-        'FMsk',
-        'lnk2',
-        'FEid',
-        'FXid',
-        'PxSD',
-        'cinf',
-        'lnkE',
-      ].includes(tagKey)
-    let tagLen: number
-    if (useLongLength) {
-      tagLen = Number(r.u32()) * 0x100000000 + r.u32()
-    } else {
-      tagLen = r.u32()
-    }
-
-    const tagEnd = r.offset + tagLen
-    // Pad to even
-    const paddedEnd = tagEnd + (tagEnd % 2)
-
-    if (tagKey === 'Layr' || tagKey === 'Lr16' || tagKey === 'Lr32') {
-      // This block contains the same structure as the main layer info section
-      const blockDepth = tagKey === 'Lr32' ? 32 : tagKey === 'Lr16' ? 16 : depth
-      parseLayerBlock(r, psdLayers, isPSB, blockDepth, tagEnd)
-      break // Only process the first layer block found
-    }
-
-    r.offset = paddedEnd
+    artboards: [{ id: uuid(), name: 'Artboard 1', x: 0, y: 0, width, height, backgroundColor: 'transparent', layers }],
+    assets: { gradients: [], patterns: [], colors: [] },
   }
 }
 
-/**
- * Parse a layer info block (layer count + records + channel data).
- * Same structure as the main layer info section.
- */
-function parseLayerBlock(r: PSDReader, psdLayers: PSDLayerInfo[], isPSB: boolean, depth: number, blockEnd: number) {
-  if (r.offset >= blockEnd) return
-
-  let layerCount = r.i16()
-  if (layerCount < 0) layerCount = -layerCount
-  if (layerCount === 0) return
-
-  // Parse layer records
-  for (let i = 0; i < layerCount && r.offset < blockEnd; i++) {
-    const top = r.i32()
-    const left = r.i32()
-    const bottom = r.i32()
-    const right = r.i32()
-    const channelCount = r.u16()
-
-    const channels: { id: number; dataLength: number; _data?: Uint8Array }[] = []
-    for (let c = 0; c < channelCount; c++) {
-      const id = r.i16()
-      const dataLength = isPSB ? Number(r.u32()) * 0x100000000 + r.u32() : r.u32()
-      channels.push({ id, dataLength })
-    }
-
-    const blendSig = r.ascii(4)
-    if (blendSig !== '8BIM') {
-      // Invalid — bail out
-      return
-    }
-    const blendKey = r.ascii(4)
-    const blendMode = mapBlendMode(blendKey)
-    const opacityRaw = r.u8()
-    const opacity = opacityRaw / 255
-    const clipping = r.u8()
-    const flags = r.u8()
-    r.skip(1) // filler
-    const visible = (flags & 0x02) === 0
-
-    const extraDataLen = r.u32()
-    const extraDataEnd = r.offset + extraDataLen
-
-    // Layer mask data
-    const layerMaskDataLen = r.u32()
-    const layerMaskDataEnd = r.offset + layerMaskDataLen
-    let maskBounds: MaskBounds | null = null
-    if (layerMaskDataLen >= 16) {
-      const maskTop = r.i32()
-      const maskLeft = r.i32()
-      const maskBottom = r.i32()
-      const maskRight = r.i32()
-      const defaultColor = layerMaskDataLen >= 17 ? r.u8() : 0
-      maskBounds = { top: maskTop, left: maskLeft, bottom: maskBottom, right: maskRight, defaultColor }
-    }
-    r.offset = layerMaskDataEnd
-
-    // Blending ranges
-    const blendingRangesLen = r.u32()
-    r.skip(blendingRangesLen)
-
-    // Layer name
-    const nameLen = r.u8()
-    const name = nameLen > 0 ? r.ascii(nameLen) : `Layer ${i + 1}`
-    const nameFieldLen = nameLen + 1
-    const padding = (4 - (nameFieldLen % 4)) % 4
-    r.skip(padding)
-
-    // Tagged blocks for section dividers
-    let sectionDivider = 0
-    while (r.offset < extraDataEnd - 4) {
-      const tSig = r.ascii(4)
-      if (tSig !== '8BIM' && tSig !== '8B64') {
-        r.offset -= 4
-        break
-      }
-      const tKey = r.ascii(4)
-      let tLen: number
-      if (isPSB && tSig === '8B64') {
-        tLen = Number(r.u32()) * 0x100000000 + r.u32()
-      } else {
-        tLen = r.u32()
-      }
-      const tEnd = r.offset + tLen
-      const tPaddedEnd = tEnd + (tEnd % 2)
-
-      if (tKey === 'lsct' || tKey === 'lsdk') {
-        sectionDivider = r.u32()
-      }
-
-      r.offset = tPaddedEnd
-    }
-
-    r.offset = extraDataEnd
-
-    psdLayers.push({
-      name,
-      top,
-      left,
-      bottom,
-      right,
-      channelCount,
-      channels,
-      blendMode,
-      opacity,
-      visible,
-      flags,
-      sectionDivider,
-      maskBounds,
-      clipping,
-    })
-  }
-
-  // Parse channel image data
-  for (const layer of psdLayers) {
-    const lw = layer.right - layer.left
-    const lh = layer.bottom - layer.top
-    const mw = layer.maskBounds ? layer.maskBounds.right - layer.maskBounds.left : 0
-    const mh = layer.maskBounds ? layer.maskBounds.bottom - layer.maskBounds.top : 0
-
-    for (const chan of layer.channels) {
-      const isMaskChannel = chan.id === -2
-      const chanW = isMaskChannel ? mw : lw
-      const chanH = isMaskChannel ? mh : lh
-
-      if (chanW <= 0 || chanH <= 0) {
-        r.skip(chan.dataLength)
-        continue
-      }
-
-      const chanStartOffset = r.offset
-      const compression = r.u16()
-      const pixelCount = chanW * chanH
-      const effectiveBpp = depth === 32 ? 4 : depth === 16 ? 2 : 1
-      const unpackedLen = pixelCount * effectiveBpp
-
-      if (compression === 0) {
-        chan._data = r.bytes(unpackedLen)
-      } else if (compression === 1) {
-        const scanLineCounts = new Array(chanH)
-        for (let row = 0; row < chanH; row++) {
-          scanLineCounts[row] = isPSB ? r.u32() : r.u16()
-        }
-        chan._data = decompressPackBits(r, unpackedLen)
-      } else {
-        r.skip(chan.dataLength - 2)
-        chan._data = new Uint8Array(unpackedLen)
-      }
-
-      // Ensure we consumed exactly the right amount of data
-      const expectedEnd = chanStartOffset + chan.dataLength
-      if (r.offset !== expectedEnd && chan.dataLength > 0) {
-        r.offset = expectedEnd
-      }
-    }
-  }
-}
-
-// ── Composite image fallback ────────────────────────────────────────────────
-
-/**
- * Read the merged/composite image data section as a single raster layer.
- * This is the fallback when no layer records were found (flat PSD).
- */
-function readCompositeAsLayer(r: PSDReader, width: number, height: number, depth: number, psdLayers: PSDLayerInfo[]) {
-  if (r.remaining() < 2) return
-
-  const compression = r.u16()
-  const pixelCount = width * height
-  const bytesPerPixel = depth === 16 ? 2 : 1
-  const channelLen = pixelCount * bytesPerPixel
-
-  // The composite image stores channels in order: R, G, B (and optionally A)
-  // All data for channel 0, then all for channel 1, etc.
-  const channelDatas: Uint8Array[] = []
-
-  if (compression === 0) {
-    // Raw — 3 or 4 channels of raw data
-    for (let c = 0; c < 3 && r.remaining() >= channelLen; c++) {
-      channelDatas.push(r.bytes(channelLen))
-    }
-    // Try reading alpha
-    if (r.remaining() >= channelLen) {
-      channelDatas.push(r.bytes(channelLen))
-    }
-  } else if (compression === 1) {
-    // RLE — scan line byte counts for ALL channels first, then data
-    // Count = height * numChannels
-    const numChannels = r.remaining() > height * 2 * 4 ? 4 : 3
-    const totalScanLines = height * numChannels
-    const scanLineCounts = new Array(totalScanLines)
-    for (let i = 0; i < totalScanLines && r.remaining() >= 2; i++) {
-      scanLineCounts[i] = r.u16()
-    }
-    // Then compressed data for each channel
-    for (let c = 0; c < numChannels && r.remaining() > 0; c++) {
-      channelDatas.push(decompressPackBits(r, channelLen))
-    }
-  } else {
-    // ZIP or unknown — can't read composite
-    return
-  }
-
-  if (channelDatas.length < 3) return // Need at least RGB
-
-  const rData = channelDatas[0]!
-  const gData = channelDatas[1]!
-  const bData = channelDatas[2]!
-  const aData = channelDatas.length > 3 ? channelDatas[3] : undefined
-
-  // Build channel array in PSDLayerInfo format
-  const channels: { id: number; dataLength: number; _data?: Uint8Array }[] = [
-    { id: 0, dataLength: 0, _data: rData },
-    { id: 1, dataLength: 0, _data: gData },
-    { id: 2, dataLength: 0, _data: bData },
-  ]
-  if (aData) {
-    channels.unshift({ id: -1, dataLength: 0, _data: aData })
-  }
-
-  psdLayers.push({
-    name: 'Background',
-    top: 0,
-    left: 0,
-    bottom: height,
-    right: width,
-    channelCount: channels.length,
-    channels,
-    blendMode: 'normal',
-    opacity: 1,
-    visible: true,
-    flags: 0,
-    sectionDivider: 0,
-    maskBounds: null,
-    clipping: 0,
-  })
-}
-
-// ── Build Crossdraw layers from parsed PSD layer records ────────────────────
-
-function buildLayers(psdLayers: PSDLayerInfo[], _docWidth: number, _docHeight: number, is16bit: boolean): Layer[] {
-  // PSD layers are stored bottom-to-top (index 0 = bottom).
-  // Crossdraw also stores layers bottom-to-top (index 0 = drawn first = bottom).
-  // Iterate forward through PSD array so the output order matches directly.
-  //
-  // In forward (bottom-to-top) iteration:
-  //   END marker (type 3) appears first  → PUSH (start collecting group children)
-  //   HEADER    (type 1/2) appears after → POP  (finalize group with its name/props)
-
-  interface StackFrame {
-    children: Layer[]
-  }
-
-  const rootChildren: Layer[] = []
-  const stack: StackFrame[] = []
-
-  for (let i = 0; i < psdLayers.length; i++) {
-    const psd = psdLayers[i]!
-
-    // Section divider: type 3 = bounding end marker.
-    // Start collecting children for this group.
-    if (psd.sectionDivider === 3) {
-      stack.push({ children: [] })
-      continue
-    }
-
-    // Section divider: type 1 or 2 = group header (open/closed folder).
-    // Finalize the group — pop the stack and assign name/properties from header.
-    if (psd.sectionDivider === 1 || psd.sectionDivider === 2) {
-      if (stack.length > 0) {
-        const frame = stack.pop()!
-        const group: GroupLayer = {
-          id: uuid(),
-          name: psd.name || 'Group',
-          type: 'group',
-          visible: psd.visible,
-          locked: false,
-          opacity: psd.opacity,
-          blendMode: psd.blendMode,
-          transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
-          effects: [],
-          children: frame.children,
-        }
-        if (stack.length > 0) {
-          stack[stack.length - 1]!.children.push(group)
-        } else {
-          rootChildren.push(group)
-        }
-      }
-      continue
-    }
-
-    // Regular raster layer
-    const layer = createRasterLayer(psd, is16bit)
-    if (layer) {
-      if (stack.length > 0) {
-        stack[stack.length - 1]!.children.push(layer)
-      } else {
-        rootChildren.push(layer)
-      }
-    }
-  }
-
-  // Close any unclosed groups (missing headers)
-  while (stack.length > 0) {
-    const frame = stack.pop()!
-    const orphanGroup: GroupLayer = {
-      id: uuid(),
-      name: 'Group',
-      type: 'group',
-      visible: true,
-      locked: false,
-      opacity: 1,
-      blendMode: 'normal',
-      transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
-      effects: [],
-      children: frame.children,
-    }
-    if (stack.length > 0) {
-      stack[stack.length - 1]!.children.push(orphanGroup)
-    } else {
-      rootChildren.push(orphanGroup)
-    }
-  }
-
-  return rootChildren
-}
-
-function createRasterLayer(psd: PSDLayerInfo, is16bit: boolean): RasterLayer | null {
-  const lw = psd.right - psd.left
-  const lh = psd.bottom - psd.top
-
-  if (lw <= 0 || lh <= 0) return null
-
-  // Build RGBA ImageData from channel data
-  const pixelCount = lw * lh
-  const rgba = new Uint8ClampedArray(pixelCount * 4)
-
-  // Find channels by ID: -1=transparency(A), 0=R, 1=G, 2=B, -2=mask
-  const channelData: Record<number, Uint8Array | undefined> = {}
-  for (const chan of psd.channels) {
-    channelData[chan.id] = chan._data
-  }
-
-  const rData = channelData[0]
-  const gData = channelData[1]
-  const bData = channelData[2]
-  const aData = channelData[-1]
-
-  if (is16bit) {
-    // Convert 16-bit channels to 8-bit
-    for (let p = 0; p < pixelCount; p++) {
-      const hi = p * 2
-      rgba[p * 4 + 0] = rData ? rData[hi]! : 0
-      rgba[p * 4 + 1] = gData ? gData[hi]! : 0
-      rgba[p * 4 + 2] = bData ? bData[hi]! : 0
-      rgba[p * 4 + 3] = aData ? aData[hi]! : 255
-    }
-  } else {
-    for (let p = 0; p < pixelCount; p++) {
-      rgba[p * 4 + 0] = rData ? rData[p]! : 0
-      rgba[p * 4 + 1] = gData ? gData[p]! : 0
-      rgba[p * 4 + 2] = bData ? bData[p]! : 0
-      rgba[p * 4 + 3] = aData ? aData[p]! : 255
-    }
-  }
-
-  // Apply layer mask (channel -2) if present
-  const maskData = channelData[-2]
-  if (maskData && psd.maskBounds) {
-    const mb = psd.maskBounds
-    const mw = mb.right - mb.left
-    const mh = mb.bottom - mb.top
-
-    if (mw > 0 && mh > 0) {
-      // The mask has its own coordinate space. We need to map mask pixels
-      // to layer pixels. Both are in document (artboard) coordinates.
-      for (let p = 0; p < pixelCount; p++) {
-        const layerX = psd.left + (p % lw)
-        const layerY = psd.top + Math.floor(p / lw)
-
-        // Find corresponding mask pixel
-        const maskX = layerX - mb.left
-        const maskY = layerY - mb.top
-
-        let maskAlpha: number
-        if (maskX >= 0 && maskX < mw && maskY >= 0 && maskY < mh) {
-          const maskIdx = maskY * mw + maskX
-          if (is16bit) {
-            maskAlpha = maskData[maskIdx * 2]!
-          } else {
-            maskAlpha = maskData[maskIdx]!
-          }
-        } else {
-          // Outside mask bounds: use default color
-          maskAlpha = mb.defaultColor
-        }
-
-        // Multiply existing alpha by mask alpha
-        rgba[p * 4 + 3] = (rgba[p * 4 + 3]! * maskAlpha) / 255
-      }
-    }
-  }
-
-  // Create ImageData and store it
-  const chunkId = uuid()
-  let imageData: ImageData
-  if (typeof ImageData !== 'undefined') {
-    imageData = new ImageData(rgba, lw, lh)
-  } else {
-    imageData = {
-      data: rgba,
-      width: lw,
-      height: lh,
-      colorSpace: 'srgb',
-    } as unknown as ImageData
-  }
-  storeRasterData(chunkId, imageData)
-
+function raster(
+  bounds: Bounds,
+  data: Uint8ClampedArray<ArrayBuffer>,
+  pending: Map<string, ImageData>,
+): Pick<RasterLayer, 'type' | 'transform' | 'imageChunkId' | 'width' | 'height'> {
+  const { width, height, left, top } = bounds
+  const id = uuid()
+  const image =
+    typeof ImageData !== 'undefined'
+      ? new ImageData(data, width, height)
+      : ({ data, width, height, colorSpace: 'srgb' } as ImageData)
+  pending.set(id, image)
   return {
-    id: uuid(),
-    name: psd.name,
     type: 'raster',
-    visible: psd.visible,
-    locked: false,
-    opacity: psd.opacity,
-    blendMode: psd.blendMode,
-    transform: {
-      x: psd.left,
-      y: psd.top,
-      scaleX: 1,
-      scaleY: 1,
-      rotation: 0,
-    },
-    effects: [],
-    imageChunkId: chunkId,
-    width: lw,
-    height: lh,
+    imageChunkId: id,
+    width,
+    height,
+    transform: { x: left, y: top, scaleX: 1, scaleY: 1, rotation: 0 },
   }
 }

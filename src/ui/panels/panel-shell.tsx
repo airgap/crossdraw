@@ -1,8 +1,11 @@
-import React, { useMemo, useEffect } from 'react'
+import React, { useMemo, useEffect, useLayoutEffect, useState } from 'react'
 import { usePanelLayoutStore, type PanelColumn as PanelColumnType } from './panel-layout-store'
 import { usePanelDragStore } from './panel-drag'
 import { PanelColumn } from './panel-column'
 import { FloatingPanel } from './floating-panel'
+import { useEditorStore } from '@/store/editor.store'
+import { BreadcrumbBar } from '@/ui/breadcrumb-bar'
+import { DrawingRail } from './drawing-rail'
 
 interface PanelShellProps {
   children: React.ReactNode
@@ -33,6 +36,20 @@ export function PanelShell({ children, modeConfig }: PanelShellProps) {
   const rightColumn = usePanelLayoutStore((s) => s.rightColumn)
   const floatingPanels = usePanelLayoutStore((s) => s.floatingPanels)
   const dragTabId = usePanelDragStore((s) => s.tabId)
+  const touchMode = useEditorStore((s) => s.touchMode)
+  const hiddenKey = touchMode ? 'crossdraw:tablet-panels-hidden' : 'crossdraw:desktop-panels-hidden'
+  const [hidden, setHidden] = useState(false)
+
+  useLayoutEffect(() => {
+    if (modeConfig) return
+    usePanelLayoutStore.getState().switchLayout(touchMode)
+    setHidden(localStorage.getItem(hiddenKey) === 'true')
+  }, [touchMode, hiddenKey, modeConfig])
+
+  function togglePanels() {
+    localStorage.setItem(hiddenKey, String(!hidden))
+    setHidden(!hidden)
+  }
 
   const filteredLeft = useMemo(
     () => (modeConfig && leftColumn ? filterColumn(leftColumn, modeConfig.panels) : leftColumn),
@@ -83,8 +100,8 @@ export function PanelShell({ children, modeConfig }: PanelShellProps) {
     return () => window.removeEventListener('pointerup', handleGlobalPointerUp)
   }, [dragTabId])
 
-  const showLeft = filteredLeft && filteredLeft.groups.length > 0
-  const showRight = filteredRight && filteredRight.groups.length > 0
+  const showLeft = !hidden && filteredLeft && filteredLeft.groups.length > 0
+  const showRight = !hidden && filteredRight && filteredRight.groups.length > 0
 
   return (
     <div
@@ -102,7 +119,13 @@ export function PanelShell({ children, modeConfig }: PanelShellProps) {
       {showLeft && <PanelColumn column={filteredLeft!} side="left" />}
 
       {/* Center viewport area */}
-      <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>{children}</div>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {!modeConfig && <BreadcrumbBar />}
+        <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+          {children}
+          {!modeConfig && <DrawingRail touch={touchMode} hidden={hidden} toggle={togglePanels} />}
+        </div>
+      </div>
 
       {/* Right column */}
       {showRight && <PanelColumn column={filteredRight!} side="right" />}
@@ -111,7 +134,7 @@ export function PanelShell({ children, modeConfig }: PanelShellProps) {
       {dragTabId && !showRight && <EdgeDropZone side="right" />}
 
       {/* Floating panels portal layer */}
-      {filteredFloating.length > 0 && (
+      {!hidden && filteredFloating.length > 0 && (
         <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 999 }}>
           <div style={{ position: 'relative', width: '100%', height: '100%', pointerEvents: 'none' }}>
             {filteredFloating.map((fp) => (

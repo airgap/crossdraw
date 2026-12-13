@@ -1,3 +1,6 @@
+import { endSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
+import { endMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
+import { endEraserStroke, isEraserDrawing } from '@/tools/eraser'
 import { useEditorStore } from '@/store/editor.store'
 import { encodeDocument, decodeDocument } from '@/io/file-format'
 import { exportArtboardToSVG, downloadSVG } from '@/io/svg-export'
@@ -97,12 +100,16 @@ export function setupElectronBridge() {
   // Save request from main process (Ctrl+S)
   api.onRequestSave(async (filePath: string) => {
     try {
+      endEraserStroke()
       endStroke()
+      endSmudgeStroke()
+      endMixerStroke()
       endPencilStroke()
-      const doc = store().document
+      const { document: doc, history, historyIndex } = store()
       const buffer = encodeDocument(doc)
       await api.fileSave(filePath, buffer)
-      useEditorStore.setState({ isDirty: false, filePath: filePath || null })
+      if (doc === store().document && history === store().history && historyIndex === store().historyIndex)
+        useEditorStore.setState({ isDirty: false, filePath: filePath || null })
     } catch (err) {
       console.error('Failed to save:', err)
       alert(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`)
@@ -111,7 +118,15 @@ export function setupElectronBridge() {
 
   // Auto-save tick (every 60s)
   api.onAutosaveTick(async () => {
-    if (!store().isDirty || isPencilDrawing() || isBrushDrawing()) return
+    if (
+      !store().isDirty ||
+      isPencilDrawing() ||
+      isSmudgeDrawing() ||
+      isMixerDrawing() ||
+      isBrushDrawing() ||
+      isEraserDrawing()
+    )
+      return
     try {
       const doc = store().document
       const buffer = encodeDocument(doc)
@@ -145,8 +160,8 @@ async function checkRecovery() {
       }
       await api.autosaveClear()
     }
-  } catch {
-    // Ignore recovery errors
+  } catch (error) {
+    addToast(`Desktop recovery failed. ${String(error)}`, 'error')
   }
 }
 
@@ -200,11 +215,5 @@ export async function electronSaveAs() {
   const api = window.electronAPI
   if (!api) return
 
-  const newPath = await api.fileSaveDialog()
-  if (!newPath) return
-
-  const doc = useEditorStore.getState().document
-  const buffer = encodeDocument(doc)
-  await api.fileSave(newPath, buffer)
-  useEditorStore.setState({ isDirty: false, filePath: newPath })
+  await useEditorStore.getState().saveAs()
 }
