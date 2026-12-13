@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Crossdraw Ink Preview
+GenericName=Ink Editor
+Comment=Draw pressure-sensitive strokes and export PNG and SVG images
+Exec=crossdraw-linux %f
+Icon=app.crossdraw.inkpreview
+Terminal=false
+Categories=Graphics;2DGraphics;VectorGraphics;
+MimeType=application/x-crossdraw;

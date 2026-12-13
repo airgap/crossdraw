@@ -9,17 +9,17 @@ use std::{
     rc::Rc,
 };
 
-use crossdraw_engine::Drawing;
+use crossdraw_engine::{Drawing, Recovery};
 use gravitas_ui::{
     app::{App, WindowOptions},
-    element::{Element, Prop},
+    element::{Element, IntoElement, Prop},
     event::{Event, Key, KeyEvent, MouseButton, NamedKey},
-    geometry::{Point, Rect, Size},
+    geometry::{Color, Point, Rect, Size},
     paint::PaintCx,
     portal::{FileChooser, FileFilter, OpenOptions, PortalError, SaveOptions},
     reactive::{Signal, signal},
     widget::{EventCx, Widget},
-    widgets::{button, column, label, row, toggle},
+    widgets::{button, canvas as swatch, column, dynamic, label, row, slider, text_field, toggle},
 };
 use tiny_skia::PixmapRef;
 use wayland_client::Connection;
@@ -34,18 +34,67 @@ enum Input {
 #[derive(Clone, Copy, PartialEq)]
 enum Discard {
     Open,
+    Requested,
     Close,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum FileAction {
     Open,
-    Save,
+    Write(Format),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Crow,
+    Png,
+    Svg,
+}
+
+impl Format {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Crow => "crow",
+            Self::Png => "png",
+            Self::Svg => "svg",
+        }
+    }
+}
+
+const APP_ID: &str = "app.crossdraw.inkpreview";
+const APP_NAME: &str = "Crossdraw Ink Preview";
+
+fn state_dir() -> Result<PathBuf, String> {
+    let root = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|home| home.join(".local/state"))
+        })
+        .ok_or("Set XDG_STATE_HOME or HOME to an absolute path for recovery")?;
+    Ok(root.join(APP_ID))
+}
+
+fn parse_color(text: &str) -> Option<u32> {
+    let hex = text.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
 }
 
 struct Editor {
     drawing: RefCell<Drawing>,
+    recovery: RefCell<Recovery>,
+    requested: Signal<Option<PathBuf>>,
+    color: Signal<String>,
+    diameter: Signal<f64>,
     owner: Cell<Option<Input>>,
+    focus_paper: Signal<bool>,
     paper: Cell<Rect>,
     origin: Cell<Point>,
     revision: Signal<u64>,
@@ -57,11 +106,39 @@ struct Editor {
 }
 
 impl Editor {
-    fn new(drawing: Drawing) -> Rc<Self> {
+    fn launch(dir: &Path, requested: Option<&Path>) -> Result<Rc<Self>, String> {
+        let location = |error: String| format!("{error} Recovery folder is {}", dir.display());
+        let recovery = Recovery::open(dir).map_err(&location)?;
+        if let Some(drawing) = recovery.restore().map_err(location)? {
+            let editor = Self::new(drawing, recovery);
+            editor.dirty.set(true);
+            editor.requested.set(requested.map(Path::to_path_buf));
+            editor.message.set(if requested.is_some() {
+                "Recovered unsaved work. Save or discard it before opening the requested drawing."
+                    .into()
+            } else {
+                "Recovered unsaved work. Save a copy to keep it.".into()
+            });
+            return Ok(editor);
+        }
+        let drawing = match requested {
+            Some(path) => open(path)?,
+            None => Drawing::new(1024, 768)?,
+        };
+        Ok(Self::new(drawing, recovery))
+    }
+
+    fn new(drawing: Drawing, recovery: Recovery) -> Rc<Self> {
         let message = format!("{} × {}", drawing.width(), drawing.height());
+        let (rgb, diameter) = drawing.brush();
         Rc::new(Self {
             drawing: RefCell::new(drawing),
+            recovery: RefCell::new(recovery),
+            requested: signal(None),
+            color: signal(format!("#{rgb:06x}")),
+            diameter: signal(f64::from(diameter)),
             owner: Cell::new(None),
+            focus_paper: signal(false),
             paper: Cell::default(),
             origin: Cell::default(),
             revision: signal(0),
@@ -74,10 +151,7 @@ impl Editor {
     }
 
     fn refresh(&self) {
-        if self.discard.peek().is_some() {
-            self.discard.set(None);
-            self.message.set("Unsaved edits".into());
-        }
+        self.discard.set(None);
         self.revision.update(|n| n + 1);
     }
 
@@ -86,11 +160,33 @@ impl Editor {
             return;
         }
         let rect = self.paper.get();
+        let erase = self.eraser.peek() || matches!(source, Input::Eraser(_));
         if start {
             if self.owner.get().is_some() || !rect.contains(p) {
                 return;
             }
+            if !erase {
+                let Some(rgb) = parse_color(&self.color.peek()) else {
+                    self.message
+                        .set("Enter a six-digit ink color such as #1b273d".into());
+                    return;
+                };
+                if let Err(error) = self
+                    .drawing
+                    .borrow_mut()
+                    .set_brush(rgb, self.diameter.peek().round() as f32)
+                {
+                    self.message.set(error);
+                    return;
+                }
+            }
+            if self.discard.peek().is_some() {
+                self.message.set("Unsaved edits".into());
+            }
             self.owner.set(Some(source));
+            if source != Input::Pointer {
+                self.focus_paper.set(true);
+            }
         } else if self.owner.get() != Some(source) {
             return;
         }
@@ -102,7 +198,7 @@ impl Editor {
         let x = ((p.x - rect.x) * d.width() as f32 / rect.w).clamp(0., (d.width() - 1) as f32);
         let y = ((p.y - rect.y) * d.height() as f32 / rect.h).clamp(0., (d.height() - 1) as f32);
         if start {
-            if self.eraser.peek() || matches!(source, Input::Eraser(_)) {
+            if erase {
                 d.begin_erase(x, y);
             } else {
                 d.begin(x, y, pressure);
@@ -128,8 +224,7 @@ impl Editor {
                 self.message
                     .set("Drawing limit reached. Stroke discarded.".into());
             } else if drawing.revision() != before {
-                self.dirty.set(true);
-                self.message.set("Unsaved edits".into());
+                self.checkpoint(&drawing);
             }
         }
         self.refresh();
@@ -157,10 +252,32 @@ impl Editor {
             self.drawing.borrow_mut().undo()
         };
         if changed {
-            self.dirty.set(true);
-            self.message.set("Unsaved edits".into());
+            self.checkpoint(&self.drawing.borrow());
             self.refresh();
         }
+    }
+
+    fn checkpoint(&self, drawing: &Drawing) {
+        self.dirty.set(true);
+        let status = match self.recovery.borrow_mut().checkpoint(drawing) {
+            Ok(()) => "Unsaved edits".to_owned(),
+            Err(e) => format!("Recovery failed. Save a copy now — {e}"),
+        };
+        self.message.set(status);
+    }
+
+    fn close(&self, button: bool) -> bool {
+        if !self.may_discard(Discard::Close, button) {
+            return false;
+        }
+        if self.dirty.get()
+            && let Err(error) = self.recovery.borrow_mut().clear()
+        {
+            self.message
+                .set(format!("Could not discard recovery — {error}"));
+            return false;
+        }
+        true
     }
 
     fn may_discard(&self, intent: Discard, button: bool) -> bool {
@@ -170,8 +287,13 @@ impl Editor {
         if !self.dirty.get() || (button && self.discard.peek() == Some(intent)) {
             return true;
         }
+        let confirm = match intent {
+            Discard::Close => "Discard & Close",
+            Discard::Open => "Discard & Open…",
+            Discard::Requested => "Discard & Load",
+        };
         self.message
-            .set("Save a copy or press Esc to cancel".into());
+            .set(format!("Choose Save Copy or {confirm}. Esc cancels."));
         self.discard.set(Some(intent));
         false
     }
@@ -192,7 +314,8 @@ impl Editor {
         self.busy.set(false);
         let verb = match action {
             FileAction::Open => "Open",
-            FileAction::Save => "Save",
+            FileAction::Write(Format::Crow) => "Save",
+            FileAction::Write(_) => "Export",
         };
         let result = result.map_err(|e| e.to_string()).and_then(|path| {
             let Some(path) = path else {
@@ -202,14 +325,28 @@ impl Editor {
                 FileAction::Open => {
                     let drawing = open(&path)?;
                     let message = format!("Opened {} × {}", drawing.width(), drawing.height());
+                    if self.dirty.get() {
+                        self.recovery.borrow_mut().clear()?;
+                    }
+                    let (rgb, diameter) = drawing.brush();
+                    self.color.set(format!("#{rgb:06x}"));
+                    self.diameter.set(f64::from(diameter));
                     self.drawing.replace(drawing);
+                    self.requested.set(None);
                     // Ignore contact until paint has computed bounds for the new page.
                     self.paper.set(Rect::default());
                     self.refresh();
                     message
                 }
-                FileAction::Save => {
-                    write_copy(&path, &self.drawing.borrow())?;
+                FileAction::Write(format) => {
+                    write_copy(&path, &self.drawing.borrow(), format)?;
+                    if format != Format::Crow {
+                        return Ok(format!("{} exported", format.extension().to_uppercase()));
+                    }
+                    self.recovery
+                        .borrow_mut()
+                        .clear()
+                        .map_err(|e| format!("Copy verified, but recovery cleanup failed — {e}"))?;
                     "Copy saved and verified".into()
                 }
             };
@@ -293,6 +430,7 @@ impl Widget for Paper {
                 cx.release_pointer();
             }
             Event::FocusOut => {
+                self.0.focus_paper.set(false);
                 self.0.cancel();
                 cx.release_pointer();
             }
@@ -310,7 +448,7 @@ impl Widget for Shortcuts {
     fn role(&self) -> accesskit::Role {
         accesskit::Role::GenericContainer
     }
-    fn key_capture(&mut self, e: &KeyEvent, _: accesskit::Role) -> bool {
+    fn key_capture(&mut self, e: &KeyEvent, focus: accesskit::Role) -> bool {
         if !e.pressed {
             return false;
         }
@@ -323,13 +461,24 @@ impl Widget for Shortcuts {
             }
             return true;
         }
-        if m.alt || m.logo {
+        if self.editor.busy.peek()
+            || m.alt
+            || m.logo
+            || (focus == accesskit::Role::TextInput
+                && (!m.ctrl || matches!(e.key, Key::Char('z' | 'Z' | 'y' | 'Y'))))
+        {
             return false;
         }
         if !m.ctrl {
             match e.key {
                 Key::Char('e' | 'E') => self.editor.eraser.set(true),
                 Key::Char('b' | 'B') => self.editor.eraser.set(false),
+                Key::Char('[' | ']') => {
+                    let step = if e.key == Key::Char('[') { -1. } else { 1. };
+                    self.editor
+                        .diameter
+                        .update(|v| (v.round() + step).clamp(1., 64.));
+                }
                 _ => return false,
             }
             return true;
@@ -337,8 +486,20 @@ impl Widget for Shortcuts {
         match e.key {
             Key::Char('z' | 'Z') => self.editor.history(m.shift),
             Key::Char('y' | 'Y') => self.editor.history(true),
+            Key::Char('p' | 'P' | 'v' | 'V')
+                if m.shift && !e.repeat && focus != accesskit::Role::TextInput =>
+            {
+                let format = if matches!(e.key, Key::Char('p' | 'P')) {
+                    Format::Png
+                } else {
+                    Format::Svg
+                };
+                self.editor
+                    .choose(FileAction::Write(format), false, &*self.choose);
+            }
             Key::Char('s' | 'S') if !e.repeat => {
-                self.editor.choose(FileAction::Save, false, &*self.choose)
+                self.editor
+                    .choose(FileAction::Write(Format::Crow), false, &*self.choose)
             }
             Key::Char('o' | 'O') if !e.repeat => {
                 self.editor.choose(FileAction::Open, false, &*self.choose)
@@ -347,6 +508,13 @@ impl Widget for Shortcuts {
         }
         true
     }
+}
+
+fn toolbar_style(s: &mut taffy::Style) {
+    s.gap = taffy::Size::length(8.);
+    s.padding = taffy::Rect::length(8.);
+    s.align_items = taffy::AlignItems::CENTER;
+    s.flex_shrink = 0.;
 }
 
 fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 'static) -> Element {
@@ -376,11 +544,46 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     let closing = editor.clone();
     let opening = editor.discard.clone();
     let discard = editor.discard.clone();
-    let toolbar = row((
-        history(false),
-        history(true),
+    let color = editor.color.clone();
+    let diameter = editor.diameter.clone();
+    let brush = row((
+        label("Ink"),
+        text_field(editor.color.clone())
+            .label("Ink hex color")
+            .into_element()
+            .style(|s| s.size.width = taffy::Dimension::length(104.)),
+        swatch("Ink color preview", move |cx| {
+            let Some(rgb) = parse_color(&color.get()) else {
+                return;
+            };
+            let [_, r, g, b] = rgb.to_be_bytes();
+            cx.fill_circle(
+                Point { x: 12., y: 12. },
+                11.,
+                Color::from_rgba8(r, g, b, 255),
+            );
+        })
+        .style(|s| s.size = taffy::Size::length(24.)),
+        label("Size"),
+        slider("Brush diameter", editor.diameter.clone(), 1.0..=64.0)
+            .step(1.)
+            .reset_to(12.)
+            .value_text(|v| format!("{} px", v.round() as u32))
+            .into_element()
+            .style(|s| s.size.width = taffy::Dimension::length(115.)),
+        label(Prop::compute(move || {
+            format!("{} px", diameter.get().round() as u32)
+        }))
+        .into_element()
+        .style(|s| s.size.width = taffy::Dimension::length(45.)),
         label("Eraser"),
         toggle("Erase whole strokes", editor.eraser.clone()),
+        history(false),
+        history(true),
+    ))
+    .style(toolbar_style);
+    let requested = editor.clone();
+    let toolbar = row((
         button(Prop::compute(move || {
             if opening.get() == Some(Discard::Open) {
                 "Discard & Open…"
@@ -393,7 +596,13 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         .on_click(file_button(FileAction::Open)),
         button("Save Copy…")
             .disabled(disabled())
-            .on_click(file_button(FileAction::Save)),
+            .on_click(file_button(FileAction::Write(Format::Crow))),
+        button("Export PNG…")
+            .disabled(disabled())
+            .on_click(file_button(FileAction::Write(Format::Png))),
+        button("Export SVG…")
+            .disabled(disabled())
+            .on_click(file_button(FileAction::Write(Format::Svg))),
         button(Prop::compute(move || {
             if discard.get() == Some(Discard::Close) {
                 "Discard & Close".to_owned()
@@ -403,17 +612,39 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         }))
         .disabled(disabled())
         .on_click(move || {
-            if closing.may_discard(Discard::Close, true) {
+            if closing.close(true) {
                 quit()
             }
         }),
+        dynamic(move || {
+            let Some(path) = requested.requested.get() else {
+                return vec![];
+            };
+            let title = path.display().to_string();
+            let discard = requested.discard.clone();
+            let editor = requested.clone();
+            vec![
+                button(Prop::compute(move || {
+                    if discard.get() == Some(Discard::Requested) {
+                        "Discard & Load".to_owned()
+                    } else {
+                        "Open requested".to_owned()
+                    }
+                }))
+                .disabled(requested.busy.clone())
+                .on_click(move || {
+                    if editor.may_discard(Discard::Requested, true) {
+                        editor.discard.set(None);
+                        editor.chosen(FileAction::Open, Ok(Some(path.clone())));
+                    }
+                })
+                .into_element()
+                .tooltip(title),
+            ]
+        }),
     ))
-    .style(|s| {
-        s.gap = taffy::Size::length(8.);
-        s.padding = taffy::Rect::length(10.);
-        s.align_items = taffy::AlignItems::CENTER;
-        s.flex_shrink = 0.;
-    });
+    .style(toolbar_style)
+    .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap);
     let status = label(editor.message.clone())
         .small()
         .single_line(true)
@@ -421,32 +652,55 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     // Window decorations can change the surface-relative origin at focus time.
     let paper = Element::new(Paper(editor.clone()))
         .autofocus()
+        .focus_when(editor.focus_paper.clone())
         .style(|s| s.flex_grow = 1.);
     Element::new(Shortcuts { editor, choose })
-        .children((column((paper, toolbar, status)).style(|s| s.flex_grow = 1.),))
+        .children((column((paper, brush, toolbar, status)).style(|s| s.flex_grow = 1.),))
 }
 
-fn write_copy(path: &Path, d: &Drawing) -> Result<(), String> {
-    let bytes = d.encode()?;
+fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
+    let bytes = match format {
+        Format::Crow => d.encode()?,
+        Format::Png => d.png()?,
+        Format::Svg => d.svg()?,
+    };
     let parent = path.parent().ok_or("Missing destination folder")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     file.write_all(&bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(|e| e.to_string())?;
     // Publish only a complete, reopenable drawing. Never unlink a path another writer could own.
-    let saved = Drawing::decode(&read_project(file.path())?)?;
-    if saved.width() != d.width() || saved.height() != d.height() || saved.pixels() != d.pixels() {
-        return Err("Reopened copy did not match the drawing".into());
+    if format == Format::Crow {
+        let saved = open(file.path())?;
+        if saved.width() != d.width()
+            || saved.height() != d.height()
+            || saved.pixels() != d.pixels()
+        {
+            return Err("Reopened copy did not match the drawing".into());
+        }
     }
     file.persist_noclobber(path)
         .map_err(|e| e.error.to_string())?;
-    if read_project(path)? != bytes {
+    let mut saved = regular_file(path)?;
+    let mut block = [0; 8192];
+    for part in bytes.chunks(block.len()) {
+        saved
+            .read_exact(&mut block[..part.len()])
+            .map_err(|e| e.to_string())?;
+        if &block[..part.len()] != part {
+            return Err("Saved copy differs from the encoded project".into());
+        }
+    }
+    if saved.read(&mut block).map_err(|e| e.to_string())? != 0 {
         return Err("Saved copy differs from the encoded project".into());
     }
-    Ok(())
+    // A successful project save can retire the only recovery copy.
+    File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|error| error.to_string())
 }
 
-fn read_project(path: &Path) -> Result<Vec<u8>, String> {
+fn regular_file(path: &Path) -> Result<File, String> {
     // Opening a named pipe must not block the UI before the type check.
     let source = File::options()
         .read(true)
@@ -455,8 +709,14 @@ fn read_project(path: &Path) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?;
     let metadata = source.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
-        return Err("Select a regular .crow file".into());
+        return Err("Select a regular file".into());
     }
+    Ok(source)
+}
+
+fn read_project(path: &Path) -> Result<Vec<u8>, String> {
+    let source = regular_file(path)?;
+    let metadata = source.metadata().map_err(|e| e.to_string())?;
     const LIMIT: u64 = 16 * 1024 * 1024;
     if metadata.len() > LIMIT {
         return Err("Drawing exceeds the 16 MiB file limit".into());
@@ -478,15 +738,45 @@ fn open(path: &Path) -> Result<Drawing, String> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let drawing = match (args.next(), args.next()) {
-        (None, None) => Drawing::new(1024, 768)?,
-        (Some(path), None) => open(Path::new(&path))?,
-        _ => return Err("Usage: crossdraw-linux [drawing.crow]".into()),
-    };
-    let editor = Editor::new(drawing);
+    let requested = args.next();
+    if args.next().is_some() {
+        return Err("Usage: crossdraw-linux [drawing.crow]".into());
+    }
     let conn = Connection::connect_to_env()?;
     let mut app = App::with_connection(conn.clone())?;
     let ui = app.ui();
+    let editor = match state_dir()
+        .and_then(|dir| Editor::launch(&dir, requested.as_deref().map(Path::new)))
+    {
+        Ok(editor) => editor,
+        Err(error) => {
+            let message = format!("Could not start {APP_NAME}. {error}");
+            let quit = ui.clone();
+            ui.open_window(
+                WindowOptions {
+                    title: APP_NAME.into(),
+                    app_id: APP_ID.into(),
+                    size: Size { w: 540., h: 210. },
+                    min_size: None,
+                    placement: None,
+                    fit: None,
+                    resize_edges: true,
+                },
+                move || {
+                    column((
+                        label(message),
+                        button("Close").on_click(move || quit.quit()),
+                    ))
+                    .style(|s| {
+                        s.padding = taffy::Rect::length(18.);
+                        s.gap = taffy::Size::length(12.);
+                    })
+                },
+            );
+            app.run()?;
+            return Err(error.into());
+        }
+    };
     let window = Rc::new(Cell::new(None));
     let choose = Rc::new({
         let state = editor.clone();
@@ -494,9 +784,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let window = window.clone();
         move |action| {
             let state = state.clone();
+            let (title, format) = match action {
+                FileAction::Open => ("Open a Crossdraw drawing", Format::Crow),
+                FileAction::Write(Format::Crow) => ("Save a new Crossdraw copy", Format::Crow),
+                FileAction::Write(Format::Png) => ("Export PNG", Format::Png),
+                FileAction::Write(Format::Svg) => ("Export SVG", Format::Svg),
+            };
+            let extension = format.extension();
             let filters = vec![FileFilter {
-                name: "Crossdraw".into(),
-                globs: vec!["*.crow".into()],
+                name: extension.to_uppercase(),
+                globs: vec![format!("*.{extension}")],
                 ..Default::default()
             }];
             let window = window.get().expect("mounted window");
@@ -506,7 +803,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &ui,
                     window,
                     OpenOptions {
-                        title: "Open a Crossdraw drawing".into(),
+                        title: title.into(),
                         filters,
                         ..Default::default()
                     },
@@ -521,12 +818,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         )
                     },
                 ),
-                FileAction::Save => portal.save_for_window(
+                FileAction::Write(_) => portal.save_for_window(
                     &ui,
                     window,
                     SaveOptions {
-                        title: "Save a new Crossdraw copy".into(),
-                        current_name: Some("Drawing.crow".into()),
+                        title: title.into(),
+                        current_name: Some(format!("Drawing.{extension}")),
                         filters,
                         ..Default::default()
                     },
@@ -537,8 +834,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let id = ui.open_window(
         WindowOptions {
-            title: "Crossdraw".into(),
-            app_id: "app.crossdraw.inkpreview".into(),
+            title: APP_NAME.into(),
+            app_id: APP_ID.into(),
             size: Size { w: 1040., h: 844. },
             min_size: Some(Size { w: 640., h: 400. }),
             placement: None,
@@ -554,7 +851,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set(Some(id));
     ui.on_close_request(id, {
         let editor = editor.clone();
-        move || editor.may_discard(Discard::Close, false)
+        move || editor.close(false)
     });
     let activity = ui.surface_activity(id);
     let mut focused = false;
@@ -577,11 +874,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(test)]
+fn test_editor(drawing: Drawing) -> (tempfile::TempDir, Rc<Editor>) {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = Editor::new(drawing, Recovery::open(dir.path()).unwrap());
+    (dir, editor)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gravitas_ui::{event::Modifiers, testing::Harness};
-    fn canvas() -> (Rc<Editor>, Harness) {
-        let editor = Editor::new(Drawing::new(320, 240).unwrap());
+    fn canvas() -> (tempfile::TempDir, Rc<Editor>, Harness) {
+        let (dir, editor) = test_editor(Drawing::new(320, 240).unwrap());
         let mounted = editor.clone();
         let mut ui = Harness::new(Size { w: 800., h: 540. }, 1., move || {
             view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
@@ -589,12 +893,12 @@ mod tests {
             })
         });
         ui.frame();
-        (editor, ui)
+        (dir, editor, ui)
     }
 
     #[test]
     fn tablet_origin_uses_the_window_content_offset() {
-        let state = Editor::new(Drawing::new(320, 240).unwrap());
+        let (_dir, state) = test_editor(Drawing::new(320, 240).unwrap());
         let mounted = state.clone();
         let mut ui = Harness::new(Size { w: 800., h: 600. }, 1., move || {
             column((
@@ -610,7 +914,7 @@ mod tests {
 
     #[test]
     fn pointer_history_keys_and_toolbar() {
-        let (state, mut h) = canvas();
+        let (_dir, state, mut h) = canvas();
         assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
         let start = Point { x: 175., y: 122. };
         h.pointer_move(start);
@@ -650,7 +954,7 @@ mod tests {
 
     #[test]
     fn undo_during_contact_cancels_only_the_live_stroke() {
-        let (state, mut h) = canvas();
+        let (_dir, state, mut h) = canvas();
         h.click(Point { x: 175., y: 122. });
         h.frame();
         let previous = state.drawing.borrow().pixels().to_vec();
@@ -675,7 +979,7 @@ mod tests {
 
     #[test]
     fn surface_leave_without_release_cancels_live_ink() {
-        let (state, mut h) = canvas();
+        let (_dir, state, mut h) = canvas();
         h.pointer_move(Point { x: 175., y: 122. });
         h.pointer_button(MouseButton::Left, true);
         h.pointer_move(Point { x: 200., y: 220. });
@@ -713,7 +1017,7 @@ mod tests {
         }
         assert!(drawing.end());
         assert!(drawing.encode().unwrap().len() > 1024);
-        let failure = write_copy(&path, &drawing).unwrap_err();
+        let failure = write_copy(&path, &drawing, Format::Crow).unwrap_err();
         eprintln!("Bounded write failed as expected — {failure}");
         assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
         assert!(drawing.can_undo());
@@ -726,7 +1030,7 @@ mod tests {
             drawing.begin(4., 5., 0.5);
             assert!(drawing.end());
         }
-        let editor = Editor::new(drawing);
+        let (_dir, editor) = test_editor(drawing);
         editor.paper.set(Rect {
             x: 0.,
             y: 0.,
@@ -749,18 +1053,18 @@ mod tests {
         ink.begin(90., 80., 0.25);
         ink.push(144., 103., 0.9);
         ink.end();
-        write_copy(&path, &ink).unwrap();
+        write_copy(&path, &ink, Format::Crow).unwrap();
         let original = std::fs::read(&path).unwrap();
         let mut loaded = open(&path).unwrap();
         assert_eq!(ink.pixels(), loaded.pixels());
         assert!(loaded.undo());
-        assert!(write_copy(&path, &loaded).is_err());
+        assert!(write_copy(&path, &loaded, Format::Crow).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
     #[test]
     fn native_eraser_keys_toggle_and_misses_preserve_history() {
-        let (state, mut h) = canvas();
+        let (_dir, state, mut h) = canvas();
         let start = Point { x: 220., y: 160. };
         let toggle = h.find("Erase whole strokes");
         h.click(Point {
@@ -796,7 +1100,7 @@ mod tests {
 
     #[test]
     fn discard_requires_confirmation_for_the_requested_action() {
-        let (state, mut h) = canvas();
+        let (_dir, state, mut h) = canvas();
         let ctrl = Modifiers {
             ctrl: true,
             ..Default::default()
@@ -806,6 +1110,7 @@ mod tests {
         h.frame();
         h.find("Discard & Open…");
         assert!(!state.may_discard(Discard::Close, true));
+        assert!(state.message.peek().contains("Discard & Close"));
         h.frame();
         h.find("Discard & Close");
         h.key(Key::Char('o'), ctrl);
@@ -820,7 +1125,7 @@ mod tests {
 
     #[test]
     fn cancelled_or_failed_chooser_keeps_ink_and_history_until_successful_open() {
-        let editor = Editor::new(Drawing::new(320, 240).unwrap());
+        let (_dir, editor) = test_editor(Drawing::new(320, 240).unwrap());
         let mounted = editor.clone();
         let request = Rc::new(Cell::new(None));
         let seen = request.clone();
@@ -869,15 +1174,29 @@ mod tests {
         assert!(editor.message.peek().contains("Open failed"));
         for result in [Ok(None), Ok(Some(path.clone()))] {
             h.key(Key::Char('s'), ctrl);
-            assert!(request.take() == Some(FileAction::Save));
-            editor.chosen(FileAction::Save, result);
+            assert!(request.take() == Some(FileAction::Write(Format::Crow)));
+            editor.chosen(FileAction::Write(Format::Crow), result);
             assert!(editor.dirty.get());
             assert_eq!(std::fs::read(&path).unwrap(), b"truncated");
         }
+        for (key, format) in [('p', Format::Png), ('v', Format::Svg)] {
+            h.key(
+                Key::Char(key),
+                Modifiers {
+                    shift: true,
+                    ..ctrl
+                },
+            );
+            assert!(request.take() == Some(FileAction::Write(format)));
+            h.key(Key::Char('s'), ctrl);
+            assert!(request.take().is_none());
+            editor.chosen(FileAction::Write(format), Ok(None));
+            assert!(editor.dirty.get());
+        }
         let copy = tmp.path().join("copy.crow");
         h.key(Key::Char('s'), ctrl);
-        assert!(request.take() == Some(FileAction::Save));
-        editor.chosen(FileAction::Save, Ok(Some(copy.clone())));
+        assert!(request.take() == Some(FileAction::Write(Format::Crow)));
+        editor.chosen(FileAction::Write(Format::Crow), Ok(Some(copy.clone())));
         assert!(!editor.dirty.get());
         assert!(editor.message.peek().contains("verified"));
         assert_eq!(open(&copy).unwrap().pixels(), ink);
@@ -913,5 +1232,253 @@ mod tests {
                 .success()
         );
         assert!(read_project(&pipe).unwrap_err().contains("regular"));
+    }
+
+    #[test]
+    fn brush_controls_accept_hex_letters_and_preserve_their_own_stroke() {
+        let (_dir, editor, mut h) = canvas();
+        let field = h.find("Ink hex color");
+        h.click(Point {
+            x: field.x + 16.,
+            y: field.y + 12.,
+        });
+        h.key(
+            Key::Char('a'),
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        h.type_text("be2140");
+        assert_eq!(editor.color.peek(), "be2140");
+        assert!(!editor.eraser.peek());
+        let size = h.find("Brush diameter");
+        h.click(Point {
+            x: size.x + size.w / 2.,
+            y: size.y + 12.,
+        });
+        h.key(Key::Named(NamedKey::Tab), Modifiers::default());
+        assert_eq!(h.focused_name().as_deref(), Some("Brush diameter"));
+        h.key(Key::Named(NamedKey::End), Modifiers::default());
+        assert_eq!(editor.diameter.peek(), 64.);
+        h.type_text("[");
+        assert_eq!(editor.diameter.peek(), 63.);
+        h.type_text("]]");
+        assert_eq!(editor.diameter.peek(), 64.);
+        let contact = Point { x: 240., y: 140. };
+        h.click(contact);
+        let drawing = editor.drawing.borrow();
+        assert_eq!(drawing.brush(), (0xbe2140, 64.));
+        assert!(
+            drawing
+                .pixels()
+                .chunks_exact(4)
+                .any(|pixel| pixel == [0xbe, 0x21, 0x40, 255])
+        );
+        let before = drawing.pixels().to_vec();
+        drop(drawing);
+        editor.color.set("broken".into());
+        h.click(Point { x: 300., y: 140. });
+        assert!(editor.message.peek().contains("six-digit"));
+        assert_eq!(editor.drawing.borrow().pixels(), before);
+        assert!(editor.owner.get().is_none());
+        editor.color.set("#0155bb".into());
+        h.click(Point { x: 300., y: 140. });
+        assert_ne!(editor.drawing.borrow().pixels(), before);
+        editor.history(false);
+        assert_eq!(editor.drawing.borrow().pixels(), before);
+    }
+
+    #[test]
+    fn restored_drawing_owns_its_history_and_takes_priority_over_file_activation() {
+        let (dir, editor, mut h) = canvas();
+        editor.color.set("#e2b1df".into());
+        editor.diameter.set(31.);
+        h.click(Point { x: 175., y: 122. });
+        let painted = editor.drawing.borrow().pixels().to_vec();
+        editor.history(false);
+        let blank = editor.drawing.borrow().pixels().to_vec();
+        assert_ne!(painted, blank);
+        assert!(Editor::launch(dir.path(), None).is_err());
+        drop(h);
+        drop(editor);
+        let requested = dir.path().join("requested.crow");
+        let other = Drawing::new(85, 117).unwrap();
+        write_copy(&requested, &other, Format::Crow).unwrap();
+        let recovered = Editor::launch(dir.path(), Some(&requested)).unwrap();
+        assert_eq!(recovered.color.peek(), "#e2b1df");
+        assert_eq!(recovered.diameter.peek(), 31.);
+        assert_eq!(recovered.drawing.borrow().pixels(), blank);
+        assert!(recovered.message.peek().contains("requested"));
+        assert_eq!(recovered.requested.peek(), Some(requested.clone()));
+        assert!(recovered.dirty.get());
+        recovered.history(true);
+        drop(recovered);
+        let editor = Editor::launch(dir.path(), Some(&requested)).unwrap();
+        assert_eq!(editor.drawing.borrow().pixels(), painted);
+        editor.chosen(FileAction::Open, Ok(None));
+        assert!(editor.recovery.borrow().restore().unwrap().is_some());
+        let mounted = editor.clone();
+        let mut ui = Harness::new(Size { w: 640., h: 400. }, 1., move || {
+            view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
+                panic!("unexpected close")
+            })
+        });
+        for name in ["Open requested", "Discard & Load"] {
+            ui.frame();
+            assert_eq!(editor.drawing.borrow().pixels(), painted);
+            let target = ui.find(name);
+            assert!(target.x >= 0. && target.x + target.w <= 640.);
+            ui.click(Point {
+                x: target.x + target.w * 0.5,
+                y: target.y + target.h * 0.5,
+            });
+        }
+        ui.frame();
+        assert!(editor.requested.peek().is_none());
+        assert_eq!(editor.drawing.borrow().pixels(), other.pixels());
+        assert!(!editor.dirty.get());
+        assert!(editor.recovery.borrow().restore().unwrap().is_none());
+    }
+
+    #[test]
+    fn pen_reclaims_shortcuts_after_text_input_without_undoing_art() {
+        let (_dir, editor, mut h) = canvas();
+        h.click(Point { x: 250., y: 222. });
+        let first = editor.drawing.borrow().pixels().to_vec();
+        let color = h.find("Ink hex color");
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        for id in [2, 3] {
+            h.click(Point {
+                x: color.x + 10.,
+                y: color.y + 10.,
+            });
+            h.frame();
+            assert_eq!(h.focused_name().as_deref(), Some("Ink hex color"));
+            h.key(Key::Char('z'), ctrl);
+            h.key(Key::Char('a'), ctrl);
+            h.type_text("be2140");
+            h.frame();
+            if id == 2 {
+                assert_eq!(editor.drawing.borrow().pixels(), first);
+            }
+            assert_eq!(editor.color.peek(), "be2140");
+            editor.sample(
+                Input::Pen(id),
+                Point {
+                    x: 300.,
+                    y: 80. * id as f32,
+                },
+                0.9,
+                true,
+            );
+            editor.finish(Input::Pen(id), false);
+            h.frame();
+            assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+            h.type_text("e");
+            assert!(editor.eraser.peek());
+            assert_eq!(editor.color.peek(), "be2140");
+            h.type_text("b");
+        }
+    }
+
+    #[test]
+    fn damaged_recovery_reports_its_location_and_preserves_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("draft-b");
+        std::fs::write(&file, b"broken checkpoint").unwrap();
+        let error = Editor::launch(dir.path(), None).err().unwrap();
+        assert!(error.contains(dir.path().to_str().unwrap()));
+        assert_eq!(std::fs::read(&file).unwrap(), b"broken checkpoint");
+    }
+
+    #[test]
+    fn checkpoint_failure_keeps_live_drawing_available_for_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("session");
+        let offline = dir.path().join("offline");
+        let editor = Editor::launch(&active, None).unwrap();
+        editor.paper.set(Rect {
+            x: 0.,
+            y: 0.,
+            w: 1024.,
+            h: 768.,
+        });
+        editor.sample(Input::Pointer, Point { x: 100., y: 220. }, 0.7, true);
+        editor.finish(Input::Pointer, false);
+        let previous = editor.drawing.borrow().pixels().to_vec();
+        std::fs::rename(&active, &offline).unwrap();
+        editor.sample(Input::Pointer, Point { x: 150., y: 255. }, 0.7, true);
+        editor.finish(Input::Pointer, false);
+        assert!(editor.dirty.get());
+        assert!(editor.message.peek().contains("Recovery failed"));
+        let edited = editor.drawing.borrow().pixels().to_vec();
+        assert_ne!(previous, edited);
+        std::fs::rename(&offline, &active).unwrap();
+        assert_eq!(
+            editor
+                .recovery
+                .borrow()
+                .restore()
+                .unwrap()
+                .unwrap()
+                .pixels(),
+            previous
+        );
+        let copy = dir.path().join("rescue.crow");
+        editor.chosen(FileAction::Write(Format::Crow), Ok(Some(copy.clone())));
+        assert_eq!(open(&copy).unwrap().pixels(), edited);
+        assert!(editor.recovery.borrow().restore().unwrap().is_none());
+        assert!(!editor.dirty.get());
+    }
+
+    #[test]
+    fn exports_preserve_recovery_and_refuse_collisions() {
+        let (dir, editor, mut h) = canvas();
+        editor.color.set("#2bc67e".into());
+        h.click(Point { x: 210., y: 180. });
+        let before = editor.drawing.borrow().pixels().to_vec();
+        for format in [Format::Png, Format::Svg] {
+            let path = dir.path().join(format!("ink.{}", format.extension()));
+            editor.chosen(FileAction::Write(format), Ok(Some(path.clone())));
+            let contents = std::fs::read(&path).unwrap();
+            if format == Format::Png {
+                let decoded = tiny_skia::Pixmap::decode_png(&contents).unwrap();
+                assert_eq!(decoded.data(), before);
+            } else {
+                let svg = String::from_utf8(contents.clone()).unwrap();
+                assert!(svg.contains("#2bc67e") && svg.contains("<path"));
+            }
+            assert!(editor.dirty.get());
+            assert!(editor.drawing.borrow().can_undo());
+            assert_eq!(
+                editor
+                    .recovery
+                    .borrow()
+                    .restore()
+                    .unwrap()
+                    .unwrap()
+                    .pixels(),
+                before
+            );
+            editor.chosen(FileAction::Write(format), Ok(Some(path.clone())));
+            assert!(editor.message.peek().contains("Export failed"));
+            assert_eq!(std::fs::read(&path).unwrap(), contents);
+            editor.chosen(FileAction::Write(format), Ok(None));
+            assert!(editor.dirty.get());
+        }
+        let path = dir.path().join("copy.crow");
+        editor.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+        assert_eq!(open(&path).unwrap().pixels(), before);
+        assert!(editor.recovery.borrow().restore().unwrap().is_none());
+        assert!(!editor.dirty.get());
+        h.click(Point { x: 290., y: 180. });
+        assert!(!editor.close(false));
+        assert!(editor.recovery.borrow().restore().unwrap().is_some());
+        assert!(editor.close(true));
+        assert!(editor.recovery.borrow().restore().unwrap().is_none());
     }
 }

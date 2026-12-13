@@ -13,6 +13,7 @@ final class InkEngine implements AutoCloseable {
 
     // Owned by JNI and retained across Activity configuration changes.
     private long handle;
+    private long recovery;
     boolean eraser;
     boolean modified;
     boolean loadFailed;
@@ -24,6 +25,13 @@ final class InkEngine implements AutoCloseable {
     private native void create(int width, int height);
     public native void close();
 
+    native boolean openRecovery(String directory) throws IOException;
+    native void checkpoint() throws IOException;
+    native void clearRecovery() throws IOException;
+
+    native int brushColor();
+    native float brushSize();
+    native void setBrush(int rgb, float diameter) throws IOException;
     native void begin(float x, float y, float pressure);
     native void beginErase(float x, float y);
     native long revision();
@@ -35,6 +43,8 @@ final class InkEngine implements AutoCloseable {
     native boolean canUndo();
     native boolean canRedo();
     native void render(ByteBuffer rgba);
+    native byte[] png() throws IOException;
+    native byte[] svg() throws IOException;
     native byte[] encode() throws IOException;
     native void decode(byte[] bytes) throws IOException;
 }

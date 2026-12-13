@@ -1,0 +1,245 @@
+use crossdraw_engine::{Drawing, Recovery};
+use std::fs;
+use std::path::PathBuf;
+
+fn directory() -> PathBuf {
+    std::env::temp_dir().join(format!("crossdraw-test-{}", uuid::Uuid::new_v4()))
+}
+
+fn drawing() -> Drawing {
+    Drawing::decode(include_bytes!("../../fixtures/pressure.crow")).unwrap()
+}
+
+#[test]
+fn restart_restores_both_history_branches_and_latched_brush() {
+    let path = directory();
+    let mut ink = drawing();
+    let mut journal = Recovery::open(&path).unwrap();
+    assert!(journal.restore().unwrap().is_none());
+    assert!(Recovery::open(&path).is_err());
+    ink.set_brush(0xd03b28, 25.).unwrap();
+    ink.begin(160., 25., 1.);
+    ink.set_brush(0x3eb7bd, 4.).unwrap();
+    ink.push(220., 25., 1.);
+    assert!(ink.end());
+    let red = ink.pixels().to_vec();
+    assert_eq!(&red[4 * (25 * 1024 + 185)..][..4], &[208, 59, 40, 255]);
+    ink.begin_erase(256., 400.);
+    assert!(ink.end());
+    let erased = ink.pixels().to_vec();
+    ink.begin(380., 660., 0.6);
+    assert!(ink.end());
+    let blue = ink.pixels().to_vec();
+    assert!(ink.undo());
+    journal.checkpoint(&ink).unwrap();
+    drop(journal);
+    let mut journal = Recovery::open(&path).unwrap();
+    let mut restored = journal.restore().unwrap().unwrap();
+    assert_eq!(restored.brush(), ink.brush());
+    assert_eq!(restored.revision(), ink.revision());
+    assert_eq!(restored.pixels(), erased);
+    assert!(restored.redo());
+    assert_eq!(restored.pixels(), blue);
+    assert!(restored.undo());
+    assert!(restored.undo());
+    assert_eq!(restored.pixels(), red);
+    restored.begin(10., 10., 0.6);
+    assert!(journal.checkpoint(&restored).is_err());
+    restored.cancel();
+    assert_eq!(journal.restore().unwrap().unwrap().pixels(), erased);
+    assert!(restored.can_redo());
+    restored.begin(830., 620., 0.4);
+    assert!(restored.end());
+    assert!(!restored.can_redo());
+    journal.checkpoint(&restored).unwrap();
+    assert!(!journal.restore().unwrap().unwrap().can_redo());
+    journal.clear().unwrap();
+    drop(journal);
+    assert!(Recovery::open(&path).unwrap().restore().unwrap().is_none());
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn recover_previous_generation_after_truncation_and_abandoned_write() {
+    let path = directory();
+    let mut journal = Recovery::open(&path).unwrap();
+    let mut d = drawing();
+    journal.checkpoint(&d).unwrap();
+    let previous = d.pixels().to_vec();
+    assert!(d.undo());
+    journal.checkpoint(&d).unwrap();
+    drop(journal);
+    fs::write(path.join("draft-a"), b"incomplete").unwrap();
+    fs::write(path.join("writing"), b"abandoned").unwrap();
+    let mut journal = Recovery::open(&path).unwrap();
+    assert_eq!(journal.restore().unwrap().unwrap().pixels(), previous);
+    journal.checkpoint(&d).unwrap();
+    drop(journal);
+    assert_eq!(
+        Recovery::open(&path)
+            .unwrap()
+            .restore()
+            .unwrap()
+            .unwrap()
+            .pixels(),
+        d.pixels()
+    );
+    fs::write(path.join("draft-b"), b"damaged").unwrap();
+    let mut bad = fs::read(path.join("draft-a")).unwrap();
+    bad[18] ^= 0x40;
+    fs::write(path.join("draft-a"), &bad).unwrap();
+    assert!(Recovery::open(&path).is_err());
+    assert_eq!(fs::read(path.join("draft-a")).unwrap(), bad);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn failed_publication_keeps_last_checkpoint_and_current_session() {
+    let path = directory();
+    let mut journal = Recovery::open(&path).unwrap();
+    let mut d = drawing();
+    journal.checkpoint(&d).unwrap();
+    let first = d.pixels().to_vec();
+    assert!(d.undo());
+    fs::create_dir(path.join("draft-a")).unwrap();
+    assert!(journal.checkpoint(&d).is_err());
+    assert_eq!(journal.restore().unwrap().unwrap().pixels(), first);
+    assert!(d.can_redo());
+    fs::remove_dir(path.join("draft-a")).unwrap();
+    journal.checkpoint(&d).unwrap();
+    journal.clear().unwrap();
+    drop(journal);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn short_write_keeps_prior_draft() {
+    const CHILD: &str = "CROSSDRAW_JOURNAL_TEST";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let mut journal = Recovery::open(&PathBuf::from(path)).unwrap();
+        let mut d = drawing();
+        d.begin(20., 20., 0.5);
+        for i in 21..450 {
+            d.push(i as f32, 20., 0.5)
+        }
+        assert!(d.end());
+        assert!(journal.checkpoint(&d).is_err());
+        return;
+    }
+    let path = directory();
+    let d = drawing();
+    Recovery::open(&path).unwrap().checkpoint(&d).unwrap();
+    let child = std::process::Command::new("bash")
+        .args([
+            "-ec",
+            r#"trap '' XFSZ; ulimit -f 1; exec "$1" --exact short_write_keeps_prior_draft"#,
+            "test",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .env(CHILD, &path)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert_eq!(fs::metadata(path.join("writing")).unwrap().len(), 1024);
+    assert_eq!(
+        Recovery::open(&path)
+            .unwrap()
+            .restore()
+            .unwrap()
+            .unwrap()
+            .pixels(),
+        d.pixels()
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn checksummed_but_unreadable_draft_cannot_replace_the_last_good_copy() {
+    let path = directory();
+    let mut journal = Recovery::open(&path).unwrap();
+    let mut d = drawing();
+    journal.checkpoint(&d).unwrap();
+    let good = fs::read(path.join("draft-b")).unwrap();
+    assert!(d.undo());
+    journal.checkpoint(&d).unwrap();
+    drop(journal);
+    let mut bad = fs::read(path.join("draft-a")).unwrap();
+    bad.truncate(bad.len() - 4);
+    bad.push(0xc0);
+    bad.extend(crc32fast::hash(&bad).to_le_bytes());
+    fs::write(path.join("draft-a"), &bad).unwrap();
+    let mut journal = Recovery::open(&path).unwrap();
+    assert_eq!(
+        journal.restore().unwrap().unwrap().pixels(),
+        drawing().pixels()
+    );
+    journal.checkpoint(&d).unwrap();
+    drop(journal);
+    assert_eq!(good, fs::read(path.join("draft-b")).unwrap());
+    let preserved = fs::read_dir(&path)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|f| f.file_name().to_str().unwrap().starts_with("unreadable-2-"))
+        .unwrap();
+    assert_eq!(bad, fs::read(preserved.path()).unwrap());
+    fs::write(path.join("draft-a"), &bad).unwrap();
+    fs::write(path.join("draft-b"), &bad).unwrap();
+    assert!(Recovery::open(&path).is_err());
+    assert_eq!(bad, fs::read(path.join("draft-a")).unwrap());
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn private_draft_rejects_linked_slots() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let path = directory();
+    Recovery::open(&path)
+        .unwrap()
+        .checkpoint(&drawing())
+        .unwrap();
+    for p in [&path, &path.join("draft-b")] {
+        assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o077, 0);
+    }
+    symlink(path.join("draft-b"), path.join("draft-a")).unwrap();
+    assert!(Recovery::open(&path).is_err());
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn recovery_keeps_retained_history_at_the_erased_point_limit() {
+    let path = directory();
+    let mut d = Drawing::new(4, 4).unwrap();
+    let mut journal = Recovery::open(&path).unwrap();
+    let mut snapshots = Vec::new();
+    for color in [0x003366, 0x880022, 0x00afca] {
+        d.set_brush(color, 1.).unwrap();
+        d.begin(1., 1., 1.);
+        for i in 1..32768 {
+            d.push(1. + (i % 2) as f32, 1., 1.);
+        }
+        assert!(d.end());
+        snapshots.push(d.pixels().to_vec());
+        d.begin_erase(1., 1.);
+        assert!(d.end());
+    }
+    assert!(d.undo());
+    journal.checkpoint(&d).unwrap();
+    drop(journal);
+    let mut d = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
+    assert_eq!(d.pixels(), snapshots[2]);
+    assert!(d.redo());
+    assert!(d.undo());
+    assert!(d.undo());
+    assert!(d.undo());
+    assert_eq!(d.pixels(), snapshots[1]);
+    assert!(d.undo());
+    assert!(!d.can_undo());
+    assert!(d.pixels().iter().all(|&x| x == 255));
+    fs::remove_dir_all(path).unwrap();
+}

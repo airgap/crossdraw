@@ -1,5 +1,5 @@
 use super::checked;
-use super::{Drawing, Edit, Point, Stroke, DIAMETER, INK, MAX_POINTS, MAX_STROKES, MAX_TRAVEL};
+use super::{Brush, Drawing, Edit, Point, Stroke, MAX_POINTS, MAX_STROKES, MAX_TRAVEL};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -41,7 +41,7 @@ impl Stroke {
             "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"effects":[],
             "paths":[{"id":self.path_id,"segments":segments,"closed":false}],
             "fill":null,
-            "stroke":{"width":DIAMETER,"color":format!("#{:02x}{:02x}{:02x}",INK[0],INK[1],INK[2]),
+            "stroke":{"width":self.brush.diameter,"color":format!("#{:06x}",self.brush.rgb),
                 "opacity":1,"position":"center","linecap":"round","linejoin":"round","miterLimit":10,"widthProfile":stops}
         })
     }
@@ -155,7 +155,17 @@ impl Drawing {
             drawing
                 .undo
                 .push_back(Edit::Remove(vec![drawing.strokes.len()]));
+            let rgb = layer["stroke"]["color"]
+                .as_str()
+                .and_then(|s| s.strip_prefix('#'))
+                .ok_or(UNSUPPORTED)?;
+            let brush = Brush {
+                rgb: u32::from_str_radix(rgb, 16).map_err(|_| UNSUPPORTED)?,
+                diameter: layer["stroke"]["width"].as_f64().ok_or(UNSUPPORTED)? as f32,
+            };
+            brush.validate()?;
             drawing.strokes.push(Stroke {
+                brush,
                 length,
                 name: layer["name"].as_str().ok_or(UNSUPPORTED)?.to_owned(),
                 id: id(layer)?,

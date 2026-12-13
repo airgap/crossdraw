@@ -1,0 +1,18 @@
+[package]
+name = "crossdraw-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crossdraw-engine = { path = "../engine" }
+wasm-bindgen = "=0.2.129"
+time = { version = "=0.3.49", features = ["wasm-bindgen"] }
+uuid = { version = "1", features = ["js"] }
+
+[profile.release]
+lto = true
+strip = "symbols"

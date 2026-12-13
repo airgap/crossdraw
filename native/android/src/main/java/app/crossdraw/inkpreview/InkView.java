@@ -146,6 +146,9 @@ final class InkView extends View {
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             int tool = event.getToolType(index);
+            if (tool == MotionEvent.TOOL_TYPE_MOUSE && !event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) {
+                return true;
+            }
             boolean stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
             if (action == MotionEvent.ACTION_DOWN) cancelInput();
             if (!paper.contains(event.getX(index), event.getY(index))) return true;

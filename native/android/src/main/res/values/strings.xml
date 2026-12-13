@@ -1,0 +1,4 @@
+<resources>
+    <string name="brush_size">%1$d px</string>
+    <string name="brush_diameter">Diameter %1$d px</string>
+</resources>

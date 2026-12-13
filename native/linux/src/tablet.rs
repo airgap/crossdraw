@@ -39,6 +39,7 @@ impl Tablets {
 struct Pen {
     position: Option<Point>,
     pressure: Option<f32>,
+    release_force: f32,
     eraser: bool,
     down: bool,
     starting: bool,
@@ -64,16 +65,31 @@ impl Pen {
                     y: y as f32,
                 })
             }
-            tool::Event::Pressure { pressure } => self.pressure = Some(pressure as f32 / 65535.),
+            tool::Event::Pressure { pressure } => {
+                // A lift can clear pressure in the same frame as the last motion.
+                if pressure == 0
+                    && self.down
+                    && let Some(force) = self.pressure
+                    && force > 0.
+                {
+                    self.release_force = force;
+                }
+                self.pressure = Some(pressure as f32 / 65535.);
+            }
             tool::Event::Down { .. } => {
                 self.down = true;
                 self.starting = true;
             }
-            tool::Event::Frame { .. } if self.down => {
-                let Some(p) = self.position else { return };
-                // A tool without the pressure capability behaves like a mouse.
-                let force = self.pressure.unwrap_or(0.5);
-                if force > 0. {
+            tool::Event::Frame { .. } | tool::Event::Up if self.down => {
+                // Up ends logical contact. Motion after it belongs to hover.
+                let up = matches!(event, tool::Event::Up);
+                let mut force = self.pressure.unwrap_or(0.5);
+                if up && force == 0. {
+                    force = self.release_force;
+                }
+                if force > 0.
+                    && let Some(p) = self.position
+                {
                     let origin = editor.origin.get();
                     editor.sample(
                         owner,
@@ -86,20 +102,25 @@ impl Pen {
                     );
                     self.starting = false;
                 }
-            }
-            tool::Event::Up | tool::Event::ProximityOut | tool::Event::Removed => {
-                let cancel = !matches!(event, tool::Event::Up);
-                editor.finish(owner, cancel);
-                self.down = false;
-                self.starting = false;
-                if cancel {
-                    self.position = None;
-                }
-                if self.pressure.is_some() {
-                    self.pressure = Some(0.)
-                }
+                self.release_force = 0.;
             }
             _ => {}
+        }
+        if matches!(
+            event,
+            tool::Event::Up | tool::Event::ProximityOut | tool::Event::Removed
+        ) {
+            let cancel = !matches!(event, tool::Event::Up);
+            self.release_force = 0.;
+            editor.finish(owner, cancel);
+            self.down = false;
+            self.starting = false;
+            if cancel {
+                self.position = None;
+            }
+            if self.pressure.is_some() {
+                self.pressure = Some(0.)
+            }
         }
     }
 }
@@ -225,7 +246,7 @@ mod tests {
     use tool::Event::*;
     #[test]
     fn frames_apply_position_and_pressure_together_and_cancel_on_loss() {
-        let editor = Editor::new(Drawing::new(320, 240).unwrap());
+        let (_dir, editor) = super::super::test_editor(Drawing::new(320, 240).unwrap());
         editor.origin.set(Point { x: 0., y: 34. });
         editor.paper.set(Rect {
             x: 10.,
@@ -270,13 +291,54 @@ mod tests {
     }
 
     #[test]
+    fn motion_in_lift_frame_is_kept_and_later_hover_is_ignored() {
+        let (_dir, editor) = super::super::test_editor(Drawing::new(160, 80).unwrap());
+        editor.paper.set(Rect {
+            x: 0.,
+            y: 0.,
+            w: 160.,
+            h: 80.,
+        });
+        let mut pen = Pen::default();
+        for event in [
+            Motion { x: 8., y: 40. },
+            Down { serial: 1 },
+            Pressure { pressure: 65535 },
+            Frame { time: 1 },
+            Motion { x: 84., y: 40. },
+            Pressure { pressure: 0 },
+            Up,
+            Motion { x: 145., y: 40. },
+            Frame { time: 2 },
+        ] {
+            pen.handle(&editor, 9, event);
+        }
+        let mut expected = Drawing::new(160, 80).unwrap();
+        expected.begin(8., 40., 1.);
+        expected.push(84., 40., 1.);
+        assert!(expected.end());
+        assert_eq!(editor.drawing.borrow().pixels(), expected.pixels());
+        assert!(editor.owner.get().is_none());
+        assert_eq!(
+            editor
+                .recovery
+                .borrow()
+                .restore()
+                .unwrap()
+                .unwrap()
+                .pixels(),
+            expected.pixels()
+        );
+    }
+
+    #[test]
     fn eraser_tip_does_not_change_brush_selection() {
         let mut drawing = Drawing::new(120, 80).unwrap();
         drawing.begin(10., 30., 0.5);
         drawing.push(110., 30., 0.5);
         assert!(drawing.end());
         let ink = drawing.pixels().to_vec();
-        let editor = Editor::new(drawing);
+        let (_dir, editor) = super::super::test_editor(drawing);
         editor.paper.set(Rect {
             x: 0.,
             y: 0.,

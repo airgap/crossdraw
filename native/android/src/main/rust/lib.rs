@@ -1,8 +1,9 @@
-use crossdraw_engine::Drawing;
-use jni::objects::{JByteBuffer, JObject};
+use crossdraw_engine::{Drawing, Recovery};
+use jni::objects::{JByteBuffer, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong};
 use jni::JNIEnv;
 use std::error::Error;
+use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -18,8 +19,14 @@ fn with_drawing<T: Default>(
     match result {
         Ok(value) => value,
         Err(error) => {
-            env.throw_new("java/io/IOException", error.to_string())
-                .expect("cannot report engine error to Android");
+            // JNI allocation failures can already have raised OutOfMemoryError.
+            if !env
+                .exception_check()
+                .expect("cannot inspect pending exception")
+            {
+                env.throw_new("java/io/IOException", error.to_string())
+                    .expect("cannot report engine error to Android");
+            }
             T::default()
         }
     }
@@ -39,6 +46,15 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_create(
 
 #[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_close(env: JNIEnv, owner: JObject) {
+    if env
+        .get_field(owner, "recovery", "J")
+        .and_then(|v| v.j())
+        .expect("missing recovery field")
+        != 0
+    {
+        env.take_rust_field::<_, _, Recovery>(owner, "recovery")
+            .expect("cannot release draft lock");
+    }
     env.take_rust_field::<_, _, Drawing>(owner, "handle")
         .expect("cannot release drawing");
 }
@@ -182,4 +198,97 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_decode(
         *d = next;
         Ok(())
     });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_setBrush(
+    env: JNIEnv,
+    owner: JObject,
+    rgb: jint,
+    diameter: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.set_brush(rgb as u32, diameter)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_png(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_drawing(&env, owner, |d| Ok(env.byte_array_from_slice(&d.png()?)?))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_svg(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_drawing(&env, owner, |d| Ok(env.byte_array_from_slice(&d.svg()?)?))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openRecovery<'a>(
+    env: JNIEnv<'a>,
+    owner: JObject<'a>,
+    directory: JString<'a>,
+) -> jboolean {
+    with_drawing(&env, owner, |d| {
+        let path: String = env.get_string(directory)?.into();
+        let store = Recovery::open(Path::new(&path))?;
+        let draft = store.restore()?;
+        if let Some(next) = &draft {
+            if (next.width(), next.height()) != (d.width(), d.height()) {
+                return Err("Incompatible recovery dimensions".into());
+            }
+        }
+        env.set_rust_field(owner, "recovery", store)?;
+        if let Some(next) = draft {
+            *d = next;
+            return Ok(true.into());
+        }
+        Ok(false.into())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_checkpoint(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    with_drawing(&env, owner, |d| {
+        env.get_rust_field::<_, _, Recovery>(owner, "recovery")?
+            .checkpoint(d)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_clearRecovery(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    with_drawing(&env, owner, |_| {
+        env.get_rust_field::<_, _, Recovery>(owner, "recovery")?
+            .clear()?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_brushColor(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_drawing(&env, owner, |d| Ok(d.brush().0 as jint))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_brushSize(
+    env: JNIEnv,
+    owner: JObject,
+) -> jfloat {
+    with_drawing(&env, owner, |d| Ok(d.brush().1))
 }

@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+mkdir -p engine/target
+python3 verify-inputs.py > engine/target/dependencies.json
+for crate in engine linux windows android wasm; do
+    cargo fmt --manifest-path "$crate/Cargo.toml" --check
+done
+for crate in engine windows android; do
+    (
+        cd "$crate"
+        cargo clippy --frozen --all-targets -- -D warnings
+        cargo test --frozen
+    )
+done
+./linux/linux-cargo clippy --frozen --all-targets -- -D warnings
+./linux/linux-cargo test --frozen
+cargo clippy --manifest-path windows/Cargo.toml --target x86_64-pc-windows-msvc --all-targets --frozen -- -D warnings
+for target in aarch64-linux-android x86_64-linux-android; do
+    cargo clippy --manifest-path android/Cargo.toml --target "$target" --frozen -- -D warnings
+done
+(
+    cd wasm
+    cargo clippy --target wasm32-unknown-unknown --frozen -- -D warnings
+    cargo build --release --target wasm32-unknown-unknown --frozen
+    output=${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release
+    wasm-bindgen --target web --out-dir "$output/pkg" "$output/crossdraw_wasm.wasm"
+    printf '%s\n' '{"type":"module"}' > "$output/pkg/package.json"
+    node check.mjs "$output/pkg/crossdraw_wasm.js"
+)
+cd ..
+bun test tests/native-ink.test.ts

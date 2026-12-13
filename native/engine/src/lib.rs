@@ -1,11 +1,35 @@
 //! The same document, input and preview pixels back each native host.
 mod checked;
 mod crow;
+mod export;
+mod recovery;
+pub use recovery::Recovery;
+
+use serde::{Deserialize, Serialize};
 
 use std::collections::VecDeque;
 use uuid::Uuid;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Brush {
+    rgb: u32,
+    diameter: f32,
+}
+
+impl Brush {
+    fn validate(self) -> Result<(), String> {
+        if self.rgb > 0xffffff || !(1.0..=64.0).contains(&self.diameter) {
+            return Err("Choose a 24-bit RGB color and diameter from 1 to 64 pixels".into());
+        }
+        Ok(())
+    }
+
+    fn padding(self) -> f32 {
+        self.diameter * 0.5 + 2.
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Point {
     x: f32,
     y: f32,
@@ -20,7 +44,9 @@ impl Point {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct Stroke {
+    brush: Brush,
     id: String,
     path_id: String,
     name: String,
@@ -29,6 +55,7 @@ struct Stroke {
 }
 
 // Each stack holds the inverse operation. Only one copy of a path is ever owned.
+#[derive(Serialize, Deserialize)]
 enum Edit {
     Remove(Vec<usize>),
     Restore(Vec<(usize, Stroke)>),
@@ -82,17 +109,21 @@ const MAX_POINTS: usize = 32768;
 const MAX_STROKES: usize = 1024;
 const MAX_TRAVEL: f64 = 500_000.;
 
+#[derive(Serialize, Deserialize)]
 pub struct Drawing {
     id: String,
     board: String,
     created: String,
     width: u32,
     height: u32,
+    brush: Brush,
+    #[serde(skip)]
     pixels: Vec<u8>,
     strokes: Vec<Stroke>,
     undo: VecDeque<Edit>,
     redo: Vec<Edit>,
     revision: u64,
+    #[serde(skip)]
     pending: Option<Gesture>,
 }
 
@@ -108,6 +139,10 @@ impl Drawing {
             created: crow::now()?,
             width,
             height,
+            brush: Brush {
+                rgb: 0x1b273d,
+                diameter: 12.,
+            },
             pixels: vec![255; count as usize * 4],
             strokes: Vec::new(),
             undo: VecDeque::new(),
@@ -129,6 +164,17 @@ impl Drawing {
         &self.pixels
     }
 
+    pub fn set_brush(&mut self, rgb: u32, diameter: f32) -> Result<(), String> {
+        let brush = Brush { rgb, diameter };
+        brush.validate()?;
+        self.brush = brush;
+        Ok(())
+    }
+
+    pub fn brush(&self) -> (u32, f32) {
+        (self.brush.rgb, self.brush.diameter)
+    }
+
     pub fn begin(&mut self, x: f32, y: f32, pressure: f32) {
         self.cancel();
         if !x.is_finite() || !y.is_finite() || !pressure.is_finite() {
@@ -143,6 +189,7 @@ impl Drawing {
             name = format!("Ink {ordinal}");
         }
         let stroke = Stroke {
+            brush: self.brush,
             id: Uuid::new_v4().to_string(),
             path_id: Uuid::new_v4().to_string(),
             name,
@@ -201,7 +248,14 @@ impl Drawing {
                     self.replay();
                     return;
                 }
-                paint(&mut self.pixels, self.width, last, point);
+                paint(
+                    &mut self.pixels,
+                    self.width,
+                    last,
+                    point,
+                    stroke.brush,
+                    [0, 0, self.width as usize, self.height as usize],
+                );
                 stroke.points.push(point);
             }
             Some(Gesture::Erase { last, hits }) => {
@@ -213,10 +267,10 @@ impl Drawing {
                     if !*hit && stroke.intersects(*last, point) {
                         *hit = true;
                         for p in &stroke.points {
-                            left = left.min((p.x - PADDING) as usize);
-                            top = top.min((p.y - PADDING) as usize);
-                            right = right.max((p.x + PADDING) as usize);
-                            bottom = bottom.max((p.y + PADDING) as usize);
+                            left = left.min((p.x - stroke.brush.padding()) as usize);
+                            top = top.min((p.y - stroke.brush.padding()) as usize);
+                            right = right.max((p.x + stroke.brush.padding()) as usize);
+                            bottom = bottom.max((p.y + stroke.brush.padding()) as usize);
                         }
                     }
                 }
@@ -324,14 +378,20 @@ impl Drawing {
             }
             let mut previous = stroke.points[0];
             for &point in &stroke.points {
-                // The opaque ink uses channel minima, so repainting an overlapping
-                // segment beyond the cleared area cannot darken the existing pixels.
-                if previous.x.max(point.x) + PADDING >= left as f32
-                    && previous.x.min(point.x) - PADDING <= right as f32
-                    && previous.y.max(point.y) + PADDING >= top as f32
-                    && previous.y.min(point.y) - PADDING <= bottom as f32
+                // Source-over blending must touch only the cleared region during a partial redraw.
+                if previous.x.max(point.x) + stroke.brush.padding() >= left as f32
+                    && previous.x.min(point.x) - stroke.brush.padding() <= right as f32
+                    && previous.y.max(point.y) + stroke.brush.padding() >= top as f32
+                    && previous.y.min(point.y) - stroke.brush.padding() <= bottom as f32
                 {
-                    paint(&mut self.pixels, self.width, previous, point);
+                    paint(
+                        &mut self.pixels,
+                        self.width,
+                        previous,
+                        point,
+                        stroke.brush,
+                        [left, top, right, bottom],
+                    );
                 }
                 previous = point;
             }
@@ -344,25 +404,26 @@ impl Stroke {
         let dx = to.x - from.x;
         let dy = to.y - from.y;
         let len2 = dx * dx + dy * dy;
+        let reach = self.brush.diameter * 0.5 + ERASER_RADIUS;
         let mut previous = self.points[0];
         for &point in &self.points {
             let start = previous;
             previous = point;
-            if start.x.min(point.x) > from.x.max(to.x) + DIAMETER
-                || start.x.max(point.x) < from.x.min(to.x) - DIAMETER
-                || start.y.min(point.y) > from.y.max(to.y) + DIAMETER
-                || start.y.max(point.y) < from.y.min(to.y) - DIAMETER
+            if start.x.min(point.x) > from.x.max(to.x) + reach
+                || start.x.max(point.x) < from.x.min(to.x) - reach
+                || start.y.min(point.y) > from.y.max(to.y) + reach
+                || start.y.max(point.y) < from.y.min(to.y) - reach
             {
                 continue;
             }
-            if dabs(start, point).any(|(x, y, radius)| {
+            if dabs(start, point, self.brush.diameter).any(|(x, y, radius)| {
                 let t = if len2 > 0. {
                     (((x - from.x) * dx + (y - from.y) * dy) / len2).clamp(0., 1.)
                 } else {
                     0.
                 };
                 (x - from.x - t * dx).powi(2) + (y - from.y - t * dy).powi(2)
-                    <= (radius + DIAMETER * 0.5).powi(2)
+                    <= (radius + ERASER_RADIUS).powi(2)
             }) {
                 return true;
             }
@@ -371,36 +432,42 @@ impl Stroke {
     }
 }
 
-const DIAMETER: f32 = 12.;
-// Include the antialias fringe and outward rounding at fractional coordinates.
-const PADDING: f32 = DIAMETER / 2. + 2.;
-const INK: [u8; 3] = [27, 39, 61];
+const ERASER_RADIUS: f32 = 6.;
 
 // Hit testing and painting share the same pressure-dependent footprint.
-fn dabs(a: Point, b: Point) -> impl Iterator<Item = (f32, f32, f32)> {
-    let steps = (a.distance(b).ceil() as usize).max(1);
+fn dabs(a: Point, b: Point, diameter: f32) -> impl Iterator<Item = (f32, f32, f32)> {
+    let spacing = (diameter * a.width.min(b.width) * 0.08).max(1.);
+    let steps = ((a.distance(b) / f64::from(spacing)).ceil() as usize).max(1);
     (1..=steps).map(move |i| {
         let t = i as f32 / steps as f32;
         (
             a.x + (b.x - a.x) * t,
             a.y + (b.y - a.y) * t,
-            (a.width + (b.width - a.width) * t) * DIAMETER * 0.5,
+            (a.width + (b.width - a.width) * t) * diameter * 0.5,
         )
     })
 }
 
-fn paint(pixels: &mut [u8], width: u32, a: Point, b: Point) {
-    let height = pixels.len() / (width as usize * 4);
-    for (x, y, radius) in dabs(a, b) {
-        for row in (y - radius - 0.5) as usize..height.min((y + radius + 1.5) as usize) {
-            for col in
-                (x - radius - 0.5) as usize..(width as usize).min((x + radius + 1.5) as usize)
+fn paint(pixels: &mut [u8], width: u32, a: Point, b: Point, brush: Brush, clip: [usize; 4]) {
+    let [left, top, right, bottom] = clip;
+    let [_, red, green, blue] = brush.rgb.to_be_bytes();
+    for (x, y, radius) in dabs(a, b, brush.diameter) {
+        for row in top.max((y - radius - 0.5) as usize)..bottom.min((y + radius + 1.5) as usize) {
+            for col in left.max((x - radius - 0.5) as usize)..right.min((x + radius + 1.5) as usize)
             {
-                let d = ((row as f32 + 0.5 - y).powi(2) + (col as f32 + 0.5 - x).powi(2)).sqrt();
-                let coverage = (radius + 0.5 - d).clamp(0., 1.);
+                let d2 = (col as f32 + 0.5 - x).powi(2) + (row as f32 + 0.5 - y).powi(2);
                 let offset = 4 * (row * width as usize + col);
-                for (channel, ink) in pixels[offset..offset + 3].iter_mut().zip(INK) {
-                    *channel = (*channel).min(255 - ((255 - ink) as f32 * coverage).round() as u8);
+                if d2 <= (radius - 0.5).max(0.).powi(2) && radius >= 0.5 {
+                    pixels[offset..offset + 3].copy_from_slice(&[red, green, blue]);
+                } else if d2 < (radius + 0.5).powi(2) {
+                    let coverage = (radius + 0.5 - d2.sqrt()).min(1.);
+                    for (channel, ink) in pixels[offset..offset + 3]
+                        .iter_mut()
+                        .zip([red, green, blue])
+                    {
+                        let base = f32::from(*channel);
+                        *channel = (base + coverage * (f32::from(ink) - base)).round() as u8;
+                    }
                 }
             }
         }
