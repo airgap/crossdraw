@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import type { Interaction, InteractionAction, Transition, Layer, GroupLayer } from '@/types'
@@ -120,6 +121,7 @@ function TransitionPreview({ type }: { type: Transition['type'] }) {
 }
 
 export function InteractionPanel() {
+  const tr = useLabel()
   const doc = useEditorStore((s) => s.document)
   const selection = useEditorStore((s) => s.selection)
   const addInteraction = useEditorStore((s) => s.addInteraction)
@@ -130,8 +132,8 @@ export function InteractionPanel() {
   if (!selectedLayerId) {
     return (
       <div style={panelStyle}>
-        <div style={headerStyle}>Interactions</div>
-        <div style={emptyStyle}>Select a layer to add interactions.</div>
+        <div style={headerStyle}>{tr('Interactions')}</div>
+        <div style={emptyStyle}>{tr('Select a layer to add interactions.')}</div>
       </div>
     )
   }
@@ -140,8 +142,8 @@ export function InteractionPanel() {
   if (!artboardInfo) {
     return (
       <div style={panelStyle}>
-        <div style={headerStyle}>Interactions</div>
-        <div style={emptyStyle}>Layer not found in any artboard.</div>
+        <div style={headerStyle}>{tr('Interactions')}</div>
+        <div style={emptyStyle}>{tr('Layer not found in any artboard.')}</div>
       </div>
     )
   }
@@ -233,8 +235,13 @@ export function InteractionPanel() {
   return (
     <div style={panelStyle}>
       <div style={headerStyle}>
-        <span>Interactions</span>
-        <button onClick={handleAdd} style={addButtonStyle} title="Add interaction">
+        <span>{tr('Interactions')}</span>
+        <button
+          onClick={handleAdd}
+          style={addButtonStyle}
+          title={tr('Add interaction')}
+          aria-label={tr('Add interaction')}
+        >
           +
         </button>
       </div>
@@ -249,13 +256,13 @@ export function InteractionPanel() {
                 updateRegion(e.target.checked ? { width: artboard.width, height: artboard.height } : undefined)
               }
             />{' '}
-            Scroll region
+            {tr('Scroll region')}
           </label>
           {layer.scrollRegion && (
             <div style={rowStyle}>
               {(['width', 'height'] as const).map((axis) => (
                 <label key={axis}>
-                  {axis}
+                  {tr(axis)}
                   <input
                     type="number"
                     min="1"
@@ -271,13 +278,13 @@ export function InteractionPanel() {
           )}
         </>
       )}
-      {interactions.length === 0 && <div style={emptyStyle}>No interactions. Click + to add one.</div>}
+      {interactions.length === 0 && <div style={emptyStyle}>{tr('No interactions. Click + to add one.')}</div>}
 
       {interactions.map((ix) => (
         <div key={ix.id} style={interactionCardStyle}>
           {/* Trigger */}
           <div style={rowStyle}>
-            <label style={labelStyle}>Trigger</label>
+            <label style={labelStyle}>{tr('Trigger')}</label>
             <select
               value={ix.trigger}
               onChange={(e) => handleUpdateTrigger(ix.id, e.target.value as Interaction['trigger'])}
@@ -285,7 +292,7 @@ export function InteractionPanel() {
             >
               {TRIGGER_OPTIONS.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  {tr(t)}
                 </option>
               ))}
             </select>
@@ -293,7 +300,7 @@ export function InteractionPanel() {
 
           {/* Action type */}
           <div style={rowStyle}>
-            <label style={labelStyle}>Action</label>
+            <label style={labelStyle}>{tr('Action')}</label>
             <select
               value={ix.action.type}
               onChange={(e) => handleUpdateAction(ix.id, e.target.value as InteractionAction['type'], ix.action)}
@@ -301,7 +308,7 @@ export function InteractionPanel() {
             >
               {ACTION_TYPES.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  {tr(t)}
                 </option>
               ))}
             </select>
@@ -310,7 +317,7 @@ export function InteractionPanel() {
           {/* Target artboard (for navigate / overlay) */}
           {(ix.action.type === 'navigate' || ix.action.type === 'overlay') && (
             <div style={rowStyle}>
-              <label style={labelStyle}>Target</label>
+              <label style={labelStyle}>{tr('Target')}</label>
               <select
                 value={'targetArtboardId' in ix.action ? ix.action.targetArtboardId : ''}
                 onChange={(e) => handleUpdateTarget(ix.id, ix.action, e.target.value)}
@@ -328,7 +335,7 @@ export function InteractionPanel() {
           {/* Overlay position */}
           {ix.action.type === 'overlay' && (
             <div style={rowStyle}>
-              <label style={labelStyle}>Position</label>
+              <label style={labelStyle}>{tr('Position')}</label>
               <select
                 value={ix.action.position}
                 onChange={(e) => {
@@ -337,9 +344,9 @@ export function InteractionPanel() {
                 }}
                 style={selectStyle}
               >
-                <option value="center">Center</option>
-                <option value="top">Top</option>
-                <option value="bottom">Bottom</option>
+                <option value="center">{tr('Center')}</option>
+                <option value="top">{tr('Top')}</option>
+                <option value="bottom">{tr('Bottom')}</option>
               </select>
             </div>
           )}
@@ -347,7 +354,7 @@ export function InteractionPanel() {
           {/* URL input */}
           {ix.action.type === 'scroll-to' && (
             <select
-              aria-label="Scroll target"
+              aria-label={tr('Scroll target')}
               style={selectStyle}
               value={ix.action.targetLayerId}
               onChange={(e) =>
@@ -356,7 +363,7 @@ export function InteractionPanel() {
                 })
               }
             >
-              <option value="">Select a scroll target</option>
+              <option value="">{tr('Select a scroll target')}</option>
               {scrollTargets.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.name}
@@ -384,7 +391,7 @@ export function InteractionPanel() {
           {'transition' in ix.action && (
             <>
               <div style={rowStyle}>
-                <label style={labelStyle}>Transition</label>
+                <label style={labelStyle}>{tr('Transition')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <TransitionPreview type={(ix.action as { transition: Transition }).transition.type} />
                   <select
@@ -396,7 +403,7 @@ export function InteractionPanel() {
                   >
                     {TRANSITION_TYPES.filter((t) => t !== 'smart-animate' || ix.action.type !== 'overlay').map((t) => (
                       <option key={t} value={t}>
-                        {t}
+                        {tr(t)}
                       </option>
                     ))}
                   </select>
@@ -404,7 +411,7 @@ export function InteractionPanel() {
               </div>
 
               <div style={rowStyle}>
-                <label style={labelStyle}>Duration</label>
+                <label style={labelStyle}>{tr('Duration')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <input
                     type="number"
@@ -420,7 +427,7 @@ export function InteractionPanel() {
               </div>
 
               <div style={rowStyle}>
-                <label style={labelStyle}>Easing</label>
+                <label style={labelStyle}>{tr('Easing')}</label>
                 <select
                   value={(ix.action as { transition: Transition }).transition.easing}
                   onChange={(e) =>
@@ -430,7 +437,7 @@ export function InteractionPanel() {
                 >
                   {EASING_OPTIONS.map((e) => (
                     <option key={e} value={e}>
-                      {e}
+                      {tr(e)}
                     </option>
                   ))}
                 </select>
@@ -450,9 +457,9 @@ export function InteractionPanel() {
                 fontSize: 11,
                 padding: '2px 6px',
               }}
-              title="Delete interaction"
+              title={tr('Delete interaction')}
             >
-              Delete
+              {tr('Delete')}
             </button>
           </div>
         </div>

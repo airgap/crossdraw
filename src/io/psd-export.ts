@@ -1,3 +1,9 @@
+import { translateLabel } from '@/i18n'
+import { writeAdjustment } from './psd-adjustments'
+import type { LinkedFile } from 'ag-psd'
+import { writeLayoutResources } from './psd-resources'
+import { exportEffects } from './psd-effects'
+import { encodeTag, exportType, exportShape, psdColor } from './psd-native'
 import { toneChannels } from '@/effects/color-balance'
 import { workingProfile } from '@/io/rgb-profile'
 import { BLEND_MODE_MAP, psdRGBProfile } from '@/io/psd-import'
@@ -13,6 +19,7 @@ import type {
   VectorLayer,
   AdjustmentLayer,
   FilterParams,
+  ColorAdjustEffectParams,
 } from '@/types'
 
 const blendKeys = new Map(Object.entries(BLEND_MODE_MAP).map(([key, mode]) => [mode, key]))
@@ -142,7 +149,14 @@ async function layerPixels(board: Artboard, layer: Layer, parents: GroupLayer[])
       y: parents.reduce((y, g) => y + g.transform.y, layer.transform.y),
     }
   }
-  const props = { visible: true, opacity: 1, mask: undefined, clipToBelow: false, blendMode: 'normal' as const }
+  const props = {
+    effects: [],
+    visible: true,
+    opacity: 1,
+    mask: undefined,
+    clipToBelow: false,
+    blendMode: 'normal' as const,
+  }
   let isolated: Layer = { ...layer, ...props }
   for (let i = parents.length - 1; i >= 0; i--) isolated = { ...parents[i]!, ...props, children: [isolated] }
   const canvas = await renderArtboardCanvas({ ...board, backgroundColor: 'transparent', layers: [isolated] })
@@ -166,7 +180,7 @@ function adjustmentParams(layer: AdjustmentLayer | FilterLayer): FilterParams {
   }
 }
 
-function adjustmentBlock(layer: AdjustmentLayer | FilterLayer, warnings: Set<string>) {
+function adjustmentBlock(layer: AdjustmentLayer | FilterLayer, warnings: Set<string>, board: Artboard) {
   const p = adjustmentParams(layer)
   const w = new PSDWriter()
   const invalid = () => new Error(`Rasterize “${layer.name}” before PSD export. Unsupported adjustment settings.`)
@@ -193,28 +207,45 @@ function adjustmentBlock(layer: AdjustmentLayer | FilterLayer, warnings: Set<str
       w.u16(255)
       w.u16(100)
     }
-  } else if (p.kind === 'curves') {
+  } else if (
+    p.kind === 'curves' ||
+    (p.kind === 'color-adjust' &&
+      p.adjustType === 'channel-mixer' &&
+      p.inputCurves &&
+      !p.outputCurves &&
+      !p.channelMatrix &&
+      !p.channelGray)
+  ) {
     key = 'curv'
-    const { points } = p
-    if (points.length < 2 || points.length > 19 || points[0]![0] !== 0 || points.at(-1)![0] !== 255) throw invalid()
-    if (points.length > 2) warnings.add('Photoshop may smooth Curves between the exported control points.')
+    const channels =
+      'points' in p ? [p.points] : [undefined, p.inputCurves!.red, p.inputCurves!.green, p.inputCurves!.blue]
+    const mask = channels.reduce((bits, points, i) => (points ? bits | (1 << i) : bits), 0)
+    if (!mask) throw invalid()
     w.u8(0)
     w.u16(1)
-    w.u32(1)
-    const start = w.offset
-    w.u16(points.length)
-    let previous = -1
-    for (const [x, y] of points) {
-      integer(y, 0, 255)
-      integer(x, previous + 1, 255)
-      previous = x
+    w.u32(mask)
+    const curves = new Map<number, Uint8Array>()
+    for (const [channel, points] of channels.entries()) {
+      if (!points) continue
+      if (points.length < 2 || points.length > 19 || points[0]![0] !== 0 || points.at(-1)![0] !== 255) throw invalid()
+      if (points.length > 2) warnings.add('Photoshop may smooth Curves between the exported control points.')
+      const start = w.offset
+      w.u16(points.length)
+      let previous = -1
+      for (const [x, y] of points) {
+        integer(y, 0, 255)
+        integer(x, previous + 1, 255)
+        previous = x
+      }
+      curves.set(channel, w.bytes.subarray(start, w.offset))
     }
-    const copy = w.bytes.subarray(start, w.offset)
     w.ascii('Crv ')
     w.u16(4)
-    w.u32(1)
-    w.u16(0)
-    w.append(copy)
+    w.u32(curves.size)
+    for (const [channel, points] of curves) {
+      w.u16(channel)
+      w.append(points)
+    }
   } else if (p.kind === 'color-balance') {
     key = 'blnc'
     warnings.add('Color Balance tonal weighting and luminosity may differ from Photoshop.')
@@ -254,18 +285,25 @@ function adjustmentBlock(layer: AdjustmentLayer | FilterLayer, warnings: Set<str
     if (p.inputCurves || p.outputCurves) throw invalid()
     key = 'mixr'
     w.u16(1)
-    w.u16(0)
+    if (p.channelGray && (p.channelMatrix || p.channelGray.length !== 3)) throw invalid()
+    w.u16(p.channelGray ? 1 : 0)
     const m = p.channelMatrix ?? { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 }
-    for (const row of [
-      [m.rr, m.rg, m.rb],
-      [m.gr, m.gg, m.gb],
-      [m.br, m.bg, m.bb],
-    ]) {
+    for (const row of p.channelGray
+      ? [p.channelGray]
+      : [
+          [m.rr, m.rg, m.rb],
+          [m.gr, m.gg, m.gb],
+          [m.br, m.bg, m.bb],
+        ]) {
       for (const coefficient of row) integer(coefficient * 100, -200, 200)
       w.reserve(4)
     }
-    w.reserve(10)
-  } else throw invalid()
+    w.reserve(p.channelGray ? 30 : 10)
+  } else {
+    const tag = writeAdjustment(p, warnings, board.width, board.height)
+    if (!tag) throw invalid()
+    return tag
+  }
   w.reserve((4 - (w.offset % 4)) % 4)
   return { key, bytes: w.bytes.subarray(0, w.offset) }
 }
@@ -330,19 +368,31 @@ function vectorMaskBlock(mask: VectorLayer, board: Artboard, parents: GroupLayer
   return w.bytes.subarray(0, w.offset)
 }
 
-function checkLayers(
+async function checkLayers(
   layers: Layer[],
   warnings: Set<string>,
   adjustments: Map<Layer, ReturnType<typeof adjustmentBlock>>,
   vectorMasks: Map<Layer, Uint8Array>,
   board: Artboard,
+  context: { native: Map<Layer, ReturnType<typeof encodeTag>[]>; files: LinkedFile[]; textIndex: number },
+  embedded: boolean,
   parents: GroupLayer[] = [],
 ) {
+  const { native, files } = context
   for (const layer of layers) {
-    if (!translated(layer.transform))
+    const tags: ReturnType<typeof encodeTag>[] = []
+    native.set(layer, tags)
+    if (layer.type !== 'text' && layer.type !== 'smart-object' && !translated(layer.transform))
       warnings.add('Rotated or scaled pixels are rasterized within the artboard bounds.')
-    if (layer.effects?.some((e) => e.enabled))
-      throw new Error(`Flatten effects on “${layer.name}” before exporting PSD.`)
+    if (layer.effects?.length) {
+      const effects = exportEffects(layer.effects, layer.name, warnings)
+      if (effects) {
+        const multi = Object.values(effects).some((v) => Array.isArray(v) && v.length > 1)
+        tags.push(
+          encodeTag(layer.type === 'group' ? 'lfxs' : multi ? 'lmfx' : 'lfx2', { effects }, board.width, board.height),
+        )
+      }
+    }
     if (layer.mask) {
       if (layer.mask.type === 'vector' && layer.maskType !== 'alpha') {
         if (layer.maskDefault)
@@ -355,12 +405,46 @@ function checkLayers(
         if (bytes) vectorMasks.set(layer, bytes)
         else warnings.add('Unsupported vector masks become pixel masks.')
       } else if (layer.mask.type === 'raster' && layer.maskType === 'alpha')
-        checkLayers([layer.mask], warnings, adjustments, vectorMasks, board, parents)
+        await checkLayers([layer.mask], warnings, adjustments, vectorMasks, board, context, embedded, parents)
       else throw new Error(`Convert the mask on “${layer.name}” to a raster alpha mask first.`)
     }
     if (layer.type === 'group')
-      checkLayers(layer.children, warnings, adjustments, vectorMasks, board, [...parents, layer])
-    else if (layer.type === 'raster') {
+      await checkLayers(layer.children, warnings, adjustments, vectorMasks, board, context, embedded, [
+        ...parents,
+        layer,
+      ])
+    else if (layer.type === 'smart-object') {
+      const t = layer.transform
+      if (
+        layer.sourceWarp ||
+        layer.smartFilters?.length ||
+        t.rotation ||
+        t.skewX ||
+        t.skewY ||
+        t.scaleX <= 0 ||
+        t.scaleY <= 0 ||
+        !parents.every((g) => translated(g.transform)) ||
+        (embedded && layer.embeddedData?.project)
+      )
+        throw Error('Rasterize warped, filtered or nested smart objects before PSD export.')
+      if (layer.sourceType === 'linked')
+        warnings.add('Linked smart objects export their embedded copy without the external file path.')
+      const { exportPlaced } = await import('./psd-smart')
+      const x = parents.reduce((n, g) => n + g.transform.x, t.x)
+      const y = parents.reduce((n, g) => n + g.transform.y, t.y)
+      const placedLayer = await exportPlaced(layer, x, y, files, (project) =>
+        writePSD(
+          project,
+          undefined,
+          (messages) => {
+            for (const message of messages) warnings.add(message)
+            return true
+          },
+          true,
+        ),
+      )
+      for (const key of ['PlLd', 'SoLd']) tags.push(encodeTag(key, { placedLayer }, board.width, board.height))
+    } else if (layer.type === 'raster') {
       if (!getRasterData(layer.imageChunkId)) throw new Error(`Missing pixels for “${layer.name}”`)
     } else if (
       layer.type === 'vector' ||
@@ -378,9 +462,35 @@ function checkLayers(
       ) {
         throw new Error(`Rasterize the advanced vector appearance of “${layer.name}” first.`)
       }
-      warnings.add('Text, fills and vector artwork become individual pixel layers.')
+      const { width, height } = board
+      if (layer.type === 'text' && parents.every((g) => translated(g.transform))) {
+        const x = parents.reduce((n, g) => n + g.transform.x, layer.transform.x)
+        const y = parents.reduce((n, g) => n + g.transform.y, layer.transform.y)
+        const text = exportType(layer, x, y, context.textIndex)
+        if (text) {
+          context.textIndex++
+          tags.push(encodeTag('TySh', { text }, width, height))
+          warnings.add('Editable text may reflow when fonts, baseline metrics or typesetting differ.')
+          continue
+        }
+      }
+      if (layer.type === 'vector' && layer.mask?.type !== 'vector') {
+        const info = exportShape(layer)
+        const path = info && vectorMaskBlock({ ...layer, visible: true, effects: [], mask: undefined }, board, parents)
+        if (info && path) {
+          tags.push(encodeTag(info.vectorStroke ? 'vscg' : 'SoCo', info, width, height))
+          if (info.vectorStroke) tags.push(encodeTag('vstk', info, width, height))
+          tags.push({ key: info.vectorStroke ? 'vsms' : 'vmsk', bytes: path })
+          continue
+        }
+      }
+      if (layer.type === 'fill' && layer.fillType === 'solid' && layer.color && layer.mask?.type !== 'vector') {
+        tags.push(encodeTag('SoCo', { vectorFill: { type: 'color', color: psdColor(layer.color) } }, width, height))
+        continue
+      }
+      warnings.add('Unsupported text, fill or shape settings use individual pixel layers.')
     } else if (layer.type === 'adjustment' || layer.type === 'filter') {
-      adjustments.set(layer, adjustmentBlock(layer, warnings))
+      adjustments.set(layer, adjustmentBlock(layer, warnings, board))
     } else {
       throw new Error(`Rasterize “${layer.name}” before PSD export. Unsupported layer type ${layer.type}.`)
     }
@@ -392,16 +502,73 @@ export async function exportArtboardToPSD(
   artboardId?: string,
   review?: (warnings: readonly string[]) => boolean,
 ): Promise<ArrayBuffer> {
+  return writePSD(doc, artboardId, review, false)
+}
+async function writePSD(
+  doc: DesignDocument,
+  artboardId: string | undefined,
+  review: ((warnings: readonly string[]) => boolean) | undefined,
+  embedded: boolean,
+): Promise<ArrayBuffer> {
   const board = artboardId ? doc.artboards.find((b) => b.id === artboardId) : doc.artboards[0]
   if (!board || board.isInfinite) throw new Error('Choose a finite artboard to export.')
   const { width, height } = board
   if (![width, height].every((x) => Number.isInteger(x) && x > 0 && x <= 30000) || width * height > 128 * 1024 * 1024)
     throw new Error('Invalid or oversized PSD artboard')
   const warnings = new Set<string>()
-  if (doc.artboards.length > 1) warnings.add(`Only “${board.name}” will be exported.`)
+  if (doc.artboards.length > 1)
+    warnings.add(translateLabel('Only “{artboard}” will be exported.').replace('{artboard}', () => String(board.name)))
+  // PSD's Channel Mixer has only linear coefficients. Place editable channel Curves
+  // immediately below and above it so the input → matrix → output order survives.
+  function expandMixers(layers: Layer[]): Layer[] {
+    const expanded: Layer[] = []
+    for (const [index, layer] of layers.entries()) {
+      if (layer.type === 'group') {
+        expanded.push({ ...layer, children: expandMixers(layer.children) })
+        continue
+      }
+      if (
+        layer.type !== 'filter' ||
+        layer.filterParams.kind !== 'color-adjust' ||
+        layer.filterParams.adjustType !== 'channel-mixer' ||
+        !(layer.filterParams.inputCurves || layer.filterParams.outputCurves)
+      ) {
+        expanded.push(layer)
+        continue
+      }
+      const { inputCurves, outputCurves, ...mixer } = layer.filterParams
+      const hasMatrix = !!(mixer.channelMatrix || mixer.channelGray)
+      const split = hasMatrix || !!(inputCurves && outputCurves)
+      if (!review) throw Error('Review the conversion of channel curves on “' + layer.name + '” before PSD export.')
+      if (
+        split &&
+        (layer.opacity !== 1 ||
+          layer.blendMode !== 'normal' ||
+          layer.mask ||
+          layer.clipToBelow ||
+          layer.effects?.length ||
+          layers[index + 1]?.clipToBelow)
+      )
+        throw Error('Rasterize “' + layer.name + '” before PSD export. Splitting the mixer would change its blending.')
+      warnings.add('Channel curves become editable Curves layers. Mixer coefficients stay in a separate adjustment.')
+      const curves = (name: string, points: ColorAdjustEffectParams['inputCurves']): FilterLayer => ({
+        ...layer,
+        name: split ? layer.name + ' · ' + name : layer.name,
+        filterParams: { kind: 'color-adjust', adjustType: 'channel-mixer', inputCurves: points },
+      })
+      if (inputCurves) expanded.push(curves('Input', inputCurves))
+      if (hasMatrix) expanded.push({ ...layer, filterParams: mixer })
+      if (outputCurves) expanded.push(curves('Output', outputCurves))
+    }
+    return expanded
+  }
+  const layers = expandMixers(board.layers)
   const adjustments = new Map<Layer, ReturnType<typeof adjustmentBlock>>()
   const vectorMasks = new Map<Layer, Uint8Array>()
-  checkLayers(board.layers, warnings, adjustments, vectorMasks, board)
+  const native = new Map<Layer, ReturnType<typeof encodeTag>[]>()
+  const files: LinkedFile[] = []
+  await checkLayers(layers, warnings, adjustments, vectorMasks, board, { native, files, textIndex: 0 }, embedded)
+  const layout = writeLayoutResources(board, warnings)
   const profile = workingProfile(doc.metadata).data
   psdRGBProfile(profile)
   if (
@@ -441,6 +608,14 @@ export async function exportArtboardToPSD(
   w.u32(profile.length)
   w.append(profile)
   if (profile.length % 2) w.u8(0)
+  for (const { id, bytes } of layout) {
+    w.ascii('8BIM')
+    w.u16(id)
+    w.u16(0)
+    w.u32(bytes.length)
+    w.append(bytes)
+    if (bytes.length % 2) w.u8(0)
+  }
   w.finishBlock(resources)
 
   const maskBlock = w.reserve(4)
@@ -469,7 +644,9 @@ export async function exportArtboardToPSD(
     w.u8(Math.round((layer?.opacity ?? 1) * 255))
     w.u8(layer?.clipToBelow ? 1 : 0)
     const adjustment = layer && adjustments.get(layer)
-    w.u8((layer?.visible === false ? 2 : 0) | (divider || adjustment ? 24 : 0))
+    // Shape and type pixels are previews. Editors use these flags to retain the native objects.
+    const editable = layer && native.get(layer)?.some(({ key }) => ['TySh', 'vmsk', 'vsms', 'SoCo'].includes(key))
+    w.u8((layer?.visible === false ? 2 : 0) | (divider || adjustment || editable ? 24 : 0))
     w.u8(0)
     const extra = w.reserve(4)
     if (mask) {
@@ -500,6 +677,14 @@ export async function exportArtboardToPSD(
       w.u32(adjustment.bytes.length)
       w.append(adjustment.bytes)
     }
+    if (layer)
+      for (const tag of native.get(layer) ?? []) {
+        w.ascii('8BIM' + tag.key)
+        const pad = (4 - (tag.bytes.length % 4)) % 4
+        w.u32(tag.bytes.length + pad)
+        w.append(tag.bytes)
+        w.reserve(pad)
+      }
     const vectorMask = layer && vectorMasks.get(layer)
     if (vectorMask) {
       w.ascii('8BIMvmsk')
@@ -539,17 +724,32 @@ export async function exportArtboardToPSD(
   if (backgroundCtx.getImageData(0, 0, 1, 1).data[3] || !board.layers.length) {
     record('Background', undefined, { image: backgroundCtx.getImageData(0, 0, width, height), x: 0, y: 0 })
   }
-  await appendLayers(board, board.layers, [])
+  await appendLayers(board, layers, [])
   // A negative count declares that the fourth merged channel is transparency.
   new DataView(w.bytes.buffer).setInt16(countPos, -count)
   for (const channel of channels) w.append(channel)
   if (w.offset % 2) w.u8(0)
   w.finishBlock(layerBlock)
   w.u32(0)
+  if (files.length) {
+    const { bytes } = encodeTag('lnk2', { linkedFiles: files }, width, height)
+    w.ascii('8BIMlnk2')
+    w.u32(bytes.length)
+    w.append(bytes)
+    w.reserve((4 - (bytes.length % 4)) % 4)
+  }
   w.finishBlock(maskBlock)
 
   const merged = await renderArtboardCanvas(board)
-  w.append(encodePlanes(merged.getContext('2d')!.getImageData(0, 0, width, height), [0, 1, 2, -1]))
+  const preview = merged.getContext('2d')!.getImageData(0, 0, width, height)
+  // Photoshop removes a white matte from partially transparent merged RGB samples.
+  // Individual layers and their masks must retain their original straight channels.
+  const rgba = preview.data
+  for (let i = 0; i < rgba.length; i += 4) {
+    const alpha = rgba[i + 3]!
+    if (alpha && alpha !== 255) for (let c = i; c < i + 3; c++) rgba[c] = 255 - ((255 - rgba[c]!) * alpha) / 255
+  }
+  w.append(encodePlanes(preview, [0, 1, 2, -1]))
   return w.bytes.slice(0, w.offset).buffer
 }
 
@@ -561,12 +761,12 @@ export async function downloadPSD(doc: DesignDocument) {
     const board = getActiveArtboard()
     if (!board) throw new Error('Choose an artboard first.')
     const data = await exportArtboardToPSD(doc, board.id, (warnings) =>
-      window.confirm([...warnings, 'Export a layered PSD copy?'].join('\n\n')),
+      window.confirm([...warnings.map(translateLabel), translateLabel('Export a layered PSD copy?')].join('\n\n')),
     )
     const outcome = await writeFileCopy(data, `${doc.metadata.title || 'Untitled'}.psd`, '.psd')
-    if (outcome === 'verified') addToast('Layered PSD copy saved.', 'success')
+    if (outcome === 'verified') addToast(translateLabel('Layered PSD copy saved.'), 'success')
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') return
-    addToast(`Could not export PSD: ${error instanceof Error ? error.message : error}`, 'error')
+    addToast(`${translateLabel('Could not export PSD:')} ${error instanceof Error ? error.message : error}`, 'error')
   }
 }

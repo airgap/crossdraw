@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import type { Artboard, Layer, TextLayer } from '@/types/document'
@@ -363,6 +364,7 @@ function Badge({ pass, label }: { pass: boolean; label: string }) {
 // ── Panel component ──
 
 export function AccessibilityPanel() {
+  const tr = useLabel()
   const [results, setResults] = useState<ScanResults | null>(null)
   const [simulation, setSimulation] = useState<SimulationType>(activeSimulation)
 
@@ -420,11 +422,13 @@ export function AccessibilityPanel() {
             fontWeight: 600,
           }}
         >
-          Scan
+          {tr('Scan')}
         </button>
         {results && (
           <span style={{ fontSize: 11, color: totalIssues > 0 ? '#cf222e' : '#2ea043', fontWeight: 600 }}>
-            {totalIssues === 0 ? 'No issues found' : `${totalIssues} issue${totalIssues !== 1 ? 's' : ''} found`}
+            {totalIssues === 0
+              ? tr('No issues found')
+              : `${totalIssues} ${tr(totalIssues === 1 ? 'issue found' : 'issues found')}`}
           </span>
         )}
       </div>
@@ -433,12 +437,12 @@ export function AccessibilityPanel() {
         <div style={{ fontSize: 10, color: 'var(--text-secondary)', lineHeight: '16px' }}>
           {contrastFailCount > 0 && (
             <div>
-              {contrastFailCount} contrast issue{contrastFailCount !== 1 ? 's' : ''}
+              {contrastFailCount} {tr(contrastFailCount === 1 ? 'contrast issue' : 'contrast issues')}
             </div>
           )}
           {touchFailCount > 0 && (
             <div>
-              {touchFailCount} touch target issue{touchFailCount !== 1 ? 's' : ''}
+              {touchFailCount} {tr(touchFailCount === 1 ? 'touch target issue' : 'touch target issues')}
             </div>
           )}
         </div>
@@ -455,7 +459,7 @@ export function AccessibilityPanel() {
             letterSpacing: '0.5px',
           }}
         >
-          Color Blindness Simulation
+          {tr('Color Blindness Simulation')}
         </div>
         <select
           value={simulation}
@@ -471,11 +475,11 @@ export function AccessibilityPanel() {
             cursor: 'pointer',
           }}
         >
-          <option value="normal">Normal Vision</option>
-          <option value="protanopia">Protanopia (no red)</option>
-          <option value="deuteranopia">Deuteranopia (no green)</option>
-          <option value="tritanopia">Tritanopia (no blue)</option>
-          <option value="achromatopsia">Achromatopsia (total)</option>
+          <option value="normal">{tr('Normal Vision')}</option>
+          <option value="protanopia">{tr('Protanopia (no red)')}</option>
+          <option value="deuteranopia">{tr('Deuteranopia (no green)')}</option>
+          <option value="tritanopia">{tr('Tritanopia (no blue)')}</option>
+          <option value="achromatopsia">{tr('Achromatopsia (total)')}</option>
         </select>
       </div>
 
@@ -491,7 +495,7 @@ export function AccessibilityPanel() {
               letterSpacing: '0.5px',
             }}
           >
-            Contrast Checker
+            {tr('Contrast Checker')}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {results.contrastIssues.map((issue) => (
@@ -533,12 +537,12 @@ export function AccessibilityPanel() {
                     {issue.layerName}
                   </span>
                   {issue.large && (
-                    <span style={{ fontSize: 9, color: 'var(--text-tertiary)', flexShrink: 0 }}>LARGE</span>
+                    <span style={{ fontSize: 9, color: 'var(--text-tertiary)', flexShrink: 0 }}>{tr('LARGE')}</span>
                   )}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10 }}>
                   <ColorSwatch color={issue.textColor} />
-                  <span style={{ color: 'var(--text-secondary)' }}>on</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>{tr('on')}</span>
                   <ColorSwatch color={issue.bgColor} />
                   <span
                     style={{
@@ -562,7 +566,7 @@ export function AccessibilityPanel() {
 
       {results && results.contrastIssues.length === 0 && (
         <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontStyle: 'italic' }}>
-          No text layers found on this artboard.
+          {tr('No text layers found on this artboard.')}
         </div>
       )}
 
@@ -578,7 +582,7 @@ export function AccessibilityPanel() {
               letterSpacing: '0.5px',
             }}
           >
-            Touch Targets (&lt;44x44px)
+            {tr('Touch Targets (<44x44px)')}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             {results.touchTargetIssues.map((issue) => (

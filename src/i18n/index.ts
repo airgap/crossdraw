@@ -33,3 +33,11 @@ export function useLabel() {
 export function translateLabel(label: string) {
   return labels[useLanguage.getState().locale](label)
 }
+
+// Resolve once so placeholders and replacement tokens in a user-supplied name stay literal.
+export function formatLabel(template: string, values: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (_, key: string) => {
+    if (!Object.hasOwn(values, key)) throw new Error('Missing translation value for ' + key)
+    return String(values[key])
+  })
+}

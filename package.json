@@ -53,6 +53,7 @@
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
+    "ag-psd": "34.2.6",
     "bezier-js": "^6.1.4",
     "chroma-js": "^3.1.2",
     "clipper-lib": "^6.4.2",

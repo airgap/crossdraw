@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { createDefaultPerspectiveConfig, type PerspectiveMode } from '@/render/perspective-grid'
 import type { PerspectiveConfig } from '@/types'
@@ -66,6 +67,7 @@ const MODES: { label: string; value: PerspectiveMode | 'off' }[] = [
 ]
 
 export function PerspectivePanel() {
+  const tr = useLabel()
   const artboard = useEditorStore(() => getActiveArtboard())
   const setPerspectiveGrid = useEditorStore((s) => s.setPerspectiveGrid)
 
@@ -99,7 +101,7 @@ export function PerspectivePanel() {
   return (
     <div style={{ padding: 8 }}>
       <div style={sectionStyle}>
-        <div style={labelStyle}>Perspective Grid</div>
+        <div style={labelStyle}>{tr('Perspective Grid')}</div>
         <div style={{ ...rowStyle, flexWrap: 'wrap' }}>
           {MODES.map((m) => (
             <button
@@ -107,7 +109,7 @@ export function PerspectivePanel() {
               style={activeMode === m.value ? activeBtnStyle : btnStyle}
               onClick={() => handleModeChange(m.value)}
             >
-              {m.label}
+              {tr(m.label)}
             </button>
           ))}
         </div>
@@ -116,7 +118,7 @@ export function PerspectivePanel() {
       {config && (
         <>
           <div style={sectionStyle}>
-            <div style={labelStyle}>Grid Density</div>
+            <div style={labelStyle}>{tr('Grid Density')}</div>
             <div style={rowStyle}>
               <input
                 type="range"
@@ -141,7 +143,7 @@ export function PerspectivePanel() {
           </div>
 
           <div style={sectionStyle}>
-            <div style={labelStyle}>Opacity</div>
+            <div style={labelStyle}>{tr('Opacity')}</div>
             <div style={rowStyle}>
               <input
                 type="range"
@@ -166,7 +168,7 @@ export function PerspectivePanel() {
           </div>
 
           <div style={sectionStyle}>
-            <div style={labelStyle}>Grid Color</div>
+            <div style={labelStyle}>{tr('Grid Color')}</div>
             <div style={rowStyle}>
               <input
                 type="color"
@@ -189,7 +191,7 @@ export function PerspectivePanel() {
           </div>
 
           <div style={sectionStyle}>
-            <div style={labelStyle}>Horizon Y</div>
+            <div style={labelStyle}>{tr('Horizon Y')}</div>
             <div style={rowStyle}>
               <input
                 type="number"
@@ -202,7 +204,7 @@ export function PerspectivePanel() {
           </div>
 
           <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginTop: 4 }}>
-            Drag VP circles on the canvas to reposition vanishing points.
+            {tr('Drag VP circles on the canvas to reposition vanishing points.')}
           </div>
         </>
       )}

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useRef, useState } from 'react'
 import { useEditorStore, getActiveArtboard, findLayerDeep } from '@/store/editor.store'
 import type { NamedColor } from '@/types'
@@ -30,6 +31,7 @@ function savePalette(colors: NamedColor[]) {
 }
 
 export function ColorPalette() {
+  const tr = useLabel()
   const [colors, setColors] = useState<NamedColor[]>(loadPalette)
   const selection = useEditorStore((s) => s.selection)
   const setFillForLayers = useEditorStore((s) => s.setFillForLayers)
@@ -106,7 +108,7 @@ export function ColorPalette() {
             fontSize: 14,
             padding: 0,
           }}
-          title="Add swatch"
+          title={tr('Add swatch')}
           onMouseEnter={(e) => {
             ;(e.currentTarget as HTMLElement).style.color = 'var(--text-primary)'
           }}
@@ -143,10 +145,11 @@ function Swatch({
   onEdit: (value: string) => void
   onRemove: () => void
 }) {
+  const tr = useLabel()
   const inputRef = useRef<HTMLInputElement>(null)
   return (
     <div
-      title={`${color.name}: ${color.value} — click: primary · shift-click: secondary · alt-click: edit · right-click: remove`}
+      title={`${color.name}: ${color.value} — ${tr('click: primary · shift-click: secondary · alt-click: edit · right-click: remove')}`}
       onClick={(e) => {
         if (e.altKey) {
           inputRef.current?.click()

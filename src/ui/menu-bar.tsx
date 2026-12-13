@@ -141,7 +141,10 @@ async function openRecentFilePath(path: string) {
       }
     } catch (err) {
       console.error('Failed to open recent file:', err)
-      addToast(`Failed to open file: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error')
+      addToast(
+        `${translateLabel('Failed to open file:')} ${err instanceof Error ? err.message : translateLabel('Unknown error')}`,
+        'error',
+      )
     }
   } else {
     await openFile()
@@ -286,7 +289,10 @@ function buildMenus(): MenuDef[] {
               })
             } catch (err) {
               console.error('Sketch import failed:', err)
-              addToast(`Sketch import failed: ${err instanceof Error ? err.message : err}`, 'error')
+              addToast(
+                `${translateLabel('Sketch import failed:')} ${err instanceof Error ? err.message : err}`,
+                'error',
+              )
             }
           }
           input.click()
@@ -301,7 +307,10 @@ function buildMenus(): MenuDef[] {
             const { tryImportFigmaClipboard } = await lazyImport.figmaImport()
             const doc = tryImportFigmaClipboard(text)
             if (!doc) {
-              addToast('No valid Figma data found in clipboard. Copy layers in Figma first, then try again.', 'warning')
+              addToast(
+                translateLabel('No valid Figma data found in clipboard. Copy layers in Figma first, then try again.'),
+                'warning',
+              )
               return
             }
             doc.metadata.title = 'Figma Import'
@@ -319,7 +328,7 @@ function buildMenus(): MenuDef[] {
             })
           } catch (err) {
             console.error('Figma paste failed:', err)
-            addToast(`Figma paste failed: ${err instanceof Error ? err.message : err}`, 'error')
+            addToast(`${translateLabel('Figma paste failed:')} ${err instanceof Error ? err.message : err}`, 'error')
           }
         },
       },
@@ -1082,7 +1091,9 @@ function buildMenus(): MenuDef[] {
                 if (layer.type === 'raster') return store().convertToSmartObject(board.id, layer.id)
                 if (
                   !window.confirm(
-                    'Create an embedded pixel copy at artboard resolution? Undo restores the original layer.',
+                    translateLabel(
+                      'Create an embedded pixel copy at artboard resolution? Undo restores the original layer.',
+                    ),
                   )
                 )
                   return
@@ -1092,7 +1103,8 @@ function buildMenus(): MenuDef[] {
                   backgroundColor: 'transparent',
                   layers: [{ ...layer, opacity: 1, visible: true, blendMode: 'normal' }],
                 })
-                if (!getActiveArtboard()?.layers.includes(layer)) throw new Error('Selected layer changed.')
+                if (!getActiveArtboard()?.layers.includes(layer))
+                  throw new Error(translateLabel('Selected layer changed.'))
                 store().convertToSmartObject(
                   board.id,
                   layer.id,
@@ -1512,7 +1524,7 @@ function buildMenus(): MenuDef[] {
                   if (getActiveArtboard() === board)
                     addFilterLayerToArtboard('lut', { size: lut.size, lutData: Array.from(lut.data) })
                 } catch (error) {
-                  addToast(`Could not open color lookup — ${(error as Error).message}`, 'error')
+                  addToast(`${translateLabel('Could not open color lookup')} — ${(error as Error).message}`, 'error')
                 }
               }
               input.click()
@@ -1666,7 +1678,10 @@ function buildMenus(): MenuDef[] {
           const artboard = getActiveArtboard()
           if (!artboard || s.selection.layerIds.length !== 1) return
           const layerId = s.selection.layerIds[0]!
-          const deltaStr = prompt('Offset amount in pixels (positive = expand, negative = contract):', '10')
+          const deltaStr = prompt(
+            translateLabel('Offset amount in pixels (positive = expand, negative = contract):'),
+            '10',
+          )
           if (!deltaStr) return
           const delta = parseFloat(deltaStr)
           if (isNaN(delta)) return
@@ -1682,15 +1697,15 @@ function buildMenus(): MenuDef[] {
           const artboard = getActiveArtboard()
           if (!artboard || s.selection.layerIds.length !== 1) return
           const layerId = s.selection.layerIds[0]!
-          const offsetStr = prompt('Offset per step (px, positive=outward, negative=inward):', '5')
+          const offsetStr = prompt(translateLabel('Offset per step (px, positive=outward, negative=inward):'), '5')
           if (!offsetStr) return
           const offset = parseFloat(offsetStr)
           if (isNaN(offset)) return
-          const stepsStr = prompt('Number of contour steps (1-20):', '5')
+          const stepsStr = prompt(translateLabel('Number of contour steps (1-20):'), '5')
           if (!stepsStr) return
           const steps = parseInt(stepsStr, 10)
           if (isNaN(steps) || steps < 1) return
-          const joinStr = prompt('Join type (miter / round / square):', 'round')
+          const joinStr = prompt(translateLabel('Join type (miter / round / square):'), 'round')
           if (!joinStr) return
           const joinType = joinStr.trim().toLowerCase()
           if (joinType !== 'miter' && joinType !== 'round' && joinType !== 'square') return
@@ -1850,7 +1865,7 @@ function buildMenus(): MenuDef[] {
               const s = store()
               const artboard = getActiveArtboard()
               if (!artboard || s.selection.layerIds.length !== 2) return
-              const stepsStr = prompt('Number of blend steps:', '5')
+              const stepsStr = prompt(translateLabel('Number of blend steps:'), '5')
               if (!stepsStr) return
               const steps = parseInt(stepsStr, 10)
               if (isNaN(steps) || steps < 1) return
@@ -1865,7 +1880,7 @@ function buildMenus(): MenuDef[] {
               const s = store()
               const artboard = getActiveArtboard()
               if (!artboard || s.selection.layerIds.length !== 2) return
-              const stepsStr = prompt('Number of blend steps:', '5')
+              const stepsStr = prompt(translateLabel('Number of blend steps:'), '5')
               if (!stepsStr) return
               const steps = parseInt(stepsStr, 10)
               if (isNaN(steps) || steps < 1) return
@@ -1929,14 +1944,17 @@ function buildMenus(): MenuDef[] {
           const layer = artboard.layers.find((l) => l.id === layerId)
           if (!layer || layer.type !== 'vector') return
           const presetStr = prompt(
-            'Envelope preset (arc, arch, bulge, flag, wave, fish, rise, squeeze, twist, none):',
+            translateLabel('Envelope preset (arc, arch, bulge, flag, wave, fish, rise, squeeze, twist, none):'),
             layer.envelope?.preset ?? 'arc',
           )
           if (!presetStr) return
           const preset = presetStr.trim().toLowerCase()
           const validPresets = ['arc', 'arch', 'bulge', 'flag', 'wave', 'fish', 'rise', 'squeeze', 'twist', 'none']
           if (!validPresets.includes(preset)) return
-          const bendStr = prompt('Bend (-100 to 100):', String(Math.round((layer.envelope?.bend ?? 0.5) * 100)))
+          const bendStr = prompt(
+            translateLabel('Bend (-100 to 100):'),
+            String(Math.round((layer.envelope?.bend ?? 0.5) * 100)),
+          )
           if (!bendStr) return
           const bend = Math.max(-100, Math.min(100, parseInt(bendStr, 10))) / 100
           s.updateLayer(artboard.id, layerId, {
@@ -1983,15 +2001,15 @@ function buildMenus(): MenuDef[] {
           if (!artboard || s.selection.layerIds.length !== 1) return
           const layerId = s.selection.layerIds[0]!
 
-          const modeStr = prompt('Repeat mode (linear / radial / grid):', 'linear')
+          const modeStr = prompt(translateLabel('Repeat mode (linear / radial / grid):'), 'linear')
           if (!modeStr) return
           const mode = modeStr.trim().toLowerCase()
           if (mode !== 'linear' && mode !== 'radial' && mode !== 'grid') {
-            addToast('Invalid mode. Use "linear", "radial", or "grid".', 'warning')
+            addToast(translateLabel('Invalid mode. Use "linear", "radial", or "grid".'), 'warning')
             return
           }
 
-          const countStr = prompt('Number of copies:', '5')
+          const countStr = prompt(translateLabel('Number of copies:'), '5')
           if (!countStr) return
           const count = parseInt(countStr, 10)
           if (isNaN(count) || count < 1) return
@@ -2022,7 +2040,7 @@ function buildMenus(): MenuDef[] {
       {
         label: 'Save Workspace\u2026',
         action: () => {
-          const name = prompt('Workspace name:')
+          const name = prompt(translateLabel('Workspace name:'))
           if (name && name.trim()) {
             saveWorkspacePreset(name.trim())
           }
@@ -2158,7 +2176,9 @@ function buildMenus(): MenuDef[] {
         label: 'Font Licenses',
         action: () => {
           addToast(
-            'Crossdraw includes 1,929 fonts from Google Fonts. All are licensed under the SIL Open Font License 1.1 or Apache License 2.0, permitting free commercial use. Full license texts: fonts.google.com/attribution',
+            translateLabel(
+              'Crossdraw includes 1,929 fonts from Google Fonts. All are licensed under the SIL Open Font License 1.1 or Apache License 2.0, permitting free commercial use. Full license texts: fonts.google.com/attribution',
+            ),
             'info',
           )
         },

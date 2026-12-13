@@ -1,3 +1,4 @@
+import { useLabel, translateLabel } from '@/i18n'
 import { useState, useRef, useCallback } from 'react'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
@@ -142,6 +143,7 @@ const widthIndicatorStyle: React.CSSProperties = {
 // ── Component ──
 
 function PresetMenu({ artboard, onClose }: { artboard: Artboard; onClose: () => void }) {
+  const tr = useLabel()
   const addBreakpoint = useEditorStore((s) => s.addBreakpoint)
   const existingWidths = new Set(artboard.breakpoints?.map((b) => b.width) ?? [])
 
@@ -154,11 +156,11 @@ function PresetMenu({ artboard, onClose }: { artboard: Artboard; onClose: () => 
   )
 
   const handleAddCustom = useCallback(() => {
-    const widthStr = prompt('Enter breakpoint width (px):')
+    const widthStr = prompt(translateLabel('Enter breakpoint width (px):'))
     if (!widthStr) return
     const width = parseInt(widthStr, 10)
     if (isNaN(width) || width < 1) return
-    const name = prompt('Breakpoint name:', `${width}px`) ?? `${width}px`
+    const name = prompt(translateLabel('Breakpoint name:'), `${width}px`) ?? `${width}px`
     addBreakpoint(artboard.id, { id: uuid(), name, width })
     onClose()
   }, [artboard.id, addBreakpoint, onClose])
@@ -200,13 +202,14 @@ function PresetMenu({ artboard, onClose }: { artboard: Artboard; onClose: () => 
           ;(e.target as HTMLElement).style.background = 'transparent'
         }}
       >
-        Custom...
+        {tr('Custom...')}
       </button>
     </div>
   )
 }
 
 export function BreakpointBar() {
+  const tr = useLabel()
   const artboard = useEditorStore((s) => {
     const artboardId = s.viewport.artboardId
     if (!artboardId) return getActiveArtboard()
@@ -256,14 +259,16 @@ export function BreakpointBar() {
   if (breakpoints.length === 0) {
     return (
       <div style={barStyle}>
-        <span style={{ color: 'var(--text-disabled)', fontSize: 10, marginRight: 4, flexShrink: 0 }}>Responsive</span>
+        <span style={{ color: 'var(--text-disabled)', fontSize: 10, marginRight: 4, flexShrink: 0 }}>
+          {tr('Responsive')}
+        </span>
         <div ref={addRef} style={{ position: 'relative', flexShrink: 0 }}>
           <button
             style={{ ...bpButtonStyle, gap: 4 }}
             onClick={() => setShowPresets((v) => !v)}
-            title="Add responsive breakpoints"
+            title={tr('Add responsive breakpoints')}
           >
-            + Add Breakpoints
+            {tr('+ Add Breakpoints')}
           </button>
           {showPresets && (
             <>
@@ -278,7 +283,9 @@ export function BreakpointBar() {
 
   return (
     <div style={barStyle}>
-      <span style={{ color: 'var(--text-disabled)', fontSize: 10, marginRight: 4, flexShrink: 0 }}>Breakpoints</span>
+      <span style={{ color: 'var(--text-disabled)', fontSize: 10, marginRight: 4, flexShrink: 0 }}>
+        {tr('Breakpoints')}
+      </span>
 
       <span style={{ width: 1, height: 16, background: 'var(--border-subtle)', flexShrink: 0 }} />
 
@@ -287,7 +294,8 @@ export function BreakpointBar() {
         style={activeId == null ? bpButtonActiveStyle : bpButtonStyle}
         onClick={() => setActiveBreakpoint(artboard.id, null)}
       >
-        Default ({artboard.width}px)
+        {tr('Default (')}
+        {artboard.width}px)
       </button>
 
       {breakpoints.map((bp, idx) => (
@@ -307,7 +315,7 @@ export function BreakpointBar() {
               e.stopPropagation()
               removeBreakpoint(artboard.id, bp.id)
             }}
-            title="Remove breakpoint"
+            title={tr('Remove breakpoint')}
           >
             x
           </span>
@@ -316,7 +324,7 @@ export function BreakpointBar() {
 
       {/* Add breakpoint */}
       <div ref={addRef} style={{ position: 'relative', flexShrink: 0 }}>
-        <button style={addButtonStyle} onClick={() => setShowPresets((v) => !v)} title="Add breakpoint">
+        <button style={addButtonStyle} onClick={() => setShowPresets((v) => !v)} title={tr('Add breakpoint')}>
           +
         </button>
         {showPresets && (
@@ -331,7 +339,12 @@ export function BreakpointBar() {
       {activeId != null &&
         (() => {
           const activeBp = breakpoints.find((b) => b.id === activeId)
-          return activeBp ? <span style={widthIndicatorStyle}>Preview: {activeBp.width}px wide</span> : null
+          return activeBp ? (
+            <span style={widthIndicatorStyle}>
+              {tr('Preview:')} {activeBp.width}
+              {tr('px wide')}
+            </span>
+          ) : null
         })()}
 
       {/* Exit preview button (only when a breakpoint is active) */}
@@ -339,9 +352,9 @@ export function BreakpointBar() {
         <button
           style={clearButtonStyle}
           onClick={() => setActiveBreakpoint(artboard.id, null)}
-          title="Exit breakpoint preview"
+          title={tr('Exit breakpoint preview')}
         >
-          Exit Preview
+          {tr('Exit Preview')}
         </button>
       )}
     </div>

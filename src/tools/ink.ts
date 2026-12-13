@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { v4 as uuid } from 'uuid'
 import { create } from 'zustand'
 import type { Artboard, GroupLayer, Layer, SelectionState, Stroke, VectorLayer } from '@/types'
@@ -180,26 +181,28 @@ export function commitInkGesture(ink: InkGesture): boolean {
     case 'split': {
       const parts = splitInk(mark, cut)
       if (parts) return replace('Split ink stroke', ...parts)
-      addToast('Split between the stroke endpoints.', 'info')
+      addToast(translateLabel('Split between the stroke endpoints.'), 'info')
       return false
     }
     case 'trim': {
       const trimmed = trimInk(mark, cut, group.children)
       if (trimmed) return replace('Trim ink stroke', trimmed)
-      addToast('Tap the end beyond a crossing on this ink layer.', 'info')
+      addToast(translateLabel('Tap the end beyond a crossing on this ink layer.'), 'info')
       return false
     }
     case 'join': {
       const first = selectedInkMark(group, store.selection)
       if (!first || first.id === mark.id) {
         useEditorStore.setState({ selection: { layerIds: [group.id], pathIds: [path] } })
-        addToast('Tap another stroke to join the closest ends.', 'info')
+        addToast(translateLabel('Tap another stroke to join the closest ends.'), 'info')
         return false
       }
       const joined = joinInk(first, mark)
       if (!joined) {
         addToast(
-          'Join needs two non-empty strokes with matching color, opacity and caps. Width and pressure can differ.',
+          translateLabel(
+            'Join needs two non-empty strokes with matching color, opacity and caps. Width and pressure can differ.',
+          ),
           'info',
         )
         return false

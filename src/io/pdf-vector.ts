@@ -1,6 +1,10 @@
 import fontkit from '@pdf-lib/fontkit'
 import {
   PDFDocument,
+  PDFDict,
+  PDFHexString,
+  PDFString,
+  type PDFRef,
   PDFName,
   PDFOperator,
   PDFOperatorNames,
@@ -130,12 +134,80 @@ function needsComposite(layers: Layer[]): boolean {
   )
 }
 
+// The fixed CMYK sheets are already separated for this specific press.
+// A DeviceCMYK image plus one output intent avoids a second conversion by the RIP.
+async function preparePrintJob(pdf: PDFDocument, title: string, printer: PDFRef, profile: Uint8Array) {
+  const context = pdf.context
+  const date = new Date()
+  date.setUTCMilliseconds(0)
+  const stamp = date.toISOString().replace('.000Z', 'Z')
+  const id = crypto.randomUUID()
+  const fileId = PDFHexString.of(id.replaceAll('-', ''))
+  context.trailerInfo.ID = context.obj([fileId, fileId])
+  if (
+    profile.length < 132 ||
+    profile.length > 16 * 1024 * 1024 ||
+    String.fromCharCode(...profile.subarray(12, 20)) !== 'prtrCMYK'
+  )
+    throw new Error('PDF/X-4 requires a CMYK output profile.')
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', profile.slice()))
+  const name = PDFString.of('CMYK SHA-256 ' + Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join(''))
+  const intent = context.register(
+    context.obj({
+      Type: 'OutputIntent',
+      S: 'GTS_PDFX',
+      OutputConditionIdentifier: name,
+      Info: PDFString.of('Custom CMYK printing condition specified by the embedded output profile'),
+      DestOutputProfile: printer,
+    }),
+  )
+  pdf.catalog.set(PDFName.of('OutputIntents'), context.obj([intent]))
+  const text = title.trim() || 'Untitled'
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(text))
+    throw new Error('Invalid character in PDF title.')
+  const escaped = text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\r', '&#13;')
+  pdf.setTitle(text)
+  pdf.setProducer('Crossdraw')
+  pdf.setCreator('Crossdraw')
+  pdf.setCreationDate(date)
+  pdf.setModificationDate(date)
+  const info = context.lookup(context.trailerInfo.Info, PDFDict)
+  info.set(PDFName.of('Trapped'), PDFName.of('False'))
+  info.set(PDFName.of('GTS_PDFXVersion'), PDFString.of('PDF/X-4'))
+  const metadata = `<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about=""
+ xmlns:dc="http://purl.org/dc/elements/1.1/"
+ xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+ xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+ xmlns:pdf="http://ns.adobe.com/pdf/1.3/"
+ xmlns:pdfxid="http://www.npes.org/pdfx/ns/id/"
+ xmp:CreateDate="${stamp}" xmp:ModifyDate="${stamp}" xmp:MetadataDate="${stamp}"
+ xmpMM:DocumentID="uuid:${id}" xmpMM:VersionID="1" xmpMM:RenditionClass="default"
+ pdf:Producer="Crossdraw" xmp:CreatorTool="Crossdraw" pdf:Trapped="False" pdfxid:GTS_PDFXVersion="PDF/X-4">
+ <dc:title><rdf:Alt><rdf:li xml:lang="x-default">${escaped}</rdf:li></rdf:Alt></dc:title>
+</rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>`
+  pdf.catalog.set(
+    PDFName.of('Metadata'),
+    context.register(context.stream(new TextEncoder().encode(metadata), { Type: 'Metadata', Subtype: 'XML' })),
+  )
+}
+
 export async function vectorPDF(
   doc: DesignDocument,
   boards: Artboard[],
   embedICC: boolean,
   dpi: number,
   printerProfile?: Uint8Array,
+  pdfX4 = false,
 ) {
   const pdf = await PDFDocument.create()
   const context = pdf.context
@@ -150,19 +222,34 @@ export async function vectorPDF(
       ? context.register(context.flateStream(workingProfile(doc.metadata).data, { N: 3, Alternate: 'DeviceRGB' }))
       : undefined
 
+  if (pdfX4) {
+    if (!printer || !printerProfile) throw new Error('PDF/X-4 requires a CMYK output profile.')
+    await preparePrintJob(pdf, doc.metadata.title, printer, printerProfile)
+  }
   const resolution = doc.metadata.dpi ?? 96
+  if (!Number.isFinite(resolution) || resolution <= 0 || !Number.isFinite(dpi) || dpi <= 0)
+    throw new Error('Invalid PDF resolution.')
   const pt = 72 / resolution
   for (const board of boards) {
     if (board.isInfinite) throw new Error('Choose finite artboards for PDF export.')
+    if (
+      pdfX4 &&
+      ![board.width, board.height].every((n) => n * pt >= 3 && n * pt <= 14400 && (n * dpi) / resolution >= 1)
+    )
+      throw new Error('Invalid PDF/X-4 page dimensions.')
     const page = pdf.addPage([board.width * pt, board.height * pt])
     if (printer && printerProfile) {
+      if (pdfX4) {
+        page.setTrimBox(0, 0, page.getWidth(), page.getHeight())
+        page.setBleedBox(0, 0, page.getWidth(), page.getHeight())
+      }
       const sheet = await printSheet(doc, board, dpi / resolution, printerProfile)
       const image = context.flateStream(sheet.inks, {
         Type: 'XObject',
         Subtype: 'Image',
         Width: sheet.width,
         Height: sheet.height,
-        ColorSpace: ['ICCBased', printer],
+        ColorSpace: pdfX4 ? 'DeviceCMYK' : ['ICCBased', printer],
         BitsPerComponent: 8,
       })
       const key = page.node.newXObject('Print', context.register(image))
@@ -359,5 +446,7 @@ export async function vectorPDF(
     }
   }
   const data = await pdf.save({ useObjectStreams: false })
+  // pdf-lib 1.17.1 emits a fixed 1.7 header. This branch uses only PDF 1.6 features.
+  if (pdfX4) data.set(new TextEncoder().encode('%PDF-1.6'))
   return new Blob([data.buffer as ArrayBuffer], { type: 'application/pdf' })
 }

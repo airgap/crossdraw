@@ -1,3 +1,4 @@
+import { useLabel, translateLabel } from '@/i18n'
 import { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { checksum } from '@/io/checksum'
@@ -21,12 +22,12 @@ export function openContentAwareScale() {
     layer.mask ||
     layer.cropRegion
   ) {
-    addToast('Select one visible, unlocked raster layer without a mask or crop.', 'info')
+    addToast(translateLabel('Select one visible, unlocked raster layer without a mask or crop.'), 'info')
     return
   }
   const image = getRasterData(layer.imageChunkId)
   if (!image || image.width !== layer.width || image.height !== layer.height) {
-    addToast('Missing or invalid raster pixels.', 'error')
+    addToast(translateLabel('Missing or invalid raster pixels.'), 'error')
     return
   }
   const t = layer.transform
@@ -35,7 +36,7 @@ export function openContentAwareScale() {
       ? undefined
       : paintSelection(board.id, image.width, image.height)
   const dialog = document.createElement('dialog')
-  dialog.setAttribute('aria-label', 'Content-aware scale')
+  dialog.setAttribute('aria-label', translateLabel('Content-aware scale'))
   dialog.style.cssText =
     'background:var(--bg-surface);color:var(--text-primary);border:1px solid var(--border-default);border-radius:10px;max-width: min(370px, 92vw)'
   document.body.append(dialog)
@@ -57,7 +58,8 @@ export function openContentAwareScale() {
       job.terminate()
       if (!dialog.open) return
       if (data.error) return failed(data.error)
-      if (!store.insertScaledCopy(layer, digest, data.pixels)) return failed('The source changed. Reopen the editor.')
+      if (!store.insertScaledCopy(layer, digest, data.pixels))
+        return failed(translateLabel('The source changed. Reopen the editor.'))
       close()
     }
     job.postMessage({ image, width, height, mask: protect ? mask : undefined })
@@ -84,6 +86,7 @@ function ScaleForm({
   resize: (width: number, height: number, protect: boolean, failed: (message: string) => void) => void
   close: () => void
 }) {
+  const tr = useLabel()
   const width = useRef<HTMLInputElement>(null)
   const height = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
@@ -100,7 +103,7 @@ function ScaleForm({
         e.preventDefault()
         const w = width.current!.valueAsNumber,
           h = height.current!.valueAsNumber
-        if (w === layer.width && h === layer.height) return failed('Change the width or height first.')
+        if (w === layer.width && h === layer.height) return failed(tr('Change the width or height first.'))
         setError('')
         setBusy(true)
         try {
@@ -110,16 +113,18 @@ function ScaleForm({
         }
       }}
     >
-      <strong>Content-aware scale</strong>
+      <strong>{tr('Content-aware scale')}</strong>
       <span>
-        The resized copy replaces the visible layer. The original stays hidden in Layers. Canvas size stays the same.
+        {tr(
+          'The resized copy replaces the visible layer. The original stays hidden in Layers. Canvas size stays the same.',
+        )}
       </span>
       <label>
-        Width (px){' '}
+        {tr('Width (px)')}{' '}
         <input type="number" min="1" max="16384" required ref={width} defaultValue={layer.width} disabled={busy} />
       </label>
       <label>
-        Height (px){' '}
+        {tr('Height (px)')}{' '}
         <input type="number" min="1" max="16384" required ref={height} defaultValue={layer.height} disabled={busy} />
       </label>
       <label>
@@ -132,16 +137,16 @@ function ScaleForm({
             setContentAwareScaleSettings({ protectMask: e.target.checked })
           }}
         />{' '}
-        Protect selection
+        {tr('Protect selection')}
       </label>
-      {!selection && <span>Use the paint lasso on an untransformed layer to protect an area.</span>}
+      {!selection && <span>{tr('Use the paint lasso on an untransformed layer to protect an area.')}</span>}
       {error && <span role="alert">{error}</span>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'end' }}>
         <button type="button" onClick={close}>
-          Cancel
+          {tr('Cancel')}
         </button>
         <button disabled={busy} type="submit">
-          {busy ? 'Resizing…' : 'Resize copy'}
+          {busy ? tr('Resizing…') : tr('Resize copy')}
         </button>
       </div>
     </form>

@@ -582,24 +582,26 @@ function BrushOptions() {
   return (
     <>
       <BrushPresetPicker />
-      <button
-        style={smallInputStyle}
-        onClick={() => {
-          const name = window.prompt(tr('Name this brush'))?.trim()
-          if (!name) return
-          const id = presetId()
-          savePreset({ id, name, category: 'custom', settings: { ...getBrushSettings(), ...getScatterSettings() } })
-          chooseBrush(id)
-        }}
-      >
-        {tr('Save brush')}
-      </button>
-      <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('smudge')}>
-        {tr('Smudge')}
-      </button>
-      <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('mixer-brush')}>
-        {tr('Mixer')}
-      </button>
+      <div style={{ ...groupStyle, flexShrink: 0 }}>
+        <button
+          style={smallInputStyle}
+          onClick={() => {
+            const name = window.prompt(tr('Name this brush'))?.trim()
+            if (!name) return
+            const id = presetId()
+            savePreset({ id, name, category: 'custom', settings: { ...getBrushSettings(), ...getScatterSettings() } })
+            chooseBrush(id)
+          }}
+        >
+          {tr('Save brush')}
+        </button>
+        <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('smudge')}>
+          {tr('Smudge')}
+        </button>
+        <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('mixer-brush')}>
+          {tr('Mixer')}
+        </button>
+      </div>
       <SelectInput
         label="Speed"
         value={getScatterSettings().speedCurve ?? 'constant'}
@@ -2116,7 +2118,9 @@ function BreakpointSection() {
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
       {breakpoints.length > 0 && (
         <>
-          <span style={{ color: 'var(--text-disabled)', fontSize: 9 }}>BP</span>
+          <span style={{ color: 'var(--text-disabled)', fontSize: 9 }} title={tr('Breakpoints')}>
+            {tr('BP')}
+          </span>
           <button
             style={activeId == null ? bpChipActiveStyle : bpChipStyle}
             onClick={() => setActiveBreakpoint(artboard.id, null)}

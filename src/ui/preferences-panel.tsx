@@ -125,6 +125,10 @@ export function PreferencesPanel() {
   const [autoSave, setAutoSave] = useState(() => loadPref('crossdraw:auto-save', 'off'))
 
   // Canvas — from store
+  const space = useEditorStore((s) => s.document.metadata.colorspace)
+  const profile = useEditorStore((s) => s.document.metadata.iccProfile)
+  const assign = useEditorStore((s) => s.assignRGBProfile)
+  const readOnly = useEditorStore((s) => s.readOnlyMode)
   const gridSize = useEditorStore((s) => s.gridSize)
   const snapToGrid = useEditorStore((s) => s.snapToGrid)
   const snapToGuides = useEditorStore((s) => s.snapToGuides)
@@ -220,6 +224,26 @@ export function PreferencesPanel() {
       <div style={rowStyle}>
         <DocumentUnits />
       </div>
+      <label style={rowStyle}>
+        <span style={labelStyle}>{tr('Assign working profile')}</span>
+        <select
+          aria-label={tr('Assign working profile')}
+          disabled={readOnly}
+          value={profile ? 'embedded' : space}
+          style={selectStyle}
+          onChange={(e) => assign(e.target.value as typeof space)}
+        >
+          {profile && (
+            <option value="embedded" disabled>
+              {tr('Embedded profile')} · {profile.name}
+            </option>
+          )}
+          <option value="srgb">sRGB</option>
+          <option value="p3">Display P3</option>
+          <option value="adobe-rgb">Adobe RGB</option>
+        </select>
+      </label>
+      <small>{tr('Assigning a profile changes how colors appear. RGB values stay unchanged.')}</small>
 
       <div style={rowStyle}>
         <span style={labelStyle}>{tr('Theme')}</span>

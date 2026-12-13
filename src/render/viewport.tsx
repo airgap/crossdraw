@@ -1,3 +1,7 @@
+import { draftKey, restoredViews } from '@/io/session-persist'
+import { displayTransform, workingProfile } from '@/io/rgb-profile'
+import { translateLabel } from '@/i18n'
+import { addToast } from '@/ui/toast'
 import { editSource } from '@/ui/source-editor'
 import { smartCanvas } from '@/layers/smart-object'
 import { renderPattern } from '@/render/pattern-fill'
@@ -335,22 +339,20 @@ export function Viewport() {
   const quickMaskActive = useEditorStore((s) => s.quickMaskActive)
   const collabPresences = useEditorStore((s) => s.collabPresences)
 
-  const lastDocId = useRef<string | null>(null)
+  const viewKey = draftKey(document)
 
   // Zoom-to-fit on initial mount and when the document changes (new/open)
   useEffect(() => {
-    if (document.id !== lastDocId.current) {
-      lastDocId.current = document.id
-      // Defer to next frame so canvas has its layout dimensions
-      requestAnimationFrame(() => {
-        const canvas = canvasRef.current
-        if (canvas) {
-          const rect = canvas.getBoundingClientRect()
-          useEditorStore.getState().zoomToFit(rect.width, rect.height)
-        }
-      })
-    }
-  }, [document.id])
+    if (restoredViews.has(useEditorStore.getState().document)) return
+    const frame = requestAnimationFrame(() => {
+      const canvas = canvasRef.current
+      if (canvas) {
+        const rect = canvas.getBoundingClientRect()
+        useEditorStore.getState().zoomToFit(rect.width, rect.height)
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [viewKey])
 
   const isPanning = useRef(false)
   const isOrbiting3D = useRef(false)
@@ -397,6 +399,8 @@ export function Viewport() {
     spatialIndex.rebuild(document)
   }, [document])
 
+  const display = useRef<Awaited<ReturnType<typeof displayTransform>> | null>(null)
+  const workingPixels = useRef<{ x: number; y: number; image: ImageData } | undefined>(undefined)
   const render = useCallback(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -463,6 +467,37 @@ export function Viewport() {
         }
       }
       drawPaintOverlay(ctx, artboard, viewport.zoom)
+    }
+
+    workingPixels.current = undefined
+    if (display.current && canvas.width && canvas.height) {
+      // Transform only the visible artwork, once even where artboards overlap.
+      let x = canvas.width,
+        y = canvas.height,
+        right = 0,
+        bottom = 0
+      const m = ctx.getTransform()
+      for (const board of artboardsToRender) {
+        if (board.isInfinite) {
+          x = y = 0
+          right = canvas.width
+          bottom = canvas.height
+          break
+        }
+        const left = m.e + m.a * board.x,
+          top = m.f + m.d * board.y
+        x = Math.min(x, Math.max(0, Math.floor(left)))
+        y = Math.min(y, Math.max(0, Math.floor(top)))
+        right = Math.max(right, Math.min(canvas.width, Math.ceil(left + m.a * getEffectiveWidth(board))))
+        bottom = Math.max(bottom, Math.min(canvas.height, Math.ceil(top + m.d * board.height)))
+      }
+      if (right > x && bottom > y) {
+        const pixels = ctx.getImageData(x, y, right - x, bottom - y)
+        if (activeTool === 'eyedropper')
+          workingPixels.current = { x, y, image: new ImageData(pixels.data.slice(), pixels.width, pixels.height) }
+        display.current.apply(pixels.data)
+        ctx.putImageData(pixels, x, y)
+      }
     }
 
     // Dot grid for infinite artboards
@@ -1467,6 +1502,33 @@ export function Viewport() {
     return () => setTextEditRenderCallback(() => {})
   }, [render])
 
+  const latestSchedule = useRef(scheduleRender)
+  latestSchedule.current = scheduleRender
+  const { colorspace, iccProfile } = document.metadata
+  useEffect(() => {
+    if (!iccProfile?.data && colorspace === 'srgb') return
+    let cancelled = false
+    displayTransform(workingProfile({ colorspace, iccProfile }).data).then(
+      (transform) => {
+        if (cancelled) return transform.close()
+        display.current = transform
+        latestSchedule.current()
+      },
+      (error) => {
+        if (!cancelled)
+          addToast(
+            translateLabel('Cannot preview the assigned profile. Showing unconverted RGB.') + ' ' + String(error),
+            'error',
+          )
+      },
+    )
+    return () => {
+      cancelled = true
+      display.current?.close()
+      display.current = null
+    }
+  }, [colorspace, iccProfile])
+
   // Re-render once path-based text (variable axes / OT features) finishes loading
   useEffect(() => {
     setPathTextRenderCallback(scheduleRender)
@@ -2061,7 +2123,7 @@ export function Viewport() {
           (a) => docPoint.x >= a.x && docPoint.x <= a.x + a.width && docPoint.y >= a.y && docPoint.y <= a.y + a.height,
         ) ?? getActiveArtboard()!
       if (artboard) {
-        const text = window.prompt('Add comment:')
+        const text = window.prompt(translateLabel('Add comment:'))
         if (text && text.trim()) {
           store.addComment({
             id: uuid(),
@@ -2581,7 +2643,7 @@ export function Viewport() {
     // Eyedropper tool
     if (activeTool === 'eyedropper') {
       const canvas = canvasRef.current!
-      const { hex, opacity } = sampleColor(canvas, e.clientX, e.clientY)
+      const { hex, opacity } = sampleColor(canvas, e.clientX, e.clientY, workingPixels.current)
       applyColorToSelection(hex, opacity, e.shiftKey)
       return
     }

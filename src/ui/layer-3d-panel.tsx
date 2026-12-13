@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import type { Layer, VectorLayer, RasterLayer, TextLayer, GroupLayer } from '@/types'
@@ -183,6 +184,7 @@ function flattenLayers(layers: Layer[], depth: number = 0): Array<{ layer: Layer
 // ── Component ──────────────────────────────────────────────────
 
 export function Layer3DPanel() {
+  const tr = useLabel()
   const selection = useEditorStore((s) => s.selection)
   const selectLayer = useEditorStore((s) => s.selectLayer)
 
@@ -278,7 +280,7 @@ export function Layer3DPanel() {
           color: 'var(--text-secondary)',
         }}
       >
-        <span>Spacing</span>
+        <span>{tr('Spacing')}</span>
         <input
           type="range"
           min={5}

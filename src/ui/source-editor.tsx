@@ -12,15 +12,68 @@ import {
   meshPreview,
   resetMeshGrid,
 } from '@/tools/mesh-warp'
-import { imageDataToBase64, smartObjectSource, updateSmartObject } from '@/layers/smart-object'
+import { encodeSource, imageDataToBase64, smartObjectSource, updateSmartObject } from '@/layers/smart-object'
 import type { SmartObjectLayer, RasterLayer } from '@/types'
 import { addToast } from '@/ui/toast'
 
 type Editable = SmartObjectLayer | RasterLayer
 
+export type ProjectFrame = HTMLIFrameElement & {
+  sourceProject: string
+  sourceLinked: boolean
+  applyProject: (buffer: ArrayBuffer, pixels: ImageData) => void
+  cancelProject: () => void
+  failProject: (reason: string) => void
+}
+
+// Keep the child's history, raster IDs and file shortcuts out of the parent drawing.
+function editProject(layer: SmartObjectLayer, project: string) {
+  const dialog = document.createElement('dialog')
+  const title = translateLabel('Edit layered source')
+  dialog.setAttribute('aria-label', title)
+  dialog.style.cssText =
+    'background:var(--bg-surface);border:1px solid var(--border-color);border-radius:12px;padding:0;width:96vw;height:94vh;overflow:hidden'
+  const frame = document.createElement('iframe') as ProjectFrame
+  frame.style.cssText = 'border:0;width:100%;height:100%;display:block'
+  frame.title = title
+  frame.sourceProject = project
+  frame.sourceLinked = layer.sourceType === 'linked'
+  frame.cancelProject = () => dialog.close()
+  frame.failProject = (reason) => {
+    if (!dialog.open) return
+    dialog.close()
+    addToast(translateLabel('Could not open the embedded project.') + ' ' + reason, 'error')
+  }
+  frame.applyProject = (buffer, pixels) => {
+    const board = getActiveArtboard()
+    const state = useEditorStore.getState()
+    if (!dialog.open || !board || state.readOnlyMode || editableSmartObject(board.layers, layer.id) !== layer)
+      throw new Error(translateLabel('The drawing changed while editing the source.'))
+    const next = updateSmartObject(layer, imageDataToBase64(pixels), pixels.width, pixels.height)
+    state.updateLayer(board.id, layer.id, {
+      ...next,
+      embeddedData: { ...next.embeddedData!, project: encodeSource(new Uint8Array(buffer)) },
+      sourceType: 'embedded',
+      linkedPath: undefined,
+      linkedHash: undefined,
+    })
+    dialog.close()
+  }
+  const url = new URL(location.href)
+  url.search = '?embed=true&mode=source'
+  url.hash = ''
+  frame.src = url.href
+  dialog.onclose = () => dialog.remove()
+  dialog.append(frame)
+  document.body.append(dialog)
+  dialog.showModal()
+}
+
 export function editSource(layer: Editable, mesh = layer.type === 'raster') {
   if (layer.locked || useEditorStore.getState().readOnlyMode) return
   try {
+    if (!mesh && layer.type === 'smart-object' && layer.embeddedData?.project)
+      return editProject(layer, layer.embeddedData.project)
     const source = layer.type === 'smart-object' ? smartObjectSource(layer) : null
     if (layer.type === 'smart-object' && !source)
       throw new Error(translateLabel('The embedded source has no pixels. Relink the image first.'))

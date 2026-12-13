@@ -1,5 +1,7 @@
 import { describe, test, expect } from 'bun:test'
 import {
+  decodeSource,
+  encodeSource,
   createSmartObject,
   editSmartObject,
   updateSmartObject,
@@ -548,4 +550,14 @@ test('a broken embedded source never yields a raster with a dangling chunk', () 
   })
   expect(() => editSmartObject(bad)).toThrow('Invalid embedded pixels')
   expect(() => rasterizeToRasterLayer(bad)).toThrow('Invalid embedded pixels')
+})
+
+test('embedded project bytes survive base64 chunk boundaries, empty tails and high bytes', () => {
+  for (const length of [24575, 24576, 24577, 1000003]) {
+    const bytes = Uint8Array.from({ length }, (_, i) => (i * 157 + 203) & 255)
+    const encoded = encodeSource(bytes)
+    expect(encoded).toBe(Buffer.from(bytes).toString('base64'))
+    expect(decodeSource(encoded)).toEqual(bytes)
+  }
+  expect(() => decodeSource('%%%')).toThrow()
 })

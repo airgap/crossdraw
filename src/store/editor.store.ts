@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { cancelPaintFill, isFilling } from '@/tools/paint-fill'
 import { selectPaintArea } from '@/tools/paint-region'
 import { createSmartObject, rasterizeToRasterLayer, updateSmartObject, imageDataToBase64 } from '@/layers/smart-object'
@@ -271,6 +272,7 @@ export interface EditorActions {
   // Document
   newDocument: (opts?: NewDocumentOptions) => void
   setDocumentUnit: (unit: DocumentUnit) => void
+  assignRGBProfile: (space: DesignDocument['metadata']['colorspace']) => void
 
   // Artboard
   addArtboard: (name: string, width: number, height: number) => void
@@ -819,12 +821,12 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         const result = await writeArtwork(buffer, name + (mode === 'copy' ? ' copy.crow' : '.crow'))
         if (result === 'cancelled') return
         if (result === 'download') {
-          addToast('Download requested. Reopen the file to verify it.', 'info')
+          addToast(translateLabel('Download requested. Reopen the file to verify it.'), 'info')
           return
         }
       }
       if (mode === 'copy') {
-        addToast('Copy saved.', 'success')
+        addToast(translateLabel('Copy saved.'), 'success')
         return
       }
       const latest = get()
@@ -832,7 +834,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         set({ filePath: path, isDirty: false })
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return
-      addToast(`Failed to save: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      addToast(`${translateLabel('Failed to save:')} ${err instanceof Error ? err.message : String(err)}`, 'error')
     }
   }
 
@@ -1043,6 +1045,15 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         filePath: null,
         activeTabId: 'overview',
         tabViewports: {},
+      })
+    },
+
+    assignRGBProfile(space) {
+      const { metadata } = get().document
+      if (get().readOnlyMode || (metadata.colorspace === space && !metadata.iccProfile)) return
+      mutateDocument('Assign working profile', (draft) => {
+        draft.metadata.colorspace = space
+        delete draft.metadata.iccProfile
       })
     },
 

@@ -1,3 +1,4 @@
+import { useLabel, translateLabel, formatLabel } from '@/i18n'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import {
@@ -89,6 +90,7 @@ function sanitizeSVG(raw: string): string {
 // ── Component ──
 
 export function AIPanel() {
+  const tr = useLabel()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
@@ -154,13 +156,21 @@ export function AIPanel() {
       try {
         const store = useEditorStore.getState()
         const artboard = getActiveArtboard()
-        if (!artboard) throw new Error('No artboard found.')
+        if (!artboard) throw new Error(translateLabel('No artboard found.'))
 
         const layers = await generateDesignFromPrompt(prompt, artboard.width, artboard.height)
         for (const layer of layers) {
           store.addLayer(artboard.id, layer)
         }
-        addMessage('assistant', `Added ${layers.length} layer${layers.length !== 1 ? 's' : ''} to "${artboard.name}".`)
+        addMessage(
+          'assistant',
+          formatLabel(
+            translateLabel(
+              layers.length === 1 ? 'Added {count} layer to "{name}".' : 'Added {count} layers to "{name}".',
+            ),
+            { count: layers.length, name: artboard.name },
+          ),
+        )
       } catch (err) {
         addMessage('assistant', `Error: ${err instanceof Error ? err.message : String(err)}`)
       } finally {
@@ -171,13 +181,25 @@ export function AIPanel() {
   )
 
   const handleSuggestColors = useCallback(async () => {
-    addMessage('user', `Suggest colors based on ${paletteBaseColor}${paletteMood ? ` (mood: ${paletteMood})` : ''}`)
+    addMessage(
+      'user',
+      formatLabel(
+        translateLabel(
+          paletteMood ? 'Suggest colors based on {color} (mood: {mood})' : 'Suggest colors based on {color}',
+        ),
+        { color: paletteBaseColor, mood: paletteMood },
+      ),
+    )
     setLoading(true)
     setActiveQuickAction(null)
 
     try {
       const colors = await suggestColorPalette(paletteBaseColor, paletteMood || undefined)
-      addMessage('assistant', `Here's a palette of ${colors.length} colors:`, { palette: colors })
+      addMessage(
+        'assistant',
+        formatLabel(translateLabel("Here's a palette of {count} colors:"), { count: colors.length }),
+        { palette: colors },
+      )
     } catch (err) {
       addMessage('assistant', `Error: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -186,17 +208,19 @@ export function AIPanel() {
   }, [paletteBaseColor, paletteMood, addMessage])
 
   const handleCritique = useCallback(async () => {
-    addMessage('user', 'Critique my current design')
+    addMessage('user', translateLabel('Critique my current design'))
     setLoading(true)
     setActiveQuickAction(null)
 
     try {
       const artboard = getActiveArtboard()
-      if (!artboard) throw new Error('No artboard found.')
-      if (artboard.layers.length === 0) throw new Error('Artboard has no layers to critique.')
+      if (!artboard) throw new Error(translateLabel('No artboard found.'))
+      if (artboard.layers.length === 0) throw new Error(translateLabel('Artboard has no layers to critique.'))
 
       const result = await critiqueDesign(artboard.layers)
-      addMessage('assistant', `Design score: ${result.score}/10`, { critique: result })
+      addMessage('assistant', formatLabel(translateLabel('Design score: {score}/10'), { score: result.score }), {
+        critique: result,
+      })
     } catch (err) {
       addMessage('assistant', `Error: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -206,7 +230,13 @@ export function AIPanel() {
 
   const handleGenerateText = useCallback(async () => {
     if (!textContext.trim()) return
-    addMessage('user', `Generate ${textLength} placeholder text for: ${textContext}`)
+    addMessage(
+      'user',
+      formatLabel(translateLabel('Generate {length} placeholder text for: {text}'), {
+        length: translateLabel(textLength),
+        text: textContext,
+      }),
+    )
     setLoading(true)
     setActiveQuickAction(null)
 
@@ -222,14 +252,14 @@ export function AIPanel() {
 
   const handleGenerateVectorArt = useCallback(async () => {
     if (!vectorArtDescription.trim()) return
-    addMessage('user', `Generate vector art: ${vectorArtDescription}`)
+    addMessage('user', formatLabel(translateLabel('Generate vector art: {text}'), { text: vectorArtDescription }))
     setLoading(true)
     setActiveQuickAction(null)
 
     try {
       const store = useEditorStore.getState()
       const artboard = getActiveArtboard()
-      if (!artboard) throw new Error('No artboard found.')
+      if (!artboard) throw new Error(translateLabel('No artboard found.'))
 
       const svgString = await generateVectorArt(vectorArtDescription, artboard.width, artboard.height)
 
@@ -237,7 +267,7 @@ export function AIPanel() {
       const svgDoc = importSVG(svgString)
       const sourceArtboard = svgDoc.artboards[0]
       if (!sourceArtboard || sourceArtboard.layers.length === 0) {
-        throw new Error('Generated SVG produced no importable layers.')
+        throw new Error(translateLabel('Generated SVG produced no importable layers.'))
       }
 
       // Add all layers to the artboard in a single undo step
@@ -248,7 +278,14 @@ export function AIPanel() {
 
       addMessage(
         'assistant',
-        `Generated ${sourceArtboard.layers.length} vector layer${sourceArtboard.layers.length !== 1 ? 's' : ''} from "${vectorArtDescription}".`,
+        formatLabel(
+          translateLabel(
+            sourceArtboard.layers.length === 1
+              ? 'Generated {count} vector layer from "{text}".'
+              : 'Generated {count} vector layers from "{text}".',
+          ),
+          { count: sourceArtboard.layers.length, text: vectorArtDescription },
+        ),
         { svgPreview: svgString },
       )
       setVectorArtDescription('')
@@ -285,15 +322,15 @@ export function AIPanel() {
   }, [])
 
   const handleRenameLayers = useCallback(async () => {
-    addMessage('user', 'AI rename all layers on the active artboard')
+    addMessage('user', translateLabel('AI rename all layers on the active artboard'))
     setLoading(true)
     setActiveQuickAction(null)
 
     try {
       const s = useEditorStore.getState()
       const artboard = getActiveArtboard()
-      if (!artboard) throw new Error('No artboard found.')
-      if (artboard.layers.length === 0) throw new Error('Artboard has no layers to rename.')
+      if (!artboard) throw new Error(translateLabel('No artboard found.'))
+      if (artboard.layers.length === 0) throw new Error(translateLabel('Artboard has no layers to rename.'))
 
       const layerInfos = collectLayerInfos(artboard.layers)
       const renames = await aiBulkRename(layerInfos)
@@ -305,7 +342,14 @@ export function AIPanel() {
       const renameList = renames
         .map((r) => `  "${layerInfos.find((l) => l.id === r.id)?.name ?? r.id}" -> "${r.newName}"`)
         .join('\n')
-      addMessage('assistant', `Renamed ${renames.length} layer${renames.length !== 1 ? 's' : ''}:\n${renameList}`)
+      addMessage(
+        'assistant',
+        formatLabel(translateLabel(renames.length === 1 ? 'Renamed {count} layer:' : 'Renamed {count} layers:'), {
+          count: renames.length,
+        }) +
+          '\n' +
+          renameList,
+      )
     } catch (err) {
       addMessage('assistant', `Error: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -331,7 +375,7 @@ export function AIPanel() {
   const handleSubmit = useCallback(() => {
     if (!input.trim() || loading) return
     if (!isConfigured()) {
-      addMessage('assistant', 'Please configure your API key first. Open Settings below.')
+      addMessage('assistant', translateLabel('Please configure your API key first. Open Settings below.'))
       return
     }
     handleGenerateLayout(input)
@@ -361,7 +405,7 @@ export function AIPanel() {
           justifyContent: 'space-between',
         }}
       >
-        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>AI Assistant</span>
+        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{tr('AI Assistant')}</span>
         <button
           onClick={() => setShowSettings((v) => !v)}
           style={{
@@ -380,7 +424,7 @@ export function AIPanel() {
             e.currentTarget.style.background = 'none'
           }}
         >
-          Settings
+          {tr('Settings')}
         </button>
       </div>
 
@@ -405,7 +449,7 @@ export function AIPanel() {
               fontSize: 'var(--font-size-sm)',
             }}
           >
-            API Key
+            {tr('API Key')}
             <input
               type="password"
               value={apiKey}
@@ -430,7 +474,7 @@ export function AIPanel() {
               fontSize: 'var(--font-size-sm)',
             }}
           >
-            Model
+            {tr('Model')}
             <select
               value={model}
               onChange={(e) => setModel(e.target.value)}
@@ -459,7 +503,7 @@ export function AIPanel() {
               fontSize: 'var(--font-size-sm)',
             }}
           >
-            Base URL (optional)
+            {tr('Base URL (optional)')}
             <input
               type="text"
               value={baseUrl}
@@ -487,7 +531,7 @@ export function AIPanel() {
               fontSize: 'var(--font-size-base)',
             }}
           >
-            Save Settings
+            {tr('Save Settings')}
           </button>
         </div>
       )}
@@ -506,8 +550,12 @@ export function AIPanel() {
             textAlign: 'center',
           }}
         >
-          <p style={{ margin: '0 0 8px 0', fontWeight: 600, color: 'var(--text-primary)' }}>Welcome to AI Assistant</p>
-          <p style={{ margin: '0 0 8px 0' }}>To get started, configure your Claude API key in Settings above.</p>
+          <p style={{ margin: '0 0 8px 0', fontWeight: 600, color: 'var(--text-primary)' }}>
+            {tr('Welcome to AI Assistant')}
+          </p>
+          <p style={{ margin: '0 0 8px 0' }}>
+            {tr('To get started, configure your Claude API key in Settings above.')}
+          </p>
           <button
             onClick={() => setShowSettings(true)}
             style={{
@@ -520,7 +568,7 @@ export function AIPanel() {
               fontSize: 'var(--font-size-base)',
             }}
           >
-            Open Settings
+            {tr('Open Settings')}
           </button>
         </div>
       )}
@@ -552,13 +600,13 @@ export function AIPanel() {
                 if (configured) {
                   handleCritique()
                 } else {
-                  addMessage('assistant', 'Please configure your API key first.')
+                  addMessage('assistant', translateLabel('Please configure your API key first.'))
                 }
               } else if (key === 'rename') {
                 if (configured) {
                   handleRenameLayers()
                 } else {
-                  addMessage('assistant', 'Please configure your API key first.')
+                  addMessage('assistant', translateLabel('Please configure your API key first.'))
                 }
               } else {
                 setActiveQuickAction(activeQuickAction === key ? null : key)
@@ -577,7 +625,7 @@ export function AIPanel() {
               opacity: loading ? 0.6 : 1,
             }}
           >
-            {label}
+            {tr(label)}
           </button>
         ))}
       </div>
@@ -595,7 +643,7 @@ export function AIPanel() {
         >
           <div style={{ display: 'flex', gap: 'var(--space-1)', alignItems: 'center' }}>
             <label style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)', whiteSpace: 'nowrap' }}>
-              Base:
+              {tr('Base:')}
             </label>
             <input
               type="color"
@@ -622,7 +670,7 @@ export function AIPanel() {
             type="text"
             value={paletteMood}
             onChange={(e) => setPaletteMood(e.target.value)}
-            placeholder="Mood (optional): warm, corporate, playful..."
+            placeholder={tr('Mood (optional): warm, corporate, playful...')}
             style={{
               padding: '4px 6px',
               border: '1px solid var(--border-default)',
@@ -646,7 +694,7 @@ export function AIPanel() {
               opacity: loading || !configured ? 0.6 : 1,
             }}
           >
-            Generate Palette
+            {tr('Generate Palette')}
           </button>
         </div>
       )}
@@ -665,7 +713,7 @@ export function AIPanel() {
             type="text"
             value={textContext}
             onChange={(e) => setTextContext(e.target.value)}
-            placeholder="Context: e.g., SaaS landing page hero section"
+            placeholder={tr('Context: e.g., SaaS landing page hero section')}
             style={{
               padding: '4px 6px',
               border: '1px solid var(--border-default)',
@@ -692,7 +740,7 @@ export function AIPanel() {
                   textTransform: 'capitalize',
                 }}
               >
-                {len}
+                {tr(len)}
               </button>
             ))}
           </div>
@@ -710,7 +758,7 @@ export function AIPanel() {
               opacity: loading || !configured || !textContext.trim() ? 0.6 : 1,
             }}
           >
-            Generate Text
+            {tr('Generate Text')}
           </button>
         </div>
       )}
@@ -724,7 +772,7 @@ export function AIPanel() {
             fontSize: 'var(--font-size-sm)',
           }}
         >
-          Type a design description below and press Enter to generate layers.
+          {tr('Type a design description below and press Enter to generate layers.')}
         </div>
       )}
 
@@ -748,7 +796,7 @@ export function AIPanel() {
                 handleGenerateVectorArt()
               }
             }}
-            placeholder="Describe an illustration: e.g., a sunset over mountains"
+            placeholder={tr('Describe an illustration: e.g., a sunset over mountains')}
             style={{
               padding: '4px 6px',
               border: '1px solid var(--border-default)',
@@ -772,7 +820,7 @@ export function AIPanel() {
               opacity: loading || !configured || !vectorArtDescription.trim() ? 0.6 : 1,
             }}
           >
-            Generate Vector Art
+            {tr('Generate Vector Art')}
           </button>
         </div>
       )}
@@ -798,7 +846,7 @@ export function AIPanel() {
               padding: 'var(--space-3)',
             }}
           >
-            Describe a design to generate, or use the quick actions above.
+            {tr('Describe a design to generate, or use the quick actions above.')}
           </div>
         )}
 
@@ -835,7 +883,7 @@ export function AIPanel() {
                   <button
                     key={`${color}-${i}`}
                     onClick={() => handleAddPaletteColor(color)}
-                    title={`${color} — click to add to document colors`}
+                    title={`${color} — ${tr('click to add to document colors')}`}
                     style={{
                       width: 28,
                       height: 28,
@@ -878,7 +926,7 @@ export function AIPanel() {
               >
                 {/* Score bar */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>Score:</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>{tr('Score:')}</span>
                   <div
                     style={{
                       flex: 1,
@@ -904,7 +952,7 @@ export function AIPanel() {
                 {/* Issues */}
                 {msg.critique.issues.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
-                    <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Issues:</span>
+                    <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{tr('Issues:')}</span>
                     {msg.critique.issues.map((issue, i) => (
                       <div
                         key={i}
@@ -932,7 +980,7 @@ export function AIPanel() {
                 {/* Suggestions */}
                 {msg.critique.suggestions.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Suggestions:</span>
+                    <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{tr('Suggestions:')}</span>
                     {msg.critique.suggestions.map((s, i) => (
                       <div key={i} style={{ color: 'var(--text-secondary)', paddingLeft: 8 }}>
                         - {s}
@@ -962,7 +1010,7 @@ export function AIPanel() {
             }}
           >
             <Spinner />
-            Thinking...
+            {tr('Thinking...')}
           </div>
         )}
       </div>
@@ -987,7 +1035,9 @@ export function AIPanel() {
             }
           }}
           placeholder={
-            activeQuickAction === 'layout' ? 'Describe your design...' : 'Type a message or use quick actions...'
+            activeQuickAction === 'layout'
+              ? tr('Describe your design...')
+              : tr('Type a message or use quick actions...')
           }
           disabled={loading}
           style={{
@@ -1016,7 +1066,7 @@ export function AIPanel() {
             whiteSpace: 'nowrap',
           }}
         >
-          Send
+          {tr('Send')}
         </button>
       </div>
     </div>

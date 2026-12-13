@@ -1,4 +1,5 @@
 declare module 'lcms-wasm' {
+  export const cmsFLAGS_COPY_ALPHA: number
   export const TYPE_GRAY_8: number
   export const TYPE_Lab_8: number
   export const TYPE_RGBA_8: number

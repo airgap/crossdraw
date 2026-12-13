@@ -1,4 +1,5 @@
 import type { ColorAdjustEffectParams } from '@/types'
+import { hexToRgb, rgbToHsl, hslToRgb } from '@/color/color-spaces'
 import { buildCurveLUT } from '@/effects/adjustments'
 
 /**
@@ -119,6 +120,7 @@ export function applyDesaturate(imageData: ImageData): ImageData {
 export interface VibranceParams {
   /** Vibrance amount: -1 (desaturate) to 1 (maximum vibrance boost). */
   amount: number
+  saturation?: number
 }
 
 /**
@@ -127,7 +129,7 @@ export interface VibranceParams {
  * that a flat saturation boost causes.
  */
 export function applyVibrance(imageData: ImageData, params: VibranceParams): ImageData {
-  const { amount } = params
+  const { amount, saturation = 0 } = params
   const w = imageData.width
   const h = imageData.height
   const src = imageData.data
@@ -144,7 +146,7 @@ export function applyVibrance(imageData: ImageData, params: VibranceParams): Ima
     const sat = maxC === 0 ? 0 : (maxC - minC) / maxC
 
     // Less-saturated pixels get a bigger boost.
-    const boost = amount * (1 - sat)
+    const boost = (1 + amount * (1 - sat)) * (1 + saturation) - 1
 
     // Compute the average and shift each channel toward/away from it.
     const avg = (r + g + b) / 3
@@ -390,6 +392,7 @@ export function applyPhotoFilter(imageData: ImageData, params: PhotoFilterParams
 // ── Black & White Mixer ─────────────────────────────────────
 
 export interface BlackWhiteMixerParams {
+  tintColor?: string
   reds: number // -200 to 300
   yellows: number
   greens: number
@@ -404,6 +407,7 @@ export interface BlackWhiteMixerParams {
  * Default 0 = neutral B&W, positive = brighter, negative = darker.
  */
 export function applyBlackWhiteMixer(imageData: ImageData, params: BlackWhiteMixerParams): ImageData {
+  const tint = params.tintColor && rgbToHsl(...hexToRgb(params.tintColor))
   const w = imageData.width
   const h = imageData.height
   const src = imageData.data
@@ -442,10 +446,14 @@ export function applyBlackWhiteMixer(imageData: ImageData, params: BlackWhiteMix
       lum += (adj / 100) * chroma * 0.5
     }
 
-    const v = clamp255(lum * 255)
-    dst[i] = v
-    dst[i + 1] = v
-    dst[i + 2] = v
+    if (tint) {
+      const [red, green, blue] = hslToRgb(tint[0], tint[1], Math.max(0, Math.min(1, lum)))
+      dst[i] = red
+      dst[i + 1] = green
+      dst[i + 2] = blue
+    } else {
+      dst[i] = dst[i + 1] = dst[i + 2] = clamp255(lum * 255)
+    }
     dst[i + 3] = src[i + 3]!
   }
 

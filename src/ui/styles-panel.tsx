@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { v4 as uuid } from 'uuid'
@@ -19,6 +20,7 @@ function findLayerDeep(layers: readonly Layer[], id: string): Layer | null {
 // ── Section components ──
 
 function TextStylesSection() {
+  const tr = useLabel()
   const styles = useEditorStore((s) => s.document.styles?.textStyles ?? [])
   const selection = useEditorStore((s) => s.selection)
   const addTextStyle = useEditorStore((s) => s.addTextStyle)
@@ -92,7 +94,7 @@ function TextStylesSection() {
           marginBottom: 8,
         }}
       >
-        <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>Text Styles</strong>
+        <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>{tr('Text Styles')}</strong>
         <button
           onClick={handleCreateFromSelection}
           style={{
@@ -104,13 +106,15 @@ function TextStylesSection() {
             padding: '2px 8px',
             borderRadius: 3,
           }}
-          title="Create text style from selected text layer"
+          title={tr('Create text style from selected text layer')}
         >
-          + Create
+          {tr('+ Create')}
         </button>
       </div>
       {styles.length === 0 && (
-        <div style={{ color: 'var(--text-secondary)', fontSize: 11, padding: '4px 0' }}>No text styles defined</div>
+        <div style={{ color: 'var(--text-secondary)', fontSize: 11, padding: '4px 0' }}>
+          {tr('No text styles defined')}
+        </div>
       )}
       {styles.map((style) => (
         <div
@@ -170,7 +174,7 @@ function TextStylesSection() {
           </div>
           <button
             onClick={() => handleApply(style.id)}
-            title="Apply to selected layer"
+            title={tr('Apply to selected layer')}
             style={{
               background: 'none',
               border: 'none',
@@ -180,11 +184,11 @@ function TextStylesSection() {
               padding: '2px 4px',
             }}
           >
-            Apply
+            {tr('Apply')}
           </button>
           <button
             onClick={() => removeTextStyle(style.id)}
-            title="Delete style"
+            title={tr('Delete style')}
             style={{
               background: 'none',
               border: 'none',
@@ -218,7 +222,7 @@ function TextStylesSection() {
                 borderRadius: 3,
               }}
             >
-              Detach Text Style
+              {tr('Detach Text Style')}
             </button>
           )
         })()}
@@ -227,6 +231,7 @@ function TextStylesSection() {
 }
 
 function ColorStylesSection() {
+  const tr = useLabel()
   const styles = useEditorStore((s) => s.document.styles?.colorStyles ?? [])
   const selection = useEditorStore((s) => s.selection)
   const addColorStyle = useEditorStore((s) => s.addColorStyle)
@@ -295,7 +300,7 @@ function ColorStylesSection() {
           marginBottom: 8,
         }}
       >
-        <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>Color Styles</strong>
+        <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>{tr('Color Styles')}</strong>
         <button
           onClick={handleCreateFromSelection}
           style={{
@@ -307,13 +312,15 @@ function ColorStylesSection() {
             padding: '2px 8px',
             borderRadius: 3,
           }}
-          title="Create color style from selected vector layer"
+          title={tr('Create color style from selected vector layer')}
         >
-          + Create
+          {tr('+ Create')}
         </button>
       </div>
       {styles.length === 0 && (
-        <div style={{ color: 'var(--text-secondary)', fontSize: 11, padding: '4px 0' }}>No color styles defined</div>
+        <div style={{ color: 'var(--text-secondary)', fontSize: 11, padding: '4px 0' }}>
+          {tr('No color styles defined')}
+        </div>
       )}
       {styles.map((style) => (
         <div
@@ -368,7 +375,7 @@ function ColorStylesSection() {
           </div>
           <button
             onClick={() => handleApply(style.id)}
-            title="Apply to selected layer"
+            title={tr('Apply to selected layer')}
             style={{
               background: 'none',
               border: 'none',
@@ -378,11 +385,11 @@ function ColorStylesSection() {
               padding: '2px 4px',
             }}
           >
-            Apply
+            {tr('Apply')}
           </button>
           <button
             onClick={() => removeColorStyle(style.id)}
-            title="Delete style"
+            title={tr('Delete style')}
             style={{
               background: 'none',
               border: 'none',
@@ -416,7 +423,7 @@ function ColorStylesSection() {
                 borderRadius: 3,
               }}
             >
-              Detach Color Style
+              {tr('Detach Color Style')}
             </button>
           )
         })()}
@@ -425,6 +432,7 @@ function ColorStylesSection() {
 }
 
 function EffectStylesSection() {
+  const tr = useLabel()
   const styles = useEditorStore((s) => s.document.styles?.effectStyles ?? [])
   const selection = useEditorStore((s) => s.selection)
   const addEffectStyle = useEditorStore((s) => s.addEffectStyle)
@@ -494,7 +502,7 @@ function EffectStylesSection() {
           marginBottom: 8,
         }}
       >
-        <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>Effect Styles</strong>
+        <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>{tr('Effect Styles')}</strong>
         <button
           onClick={handleCreateFromSelection}
           style={{
@@ -506,13 +514,15 @@ function EffectStylesSection() {
             padding: '2px 8px',
             borderRadius: 3,
           }}
-          title="Create effect style from selected layer"
+          title={tr('Create effect style from selected layer')}
         >
-          + Create
+          {tr('+ Create')}
         </button>
       </div>
       {styles.length === 0 && (
-        <div style={{ color: 'var(--text-secondary)', fontSize: 11, padding: '4px 0' }}>No effect styles defined</div>
+        <div style={{ color: 'var(--text-secondary)', fontSize: 11, padding: '4px 0' }}>
+          {tr('No effect styles defined')}
+        </div>
       )}
       {styles.map((style) => (
         <div
@@ -563,12 +573,13 @@ function EffectStylesSection() {
               </div>
             )}
             <div style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
-              {style.effects.length} effect{style.effects.length !== 1 ? 's' : ''}
+              {style.effects.length} {tr('effect')}
+              {style.effects.length !== 1 ? 's' : ''}
             </div>
           </div>
           <button
             onClick={() => handleApply(style.id)}
-            title="Apply to selected layer"
+            title={tr('Apply to selected layer')}
             style={{
               background: 'none',
               border: 'none',
@@ -578,11 +589,11 @@ function EffectStylesSection() {
               padding: '2px 4px',
             }}
           >
-            Apply
+            {tr('Apply')}
           </button>
           <button
             onClick={() => removeEffectStyle(style.id)}
-            title="Delete style"
+            title={tr('Delete style')}
             style={{
               background: 'none',
               border: 'none',
@@ -616,7 +627,7 @@ function EffectStylesSection() {
                 borderRadius: 3,
               }}
             >
-              Detach Effect Style
+              {tr('Detach Effect Style')}
             </button>
           )
         })()}
@@ -627,6 +638,7 @@ function EffectStylesSection() {
 // ── Main panel ──
 
 export function StylesPanel() {
+  const tr = useLabel()
   return (
     <div
       style={{
@@ -645,7 +657,7 @@ export function StylesPanel() {
           color: 'var(--text-primary)',
         }}
       >
-        Shared Styles
+        {tr('Shared Styles')}
       </h3>
       <TextStylesSection />
       <ColorStylesSection />

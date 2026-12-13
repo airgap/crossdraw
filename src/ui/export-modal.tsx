@@ -248,12 +248,23 @@ export function ExportModal() {
                         )}
                       </small>
                       {settings.format === 'pdf' && (
-                        <small>
-                          {tr('Raster PDF at {dpi} DPI. No PDF/X certification.').replace(
-                            '{dpi}',
-                            String(settings.pdfDPI),
-                          )}
-                        </small>
+                        <>
+                          <label style={labelStyle}>
+                            <input
+                              type="checkbox"
+                              checked={!!settings.pdfX4}
+                              onChange={(e) => update({ pdfX4: e.target.checked })}
+                            />
+                            {tr('Prepare PDF/X-4')}
+                          </label>
+                          <small>
+                            {tr(
+                              settings.pdfX4
+                                ? 'Flattened CMYK at {dpi} DPI. Trim equals page size. Verify with your print provider.'
+                                : 'Raster PDF at {dpi} DPI. No PDF/X certification.',
+                            ).replace('{dpi}', String(settings.pdfDPI))}
+                          </small>
+                        </>
                       )}
                     </>
                   )}

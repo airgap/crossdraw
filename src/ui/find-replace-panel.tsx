@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import type { Layer, TextLayer, GroupLayer } from '@/types'
@@ -112,6 +113,7 @@ function replaceText(
 }
 
 export function FindReplacePanel() {
+  const tr = useLabel()
   const [findText, setFindText] = useState('')
   const [replaceValue, setReplaceValue] = useState('')
   const [matchCase, setMatchCase] = useState(false)
@@ -245,7 +247,7 @@ export function FindReplacePanel() {
             letterSpacing: '0.5px',
           }}
         >
-          Find
+          {tr('Find')}
         </div>
         <input
           ref={findInputRef}
@@ -258,7 +260,7 @@ export function FindReplacePanel() {
               handleFindNext()
             }
           }}
-          placeholder="Search text layers..."
+          placeholder={tr('Search text layers...')}
           style={inputStyle}
         />
       </div>
@@ -274,7 +276,7 @@ export function FindReplacePanel() {
             letterSpacing: '0.5px',
           }}
         >
-          Replace
+          {tr('Replace')}
         </div>
         <input
           type="text"
@@ -286,7 +288,7 @@ export function FindReplacePanel() {
               handleReplace()
             }
           }}
-          placeholder="Replacement text..."
+          placeholder={tr('Replacement text...')}
           style={inputStyle}
         />
       </div>
@@ -295,11 +297,11 @@ export function FindReplacePanel() {
       <div style={{ display: 'flex', gap: 12 }}>
         <label style={checkboxLabelStyle}>
           <input type="checkbox" checked={matchCase} onChange={(e) => setMatchCase(e.target.checked)} />
-          Match case
+          {tr('Match case')}
         </label>
         <label style={checkboxLabelStyle}>
           <input type="checkbox" checked={wholeWord} onChange={(e) => setWholeWord(e.target.checked)} />
-          Whole word
+          {tr('Whole word')}
         </label>
       </div>
 
@@ -312,8 +314,8 @@ export function FindReplacePanel() {
         }}
       >
         {findText
-          ? `${totalOccurrences} match${totalOccurrences !== 1 ? 'es' : ''} in ${matches.length} layer${matches.length !== 1 ? 's' : ''}`
-          : 'Type to search text layers'}
+          ? `${totalOccurrences} ${tr(totalOccurrences === 1 ? 'match in' : 'matches in')} ${matches.length} ${tr(matches.length === 1 ? 'layer' : 'layers')}`
+          : tr('Type to search text layers')}
       </div>
 
       {/* Action buttons */}
@@ -327,7 +329,7 @@ export function FindReplacePanel() {
             cursor: matches.length === 0 ? 'default' : 'pointer',
           }}
         >
-          Find Next
+          {tr('Find Next')}
         </button>
         <button
           onClick={handleReplace}
@@ -338,7 +340,7 @@ export function FindReplacePanel() {
             cursor: matches.length === 0 || matchIndex < 0 ? 'default' : 'pointer',
           }}
         >
-          Replace
+          {tr('Replace')}
         </button>
         <button
           onClick={handleReplaceAll}
@@ -349,7 +351,7 @@ export function FindReplacePanel() {
             cursor: matches.length === 0 ? 'default' : 'pointer',
           }}
         >
-          Replace All
+          {tr('Replace All')}
         </button>
       </div>
 
@@ -364,7 +366,7 @@ export function FindReplacePanel() {
             paddingTop: 8,
           }}
         >
-          Match {matchIndex + 1} of {matches.length}: "{matches[matchIndex]?.layerName}"
+          {tr('Match')} {matchIndex + 1} {tr('of')} {matches.length}: "{matches[matchIndex]?.layerName}"
         </div>
       )}
     </div>

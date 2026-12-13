@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { renderArtboardPixels } from '@/io/raster-export'
 import { addToast } from '@/ui/toast'
 import { smartCanvas } from '@/layers/smart-object'
@@ -46,7 +47,9 @@ export function exportArtboardToSVG(doc: DesignDocument, artboardId?: string): s
     const data = imageDataToBase64PNG(pixels, canvas.width, canvas.height)
     lines.push(`  <image width="${artboard.width}" height="${artboard.height}" href="${data}" />`)
     addToast(
-      'SVG includes a 1× image for layers that depend on masks, clipping or effects. Save a .crow file to keep them editable.',
+      translateLabel(
+        'SVG includes a 1× image for layers that depend on masks, clipping or effects. Save a .crow file to keep them editable.',
+      ),
       'warning',
       8000,
     )

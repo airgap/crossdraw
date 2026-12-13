@@ -1,8 +1,9 @@
+import { translateLabel } from '@/i18n'
 import { startFileDraft } from '@/io/session-persist'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore } from '@/store/editor.store'
 import { storeRasterData } from '@/store/raster-data'
-import { importSVG } from '@/io/svg-import'
+import { importSVGFile } from '@/io/svg-import'
 import { addToast } from '@/ui/toast'
 import { importPSD } from '@/io/psd-import'
 import { decodeDocument, prepareDocumentReplacement } from '@/io/file-format'
@@ -53,7 +54,10 @@ export async function openFileAsDocument(file: File): Promise<void> {
         (count) => {
           if (count === 1) return [1]
           const spec = window.prompt(
-            `Import pages from 1 to ${count}. Enter numbers or ranges, for example 1,3-5.`,
+            translateLabel('Import pages from 1 to {count}. Enter numbers or ranges, for example 1,3-5.').replace(
+              '{count}',
+              () => String(count),
+            ),
             `1-${count}`,
           )
           if (spec === null) throw new DOMException('Import cancelled', 'AbortError')
@@ -62,11 +66,13 @@ export async function openFileAsDocument(file: File): Promise<void> {
         (warnings) =>
           window.confirm(
             [
-              `Import “${file.name}” as a new drawing? Each page becomes an artboard.`,
-              ...warnings,
-              'Compare the converted drawing with the original PDF before saving.',
+              translateLabel('Import “{file}” as a new drawing? Each page becomes an artboard.').replace('{file}', () =>
+                String(file.name),
+              ),
+              ...warnings.map(translateLabel),
+              translateLabel('Compare the converted drawing with the original PDF before saving.'),
               ...(useEditorStore.getState().isDirty
-                ? ['Continuing replaces your unsaved drawing. Cancel to save it first.']
+                ? [translateLabel('Continuing replaces your unsaved drawing. Cancel to save it first.')]
                 : []),
             ].join('\n\n'),
           ),
@@ -103,7 +109,10 @@ export async function openFileAsDocument(file: File): Promise<void> {
     }
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') return
-    addToast(`Could not open ${file.name}: ${err instanceof Error ? err.message : err}`, 'error')
+    addToast(
+      `${translateLabel('Could not open {file}:').replace('{file}', () => file.name)} ${err instanceof Error ? err.message : err}`,
+      'error',
+    )
     console.error(`Failed to open ${file.name}:`, err)
   }
 }
@@ -133,11 +142,13 @@ async function openPSDAsDocument(file: File): Promise<void> {
     const dirty = useEditorStore.getState().isDirty
     return window.confirm(
       [
-        `Open “${file.name}” as a converted copy?`,
-        ...warnings,
-        'ibisPaint vectors may be rasterized. Brush settings and replay history are unavailable.',
-        `Compare with your reference PNG before saving “${title}.crow”. The PSD stays unchanged.`,
-        ...(dirty ? ['Continuing replaces your unsaved drawing. Cancel to save it first.'] : []),
+        translateLabel('Open “{file}” as a converted copy?').replace('{file}', () => String(file.name)),
+        ...warnings.map(translateLabel),
+        translateLabel('ibisPaint vectors may be rasterized. Brush settings and replay history are unavailable.'),
+        translateLabel(
+          'Compare with your reference PNG before saving “{title}.crow”. The PSD stays unchanged.',
+        ).replace('{title}', () => String(title)),
+        ...(dirty ? [translateLabel('Continuing replaces your unsaved drawing. Cancel to save it first.')] : []),
       ].join('\n\n'),
     )
   })
@@ -159,8 +170,7 @@ async function openPSDAsDocument(file: File): Promise<void> {
 }
 
 async function openSVGAsDocument(file: File): Promise<void> {
-  const svgString = await file.text()
-  const doc = importSVG(svgString)
+  const doc = await importSVGFile(file)
   const title = file.name.replace(/\.[^.]+$/, '') || 'SVG Import'
   doc.metadata.title = title
 

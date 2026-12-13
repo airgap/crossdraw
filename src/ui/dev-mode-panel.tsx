@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import type { Layer, GroupLayer, VectorLayer, TextLayer, Artboard } from '@/types'
@@ -116,6 +117,7 @@ function layerCSS(layer: Layer, artboard: Artboard): Record<string, string> {
 // ── Spacing display ──
 
 function SpacingInfo({ layer, artboard }: { layer: Layer; artboard: Artboard }) {
+  const tr = useLabel()
   const bbox = getLayerBBox(layer, artboard)
   if (bbox.minX === Infinity) return null
 
@@ -126,12 +128,20 @@ function SpacingInfo({ layer, artboard }: { layer: Layer; artboard: Artboard }) 
 
   return (
     <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 8 }}>
-      <strong style={{ color: 'var(--text-primary)' }}>Spacing to artboard edges:</strong>
+      <strong style={{ color: 'var(--text-primary)' }}>{tr('Spacing to artboard edges:')}</strong>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2, marginTop: 4 }}>
-        <span>Top: {top}px</span>
-        <span>Right: {right}px</span>
-        <span>Bottom: {bottom}px</span>
-        <span>Left: {left}px</span>
+        <span>
+          {tr('Top:')} {top}px
+        </span>
+        <span>
+          {tr('Right:')} {right}px
+        </span>
+        <span>
+          {tr('Bottom:')} {bottom}px
+        </span>
+        <span>
+          {tr('Left:')} {left}px
+        </span>
       </div>
     </div>
   )
@@ -140,6 +150,7 @@ function SpacingInfo({ layer, artboard }: { layer: Layer; artboard: Artboard }) 
 // ── CSS Properties display ──
 
 function CSSProperties({ layer, artboard }: { layer: Layer; artboard: Artboard }) {
+  const tr = useLabel()
   const css = layerCSS(layer, artboard)
   const entries = Object.entries(css)
 
@@ -147,7 +158,7 @@ function CSSProperties({ layer, artboard }: { layer: Layer; artboard: Artboard }
 
   return (
     <div style={{ marginTop: 8 }}>
-      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>CSS Properties:</strong>
+      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>{tr('CSS Properties:')}</strong>
       <pre
         style={{
           margin: '4px 0 0',
@@ -172,6 +183,7 @@ function CSSProperties({ layer, artboard }: { layer: Layer; artboard: Artboard }
 // ── Annotation editor ──
 
 function AnnotationEditor({ layerId, artboardId }: { layerId: string; artboardId: string }) {
+  const tr = useLabel()
   const document = useEditorStore((s) => s.document)
   const setDevAnnotation = useEditorStore((s) => s.setDevAnnotation)
   const artboard = document.artboards.find((a) => a.id === artboardId)
@@ -184,12 +196,12 @@ function AnnotationEditor({ layerId, artboardId }: { layerId: string; artboardId
 
   return (
     <div style={{ marginTop: 8 }}>
-      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>Developer Note:</strong>
+      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>{tr('Developer Note:')}</strong>
       <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Add annotation..."
+          placeholder={tr('Add annotation...')}
           style={{
             flex: 1,
             background: 'var(--bg-surface)',
@@ -213,7 +225,7 @@ function AnnotationEditor({ layerId, artboardId }: { layerId: string; artboardId
             borderRadius: 3,
           }}
         >
-          Save
+          {tr('Save')}
         </button>
       </div>
     </div>
@@ -223,17 +235,20 @@ function AnnotationEditor({ layerId, artboardId }: { layerId: string; artboardId
 // ── Annotations list ──
 
 function AnnotationsList({ artboard }: { artboard: Artboard }) {
+  const tr = useLabel()
   const annotated = collectAnnotatedLayers(artboard.layers)
 
   if (annotated.length === 0) {
     return (
-      <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 8 }}>No annotations in this artboard</div>
+      <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 8 }}>
+        {tr('No annotations in this artboard')}
+      </div>
     )
   }
 
   return (
     <div style={{ marginTop: 8 }}>
-      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>Annotations:</strong>
+      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>{tr('Annotations:')}</strong>
       {annotated.map(({ layer, annotation }) => (
         <div
           key={layer.id}
@@ -254,14 +269,15 @@ function AnnotationsList({ artboard }: { artboard: Artboard }) {
 // ── Simplified layer tree ──
 
 function SimplifiedLayerTree({ artboard }: { artboard: Artboard }) {
+  const tr = useLabel()
   const namedLayers = collectVisibleNamedLayers(artboard.layers)
   const selectLayer = useEditorStore((s) => s.selectLayer)
 
   return (
     <div style={{ marginTop: 8 }}>
-      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>Named Layers:</strong>
+      <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>{tr('Named Layers:')}</strong>
       {namedLayers.length === 0 ? (
-        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>No named layers</div>
+        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>{tr('No named layers')}</div>
       ) : (
         namedLayers.map((layer) => (
           <div
@@ -295,12 +311,13 @@ function SimplifiedLayerTree({ artboard }: { artboard: Artboard }) {
 // ── Ready-for-dev artboard list ──
 
 function ReadyForDevArtboards() {
+  const tr = useLabel()
   const artboards = useEditorStore((s) => s.document.artboards)
   const setReadyForDev = useEditorStore((s) => s.setReadyForDev)
 
   return (
     <div style={{ marginBottom: 12 }}>
-      <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>Artboards</strong>
+      <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>{tr('Artboards')}</strong>
       {artboards.map((artboard) => (
         <div
           key={artboard.id}
@@ -316,7 +333,7 @@ function ReadyForDevArtboards() {
             type="checkbox"
             checked={!!artboard.readyForDev}
             onChange={(e) => setReadyForDev(artboard.id, e.target.checked)}
-            title="Mark as ready for development"
+            title={tr('Mark as ready for development')}
           />
           <span style={{ fontSize: 11, color: 'var(--text-primary)', flex: 1 }}>{artboard.name}</span>
           {artboard.readyForDev && (
@@ -330,7 +347,7 @@ function ReadyForDevArtboards() {
                 borderRadius: 8,
               }}
             >
-              Ready
+              {tr('Ready')}
             </span>
           )}
         </div>
@@ -342,6 +359,7 @@ function ReadyForDevArtboards() {
 // ── Main panel ──
 
 export function DevModePanel() {
+  const tr = useLabel()
   const devMode = useEditorStore((s) => s.devMode)
   const devModeReadOnly = useEditorStore((s) => s.devModeReadOnly)
   const toggleDevMode = useEditorStore((s) => s.toggleDevMode)
@@ -384,14 +402,14 @@ export function DevModePanel() {
           color: 'var(--text-primary)',
         }}
       >
-        Dev Mode
+        {tr('Dev Mode')}
       </h3>
 
       {/* Toggle */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11 }}>
           <input type="checkbox" checked={devMode} onChange={toggleDevMode} />
-          Enable Dev Mode
+          {tr('Enable Dev Mode')}
         </label>
       </div>
 
@@ -401,7 +419,7 @@ export function DevModePanel() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11 }}>
               <input type="checkbox" checked={devModeReadOnly} onChange={toggleDevModeReadOnly} />
-              Read-only (disable editing tools)
+              {tr('Read-only (disable editing tools)')}
             </label>
           </div>
 
@@ -428,20 +446,20 @@ export function DevModePanel() {
               {/* Design token references */}
               {(linkedTextStyle || linkedColorStyle || linkedEffectStyle) && (
                 <div style={{ marginTop: 6 }}>
-                  <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>Design Tokens:</strong>
+                  <strong style={{ color: 'var(--text-primary)', fontSize: 11 }}>{tr('Design Tokens:')}</strong>
                   {linkedTextStyle && (
                     <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 2 }}>
-                      Text: {linkedTextStyle.name}
+                      {tr('Text:')} {linkedTextStyle.name}
                     </div>
                   )}
                   {linkedColorStyle && (
                     <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 2 }}>
-                      Color: {linkedColorStyle.name}
+                      {tr('Color:')} {linkedColorStyle.name}
                     </div>
                   )}
                   {linkedEffectStyle && (
                     <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 2 }}>
-                      Effect: {linkedEffectStyle.name}
+                      {tr('Effect:')} {linkedEffectStyle.name}
                     </div>
                   )}
                 </div>
@@ -463,7 +481,7 @@ export function DevModePanel() {
 
       {!devMode && (
         <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-          Enable Dev Mode to view developer handoff information, CSS properties, spacing, and annotations.
+          {tr('Enable Dev Mode to view developer handoff information, CSS properties, spacing, and annotations.')}
         </div>
       )}
     </div>

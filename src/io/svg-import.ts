@@ -4,6 +4,7 @@ import type {
   Artboard,
   Layer,
   VectorLayer,
+  SmartObjectLayer,
   TextLayer,
   GroupLayer,
   Fill,
@@ -50,6 +51,7 @@ export interface CSSRule {
  * threading many maps through every call site.
  */
 interface ParseContext {
+  images?: Map<string, { width: number; height: number; data: string }>
   styleMap: Map<string, Record<string, string>>
   gradientMap: Map<string, Gradient>
   symbolMap: Map<string, Element>
@@ -62,8 +64,10 @@ interface ParseContext {
  * Parse an SVG string and convert it to a DesignDocument.
  */
 export function importSVG(svgString: string): DesignDocument {
-  const parser = new DOMParser()
-  const doc = parser.parseFromString(svgString, 'image/svg+xml')
+  return parseSVG(new DOMParser().parseFromString(svgString, 'image/svg+xml'))
+}
+
+function parseSVG(doc: Document, embedded?: ParseContext['images']): DesignDocument {
   const svgEl = doc.querySelector('svg')
   if (!svgEl) throw new Error('No <svg> element found')
 
@@ -109,7 +113,7 @@ export function importSVG(svgString: string): DesignDocument {
     if (id) elementByIdMap.set(id, el)
   }
 
-  const ctx: ParseContext = { styleMap, gradientMap, symbolMap, elementByIdMap, clipPathMap, maskMap }
+  const ctx: ParseContext = { images: embedded, styleMap, gradientMap, symbolMap, elementByIdMap, clipPathMap, maskMap }
 
   const layers: Layer[] = []
   for (const child of svgEl.children) {
@@ -327,6 +331,12 @@ function parseSVGElement(el: SVGElement, ctx: ParseContext): Layer | null {
 
   let layer: Layer | null = null
   switch (tag) {
+    case 'image': {
+      const image = ctx.images?.get(el.getAttribute('href') ?? el.getAttribute('xlink:href') ?? '')
+      if (!image) return null
+      layer = embeddedImage(el, image)
+      break
+    }
     case 'g':
       layer = parseGroup(el, ctx)
       break
@@ -1441,5 +1451,54 @@ function parseGradientStops(el: Element): GradientStop[] {
  */
 export async function importSVGFile(file: File): Promise<DesignDocument> {
   const text = await file.text()
-  return importSVG(text)
+  const root = new DOMParser().parseFromString(text, 'image/svg+xml')
+  const images = new Map<string, { width: number; height: number; data: string }>()
+  for (const node of root.querySelectorAll('image')) {
+    const url = node.getAttribute('href') ?? node.getAttribute('xlink:href') ?? ''
+    if (images.has(url)) continue
+    // Placing an SVG offline must never fetch remote resources.
+    if (!/^data:image\/(png|jpeg|webp);base64,/i.test(url))
+      throw new Error('SVG images require embedded PNG, JPEG or WebP data.')
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const width = img.naturalWidth
+    const height = img.naturalHeight
+    const ctx = new OffscreenCanvas(width, height).getContext('2d')!
+    ctx.drawImage(img, 0, 0)
+    const { imageDataToBase64 } = await import('@/layers/smart-object')
+    images.set(url, { width, height, data: imageDataToBase64(ctx.getImageData(0, 0, width, height)) })
+  }
+  return parseSVG(root, images)
+}
+
+function embeddedImage(el: SVGElement, image: { width: number; height: number; data: string }): SmartObjectLayer {
+  const base = makeBaseLayer(el, 'Image')
+  const { width, height, data } = image
+  const w = parseFloat(el.getAttribute('width') ?? String(width))
+  const h = parseFloat(el.getAttribute('height') ?? String(height))
+  const align = el.getAttribute('preserveAspectRatio') ?? 'xMidYMid meet'
+  if (align.includes('slice')) throw new Error('SVG image slice cropping is unsupported.')
+  const scale = Math.min(w / width, h / height)
+  const sx = align === 'none' ? w / width : scale
+  const sy = align === 'none' ? h / height : scale
+  const x =
+    parseFloat(el.getAttribute('x') ?? '0') +
+    (w - width * sx) * (align.includes('xMin') ? 0 : align.includes('xMax') ? 1 : 0.5)
+  const y =
+    parseFloat(el.getAttribute('y') ?? '0') +
+    (h - height * sy) * (align.includes('YMin') ? 0 : align.includes('YMax') ? 1 : 0.5)
+  if (![x, y, sx, sy].every(Number.isFinite) || sx <= 0 || sy <= 0) throw new Error('Invalid SVG image dimensions.')
+  const transform = parseTransformAttr(
+    (el.getAttribute('transform') ?? '') + ' translate(' + x + ',' + y + ') scale(' + sx + ',' + sy + ')',
+  )
+  return {
+    ...base,
+    transform,
+    type: 'smart-object',
+    sourceType: 'embedded',
+    cachedWidth: width,
+    cachedHeight: height,
+    embeddedData: { format: 'png', data, originalWidth: width, originalHeight: height },
+  }
 }

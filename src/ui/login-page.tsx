@@ -1,4 +1,4 @@
-import { useLabel } from '@/i18n'
+import { useLabel, translateLabel } from '@/i18n'
 import { useState, useCallback } from 'react'
 import {
   login as oauthLogin,
@@ -31,7 +31,7 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
       setToken(t)
       setStep('otp')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send code')
+      setError(err instanceof Error ? err.message : translateLabel('Failed to send code'))
     } finally {
       setLoading(false)
     }
@@ -46,7 +46,7 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
         await attemptOtp(email.trim(), code.trim(), token)
       } else {
         if (!username.trim()) {
-          setError('Username is required')
+          setError(translateLabel('Username is required'))
           setLoading(false)
           return
         }
@@ -54,7 +54,7 @@ export function LoginPage({ onSkip }: { onSkip: () => void }) {
       }
       // Auth state updated — the App will detect the session change
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification failed')
+      setError(err instanceof Error ? err.message : translateLabel('Verification failed'))
     } finally {
       setLoading(false)
     }

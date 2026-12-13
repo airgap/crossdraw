@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { persistDesktopRecovery } from '@/io/session-persist'
 import { endSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
 import { endMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
@@ -86,7 +87,9 @@ export function setupElectronBridge() {
       }
     } catch (err) {
       console.error('Failed to open file:', err)
-      alert(`Failed to open file: ${err instanceof Error ? err.message : 'Unknown error'}`)
+      alert(
+        `${translateLabel('Failed to open file:')} ${err instanceof Error ? err.message : translateLabel('Unknown error')}`,
+      )
     }
   })
 
@@ -106,7 +109,9 @@ export function setupElectronBridge() {
         useEditorStore.setState({ isDirty: false, filePath: filePath || null })
     } catch (err) {
       console.error('Failed to save:', err)
-      alert(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`)
+      alert(
+        `${translateLabel('Failed to save:')} ${err instanceof Error ? err.message : translateLabel('Unknown error')}`,
+      )
     }
   })
 
@@ -126,7 +131,7 @@ export function setupElectronBridge() {
       const buffer = encodeDocument(doc)
       await api.autosaveWrite(buffer)
     } catch (error) {
-      addToast(`Could not write desktop recovery file. ${String(error)}`, 'error')
+      addToast(`${translateLabel('Could not write desktop recovery file.')} ${String(error)}`, 'error')
     }
   })
 
@@ -141,21 +146,26 @@ async function checkRecovery() {
   try {
     const result = await api.autosaveCheck()
     if (result.exists && result.data) {
-      const recover = confirm('A recovery file was found from a previous session. Would you like to restore it?')
+      const recover = confirm(
+        translateLabel('A recovery file was found from a previous session. Would you like to restore it?'),
+      )
       if (recover) {
         const doc = openDesignBuffer(result.data, null, true)
         try {
           await persistDesktopRecovery(doc, result.data)
           await api.autosaveClear()
         } catch (error) {
-          addToast(`The desktop recovery file is still needed. Save a separate copy. ${String(error)}`, 'error')
+          addToast(
+            `${translateLabel('The desktop recovery file is still needed. Save a separate copy.')} ${String(error)}`,
+            'error',
+          )
         }
         return true
       }
       await api.autosaveClear()
     }
   } catch (error) {
-    addToast(`Desktop recovery failed. ${String(error)}`, 'error')
+    addToast(`${translateLabel('Desktop recovery failed.')} ${String(error)}`, 'error')
   }
 }
 
@@ -190,7 +200,9 @@ export async function electronOpen() {
       await openFileAsDocument(file)
     }
   } catch (err) {
-    alert(`Failed to open file: ${err instanceof Error ? err.message : 'Unknown error'}`)
+    alert(
+      `${translateLabel('Failed to open file:')} ${err instanceof Error ? err.message : translateLabel('Unknown error')}`,
+    )
   }
 }
 

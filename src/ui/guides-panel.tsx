@@ -1,7 +1,9 @@
+import { useLabel } from '@/i18n'
 import { useState } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 
 export function GuidesPanel() {
+  const tr = useLabel()
   const document = useEditorStore((s) => s.document)
   const viewport = useEditorStore((s) => s.viewport)
   const addGuide = useEditorStore((s) => s.addGuide)
@@ -30,7 +32,7 @@ export function GuidesPanel() {
           color: 'var(--text-tertiary)',
         }}
       >
-        No artboard selected
+        {tr('No artboard selected')}
       </div>
     )
   }
@@ -138,7 +140,7 @@ export function GuidesPanel() {
             fontStyle: 'italic',
           }}
         >
-          No {axis} guides
+          {tr(axis === 'horizontal' ? 'No horizontal guides' : 'No vertical guides')}
         </div>
       )
     }
@@ -180,7 +182,7 @@ export function GuidesPanel() {
           ) : (
             <span
               onClick={() => handleStartEdit(axis, index, val)}
-              title="Click to edit position"
+              title={tr('Click to edit position')}
               style={{
                 flex: 1,
                 fontSize: 'var(--font-size-sm, 12px)',
@@ -197,7 +199,7 @@ export function GuidesPanel() {
             onClick={() => {
               if (activeArtboardId) removeGuide(activeArtboardId, axis, index)
             }}
-            title="Remove guide"
+            title={tr('Remove guide')}
             style={deleteBtnStyle}
           >
             &times;
@@ -231,14 +233,14 @@ export function GuidesPanel() {
 
         {/* Horizontal Guides */}
         <div style={{ marginBottom: 12 }}>
-          <div style={sectionHeaderStyle}>Horizontal Guides</div>
+          <div style={sectionHeaderStyle}>{tr('Horizontal Guides')}</div>
 
           {renderGuideList('horizontal', guides.horizontal)}
 
           <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
             <input
               type="number"
-              placeholder="Y position"
+              placeholder={tr('Y position')}
               value={hInput}
               onChange={(e) => setHInput(e.target.value)}
               onKeyDown={(e) => {
@@ -246,30 +248,35 @@ export function GuidesPanel() {
               }}
               style={inputStyle}
             />
-            <button onClick={() => handleAddGuide('horizontal')} style={accentBtnStyle} title="Add horizontal guide">
-              Add
+            <button
+              onClick={() => handleAddGuide('horizontal')}
+              style={accentBtnStyle}
+              title={tr('Add horizontal guide')}
+            >
+              {tr('Add')}
             </button>
           </div>
 
           <button
             onClick={() => handleAddCenterGuide('horizontal')}
             style={{ ...smallBtnStyle, width: '100%', marginTop: 4, textAlign: 'center' }}
-            title={`Add guide at Y=${artboard.height / 2}`}
+            title={`${tr('Add guide at')} Y=${artboard.height / 2}`}
           >
-            Add at Center (Y={artboard.height / 2})
+            {tr('Add at Center (Y=')}
+            {artboard.height / 2})
           </button>
         </div>
 
         {/* Vertical Guides */}
         <div style={{ marginBottom: 12 }}>
-          <div style={sectionHeaderStyle}>Vertical Guides</div>
+          <div style={sectionHeaderStyle}>{tr('Vertical Guides')}</div>
 
           {renderGuideList('vertical', guides.vertical)}
 
           <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
             <input
               type="number"
-              placeholder="X position"
+              placeholder={tr('X position')}
               value={vInput}
               onChange={(e) => setVInput(e.target.value)}
               onKeyDown={(e) => {
@@ -277,17 +284,18 @@ export function GuidesPanel() {
               }}
               style={inputStyle}
             />
-            <button onClick={() => handleAddGuide('vertical')} style={accentBtnStyle} title="Add vertical guide">
-              Add
+            <button onClick={() => handleAddGuide('vertical')} style={accentBtnStyle} title={tr('Add vertical guide')}>
+              {tr('Add')}
             </button>
           </div>
 
           <button
             onClick={() => handleAddCenterGuide('vertical')}
             style={{ ...smallBtnStyle, width: '100%', marginTop: 4, textAlign: 'center' }}
-            title={`Add guide at X=${artboard.width / 2}`}
+            title={`${tr('Add guide at')} X=${artboard.width / 2}`}
           >
-            Add at Center (X={artboard.width / 2})
+            {tr('Add at Center (X=')}
+            {artboard.width / 2})
           </button>
         </div>
 
@@ -307,9 +315,10 @@ export function GuidesPanel() {
               cursor: 'pointer',
               fontSize: 'var(--font-size-sm, 12px)',
             }}
-            title="Remove all guides from this artboard"
+            title={tr('Remove all guides from this artboard')}
           >
-            Clear All Guides ({totalGuides})
+            {tr('Clear All Guides (')}
+            {totalGuides})
           </button>
         )}
       </div>

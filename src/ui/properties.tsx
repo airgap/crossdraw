@@ -192,6 +192,7 @@ function AnchorPointGrid({
   anchorY: number
   onChange: (ax: number, ay: number) => void
 }) {
+  const tr = useLabel()
   const gridContainerStyle: React.CSSProperties = {
     display: 'grid',
     gridTemplateColumns: 'repeat(3, 14px)',
@@ -214,13 +215,15 @@ function AnchorPointGrid({
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
-      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }} title="Anchor">
+      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }} title={tr('Anchor')}>
         A
       </span>
       <div style={gridContainerStyle}>
         {ANCHOR_POINTS.map((pt) => {
           const isActive = Math.abs(anchorX - pt.x) < 0.01 && Math.abs(anchorY - pt.y) < 0.01
-          return <div key={pt.label} style={dotStyle(isActive)} title={pt.label} onClick={() => onChange(pt.x, pt.y)} />
+          return (
+            <div key={pt.label} style={dotStyle(isActive)} title={tr(pt.label)} onClick={() => onChange(pt.x, pt.y)} />
+          )
         })}
       </div>
     </div>
@@ -264,6 +267,7 @@ function DimensionInput({
 }
 
 export function PropertiesPanel() {
+  const tr = useLabel()
   const unit = useEditorStore((s) => s.document.metadata.unit ?? 'px')
   const selection = useEditorStore((s) => s.selection)
   const setFill = useEditorStore((s) => s.setFill)
@@ -318,7 +322,7 @@ export function PropertiesPanel() {
             )}
             {/* Name */}
             <div style={sectionStyle}>
-              <div style={labelStyle}>Layer</div>
+              <div style={labelStyle}>{tr('Layer')}</div>
               <input
                 style={inputStyle}
                 value={selectedLayer.name}
@@ -349,11 +353,14 @@ export function PropertiesPanel() {
 
             {/* Transform */}
             <div style={sectionStyle}>
-              <div style={labelStyle}>Transform ({unit})</div>
+              <div style={labelStyle}>
+                {tr('Transform (')}
+                {unit})
+              </div>
               <div style={rowStyle}>
                 <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>X</span>
                 <DimensionInput
-                  label="Layer X"
+                  label={tr('Layer X')}
                   pixels={selectedLayer.transform.x}
                   commit={(value) => {
                     updateLayer(artboard!.id, selectedLayer.id, { transform: { ...selectedLayer.transform, x: value } })
@@ -361,7 +368,7 @@ export function PropertiesPanel() {
                 />
                 <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>Y</span>
                 <DimensionInput
-                  label="Layer Y"
+                  label={tr('Layer Y')}
                   pixels={selectedLayer.transform.y}
                   commit={(value) => {
                     updateLayer(artboard!.id, selectedLayer.id, { transform: { ...selectedLayer.transform, y: value } })
@@ -372,7 +379,7 @@ export function PropertiesPanel() {
                 <div style={rowStyle}>
                   <span>W</span>
                   <DimensionInput
-                    label="Layer width"
+                    label={tr('Layer width')}
                     pixels={width}
                     commit={(value) => {
                       if (value > 0)
@@ -386,7 +393,7 @@ export function PropertiesPanel() {
                   />
                   <span>H</span>
                   <DimensionInput
-                    label="Layer height"
+                    label={tr('Layer height')}
                     pixels={height}
                     commit={(value) => {
                       if (value > 0)
@@ -442,7 +449,7 @@ export function PropertiesPanel() {
                 <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>deg</span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }} title="Skew X">
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }} title={tr('Skew X')}>
                   sX
                 </span>
                 <input
@@ -456,7 +463,7 @@ export function PropertiesPanel() {
                     })
                   }}
                 />
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }} title="Skew Y">
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }} title={tr('Skew Y')}>
                   sY
                 </span>
                 <input
@@ -486,13 +493,13 @@ export function PropertiesPanel() {
 
             {artboard?.layers.some((layer) => layer.id === selectedLayer.id) && (
               <div style={sectionStyle}>
-                <div style={labelStyle}>Artboard constraints</div>
+                <div style={labelStyle}>{tr('Artboard constraints')}</div>
                 <div style={rowStyle}>
                   {(['horizontal', 'vertical'] as const).map((axis) => (
                     <select
                       key={axis}
                       style={inputStyle}
-                      aria-label={axis + ' pin'}
+                      aria-label={tr(axis + ' pin')}
                       value={selectedLayer.constraints?.[axis] ?? (axis === 'horizontal' ? 'left' : 'top')}
                       onChange={(e) =>
                         updateLayer(artboard.id, selectedLayer.id, {
@@ -510,7 +517,7 @@ export function PropertiesPanel() {
                         : ['top', 'bottom', 'top-bottom', 'center', 'scale']
                       ).map((option) => (
                         <option key={option} value={option}>
-                          {option}
+                          {tr(option)}
                         </option>
                       ))}
                     </select>
@@ -521,9 +528,9 @@ export function PropertiesPanel() {
 
             {/* Appearance */}
             <div style={sectionStyle}>
-              <div style={labelStyle}>Appearance</div>
+              <div style={labelStyle}>{tr('Appearance')}</div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Opacity</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Opacity')}</span>
                 <input
                   type="range"
                   min="0"
@@ -542,7 +549,7 @@ export function PropertiesPanel() {
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Blend</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Blend')}</span>
                 <select
                   style={{ ...inputStyle, width: 'auto', flex: 1 }}
                   value={selectedLayer.blendMode}
@@ -555,7 +562,7 @@ export function PropertiesPanel() {
                 >
                   {blendModes.map((m) => (
                     <option key={m} value={m}>
-                      {m}
+                      {tr(m)}
                     </option>
                   ))}
                 </select>
@@ -583,7 +590,7 @@ export function PropertiesPanel() {
                 if (!parentGroup) return null
                 return (
                   <div style={sectionStyle}>
-                    <div style={labelStyle}>Layout Sizing</div>
+                    <div style={labelStyle}>{tr('Layout Sizing')}</div>
                     <div style={rowStyle}>
                       <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>H</span>
                       <select
@@ -597,9 +604,9 @@ export function PropertiesPanel() {
                           })
                         }}
                       >
-                        <option value="fixed">Fixed</option>
-                        <option value="fill">Fill</option>
-                        <option value="hug">Hug</option>
+                        <option value="fixed">{tr('Fixed')}</option>
+                        <option value="fill">{tr('Fill')}</option>
+                        <option value="hug">{tr('Hug')}</option>
                       </select>
                     </div>
                     <div style={rowStyle}>
@@ -615,9 +622,9 @@ export function PropertiesPanel() {
                           })
                         }}
                       >
-                        <option value="fixed">Fixed</option>
-                        <option value="fill">Fill</option>
-                        <option value="hug">Hug</option>
+                        <option value="fixed">{tr('Fixed')}</option>
+                        <option value="fill">{tr('Fill')}</option>
+                        <option value="hug">{tr('Hug')}</option>
                       </select>
                     </div>
                   </div>
@@ -627,7 +634,7 @@ export function PropertiesPanel() {
             {/* Text properties */}
             {selectedLayer.type === 'text' && artboard && (
               <div style={sectionStyle}>
-                <div style={labelStyle}>Text</div>
+                <div style={labelStyle}>{tr('Text')}</div>
                 <input
                   style={{ ...inputStyle, marginBottom: 4 }}
                   value={selectedLayer.text}
@@ -658,7 +665,7 @@ export function PropertiesPanel() {
                   }}
                 />
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Size</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Size')}</span>
                   <input
                     type="number"
                     min="6"
@@ -685,7 +692,7 @@ export function PropertiesPanel() {
                   </button>
                 </div>
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Color</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Color')}</span>
                   <ColorSwatch
                     color={selectedLayer.color}
                     onChange={(hex) => updateLayer(artboard.id, selectedLayer.id, { color: hex } as any)}
@@ -694,7 +701,7 @@ export function PropertiesPanel() {
                 <div style={rowStyle}>
                   <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>LH</span>
                   <input
-                    aria-label="Line height"
+                    aria-label={tr('Line height')}
                     type="number"
                     min="0.5"
                     max="4"
@@ -707,7 +714,7 @@ export function PropertiesPanel() {
                   />
                   <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>LS</span>
                   <input
-                    aria-label="Letter spacing"
+                    aria-label={tr('Letter spacing')}
                     type="number"
                     min="-5"
                     max="20"
@@ -720,11 +727,11 @@ export function PropertiesPanel() {
                   />
                 </div>
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Align</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Align')}</span>
                   {(['left', 'center', 'right', 'justify'] as const).map((a) => (
                     <button
                       key={a}
-                      title={a === 'justify' ? 'Justify wrapped lines in area text' : a}
+                      title={a === 'justify' ? tr('Justify wrapped lines in area text') : tr(a)}
                       disabled={a === 'justify' && selectedLayer.textMode !== 'area'}
                       style={{
                         ...btnStyle,
@@ -748,7 +755,9 @@ export function PropertiesPanel() {
                 </div>
                 {(['wordSpacing', 'baselineShift'] as const).map((key) => (
                   <label key={key} style={rowStyle}>
-                    <span style={{ fontSize: 11 }}>{key === 'wordSpacing' ? 'Word spacing' : 'Baseline shift'}</span>
+                    <span style={{ fontSize: 11 }}>
+                      {key === 'wordSpacing' ? tr('Word spacing') : tr('Baseline shift')}
+                    </span>
                     <input
                       type="number"
                       step="0.5"
@@ -761,7 +770,7 @@ export function PropertiesPanel() {
                 ))}
                 {selectedLayer.textMode !== 'area' && (
                   <label style={rowStyle}>
-                    Follow path
+                    {tr('Follow path')}
                     <select
                       value={selectedLayer.pathReference ?? ''}
                       style={{ maxWidth: '60%' }}
@@ -772,7 +781,7 @@ export function PropertiesPanel() {
                         })
                       }
                     >
-                      <option value="">None</option>
+                      <option value="">{tr('None')}</option>
                       {guides.map(({ guide, parents }) => (
                         <option key={guide.id} value={guide.id}>
                           {[...parents, guide].map((layer) => layer.name).join(' / ')}
@@ -783,7 +792,7 @@ export function PropertiesPanel() {
                 )}
                 {activeGuide && activeGuide.paths.length > 1 && (
                   <label style={rowStyle}>
-                    Subpath
+                    {tr('Subpath')}
                     <select
                       value={selectedLayer.pathIndex ?? 0}
                       onChange={(e) =>
@@ -792,7 +801,7 @@ export function PropertiesPanel() {
                     >
                       {activeGuide.paths.map((path, i) => (
                         <option key={path.id} value={i}>
-                          Path {i + 1}
+                          {tr('Path')} {i + 1}
                         </option>
                       ))}
                     </select>
@@ -800,7 +809,7 @@ export function PropertiesPanel() {
                 )}
                 {selectedLayer.pathReference && (
                   <label style={rowStyle}>
-                    Start
+                    {tr('Start')}
                     <input
                       type="range"
                       min={0}
@@ -816,8 +825,8 @@ export function PropertiesPanel() {
                 {selectedLayer.textMode === 'area' && (
                   <>
                     <div style={rowStyle}>
-                      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Mode</span>
-                      <span style={{ fontSize: 10, color: 'var(--text-primary)' }}>Area Text</span>
+                      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Mode')}</span>
+                      <span style={{ fontSize: 10, color: 'var(--text-primary)' }}>{tr('Area Text')}</span>
                     </div>
                     <div style={rowStyle}>
                       <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>W</span>
@@ -844,7 +853,7 @@ export function PropertiesPanel() {
                       />
                     </div>
                     <div style={rowStyle}>
-                      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Cols</span>
+                      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Cols')}</span>
                       <input
                         type="number"
                         min="1"
@@ -856,7 +865,7 @@ export function PropertiesPanel() {
                           updateLayer(artboard.id, selectedLayer.id, { columns: Number(e.target.value) } as any)
                         }
                       />
-                      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Gap</span>
+                      <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Gap')}</span>
                       <input
                         type="number"
                         min="0"
@@ -872,7 +881,7 @@ export function PropertiesPanel() {
                   </>
                 )}
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Dir</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Dir')}</span>
                   {(['horizontal', 'vertical'] as const).map((o) => (
                     <button
                       key={o}
@@ -910,7 +919,7 @@ export function PropertiesPanel() {
                           } as any)
                         }
                       />
-                      Optical Margins
+                      {tr('Optical Margins')}
                     </label>
                   </div>
                 )}
@@ -930,7 +939,7 @@ export function PropertiesPanel() {
             {/* Corner radius (rectangle shapes only) */}
             {selectedLayer.type === 'vector' && artboard && selectedLayer.shapeParams?.shapeType === 'rectangle' && (
               <div style={sectionStyle}>
-                <div style={labelStyle}>Corner Radius</div>
+                <div style={labelStyle}>{tr('Corner Radius')}</div>
                 <div style={rowStyle}>
                   <input
                     type="range"
@@ -1045,15 +1054,18 @@ export function PropertiesPanel() {
           </>
         ) : artboard ? (
           <div style={sectionStyle}>
-            <div style={labelStyle}>Artboard ({unit})</div>
+            <div style={labelStyle}>
+              {tr('Artboard (')}
+              {unit})
+            </div>
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Name</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Name')}</span>
               <span style={{ fontSize: 11 }}>{artboard.name}</span>
             </div>
             <div style={rowStyle}>
               <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>W</span>
               <DimensionInput
-                label="Artboard width"
+                label={tr('Artboard width')}
                 pixels={artboard.width}
                 commit={(value) => {
                   if (value >= 1 && value <= 16384) resizeArtboard(artboard.id, Math.round(value), artboard.height)
@@ -1061,7 +1073,7 @@ export function PropertiesPanel() {
               />
               <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>H</span>
               <DimensionInput
-                label="Artboard height"
+                label={tr('Artboard height')}
                 pixels={artboard.height}
                 commit={(value) => {
                   if (value >= 1 && value <= 16384) resizeArtboard(artboard.id, artboard.width, Math.round(value))
@@ -1069,7 +1081,7 @@ export function PropertiesPanel() {
               />
             </div>
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Fill</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Fill')}</span>
               <input
                 type="color"
                 style={{ width: 24, height: 20, padding: 0, border: 'none', cursor: 'pointer' }}
@@ -1104,7 +1116,7 @@ export function PropertiesPanel() {
             <PerspectivePanel />
           </div>
         ) : (
-          <div style={{ fontSize: 11, color: '#666', textAlign: 'center', paddingTop: 20 }}>No artboard</div>
+          <div style={{ fontSize: 11, color: '#666', textAlign: 'center', paddingTop: 20 }}>{tr('No artboard')}</div>
         )}
       </div>
     </div>
@@ -1141,6 +1153,7 @@ const AXIS_NAMES: Record<string, string> = {
 }
 
 function VariableAxesSection({ artboardId, layer }: { artboardId: string; layer: TextLayer }) {
+  const tr = useLabel()
   const updateLayer = useEditorStore((s) => s.updateLayer)
   const [expanded, setExpanded] = useState(false)
   const catalogFont = getCatalogFont(layer.fontFamily)
@@ -1194,9 +1207,11 @@ function VariableAxesSection({ artboardId, layer }: { artboardId: string; layer:
         >
           {'\u25B6'}
         </span>
-        Variable Axes
+        {tr('Variable Axes')}
         {activeCount > 0 && (
-          <span style={{ fontSize: 9, color: 'var(--accent)', marginLeft: 'auto' }}>{activeCount} set</span>
+          <span style={{ fontSize: 9, color: 'var(--accent)', marginLeft: 'auto' }}>
+            {activeCount} {tr('set')}
+          </span>
         )}
       </div>
       {expanded && (
@@ -1209,7 +1224,7 @@ function VariableAxesSection({ artboardId, layer }: { artboardId: string; layer:
               <div key={tag} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <span
                   style={{ fontSize: 10, color: 'var(--text-secondary)', width: 55, flexShrink: 0 }}
-                  title={`${tag} (${min}–${max}, default ${def})`}
+                  title={`${tag} (${min}–${max}, ${tr('default')} ${def})`}
                 >
                   {name.length > 8 ? name.slice(0, 7) + '\u2026' : name}
                 </span>
@@ -1222,7 +1237,7 @@ function VariableAxesSection({ artboardId, layer }: { artboardId: string; layer:
                   style={{ flex: 1, height: 14, cursor: 'pointer' }}
                   onChange={(e) => setAxisValue(tag, name, min, max, def, Number(e.target.value))}
                   onDoubleClick={() => setAxisValue(tag, name, min, max, def, def)}
-                  title="Double-click to reset"
+                  title={tr('Double-click to reset')}
                 />
                 <input
                   type="number"
@@ -1238,7 +1253,7 @@ function VariableAxesSection({ artboardId, layer }: { artboardId: string; layer:
           })}
           {activeCount > 0 && (
             <button style={{ ...btnStyle, fontSize: 9, alignSelf: 'flex-start', marginTop: 2 }} onClick={resetAll}>
-              Reset All
+              {tr('Reset All')}
             </button>
           )}
         </div>
@@ -1285,6 +1300,7 @@ const OPENTYPE_FEATURES: { tag: string; label: string }[] = [
 ]
 
 function OpenTypeFeaturesSection({ artboardId, layer }: { artboardId: string; layer: TextLayer }) {
+  const tr = useLabel()
   const [expanded, setExpanded] = useState(false)
   const updateLayer = useEditorStore((s) => s.updateLayer)
   const features = layer.openTypeFeatures ?? {}
@@ -1338,9 +1354,11 @@ function OpenTypeFeaturesSection({ artboardId, layer }: { artboardId: string; la
         >
           {'\u25B6'}
         </span>
-        OpenType Features
+        {tr('OpenType Features')}
         {enabledCount > 0 && (
-          <span style={{ fontSize: 9, color: 'var(--accent)', marginLeft: 'auto' }}>{enabledCount} on</span>
+          <span style={{ fontSize: 9, color: 'var(--accent)', marginLeft: 'auto' }}>
+            {enabledCount} {tr('enabled')}
+          </span>
         )}
       </div>
       {expanded && (
@@ -1356,11 +1374,11 @@ function OpenTypeFeaturesSection({ artboardId, layer }: { artboardId: string; la
                   }}
                   aria-pressed={isOn}
                   onClick={() => toggleFeature(tag)}
-                  title={`${tag} - ${label}`}
+                  title={`${tag} - ${tr(label)}`}
                 >
                   <div style={{ ...thumbStyle, left: isOn ? 14 : 2 }} />
                 </button>
-                <span style={{ fontSize: 10, color: 'var(--text-primary)', flex: 1 }}>{label}</span>
+                <span style={{ fontSize: 10, color: 'var(--text-primary)', flex: 1 }}>{tr(label)}</span>
                 <span style={{ fontSize: 9, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>{tag}</span>
               </div>
             )
@@ -1398,6 +1416,7 @@ function FillSection({
   setFill: (a: string, l: string, f: Fill | null) => void
   setFillForLayers: (a: string, ids: string[], f: Fill | null) => void
 }) {
+  const tr = useLabel()
   const fill = layer.fill
 
   // Apply to all selected layers when there's a multi-selection, single layer otherwise.
@@ -1441,27 +1460,27 @@ function FillSection({
   return (
     <div style={sectionStyle}>
       <div style={{ ...labelStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>Fill</span>
+        <span>{tr('Fill')}</span>
         <div style={{ display: 'flex', gap: 2 }}>
           {fill ? (
             <>
               {fill.type !== 'gradient' && (
                 <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={switchToGradient}>
-                  Gradient
+                  {tr('Gradient')}
                 </button>
               )}
               {fill.type !== 'solid' && (
                 <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={switchToSolid}>
-                  Solid
+                  {tr('Solid')}
                 </button>
               )}
               {fill.type !== 'noise' && (
                 <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={switchToNoise}>
-                  Noise
+                  {tr('Noise')}
                 </button>
               )}
               <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={() => applyFill(null)}>
-                Remove
+                {tr('Remove')}
               </button>
             </>
           ) : null}
@@ -1471,7 +1490,7 @@ function FillSection({
         <div style={rowStyle}>
           <div
             onClick={() => applyFill({ type: 'solid', color: '#000000', opacity: 1 })}
-            title="Add fill"
+            title={tr('Add fill')}
             style={{
               width: 24,
               height: 24,
@@ -1484,7 +1503,7 @@ function FillSection({
               backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0px',
             }}
           />
-          <span style={{ fontSize: 10, color: 'var(--text-disabled)' }}>No fill</span>
+          <span style={{ fontSize: 10, color: 'var(--text-disabled)' }}>{tr('No fill')}</span>
         </div>
       )}
       {fill && fill.type === 'solid' && (
@@ -1514,7 +1533,7 @@ function FillSection({
         <>
           <GradientEditor gradient={fill.gradient} onChange={(g) => applyFill({ ...fill, gradient: g })} />
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Alpha</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Alpha')}</span>
             <input
               type="range"
               min="0"
@@ -1532,20 +1551,20 @@ function FillSection({
       {fill && fill.type === 'noise' && fill.noise && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Type</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Type')}</span>
             <select
               style={{ ...inputStyle, width: 'auto', flex: 1 }}
               value={fill.noise.noiseType}
               onChange={(e) => updateNoise({ noiseType: e.target.value as NoiseFillConfig['noiseType'] })}
             >
-              <option value="simplex">Simplex</option>
-              <option value="perlin">Perlin</option>
-              <option value="cellular">Cellular</option>
-              <option value="white">White</option>
+              <option value="simplex">{tr('Simplex')}</option>
+              <option value="perlin">{tr('Perlin')}</option>
+              <option value="cellular">{tr('Cellular')}</option>
+              <option value="white">{tr('White')}</option>
             </select>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Scale</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Scale')}</span>
             <input
               type="range"
               min="1"
@@ -1559,7 +1578,7 @@ function FillSection({
           {fill.noise.noiseType !== 'white' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Octaves</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Octaves')}</span>
                 <input
                   type="range"
                   min="1"
@@ -1572,7 +1591,7 @@ function FillSection({
                 <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fill.noise.octaves}</span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Persist</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Persist')}</span>
                 <input
                   type="range"
                   min="0"
@@ -1588,7 +1607,7 @@ function FillSection({
             </>
           )}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Seed</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Seed')}</span>
             <input
               type="number"
               style={{ ...smallInputStyle, flex: 1 }}
@@ -1599,11 +1618,11 @@ function FillSection({
               style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }}
               onClick={() => updateNoise({ seed: Math.floor(Math.random() * 100000) })}
             >
-              Random
+              {tr('Random')}
             </button>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Color 1</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Color 1')}</span>
             <ColorSwatch color={fill.noise.color1} opacity={1} onChange={(hex) => updateNoise({ color1: hex })} />
             <input
               style={{ ...inputStyle, fontFamily: 'monospace', fontSize: 11 }}
@@ -1616,7 +1635,7 @@ function FillSection({
             />
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Color 2</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Color 2')}</span>
             <ColorSwatch color={fill.noise.color2} opacity={1} onChange={(hex) => updateNoise({ color2: hex })} />
             <input
               style={{ ...inputStyle, fontFamily: 'monospace', fontSize: 11 }}
@@ -1629,7 +1648,7 @@ function FillSection({
             />
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>Alpha</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 40 }}>{tr('Alpha')}</span>
             <input
               type="range"
               min="0"
@@ -1679,6 +1698,7 @@ function StrokeSection({
   setStroke: (a: string, l: string, s: Stroke | null) => void
   setStrokeForLayers: (a: string, ids: string[], s: Stroke | null) => void
 }) {
+  const tr = useLabel()
   const stroke = layer.stroke
   const unit = useEditorStore((s) => s.document.metadata.unit ?? 'px')
 
@@ -1691,10 +1711,10 @@ function StrokeSection({
   return (
     <div style={sectionStyle}>
       <div style={{ ...labelStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>Stroke</span>
+        <span>{tr('Stroke')}</span>
         {stroke ? (
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={() => applyStroke(null)}>
-            Remove
+            {tr('Remove')}
           </button>
         ) : (
           <button
@@ -1711,7 +1731,7 @@ function StrokeSection({
               })
             }
           >
-            Add
+            {tr('Add')}
           </button>
         )}
       </div>
@@ -1737,7 +1757,7 @@ function StrokeSection({
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Width</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Width')}</span>
             <input
               type="range"
               min="0.5"
@@ -1748,7 +1768,7 @@ function StrokeSection({
               onChange={(e) => applyStroke({ ...stroke, width: Math.max(0.5, Number(e.target.value)) })}
             />
             <DimensionInput
-              label="Stroke width"
+              label={tr('Stroke width')}
               pixels={stroke.width}
               commit={(value) => {
                 if (value >= 0.5 && value <= 100) applyStroke({ ...stroke, width: value })
@@ -1757,7 +1777,7 @@ function StrokeSection({
             <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>{unit}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Profile</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Profile')}</span>
             <select
               style={{ ...inputStyle, width: 'auto', flex: 1 }}
               value={matchWidthPreset(stroke.widthProfile) ?? 'none'}
@@ -1776,51 +1796,51 @@ function StrokeSection({
                 }
               }}
             >
-              <option value="none">None</option>
+              <option value="none">{tr('None')}</option>
               {Object.keys(WIDTH_PRESETS).map((key) => (
                 <option key={key} value={key}>
-                  {WIDTH_PRESET_LABELS[key] ?? key}
+                  {tr(WIDTH_PRESET_LABELS[key] ?? key)}
                 </option>
               ))}
             </select>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Pos</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Pos')}</span>
             <select
               style={{ ...inputStyle, width: 'auto' }}
               value={stroke.position ?? 'center'}
               onChange={(e) => applyStroke({ ...stroke, position: e.target.value as Stroke['position'] })}
             >
-              <option value="center">Center</option>
-              <option value="inside">Inside</option>
-              <option value="outside">Outside</option>
+              <option value="center">{tr('Center')}</option>
+              <option value="inside">{tr('Inside')}</option>
+              <option value="outside">{tr('Outside')}</option>
             </select>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Cap</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Cap')}</span>
             <select
               style={{ ...inputStyle, width: 'auto' }}
               value={stroke.linecap}
               onChange={(e) => applyStroke({ ...stroke, linecap: e.target.value as Stroke['linecap'] })}
             >
-              <option value="butt">Butt</option>
-              <option value="round">Round</option>
-              <option value="square">Square</option>
+              <option value="butt">{tr('Butt')}</option>
+              <option value="round">{tr('Round')}</option>
+              <option value="square">{tr('Square')}</option>
             </select>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 24 }}>Join</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 24 }}>{tr('Join')}</span>
             <select
               style={{ ...inputStyle, width: 'auto' }}
               value={stroke.linejoin}
               onChange={(e) => applyStroke({ ...stroke, linejoin: e.target.value as Stroke['linejoin'] })}
             >
-              <option value="miter">Miter</option>
-              <option value="bevel">Bevel</option>
-              <option value="round">Round</option>
+              <option value="miter">{tr('Miter')}</option>
+              <option value="bevel">{tr('Bevel')}</option>
+              <option value="round">{tr('Round')}</option>
             </select>
           </div>
           {stroke.linejoin === 'miter' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Miter</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Miter')}</span>
               <input
                 type="number"
                 min="1"
@@ -1838,7 +1858,7 @@ function StrokeSection({
             </div>
           )}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Dash</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Dash')}</span>
             <select
               style={{ ...inputStyle, width: 'auto', flex: 1 }}
               value={dashPatternKey(stroke.dasharray)}
@@ -1854,13 +1874,13 @@ function StrokeSection({
             >
               {DASH_PRESETS.map((p) => (
                 <option key={p.key} value={p.key}>
-                  {p.label}
+                  {tr(p.label)}
                 </option>
               ))}
             </select>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Alpha</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Alpha')}</span>
             <input
               type="range"
               min="0"
@@ -1889,13 +1909,13 @@ function StrokeSection({
                   applyStroke({ ...stroke, wiggle })
                 }}
               />
-              Wiggle
+              {tr('Wiggle')}
             </label>
           </div>
           {stroke.wiggle?.enabled && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>Amp</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>{tr('Amp')}</span>
                 <input
                   type="range"
                   min="0"
@@ -1915,7 +1935,7 @@ function StrokeSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>Freq</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>{tr('Freq')}</span>
                 <input
                   type="range"
                   min="1"
@@ -1935,7 +1955,7 @@ function StrokeSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>Seed</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>{tr('Seed')}</span>
                 <input
                   type="number"
                   min="0"
@@ -1951,7 +1971,7 @@ function StrokeSection({
                 />
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>Taper S</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>{tr('Taper S')}</span>
                 <input
                   type="range"
                   min="0"
@@ -1971,7 +1991,7 @@ function StrokeSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>Taper E</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 42 }}>{tr('Taper E')}</span>
                 <input
                   type="range"
                   min="0"
@@ -2009,13 +2029,16 @@ function AdjustmentSection({
   layer: AdjustmentLayer
   updateLayer: (a: string, l: string, u: Partial<Layer>) => void
 }) {
+  const tr = useLabel()
   const updateParams = (newParams: AdjustmentParams['params']) => {
     updateLayer(artboardId, layer.id, { params: newParams } as Partial<Layer>)
   }
 
   return (
     <div style={sectionStyle}>
-      <div style={labelStyle}>{layer.adjustmentType} Params</div>
+      <div style={labelStyle}>
+        {tr(layer.adjustmentType)} {tr('Params')}
+      </div>
 
       {layer.adjustmentType === 'levels' && (
         <LevelsControls params={layer.params as LevelsParams} onChange={updateParams} />
@@ -2034,10 +2057,11 @@ function AdjustmentSection({
 }
 
 function LevelsControls({ params, onChange }: { params: LevelsParams; onChange: (p: LevelsParams) => void }) {
+  const tr = useLabel()
   return (
     <>
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Black</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Black')}</span>
         <input
           type="range"
           min="0"
@@ -2049,7 +2073,7 @@ function LevelsControls({ params, onChange }: { params: LevelsParams; onChange: 
         <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{params.blackPoint}</span>
       </div>
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>White</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('White')}</span>
         <input
           type="range"
           min="1"
@@ -2061,7 +2085,7 @@ function LevelsControls({ params, onChange }: { params: LevelsParams; onChange: 
         <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{params.whitePoint}</span>
       </div>
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Gamma</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Gamma')}</span>
         <input
           type="range"
           min="10"
@@ -2077,11 +2101,12 @@ function LevelsControls({ params, onChange }: { params: LevelsParams; onChange: 
 }
 
 function CurvesControls({ params, onChange }: { params: CurvesParams; onChange: (p: CurvesParams) => void }) {
+  const tr = useLabel()
   return (
     <>
       {params.points.map(([input, output], i) => (
         <div key={i} style={rowStyle}>
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>In</span>
+          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>{tr('In')}</span>
           <input
             type="number"
             min="0"
@@ -2094,7 +2119,7 @@ function CurvesControls({ params, onChange }: { params: CurvesParams; onChange: 
               onChange({ ...params, points: pts })
             }}
           />
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 20 }}>Out</span>
+          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 20 }}>{tr('Out')}</span>
           <input
             type="number"
             min="0"
@@ -2114,10 +2139,11 @@ function CurvesControls({ params, onChange }: { params: CurvesParams; onChange: 
 }
 
 function HueSatControls({ params, onChange }: { params: HueSatParams; onChange: (p: HueSatParams) => void }) {
+  const tr = useLabel()
   return (
     <>
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Hue</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Hue')}</span>
         <input
           type="range"
           min="-180"
@@ -2129,7 +2155,7 @@ function HueSatControls({ params, onChange }: { params: HueSatParams; onChange: 
         <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{params.hue}</span>
       </div>
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Sat</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Sat')}</span>
         <input
           type="range"
           min="-100"
@@ -2141,7 +2167,7 @@ function HueSatControls({ params, onChange }: { params: HueSatParams; onChange: 
         <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{params.saturation}</span>
       </div>
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Light</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Light')}</span>
         <input
           type="range"
           min="-100"
@@ -2245,6 +2271,7 @@ function FilterLayerSection({
   layer: import('@/types').FilterLayer
   updateLayer: (a: string, l: string, u: Partial<Layer>) => void
 }) {
+  const tr = useLabel()
   const fp = layer.filterParams
   const updateFP = (changes: Partial<import('@/types').FilterParams>) => {
     updateLayer(artboardId, layer.id, { filterParams: { ...fp, ...changes } } as Partial<Layer>)
@@ -2252,13 +2279,15 @@ function FilterLayerSection({
 
   return (
     <div style={sectionStyle}>
-      <div style={labelStyle}>{(fp.kind && FILTER_KIND_LABELS[fp.kind]) ?? fp.kind} Filter</div>
+      <div style={labelStyle}>
+        {fp.kind && tr(FILTER_KIND_LABELS[fp.kind] ?? fp.kind)} {tr('Filter')}
+      </div>
 
       {/* Blur */}
       {fp.kind === 'blur' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Radius</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Radius')}</span>
             <input
               type="range"
               min="0"
@@ -2270,15 +2299,15 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.radius ?? 4}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Quality</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Quality')}</span>
             <select
               style={inputStyle}
               value={fp.quality ?? 'medium'}
               onChange={(e) => updateFP({ quality: e.target.value as 'low' | 'medium' | 'high' })}
             >
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
+              <option value="low">{tr('Low')}</option>
+              <option value="medium">{tr('Medium')}</option>
+              <option value="high">{tr('High')}</option>
             </select>
           </div>
         </>
@@ -2304,7 +2333,7 @@ function FilterLayerSection({
             />
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Blur</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Blur')}</span>
             <input
               type="range"
               min="0"
@@ -2316,7 +2345,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.blurRadius ?? 8}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Spread</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Spread')}</span>
             <input
               type="range"
               min="0"
@@ -2328,11 +2357,11 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.spread ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Color</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Color')}</span>
             <ColorSwatch color={fp.color ?? '#000000'} onChange={(c) => updateFP({ color: c })} />
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Opacity</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Opacity')}</span>
             <input
               type="range"
               min="0"
@@ -2368,7 +2397,7 @@ function FilterLayerSection({
             />
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Blur</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Blur')}</span>
             <input
               type="range"
               min="0"
@@ -2380,11 +2409,11 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.blurRadius ?? 4}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Color</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Color')}</span>
             <ColorSwatch color={fp.color ?? '#000000'} onChange={(c) => updateFP({ color: c })} />
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Opacity</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Opacity')}</span>
             <input
               type="range"
               min="0"
@@ -2404,7 +2433,7 @@ function FilterLayerSection({
       {fp.kind === 'glow' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Radius</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Radius')}</span>
             <input
               type="range"
               min="0"
@@ -2416,7 +2445,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.radius ?? 8}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Spread</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Spread')}</span>
             <input
               type="range"
               min="0"
@@ -2428,11 +2457,11 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.spread ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Color</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Color')}</span>
             <ColorSwatch color={fp.color ?? '#ffffff'} onChange={(c) => updateFP({ color: c })} />
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Opacity</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Opacity')}</span>
             <input
               type="range"
               min="0"
@@ -2451,7 +2480,7 @@ function FilterLayerSection({
       {/* Background Blur */}
       {fp.kind === 'background-blur' && (
         <div style={rowStyle}>
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Radius</span>
+          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Radius')}</span>
           <input
             type="range"
             min="0"
@@ -2468,18 +2497,18 @@ function FilterLayerSection({
       {fp.kind === 'progressive-blur' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Dir</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Dir')}</span>
             <select
               style={inputStyle}
               value={fp.direction ?? 'linear'}
               onChange={(e) => updateFP({ direction: e.target.value as 'linear' | 'radial' })}
             >
-              <option value="linear">Linear</option>
-              <option value="radial">Radial</option>
+              <option value="linear">{tr('Linear')}</option>
+              <option value="radial">{tr('Radial')}</option>
             </select>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Angle</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Angle')}</span>
             <input
               type="range"
               min="0"
@@ -2491,7 +2520,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fp.angle ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Start R</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Start R')}</span>
             <input
               type="range"
               min="0"
@@ -2503,7 +2532,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.startRadius ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>End R</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('End R')}</span>
             <input
               type="range"
               min="0"
@@ -2521,19 +2550,19 @@ function FilterLayerSection({
       {fp.kind === 'noise' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Type</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Type')}</span>
             <select
               style={inputStyle}
               value={fp.noiseType ?? 'gaussian'}
               onChange={(e) => updateFP({ noiseType: e.target.value as 'gaussian' | 'uniform' | 'film-grain' })}
             >
-              <option value="gaussian">Gaussian</option>
-              <option value="uniform">Uniform</option>
-              <option value="film-grain">Film Grain</option>
+              <option value="gaussian">{tr('Gaussian')}</option>
+              <option value="uniform">{tr('Uniform')}</option>
+              <option value="film-grain">{tr('Film Grain')}</option>
             </select>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
             <input
               type="range"
               min="0"
@@ -2545,7 +2574,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.amount ?? 25}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Mono</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Mono')}</span>
             <input
               type="checkbox"
               checked={fp.monochrome ?? false}
@@ -2559,7 +2588,7 @@ function FilterLayerSection({
       {fp.kind === 'sharpen' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
             <input
               type="range"
               min="0"
@@ -2574,7 +2603,7 @@ function FilterLayerSection({
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Radius</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Radius')}</span>
             <input
               type="range"
               min="0"
@@ -2586,7 +2615,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.radius ?? 1}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Thresh</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Thresh')}</span>
             <input
               type="range"
               min="0"
@@ -2604,7 +2633,7 @@ function FilterLayerSection({
       {fp.kind === 'motion-blur' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Angle</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Angle')}</span>
             <input
               type="range"
               min="0"
@@ -2616,7 +2645,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fp.angle ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Dist</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Dist')}</span>
             <input
               type="range"
               min="0"
@@ -2662,7 +2691,7 @@ function FilterLayerSection({
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
             <input
               type="range"
               min="0"
@@ -2681,23 +2710,23 @@ function FilterLayerSection({
       {fp.kind === 'color-adjust' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Type</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Type')}</span>
             <select
               style={inputStyle}
               value={fp.adjustType ?? 'posterize'}
               onChange={(e) => updateFP({ adjustType: e.target.value as any })}
             >
-              <option value="posterize">Posterize</option>
-              <option value="threshold">Threshold</option>
-              <option value="invert">Invert</option>
-              <option value="desaturate">Desaturate</option>
-              <option value="vibrance">Vibrance</option>
-              <option value="channel-mixer">Channel Mixer</option>
+              <option value="posterize">{tr('Posterize')}</option>
+              <option value="threshold">{tr('Threshold')}</option>
+              <option value="invert">{tr('Invert')}</option>
+              <option value="desaturate">{tr('Desaturate')}</option>
+              <option value="vibrance">{tr('Vibrance')}</option>
+              <option value="channel-mixer">{tr('Channel Mixer')}</option>
             </select>
           </div>
           {fp.adjustType === 'posterize' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Levels</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Levels')}</span>
               <input
                 type="range"
                 min="2"
@@ -2711,7 +2740,7 @@ function FilterLayerSection({
           )}
           {fp.adjustType === 'threshold' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Value</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Value')}</span>
               <input
                 type="range"
                 min="0"
@@ -2727,10 +2756,10 @@ function FilterLayerSection({
           )}
           {fp.adjustType === 'vibrance' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
               <input
                 type="range"
-                min="0"
+                min="-100"
                 max="100"
                 style={{ flex: 1 }}
                 value={fp.vibranceAmount ?? 50}
@@ -2748,7 +2777,7 @@ function FilterLayerSection({
       {fp.kind === 'wave' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amp X</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amp X')}</span>
             <input
               type="range"
               min="0"
@@ -2760,7 +2789,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.amplitudeX ?? 10}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amp Y</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amp Y')}</span>
             <input
               type="range"
               min="0"
@@ -2772,7 +2801,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.amplitudeY ?? 10}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Freq X</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Freq X')}</span>
             <input
               type="range"
               min="1"
@@ -2786,7 +2815,7 @@ function FilterLayerSection({
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Freq Y</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Freq Y')}</span>
             <input
               type="range"
               min="1"
@@ -2806,7 +2835,7 @@ function FilterLayerSection({
       {fp.kind === 'twirl' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Angle</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Angle')}</span>
             <input
               type="range"
               min="0"
@@ -2820,7 +2849,7 @@ function FilterLayerSection({
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Radius</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Radius')}</span>
             <input
               type="range"
               min="0"
@@ -2837,7 +2866,7 @@ function FilterLayerSection({
       {/* Distort: Pinch */}
       {fp.kind === 'pinch' && (
         <div style={rowStyle}>
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
           <input
             type="range"
             min="-100"
@@ -2855,7 +2884,7 @@ function FilterLayerSection({
       {/* Distort: Spherize */}
       {fp.kind === 'spherize' && (
         <div style={rowStyle}>
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
           <input
             type="range"
             min="0"
@@ -2874,7 +2903,7 @@ function FilterLayerSection({
       {fp.kind === 'levels' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Black</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Black')}</span>
             <input
               type="range"
               min="0"
@@ -2886,7 +2915,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.blackPoint ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>White</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('White')}</span>
             <input
               type="range"
               min="1"
@@ -2898,7 +2927,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 24, textAlign: 'right' }}>{fp.whitePoint ?? 255}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Gamma</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Gamma')}</span>
             <input
               type="range"
               min="10"
@@ -2926,7 +2955,7 @@ function FilterLayerSection({
             ] as [number, number][])
           ).map(([input, output]: [number, number], i: number) => (
             <div key={i} style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>In</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 14 }}>{tr('In')}</span>
               <input
                 type="number"
                 min="0"
@@ -2946,7 +2975,7 @@ function FilterLayerSection({
                   updateFP({ points: pts })
                 }}
               />
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 20 }}>Out</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 20 }}>{tr('Out')}</span>
               <input
                 type="number"
                 min="0"
@@ -2975,7 +3004,7 @@ function FilterLayerSection({
       {fp.kind === 'hue-sat' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Hue</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Hue')}</span>
             <input
               type="range"
               min="-180"
@@ -2987,7 +3016,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fp.hue ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Sat</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Sat')}</span>
             <input
               type="range"
               min="-100"
@@ -2999,7 +3028,7 @@ function FilterLayerSection({
             <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fp.saturation ?? 0}</span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Light</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Light')}</span>
             <input
               type="range"
               min="-100"
@@ -3033,6 +3062,7 @@ function MaskSection({
   removeLayerMask: (a: string, l: string) => void
   updateLayer: (a: string, l: string, u: Partial<Layer>) => void
 }) {
+  const tr = useLabel()
   const hasMask = !!layer.mask
 
   function handleAddMask() {
@@ -3070,17 +3100,17 @@ function MaskSection({
   return (
     <div style={sectionStyle}>
       <div style={{ ...labelStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>Mask</span>
+        <span>{tr('Mask')}</span>
         {hasMask ? (
           <button
             style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }}
             onClick={() => removeLayerMask(artboardId, layer.id)}
           >
-            Remove
+            {tr('Remove')}
           </button>
         ) : (
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={handleAddMask}>
-            Add Mask
+            {tr('Add Mask')}
           </button>
         )}
       </div>
@@ -3088,14 +3118,14 @@ function MaskSection({
         <>
           <div style={{ fontSize: 10, color: '#aaa' }}>
             {maskType === 'alpha'
-              ? 'Alpha (luminance) mask'
+              ? tr('Alpha (luminance) mask')
               : layer.mask!.type === 'vector'
-                ? 'Vector mask'
-                : 'Raster mask'}{' '}
-            applied
+                ? tr('Vector mask')
+                : tr('Raster mask')}{' '}
+            {tr('applied')}
           </div>
           <div style={{ ...rowStyle, marginTop: 4 }}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>Type</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>{tr('Type')}</span>
             {(['vector', 'alpha'] as const).map((mt) => (
               <button
                 key={mt}
@@ -3108,7 +3138,7 @@ function MaskSection({
                 }}
                 onClick={() => updateLayer(artboardId, layer.id, { maskType: mt } as any)}
               >
-                {mt === 'vector' ? 'Vector' : 'Alpha'}
+                {mt === 'vector' ? tr('Vector') : tr('Alpha')}
               </button>
             ))}
           </div>
@@ -3132,12 +3162,13 @@ const alignBtnStyle: React.CSSProperties = {
 }
 
 function AlignSection({ selectionCount }: { selectionCount: number }) {
+  const tr = useLabel()
   const [altMode, setAltMode] = useState(false)
 
   return (
     <div style={sectionStyle}>
       <div style={{ ...labelStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>Align</span>
+        <span>{tr('Align')}</span>
         <label
           style={{
             display: 'flex',
@@ -3150,44 +3181,44 @@ function AlignSection({ selectionCount }: { selectionCount: number }) {
           }}
         >
           <input type="checkbox" checked={altMode} onChange={(e) => setAltMode(e.target.checked)} />
-          To artboard
+          {tr('To artboard')}
         </label>
       </div>
       <div style={{ display: 'flex', gap: 2, marginBottom: 4 }}>
-        <button style={alignBtnStyle} onClick={() => alignLeft(altMode)} title="Align Left">
+        <button style={alignBtnStyle} onClick={() => alignLeft(altMode)} title={tr('Align Left')}>
           <AlignStartVertical size={14} strokeWidth={1.75} />
         </button>
-        <button style={alignBtnStyle} onClick={() => alignCenterH(altMode)} title="Align Center H">
+        <button style={alignBtnStyle} onClick={() => alignCenterH(altMode)} title={tr('Align Center H')}>
           <AlignCenterVertical size={14} strokeWidth={1.75} />
         </button>
-        <button style={alignBtnStyle} onClick={() => alignRight(altMode)} title="Align Right">
+        <button style={alignBtnStyle} onClick={() => alignRight(altMode)} title={tr('Align Right')}>
           <AlignEndVertical size={14} strokeWidth={1.75} />
         </button>
-        <button style={alignBtnStyle} onClick={() => alignTop(altMode)} title="Align Top">
+        <button style={alignBtnStyle} onClick={() => alignTop(altMode)} title={tr('Align Top')}>
           <AlignStartHorizontal size={14} strokeWidth={1.75} />
         </button>
-        <button style={alignBtnStyle} onClick={() => alignMiddleV(altMode)} title="Align Middle V">
+        <button style={alignBtnStyle} onClick={() => alignMiddleV(altMode)} title={tr('Align Middle V')}>
           <AlignCenterHorizontal size={14} strokeWidth={1.75} />
         </button>
-        <button style={alignBtnStyle} onClick={() => alignBottom(altMode)} title="Align Bottom">
+        <button style={alignBtnStyle} onClick={() => alignBottom(altMode)} title={tr('Align Bottom')}>
           <AlignEndHorizontal size={14} strokeWidth={1.75} />
         </button>
       </div>
       {selectionCount >= 3 && (
         <>
-          <div style={{ ...labelStyle, marginTop: 4 }}>Distribute</div>
+          <div style={{ ...labelStyle, marginTop: 4 }}>{tr('Distribute')}</div>
           <div style={{ display: 'flex', gap: 2 }}>
             <button style={{ ...btnStyle, fontSize: 9 }} onClick={distributeH}>
-              H Centers
+              {tr('H Centers')}
             </button>
             <button style={{ ...btnStyle, fontSize: 9 }} onClick={distributeV}>
-              V Centers
+              {tr('V Centers')}
             </button>
             <button style={{ ...btnStyle, fontSize: 9 }} onClick={distributeSpacingH}>
-              H Spacing
+              {tr('H Spacing')}
             </button>
             <button style={{ ...btnStyle, fontSize: 9 }} onClick={distributeSpacingV}>
-              V Spacing
+              {tr('V Spacing')}
             </button>
           </div>
         </>
@@ -3335,25 +3366,25 @@ function EffectsSection({
   return (
     <div style={sectionStyle}>
       <div style={{ ...labelStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>Effects</span>
+        <span>{tr('Effects')}</span>
         <div style={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={handleAddBlur}>
-            +Blur
+            {tr('+Blur')}
           </button>
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={handleAddProgressiveBlur}>
-            +ProgBlur
+            {tr('+ProgBlur')}
           </button>
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={handleAddShadow}>
-            +Shadow
+            {tr('+Shadow')}
           </button>
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={handleAddGlow}>
-            +Glow
+            {tr('+Glow')}
           </button>
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={handleAddInnerShadow}>
-            +Inner
+            {tr('+Inner')}
           </button>
           <button style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }} onClick={handleAddBackgroundBlur}>
-            +BGBlur
+            {tr('+BGBlur')}
           </button>
         </div>
       </div>
@@ -3379,7 +3410,7 @@ function EffectsSection({
           <StyleControls effect={effect} change={(update) => updateEffect(artboardId, layer.id, effect.id, update)} />
           {effect.params.kind === 'blur' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Radius</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Radius')}</span>
               <input
                 type="range"
                 min="0"
@@ -3400,7 +3431,7 @@ function EffectsSection({
           {effect.params.kind === 'shadow' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Blur</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Blur')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3446,7 +3477,7 @@ function EffectsSection({
           {effect.params.kind === 'glow' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Radius</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Radius')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3464,7 +3495,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Color</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Color')}</span>
                 <input
                   type="color"
                   style={{ width: 24, height: 20, padding: 0, border: 'none' }}
@@ -3481,7 +3512,7 @@ function EffectsSection({
           {effect.params.kind === 'inner-shadow' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Blur</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Blur')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3520,7 +3551,7 @@ function EffectsSection({
                 />
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Color</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Color')}</span>
                 <input
                   type="color"
                   style={{ width: 24, height: 20, padding: 0, border: 'none' }}
@@ -3536,7 +3567,7 @@ function EffectsSection({
           )}
           {effect.params.kind === 'background-blur' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Radius</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Radius')}</span>
               <input
                 type="range"
                 min="0"
@@ -3557,7 +3588,7 @@ function EffectsSection({
           {effect.params.kind === 'progressive-blur' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Direction</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Direction')}</span>
                 <select
                   style={{ ...inputStyle, width: 'auto', flex: 1 }}
                   value={(effect.params as ProgressiveBlurParams).direction}
@@ -3570,13 +3601,13 @@ function EffectsSection({
                     })
                   }
                 >
-                  <option value="linear">Linear</option>
-                  <option value="radial">Radial</option>
+                  <option value="linear">{tr('Linear')}</option>
+                  <option value="radial">{tr('Radial')}</option>
                 </select>
               </div>
               {(effect.params as ProgressiveBlurParams).direction === 'linear' && (
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Angle</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Angle')}</span>
                   <input
                     type="range"
                     min="0"
@@ -3598,7 +3629,7 @@ function EffectsSection({
                 </div>
               )}
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Start R</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Start R')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3619,7 +3650,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>End R</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('End R')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3640,7 +3671,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Start P</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Start P')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3661,7 +3692,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>End P</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('End P')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3686,7 +3717,7 @@ function EffectsSection({
           {effect.params.kind === 'noise' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Type</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Type')}</span>
                 <select
                   style={{ ...inputStyle, width: 'auto', flex: 1 }}
                   value={(effect.params as NoiseEffectParams).noiseType}
@@ -3696,13 +3727,13 @@ function EffectsSection({
                     })
                   }
                 >
-                  <option value="gaussian">Gaussian</option>
-                  <option value="uniform">Uniform</option>
-                  <option value="film-grain">Film Grain</option>
+                  <option value="gaussian">{tr('Gaussian')}</option>
+                  <option value="uniform">{tr('Uniform')}</option>
+                  <option value="film-grain">{tr('Film Grain')}</option>
                 </select>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Amount</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Amount')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3738,7 +3769,7 @@ function EffectsSection({
                       })
                     }
                   />
-                  Mono
+                  {tr('Mono')}
                 </label>
               </div>
             </>
@@ -3746,7 +3777,7 @@ function EffectsSection({
           {effect.params.kind === 'sharpen' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3764,7 +3795,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Radius</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Radius')}</span>
                 <input
                   type="range"
                   min="1"
@@ -3782,7 +3813,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Threshold</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Threshold')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3804,7 +3835,7 @@ function EffectsSection({
           {effect.params.kind === 'motion-blur' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Angle</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Angle')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3822,7 +3853,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Distance</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Distance')}</span>
                 <input
                   type="range"
                   min="1"
@@ -3844,7 +3875,7 @@ function EffectsSection({
           {effect.params.kind === 'radial-blur' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
                 <input
                   type="range"
                   min="1"
@@ -3891,10 +3922,22 @@ function EffectsSection({
               </div>
             </>
           )}
+          {((effect.params.kind === 'color-adjust' &&
+            (effect.params.adjustType === 'channel-mixer' || effect.params.adjustType === 'vibrance')) ||
+            effect.params.kind === 'black-white') && (
+            <AdjustmentControls
+              params={effect.params}
+              change={(patch) =>
+                updateEffect(artboardId, layer.id, effect.id, {
+                  params: { ...effect.params, ...patch } as Effect['params'],
+                })
+              }
+            />
+          )}
           {effect.params.kind === 'color-adjust' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Type</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Type')}</span>
                 <select
                   style={{ ...inputStyle, width: 'auto', flex: 1 }}
                   value={(effect.params as ColorAdjustEffectParams).adjustType}
@@ -3904,27 +3947,17 @@ function EffectsSection({
                     })
                   }
                 >
-                  <option value="posterize">Posterize</option>
-                  <option value="threshold">Threshold</option>
-                  <option value="invert">Invert</option>
-                  <option value="desaturate">Desaturate</option>
-                  <option value="vibrance">Vibrance</option>
-                  <option value="channel-mixer">Channel Mixer</option>
+                  <option value="posterize">{tr('Posterize')}</option>
+                  <option value="threshold">{tr('Threshold')}</option>
+                  <option value="invert">{tr('Invert')}</option>
+                  <option value="desaturate">{tr('Desaturate')}</option>
+                  <option value="vibrance">{tr('Vibrance')}</option>
+                  <option value="channel-mixer">{tr('Channel Mixer')}</option>
                 </select>
               </div>
-              {effect.params.kind === 'color-adjust' && effect.params.adjustType === 'channel-mixer' && (
-                <AdjustmentControls
-                  params={effect.params}
-                  change={(patch) =>
-                    updateEffect(artboardId, layer.id, effect.id, {
-                      params: { ...effect.params, ...patch } as ColorAdjustEffectParams,
-                    })
-                  }
-                />
-              )}
               {(effect.params as ColorAdjustEffectParams).adjustType === 'posterize' && (
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Levels</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Levels')}</span>
                   <input
                     type="range"
                     min="2"
@@ -3944,7 +3977,7 @@ function EffectsSection({
               )}
               {(effect.params as ColorAdjustEffectParams).adjustType === 'threshold' && (
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Value</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Value')}</span>
                   <input
                     type="range"
                     min="0"
@@ -3964,7 +3997,7 @@ function EffectsSection({
               )}
               {(effect.params as ColorAdjustEffectParams).adjustType === 'vibrance' && (
                 <div style={rowStyle}>
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
                   <input
                     type="range"
                     min="-100"
@@ -3987,7 +4020,7 @@ function EffectsSection({
           {effect.params.kind === 'wave' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Amp X</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Amp X')}</span>
                 <input
                   type="range"
                   min="0"
@@ -4005,7 +4038,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Amp Y</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Amp Y')}</span>
                 <input
                   type="range"
                   min="0"
@@ -4023,7 +4056,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Freq X</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Freq X')}</span>
                 <input
                   type="range"
                   min="1"
@@ -4038,7 +4071,7 @@ function EffectsSection({
                 />
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Freq Y</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Freq Y')}</span>
                 <input
                   type="range"
                   min="1"
@@ -4057,7 +4090,7 @@ function EffectsSection({
           {effect.params.kind === 'twirl' && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Angle</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Angle')}</span>
                 <input
                   type="range"
                   min="-720"
@@ -4075,7 +4108,7 @@ function EffectsSection({
                 </span>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Radius</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>{tr('Radius')}</span>
                 <input
                   type="range"
                   min="10"
@@ -4096,7 +4129,7 @@ function EffectsSection({
           )}
           {effect.params.kind === 'pinch' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
               <input
                 type="range"
                 min="-100"
@@ -4116,7 +4149,7 @@ function EffectsSection({
           )}
           {effect.params.kind === 'spherize' && (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Amount</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>{tr('Amount')}</span>
               <input
                 type="range"
                 min="-100"
@@ -4143,6 +4176,7 @@ function EffectsSection({
 // ─── Symbol Instance Section ─────────────────────────────────
 
 function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; layer: SymbolInstanceLayer }) {
+  const tr = useLabel()
   const symbols = useEditorStore((s) => s.document.symbols ?? [])
   const setInstanceProperty = useEditorStore((s) => s.setInstanceProperty)
   const setInstanceVariant = useEditorStore((s) => s.setInstanceVariant)
@@ -4151,9 +4185,9 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
   if (!symbolDef) {
     return (
       <div style={sectionStyle}>
-        <div style={labelStyle}>Symbol Instance</div>
+        <div style={labelStyle}>{tr('Symbol Instance')}</div>
         <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-          Symbol not found (ID: {layer.symbolId.slice(0, 8)}...)
+          {tr('Symbol not found (ID:')} {layer.symbolId.slice(0, 8)}...)
         </div>
       </div>
     )
@@ -4179,9 +4213,11 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
 
   return (
     <div style={sectionStyle}>
-      <div style={labelStyle}>Symbol: {symbolDef.name}</div>
+      <div style={labelStyle}>
+        {tr('Symbol:')} {symbolDef.name}
+      </div>
       <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginBottom: 6 }}>
-        {Math.round(symbolDef.width)} x {Math.round(symbolDef.height)} &middot; {symbolDef.layers.length} layer
+        {Math.round(symbolDef.width)} x {Math.round(symbolDef.height)} &middot; {symbolDef.layers.length} {tr('layer')}
         {symbolDef.layers.length !== 1 ? 's' : ''}
       </div>
 
@@ -4189,7 +4225,9 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
       {/* Variant switcher */}
       {variants.length > 0 && (
         <div style={{ marginBottom: 8 }}>
-          <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 4, fontWeight: 600 }}>Variant</div>
+          <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 4, fontWeight: 600 }}>
+            {tr('Variant')}
+          </div>
           <div style={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
             <button
               onClick={() => setInstanceVariant(artboardId, layer.id, '')}
@@ -4203,7 +4241,7 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
                 fontSize: 'var(--font-size-xs)',
               }}
             >
-              Default
+              {tr('Default')}
             </button>
             {variants.map((v) => (
               <button
@@ -4230,7 +4268,7 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
       {props.length > 0 && (
         <div>
           <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 4, fontWeight: 600 }}>
-            Properties
+            {tr('Properties')}
           </div>
           {props.map((prop) => {
             const value = getEffectiveValue(prop)
@@ -4266,7 +4304,7 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
                       checked={value === true || value === 'true'}
                       onChange={(e) => setInstanceProperty(artboardId, layer.id, prop.id, e.target.checked)}
                     />
-                    {value === true || value === 'true' ? 'On' : 'Off'}
+                    {value === true || value === 'true' ? tr('On') : tr('Off')}
                   </label>
                 )}
 
@@ -4299,7 +4337,7 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
                     value={String(value)}
                     onChange={(e) => setInstanceProperty(artboardId, layer.id, prop.id, e.target.value)}
                   >
-                    <option value="">None</option>
+                    <option value="">{tr('None')}</option>
                     {symbols.map((sym) => (
                       <option key={sym.id} value={sym.id}>
                         {sym.name}
@@ -4316,7 +4354,7 @@ function SymbolInstanceSection({ artboardId, layer }: { artboardId: string; laye
       {/* Show message when no properties or variants */}
       {props.length === 0 && variants.length === 0 && (
         <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-          No component properties or variants defined. Edit the symbol in the Symbols panel to add them.
+          {tr('No component properties or variants defined. Edit the symbol in the Symbols panel to add them.')}
         </div>
       )}
     </div>
@@ -4369,6 +4407,7 @@ function AutoLayoutSection({
   ) => void
   runAutoLayout: (aid: string, gid: string) => void
 }) {
+  const tr = useLabel()
   const config = group.autoLayout
   const isEnabled = !!config
   const [linkedPadding, setLinkedPadding] = useState(true)
@@ -4424,7 +4463,7 @@ function AutoLayoutSection({
   return (
     <div style={sectionStyle}>
       <div style={{ ...labelStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>Auto Layout</span>
+        <span>{tr('Auto Layout')}</span>
         <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
           <input
             type="checkbox"
@@ -4432,7 +4471,7 @@ function AutoLayoutSection({
             onChange={(e) => setAutoLayout(artboardId, group.id, e.target.checked ? createDefaultAutoLayout() : null)}
           />
           <span style={{ fontSize: 10, fontWeight: 'normal', textTransform: 'none', color: 'var(--text-secondary)' }}>
-            {isEnabled ? 'On' : 'Off'}
+            {isEnabled ? tr('On') : tr('Off')}
           </span>
         </label>
       </div>
@@ -4440,38 +4479,38 @@ function AutoLayoutSection({
         <>
           {/* Layout Mode Toggle: Flex / Grid */}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Mode</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Mode')}</span>
             <div style={{ display: 'flex', gap: 2 }}>
               <button
                 style={!isGrid ? activeBtnStyle : toggleBtnStyle}
                 onClick={() => updateConfig({ layoutMode: 'flex' })}
-                title="Flex layout"
+                title={tr('Flex layout')}
               >
-                Flex
+                {tr('Flex')}
               </button>
               <button
                 style={isGrid ? activeBtnStyle : toggleBtnStyle}
                 onClick={() =>
                   updateConfig({ layoutMode: 'grid', gridConfig: gridConfig ?? createDefaultGridConfig() })
                 }
-                title="Grid layout"
+                title={tr('Grid layout')}
               >
-                Grid
+                {tr('Grid')}
               </button>
             </div>
           </div>
 
           {/* Shared: Padding */}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Padding</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Padding')}</span>
             <label style={{ display: 'flex', alignItems: 'center', gap: 2, cursor: 'pointer' }}>
               <input type="checkbox" checked={linkedPadding} onChange={(e) => setLinkedPadding(e.target.checked)} />
-              <span style={{ fontSize: 9, color: 'var(--text-secondary)' }}>Link</span>
+              <span style={{ fontSize: 9, color: 'var(--text-secondary)' }}>{tr('Link')}</span>
             </label>
           </div>
           {linkedPadding ? (
             <div style={rowStyle}>
-              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>All</span>
+              <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('All')}</span>
               <input
                 type="number"
                 style={smallInputStyle}
@@ -4525,26 +4564,26 @@ function AutoLayoutSection({
           {!isGrid && (
             <>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Direction</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Direction')}</span>
                 <div style={{ display: 'flex', gap: 2 }}>
                   <button
                     style={config.direction === 'horizontal' ? activeBtnStyle : toggleBtnStyle}
                     onClick={() => updateConfig({ direction: 'horizontal' })}
-                    title="Horizontal"
+                    title={tr('Horizontal')}
                   >
                     H
                   </button>
                   <button
                     style={config.direction === 'vertical' ? activeBtnStyle : toggleBtnStyle}
                     onClick={() => updateConfig({ direction: 'vertical' })}
-                    title="Vertical"
+                    title={tr('Vertical')}
                   >
                     V
                   </button>
                 </div>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Gap</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Gap')}</span>
                 <input
                   type="number"
                   style={smallInputStyle}
@@ -4554,14 +4593,14 @@ function AutoLayoutSection({
                 />
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Align</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Align')}</span>
                 <div style={{ display: 'flex', gap: 2 }}>
                   {(['start', 'center', 'end', 'stretch'] as const).map((a) => (
                     <button
                       key={a}
                       style={config.alignItems === a ? activeBtnStyle : toggleBtnStyle}
                       onClick={() => updateConfig({ alignItems: a })}
-                      title={`Align ${a}`}
+                      title={tr('Align') + ' ' + tr(a)}
                     >
                       {a[0]!.toUpperCase()}
                     </button>
@@ -4569,14 +4608,14 @@ function AutoLayoutSection({
                 </div>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Justify</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Justify')}</span>
                 <div style={{ display: 'flex', gap: 2 }}>
                   {(['start', 'center', 'end', 'space-between'] as const).map((j) => (
                     <button
                       key={j}
                       style={config.justifyContent === j ? activeBtnStyle : toggleBtnStyle}
                       onClick={() => updateConfig({ justifyContent: j })}
-                      title={j}
+                      title={tr(j)}
                     >
                       {j === 'space-between' ? 'SB' : j[0]!.toUpperCase()}
                     </button>
@@ -4584,23 +4623,25 @@ function AutoLayoutSection({
                 </div>
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Wrap</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Wrap')}</span>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    aria-label="Wrap"
+                    aria-label={tr('Wrap')}
                     checked={config.wrap}
                     onChange={(e) => updateConfig({ wrap: e.target.checked })}
                   />
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>{config.wrap ? 'On' : 'Off'}</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+                    {config.wrap ? tr('On') : tr('Off')}
+                  </span>
                 </label>
                 {config.wrap && (
                   <input
                     type="number"
                     style={smallInputStyle}
-                    aria-label="Wrap size in pixels"
+                    aria-label={tr('Wrap size in pixels')}
                     min={1}
-                    placeholder="Artboard"
+                    placeholder={tr('Artboard')}
                     value={config.wrapSize ?? ''}
                     onChange={(e) =>
                       updateConfig({ wrapSize: e.target.value ? Math.max(1, e.target.valueAsNumber) : undefined })
@@ -4619,7 +4660,7 @@ function AutoLayoutSection({
                 <div
                   style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}
                 >
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontWeight: 600 }}>Columns</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontWeight: 600 }}>{tr('Columns')}</span>
                   <button style={{ ...btnStyle, padding: '1px 6px', fontSize: 9 }} onClick={() => addTrack('columns')}>
                     +
                   </button>
@@ -4641,7 +4682,7 @@ function AutoLayoutSection({
                     >
                       <option value="fr">fr</option>
                       <option value="px">px</option>
-                      <option value="auto">auto</option>
+                      <option value="auto">{tr('auto')}</option>
                     </select>
                     {gridConfig.columns.length > 1 && (
                       <button
@@ -4660,7 +4701,7 @@ function AutoLayoutSection({
                 <div
                   style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}
                 >
-                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontWeight: 600 }}>Rows</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-secondary)', fontWeight: 600 }}>{tr('Rows')}</span>
                   <button style={{ ...btnStyle, padding: '1px 6px', fontSize: 9 }} onClick={() => addTrack('rows')}>
                     +
                   </button>
@@ -4682,7 +4723,7 @@ function AutoLayoutSection({
                     >
                       <option value="fr">fr</option>
                       <option value="px">px</option>
-                      <option value="auto">auto</option>
+                      <option value="auto">{tr('auto')}</option>
                     </select>
                     {gridConfig.rows.length > 1 && (
                       <button
@@ -4698,7 +4739,7 @@ function AutoLayoutSection({
 
               {/* Column Gap / Row Gap */}
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Col Gap</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Col Gap')}</span>
                 <input
                   type="number"
                   style={smallInputStyle}
@@ -4708,7 +4749,7 @@ function AutoLayoutSection({
                 />
               </div>
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Row Gap</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Row Gap')}</span>
                 <input
                   type="number"
                   style={smallInputStyle}
@@ -4720,14 +4761,14 @@ function AutoLayoutSection({
 
               {/* Align Items */}
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Align</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Align')}</span>
                 <div style={{ display: 'flex', gap: 2 }}>
                   {(['start', 'center', 'end', 'stretch'] as const).map((a) => (
                     <button
                       key={a}
                       style={gridConfig.alignItems === a ? activeBtnStyle : toggleBtnStyle}
                       onClick={() => updateGridConfig({ alignItems: a })}
-                      title={`Align ${a}`}
+                      title={tr('Align') + ' ' + tr(a)}
                     >
                       {a[0]!.toUpperCase()}
                     </button>
@@ -4737,14 +4778,14 @@ function AutoLayoutSection({
 
               {/* Justify Items */}
               <div style={rowStyle}>
-                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Justify</span>
+                <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Justify')}</span>
                 <div style={{ display: 'flex', gap: 2 }}>
                   {(['start', 'center', 'end', 'stretch'] as const).map((j) => (
                     <button
                       key={j}
                       style={gridConfig.justifyItems === j ? activeBtnStyle : toggleBtnStyle}
                       onClick={() => updateGridConfig({ justifyItems: j })}
-                      title={`Justify ${j}`}
+                      title={tr('Justify') + ' ' + tr(j)}
                     >
                       {j[0]!.toUpperCase()}
                     </button>
@@ -4758,7 +4799,7 @@ function AutoLayoutSection({
           {group.children.length > 0 && (
             <div style={{ marginTop: 6 }}>
               <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 4, fontWeight: 600 }}>
-                {isGrid ? 'Child Placement' : 'Child Sizing'}
+                {isGrid ? tr('Child Placement') : tr('Child Sizing')}
               </div>
               {group.children
                 .filter((c) => c.visible)
@@ -4789,11 +4830,11 @@ function AutoLayoutSection({
                             vertical: child.layoutSizing?.vertical ?? 'fixed',
                           })
                         }}
-                        title="Horizontal sizing"
+                        title={tr('Horizontal sizing')}
                       >
-                        <option value="fixed">Fix</option>
-                        <option value="fill">Fill</option>
-                        <option value="hug">Hug</option>
+                        <option value="fixed">{tr('Fix')}</option>
+                        <option value="fill">{tr('Fill')}</option>
+                        <option value="hug">{tr('Hug')}</option>
                       </select>
                       <select
                         style={{ ...inputStyle, width: 52, fontSize: 9, padding: '1px 2px' }}
@@ -4804,17 +4845,17 @@ function AutoLayoutSection({
                             vertical: e.target.value as 'fixed' | 'fill' | 'hug',
                           })
                         }}
-                        title="Vertical sizing"
+                        title={tr('Vertical sizing')}
                       >
-                        <option value="fixed">Fix</option>
-                        <option value="fill">Fill</option>
-                        <option value="hug">Hug</option>
+                        <option value="fixed">{tr('Fix')}</option>
+                        <option value="fill">{tr('Fill')}</option>
+                        <option value="hug">{tr('Hug')}</option>
                       </select>
                     </div>
                     {/* Grid placement inputs per child */}
                     {isGrid && (
                       <div style={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>Col</span>
+                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>{tr('Col')}</span>
                         <input
                           type="number"
                           style={{ ...smallInputStyle, width: 32, fontSize: 9, padding: '1px 2px' }}
@@ -4832,9 +4873,9 @@ function AutoLayoutSection({
                               } as Partial<Layer>)
                             }
                           }}
-                          title="Grid column (0-based)"
+                          title={tr('Grid column (0-based)')}
                         />
-                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>Row</span>
+                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>{tr('Row')}</span>
                         <input
                           type="number"
                           style={{ ...smallInputStyle, width: 32, fontSize: 9, padding: '1px 2px' }}
@@ -4852,9 +4893,9 @@ function AutoLayoutSection({
                               } as Partial<Layer>)
                             }
                           }}
-                          title="Grid row (0-based)"
+                          title={tr('Grid row (0-based)')}
                         />
-                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>CSpn</span>
+                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>{tr('CSpn')}</span>
                         <input
                           type="number"
                           style={{ ...smallInputStyle, width: 32, fontSize: 9, padding: '1px 2px' }}
@@ -4866,9 +4907,9 @@ function AutoLayoutSection({
                               gridPlacement: { ...gp, columnSpan: Math.max(1, Number(e.target.value)) },
                             } as Partial<Layer>)
                           }}
-                          title="Column span"
+                          title={tr('Column span')}
                         />
-                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>RSpn</span>
+                        <span style={{ fontSize: 9, color: 'var(--text-tertiary)', width: 22 }}>{tr('RSpn')}</span>
                         <input
                           type="number"
                           style={{ ...smallInputStyle, width: 32, fontSize: 9, padding: '1px 2px' }}
@@ -4880,7 +4921,7 @@ function AutoLayoutSection({
                               gridPlacement: { ...gp, rowSpan: Math.max(1, Number(e.target.value)) },
                             } as Partial<Layer>)
                           }}
-                          title="Row span"
+                          title={tr('Row span')}
                         />
                       </div>
                     )}
@@ -4905,6 +4946,7 @@ function EnvelopeSection({
   layer: VectorLayer
   updateLayer: (a: string, l: string, u: Partial<Layer>) => void
 }) {
+  const tr = useLabel()
   const envelope: EnvelopeConfig = layer.envelope ?? {
     preset: 'none',
     bend: 0,
@@ -4920,9 +4962,9 @@ function EnvelopeSection({
 
   return (
     <div style={sectionStyle}>
-      <div style={labelStyle}>Envelope</div>
+      <div style={labelStyle}>{tr('Envelope')}</div>
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Preset</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Preset')}</span>
         <select
           style={{ ...inputStyle, flex: 1 }}
           value={envelope.preset}
@@ -4930,7 +4972,7 @@ function EnvelopeSection({
         >
           {WARP_PRESETS.map((p) => (
             <option key={p} value={p}>
-              {p === 'none' ? 'None' : p[0]!.toUpperCase() + p.slice(1)}
+              {tr(p[0]!.toUpperCase() + p.slice(1))}
             </option>
           ))}
         </select>
@@ -4938,7 +4980,7 @@ function EnvelopeSection({
       {envelope.preset !== 'none' && (
         <>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Bend</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Bend')}</span>
             <input
               type="range"
               min="-100"
@@ -4953,7 +4995,7 @@ function EnvelopeSection({
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>H Dist</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('H Dist')}</span>
             <input
               type="range"
               min="-100"
@@ -4968,7 +5010,7 @@ function EnvelopeSection({
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>V Dist</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('V Dist')}</span>
             <input
               type="range"
               min="-100"
@@ -4999,6 +5041,7 @@ function Extrude3DSection({
   layer: VectorLayer
   updateLayer: (a: string, l: string, u: Partial<Layer>) => void
 }) {
+  const tr = useLabel()
   const [expanded, setExpanded] = useState(!!layer.extrude3d)
 
   const config: Extrude3DConfig = layer.extrude3d ?? createDefaultExtrude3DConfig()
@@ -5037,7 +5080,7 @@ function Extrude3DSection({
         onClick={() => setExpanded(!expanded)}
       >
         <span style={{ fontSize: 10 }}>{expanded ? '\u25BC' : '\u25B6'}</span>
-        3D Extrusion
+        {tr('3D Extrusion')}
         <input
           type="checkbox"
           checked={enabled}
@@ -5053,7 +5096,7 @@ function Extrude3DSection({
         <>
           {/* Depth */}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Depth</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Depth')}</span>
             <input
               type="range"
               min="0"
@@ -5070,7 +5113,7 @@ function Extrude3DSection({
 
           {/* Rotation X */}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Rotate X</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Rotate X')}</span>
             <input
               type="range"
               min="-180"
@@ -5087,7 +5130,7 @@ function Extrude3DSection({
 
           {/* Rotation Y */}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Rotate Y</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Rotate Y')}</span>
             <input
               type="range"
               min="-180"
@@ -5104,7 +5147,7 @@ function Extrude3DSection({
 
           {/* Rotation Z */}
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Rotate Z</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Rotate Z')}</span>
             <input
               type="range"
               min="-180"
@@ -5120,10 +5163,10 @@ function Extrude3DSection({
           </div>
 
           {/* Material */}
-          <div style={{ ...labelStyle, fontSize: 9, marginTop: 6, marginBottom: 2 }}>Material</div>
+          <div style={{ ...labelStyle, fontSize: 9, marginTop: 6, marginBottom: 2 }}>{tr('Material')}</div>
 
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Color</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Color')}</span>
             <input
               type="color"
               value={config.material.color}
@@ -5133,7 +5176,7 @@ function Extrude3DSection({
           </div>
 
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Shininess</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Shininess')}</span>
             <input
               type="range"
               min="0"
@@ -5149,7 +5192,7 @@ function Extrude3DSection({
           </div>
 
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Roughness</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Roughness')}</span>
             <input
               type="range"
               min="0"
@@ -5165,7 +5208,7 @@ function Extrude3DSection({
           </div>
 
           {/* Lighting */}
-          <div style={{ ...labelStyle, fontSize: 9, marginTop: 6, marginBottom: 2 }}>Lighting</div>
+          <div style={{ ...labelStyle, fontSize: 9, marginTop: 6, marginBottom: 2 }}>{tr('Lighting')}</div>
 
           <div style={rowStyle}>
             <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Dir X</span>
@@ -5222,7 +5265,7 @@ function Extrude3DSection({
           </div>
 
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>Intensity</span>
+            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 60 }}>{tr('Intensity')}</span>
             <input
               type="range"
               min="0"
@@ -5245,6 +5288,7 @@ function Extrude3DSection({
 // ── Background Removal Section ───────────────────────────────
 
 function BackgroundRemovalSection() {
+  const tr = useLabel()
   const [method, setMethod] = useState<BackgroundRemovalParams['method']>('color')
   const [tolerance, setTolerance] = useState(30)
   const [edgeStrength, setEdgeStrength] = useState(1.0)
@@ -5261,23 +5305,23 @@ function BackgroundRemovalSection() {
 
   return (
     <div style={sectionStyle}>
-      <div style={labelStyle}>Remove Background</div>
+      <div style={labelStyle}>{tr('Remove Background')}</div>
 
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Method</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Method')}</span>
         <select
           style={{ ...inputStyle, width: 'auto', flex: 1 }}
           value={method}
           onChange={(e) => setMethod(e.target.value as BackgroundRemovalParams['method'])}
         >
-          <option value="color">Color Match</option>
-          <option value="edge">Edge Detection</option>
-          <option value="threshold">Threshold</option>
+          <option value="color">{tr('Color Match')}</option>
+          <option value="edge">{tr('Edge Detection')}</option>
+          <option value="threshold">{tr('Threshold')}</option>
         </select>
       </div>
 
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Tolerance</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Tolerance')}</span>
         <input
           type="range"
           min="0"
@@ -5292,7 +5336,7 @@ function BackgroundRemovalSection() {
 
       {method === 'edge' && (
         <div style={rowStyle}>
-          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Edge Str.</span>
+          <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Edge Str.')}</span>
           <input
             type="range"
             min="0.1"
@@ -5309,7 +5353,7 @@ function BackgroundRemovalSection() {
       )}
 
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>Feather</span>
+        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 50 }}>{tr('Feather')}</span>
         <input
           type="range"
           min="0"
@@ -5323,7 +5367,7 @@ function BackgroundRemovalSection() {
       </div>
 
       <button style={{ ...btnStyle, width: '100%', marginTop: 4 }} onClick={handleApply}>
-        Remove Background
+        {tr('Remove Background')}
       </button>
     </div>
   )

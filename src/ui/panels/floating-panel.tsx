@@ -222,7 +222,9 @@ export function FloatingPanel({ panel }: FloatingPanelProps) {
       <div style={{ flex: 1, overflow: 'auto' }}>
         {Component && (
           <Suspense
-            fallback={<div style={{ padding: 8, fontSize: 12, color: 'var(--text-secondary)' }}>Loading...</div>}
+            fallback={
+              <div style={{ padding: 8, fontSize: 12, color: 'var(--text-secondary)' }}>{tr('Loading...')}</div>
+            }
           >
             <Component />
           </Suspense>

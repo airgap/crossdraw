@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import React, { useMemo, useEffect, useLayoutEffect, useState } from 'react'
 import { usePanelLayoutStore, type PanelColumn as PanelColumnType } from './panel-layout-store'
 import { usePanelDragStore } from './panel-drag'
@@ -151,6 +152,7 @@ export function PanelShell({ children, modeConfig }: PanelShellProps) {
 
 /** Drop zone that appears at the edge when dragging a tab toward an empty column side */
 function EdgeDropZone({ side }: { side: 'left' | 'right' }) {
+  const tr = useLabel()
   const dropTarget = usePanelDragStore((s) => s.dropTarget)
   const isTarget = dropTarget?.type === 'column' && dropTarget.column === side
 
@@ -186,7 +188,7 @@ function EdgeDropZone({ side }: { side: 'left' | 'right' }) {
     >
       {isTarget && (
         <span style={{ color: 'var(--accent)', fontSize: 11, writingMode: 'vertical-lr', opacity: 0.7 }}>
-          Drop here
+          {tr('Drop here')}
         </span>
       )}
     </div>

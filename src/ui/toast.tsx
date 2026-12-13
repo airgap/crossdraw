@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 
@@ -76,6 +77,7 @@ const severityColor: Record<ToastSeverity, string> = {
 // ── Single toast item ──
 
 function ToastItem({ toast }: { toast: Toast }) {
+  const tr = useLabel()
   const { dismissToast, markExiting } = useToastStore()
   const timerRef = useRef<ReturnType<typeof setTimeout>>()
 
@@ -123,7 +125,7 @@ function ToastItem({ toast }: { toast: Toast }) {
       <span style={{ flex: 1, lineHeight: 1.4, wordBreak: 'break-word' }}>{toast.message}</span>
       <button
         onClick={handleClose}
-        aria-label="Dismiss"
+        aria-label={tr('Dismiss')}
         style={{
           background: 'none',
           border: 'none',

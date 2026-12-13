@@ -79,6 +79,89 @@ export function workingProfile(
 
 let engine: ReturnType<typeof import('lcms-wasm').instantiate> | undefined
 
+async function colorEngine() {
+  const { instantiate } = await import('lcms-wasm')
+  if (!engine) {
+    const url = (await import('lcms-wasm/dist/lcms.wasm?url')).default
+    engine = instantiate(typeof window === 'undefined' ? undefined : { locateFile: () => url })
+  }
+  return engine
+}
+
+function open(
+  cms: Awaited<ReturnType<typeof colorEngine>>,
+  profiles: number[],
+  data: Uint8Array,
+  expected: 'RGB' | 'CMYK' | 'GRAY' | 'Lab',
+) {
+  if (
+    data.length < 132 ||
+    data.length > 16 * 1024 * 1024 ||
+    new DataView(data.buffer, data.byteOffset).getUint32(0) !== data.length ||
+    (expected === 'CMYK' && new TextDecoder().decode(data.subarray(12, 16)) !== 'prtr')
+  )
+    throw new Error(`Choose a valid ${expected} ICC ${expected === 'CMYK' ? 'printer ' : ''}profile.`)
+  // Large printer tables exceed Emscripten's stack-based array argument limit.
+  const address = cms._malloc(data.length)
+  if (!address) throw new Error('Insufficient memory for the ICC profile')
+  try {
+    cms.HEAPU8.set(data, address)
+    const profile = cms._cmsOpenProfileFromMem(address, data.length)
+    if (!profile) throw new Error('Unreadable ICC profile')
+    profiles.push(profile)
+    if (cms.cmsGetColorSpaceASCII(profile) !== expected) throw new Error(`Expected a ${expected} ICC profile`)
+    return profile
+  } finally {
+    cms._free(address)
+  }
+}
+
+// Reuse one transform while the source profile is assigned. The display buffer is
+// disposable, while document pixels and color picks stay in working RGB.
+export async function displayTransform(profile: Uint8Array) {
+  const { TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, cmsFLAGS_COPY_ALPHA } = await import('lcms-wasm')
+  const cms = await colorEngine()
+  const profiles: number[] = []
+  const capacity = 1024 * 1024
+  const buffer = cms._malloc(capacity)
+  if (!buffer) throw new Error('Insufficient memory for color preview')
+  let transform: number
+  try {
+    const rgb = open(cms, profiles, profile, 'RGB')
+    const display = cms.cmsCreate_sRGBProfile()
+    if (!display) throw new Error('Cannot create the sRGB preview profile')
+    profiles.push(display)
+    transform = cms.cmsCreateTransform(
+      rgb,
+      TYPE_RGBA_8,
+      display,
+      TYPE_RGBA_8,
+      INTENT_RELATIVE_COLORIMETRIC,
+      cmsFLAGS_COPY_ALPHA,
+    )
+    if (!transform) throw new Error('Unsupported RGB preview profile')
+  } catch (error) {
+    cms._free(buffer)
+    throw error
+  } finally {
+    profiles.forEach((p) => cms.cmsCloseProfile(p))
+  }
+  return {
+    apply(pixels: Uint8ClampedArray) {
+      for (let i = 0; i < pixels.length; i += capacity) {
+        const chunk = pixels.subarray(i, i + capacity)
+        cms.HEAPU8.set(chunk, buffer)
+        cms._cmsDoTransform(transform, buffer, buffer, chunk.length / 4)
+        chunk.set(cms.HEAPU8.subarray(buffer, buffer + chunk.length))
+      }
+    },
+    close() {
+      cms.cmsDeleteTransform(transform)
+      cms._free(buffer)
+    },
+  }
+}
+
 export function convertForPrint(image: ImageData, source: Uint8Array, printer: Uint8Array, proof = false) {
   return transformPixels(image.data, 'CMYK', printer, source, proof)
 }
@@ -98,13 +181,8 @@ async function transformPixels(
   source: Uint8Array | null,
   displayRGB: boolean,
 ) {
-  const { instantiate, TYPE_RGBA_8, TYPE_CMYK_8, TYPE_GRAY_8, TYPE_Lab_8, INTENT_RELATIVE_COLORIMETRIC } =
-    await import('lcms-wasm')
-  if (!engine) {
-    const url = (await import('lcms-wasm/dist/lcms.wasm?url')).default
-    engine = instantiate(typeof window === 'undefined' ? undefined : { locateFile: () => url })
-  }
-  const cms = await engine
+  const { TYPE_RGBA_8, TYPE_CMYK_8, TYPE_GRAY_8, TYPE_Lab_8, INTENT_RELATIVE_COLORIMETRIC } = await import('lcms-wasm')
+  const cms = await colorEngine()
   const profiles: number[] = []
   const transforms: number[] = []
   const stride = space === 'GRAY' ? 1 : space === 'Lab' ? 3 : 4
@@ -115,33 +193,11 @@ async function transformPixels(
   const input = cms._malloc(2 * bytes)
   if (!input) throw new Error('Insufficient memory for print conversion')
   const output = input + bytes
-  function open(data: Uint8Array, expected: 'RGB' | 'CMYK' | 'GRAY' | 'Lab') {
-    if (
-      data.length < 132 ||
-      data.length > 16 * 1024 * 1024 ||
-      new DataView(data.buffer, data.byteOffset).getUint32(0) !== data.length ||
-      (expected === 'CMYK' && new TextDecoder().decode(data.subarray(12, 16)) !== 'prtr')
-    )
-      throw new Error(`Choose a valid ${expected} ICC ${expected === 'CMYK' ? 'printer ' : ''}profile.`)
-    // Large printer tables exceed Emscripten's stack-based array argument limit.
-    const address = cms._malloc(data.length)
-    if (!address) throw new Error('Insufficient memory for the ICC profile')
-    try {
-      cms.HEAPU8.set(data, address)
-      const profile = cms._cmsOpenProfileFromMem(address, data.length)
-      if (!profile) throw new Error('Unreadable ICC profile')
-      profiles.push(profile)
-      if (cms.cmsGetColorSpaceASCII(profile) !== expected) throw new Error(`Expected a ${expected} ICC profile`)
-      return profile
-    } finally {
-      cms._free(address)
-    }
-  }
   try {
     // Untagged Photoshop Lab is D50. Printer inks require the original separation profile.
     const format = space === 'GRAY' ? TYPE_GRAY_8 : space === 'Lab' ? TYPE_Lab_8 : TYPE_CMYK_8
     let device: number
-    if (profile) device = open(profile, space)
+    if (profile) device = open(cms, profiles, profile, space)
     else {
       if (space !== 'Lab') throw new Error('Missing ICC profile')
       device = cms.cmsCreateLab4Profile()
@@ -149,7 +205,7 @@ async function transformPixels(
       profiles.push(device)
     }
     if (source) {
-      const rgb = open(source, 'RGB')
+      const rgb = open(cms, profiles, source, 'RGB')
       const print = cms.cmsCreateTransform(rgb, TYPE_RGBA_8, device, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC, 0)
       if (!print) throw new Error('The printer profile does not support RGB to CMYK conversion')
       transforms.push(print)

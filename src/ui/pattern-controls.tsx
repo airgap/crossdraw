@@ -1,3 +1,4 @@
+import { useLabel, translateLabel } from '@/i18n'
 import { useState } from 'react'
 import { v4 as uuid } from 'uuid'
 import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
@@ -46,7 +47,7 @@ function mirrorSelection(board: Artboard, layer: RasterLayer) {
   if (!bounds) return
   const { x, y, width, height } = bounds
   const src = getRasterData(layer.imageChunkId)
-  if (!src) throw new Error('Missing tile pixels')
+  if (!src) throw new Error(translateLabel('Missing tile pixels'))
   const out = new ImageData(2 * width, 2 * height)
   for (let j = 0; j < out.height; j++)
     for (let i = 0; i < out.width; i++) {
@@ -62,6 +63,7 @@ const libraryKey = 'crossdraw:pattern-library'
 type Entry = { name: string; data: string }
 
 export function PatternControls({ board, layer }: { board: Artboard; layer: FillLayer | RasterLayer }) {
+  const tr = useLabel()
   const [saved, setSaved] = useState<Entry[]>(() => JSON.parse(localStorage.getItem(libraryKey) ?? '[]'))
   const selection = usePaintSelection()
   function save(entries: Entry[]) {
@@ -69,7 +71,7 @@ export function PatternControls({ board, layer }: { board: Artboard; layer: Fill
       localStorage.setItem(libraryKey, JSON.stringify(entries))
       setSaved(entries)
     } catch (error) {
-      addToast(`Pattern library could not be saved — ${(error as Error).message}`, 'error')
+      addToast(`${translateLabel('Pattern library could not be saved')} — ${(error as Error).message}`, 'error')
     }
   }
   if (layer.type === 'raster') {
@@ -88,14 +90,14 @@ export function PatternControls({ board, layer }: { board: Artboard; layer: Fill
       t.skewY
     )
       return null
-    return <button onClick={() => mirrorSelection(board, layer)}>Mirror selection into seamless tile</button>
+    return <button onClick={() => mirrorSelection(board, layer)}>{tr('Mirror selection into seamless tile')}</button>
   }
   if (layer.fillType !== 'pattern') return null
   return (
     <section style={{ display: 'grid', gap: 6, padding: 8 }}>
-      <strong>Pattern</strong>
+      <strong>{tr('Pattern')}</strong>
       <label>
-        Scale{' '}
+        {tr('Scale')}{' '}
         <input
           type="number"
           style={{ width: 64 }}
@@ -112,7 +114,7 @@ export function PatternControls({ board, layer }: { board: Artboard; layer: Fill
         %
       </label>
       <label>
-        Rotation{' '}
+        {tr('Rotation')}{' '}
         <input
           type="range"
           min="-180"
@@ -130,8 +132,8 @@ export function PatternControls({ board, layer }: { board: Artboard; layer: Fill
         disabled={!layer.patternImageId}
         onClick={() => {
           const image = getRasterData(layer.patternImageId!)
-          if (!image) throw new Error('Missing pattern image')
-          const name = window.prompt('Name this tile')?.trim()
+          if (!image) throw new Error(translateLabel('Missing pattern image'))
+          const name = window.prompt(translateLabel('Name this tile'))?.trim()
           if (name)
             save([
               ...saved.filter((s) => s.name !== name),
@@ -139,7 +141,7 @@ export function PatternControls({ board, layer }: { board: Artboard; layer: Fill
             ])
         }}
       >
-        Save tile locally
+        {tr('Save tile locally')}
       </button>
       {saved.map((s) => (
         <div key={s.name}>
@@ -151,9 +153,9 @@ export function PatternControls({ board, layer }: { board: Artboard; layer: Fill
                 .catch((e: Error) => addToast(e.message, 'error'))
             }
           >
-            Add {s.name}
+            {tr('Add')} {s.name}
           </button>
-          <button aria-label={`Remove tile ${s.name}`} onClick={() => save(saved.filter((p) => p !== s))}>
+          <button aria-label={`${tr('Remove tile')} ${s.name}`} onClick={() => save(saved.filter((p) => p !== s))}>
             ×
           </button>
         </div>

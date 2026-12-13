@@ -1,9 +1,11 @@
+import { useLabel } from '@/i18n'
 import { useEffect, useState } from 'react'
 
 const HOMEPAGE = 'https://crossdraw.app'
 const SOURCE = 'https://github.com/airgap/crossdraw'
 
 export function AboutModal() {
+  const tr = useLabel()
   const [visible, setVisible] = useState(false)
 
   useEffect(() => {
@@ -76,7 +78,7 @@ export function AboutModal() {
             marginBottom: 16,
           }}
         >
-          Version {__APP_VERSION__}
+          {tr('Version')} {__APP_VERSION__}
         </div>
         <p
           style={{
@@ -86,7 +88,7 @@ export function AboutModal() {
             color: 'var(--text-secondary)',
           }}
         >
-          A professional vector &amp; raster design editor.
+          {tr('A professional vector & raster design editor.')}
         </p>
 
         <div
@@ -102,7 +104,7 @@ export function AboutModal() {
             crossdraw.app
           </a>
           <a href={SOURCE} target="_blank" rel="noreferrer" style={linkStyle}>
-            Source on GitHub
+            {tr('Source on GitHub')}
           </a>
         </div>
 
@@ -115,7 +117,7 @@ export function AboutModal() {
             lineHeight: 1.6,
           }}
         >
-          Bundled fonts are licensed under the SIL Open Font License 1.1 or Apache License 2.0. See{' '}
+          {tr('Bundled fonts are licensed under the SIL Open Font License 1.1 or Apache License 2.0. See')}{' '}
           <a href="https://fonts.google.com/attribution" target="_blank" rel="noreferrer" style={linkStyle}>
             fonts.google.com/attribution
           </a>
@@ -136,7 +138,7 @@ export function AboutModal() {
             borderRadius: 'var(--radius-md, 6px)',
           }}
         >
-          Close
+          {tr('Close')}
         </button>
       </div>
     </div>

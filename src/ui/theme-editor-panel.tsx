@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   getTheme,
@@ -88,6 +89,7 @@ const dangerBtn: React.CSSProperties = {
 // ── Component ──
 
 export function ThemeEditorPanel() {
+  const tr = useLabel()
   const [pref, setPref] = useState(getThemePreference)
   const [themes, setThemes] = useState(getAllThemes)
   const [editTheme, setEditTheme] = useState<Theme>({ ...getTheme() })
@@ -224,7 +226,7 @@ export function ThemeEditorPanel() {
       }}
     >
       {/* Theme selector */}
-      <div style={sectionHeader}>Active Theme</div>
+      <div style={sectionHeader}>{tr('Active Theme')}</div>
       <div style={row}>
         <select
           value={pref}
@@ -235,7 +237,7 @@ export function ThemeEditorPanel() {
             textAlign: 'left',
           }}
         >
-          <option value="system">System</option>
+          <option value="system">{tr('System')}</option>
           {themes.map((t) => (
             <option key={t.name} value={t.name}>
               {t.name}
@@ -246,17 +248,17 @@ export function ThemeEditorPanel() {
 
       {/* Actions */}
       <div style={{ display: 'flex', gap: 4, marginTop: 6, flexWrap: 'wrap' }}>
-        <button style={btnSt} onClick={handleDuplicate} title="Duplicate current theme">
-          Duplicate
+        <button style={btnSt} onClick={handleDuplicate} title={tr('Duplicate current theme')}>
+          {tr('Duplicate')}
         </button>
-        <button style={btnSt} onClick={() => setShowCreate(true)} title="Create new theme from current">
-          New
+        <button style={btnSt} onClick={() => setShowCreate(true)} title={tr('Create new theme from current')}>
+          {tr('New')}
         </button>
-        <button style={btnSt} onClick={handleExport} title="Export as .crossdraw-theme file">
-          Export
+        <button style={btnSt} onClick={handleExport} title={tr('Export as .crossdraw-theme file')}>
+          {tr('Export')}
         </button>
-        <button style={btnSt} onClick={handleImport} title="Import .crossdraw-theme file">
-          Import
+        <button style={btnSt} onClick={handleImport} title={tr('Import .crossdraw-theme file')}>
+          {tr('Import')}
         </button>
         <input
           ref={fileInputRef}
@@ -266,8 +268,8 @@ export function ThemeEditorPanel() {
           onChange={handleFileSelected}
         />
         {!isBuiltIn && (
-          <button style={dangerBtn} onClick={handleDelete} title="Delete this custom theme">
-            Delete
+          <button style={dangerBtn} onClick={handleDelete} title={tr('Delete this custom theme')}>
+            {tr('Delete')}
           </button>
         )}
       </div>
@@ -280,7 +282,7 @@ export function ThemeEditorPanel() {
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
-            placeholder="Theme name..."
+            placeholder={tr('Theme name...')}
             autoFocus
             style={{
               ...btnSt,
@@ -289,7 +291,7 @@ export function ThemeEditorPanel() {
             }}
           />
           <button style={btnSt} onClick={handleCreate}>
-            Create
+            {tr('Create')}
           </button>
           <button
             style={btnSt}
@@ -298,15 +300,15 @@ export function ThemeEditorPanel() {
               setNewName('')
             }}
           >
-            Cancel
+            {tr('Cancel')}
           </button>
         </div>
       )}
 
       {/* Quick accent picker */}
-      <div style={sectionHeader}>Accent Color</div>
+      <div style={sectionHeader}>{tr('Accent Color')}</div>
       <div style={row}>
-        <span style={labelSt}>Base accent</span>
+        <span style={labelSt}>{tr('Base accent')}</span>
         <input
           type="color"
           value={editTheme.accent}
@@ -319,7 +321,7 @@ export function ThemeEditorPanel() {
       {/* Color editor by category */}
       {COLOR_GROUPS.map((group) => (
         <div key={group.label}>
-          <div style={sectionHeader}>{group.label}</div>
+          <div style={sectionHeader}>{tr(group.label)}</div>
           {group.keys.map((key) => (
             <div key={key} style={row}>
               <span style={labelSt}>{keyToLabel(key)}</span>
@@ -373,7 +375,7 @@ export function ThemeEditorPanel() {
           }}
           onClick={handleSave}
         >
-          Save Theme
+          {tr('Save Theme')}
         </button>
       )}
 
@@ -386,7 +388,7 @@ export function ThemeEditorPanel() {
             textAlign: 'center',
           }}
         >
-          Built-in themes are read-only. Duplicate to customize.
+          {tr('Built-in themes are read-only. Duplicate to customize.')}
         </div>
       )}
     </div>

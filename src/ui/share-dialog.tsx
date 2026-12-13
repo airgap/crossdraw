@@ -1,3 +1,4 @@
+import { useLanguage, useLabel, translateLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import { encodeDocument } from '@/io/file-format'
@@ -16,6 +17,8 @@ interface Props {
 }
 
 export function ShareDialog({ onClose }: Props) {
+  const tr = useLabel()
+  const locale = useLanguage((s) => s.locale)
   const [shares, setShares] = useState<ShareEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -79,7 +82,7 @@ export function ShareDialog({ onClose }: Props) {
       setUseExpiry(false)
       setExpiryDate('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create share link')
+      setError(err instanceof Error ? err.message : translateLabel('Failed to create share link'))
     } finally {
       setLoading(false)
     }
@@ -90,7 +93,7 @@ export function ShareDialog({ onClose }: Props) {
       await deleteShare(slug)
       setShares((prev) => prev.filter((s) => s.slug !== slug))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete share')
+      setError(err instanceof Error ? err.message : translateLabel('Failed to delete share'))
     }
   }
 
@@ -103,7 +106,7 @@ export function ShareDialog({ onClose }: Props) {
 
   const formatDate = (iso: string): string => {
     const d = new Date(iso)
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+    return d.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })
   }
 
   return (
@@ -111,8 +114,8 @@ export function ShareDialog({ onClose }: Props) {
       <div style={dialogStyle} onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div style={headerStyle}>
-          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#fff' }}>Share Prototype</h2>
-          <button onClick={onClose} style={closeButtonStyle} title="Close">
+          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#fff' }}>{tr('Share Prototype')}</h2>
+          <button onClick={onClose} style={closeButtonStyle} title={tr('Close')}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -123,7 +126,7 @@ export function ShareDialog({ onClose }: Props) {
         {/* Server check */}
         {!hasServer && (
           <div style={warningStyle}>
-            No cloud server configured. Set a server URL in the Cloud settings to share prototypes.
+            {tr('No cloud server configured. Set a server URL in the Cloud settings to share prototypes.')}
           </div>
         )}
 
@@ -147,7 +150,7 @@ export function ShareDialog({ onClose }: Props) {
                     <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                     <circle cx="12" cy="12" r="3" />
                   </svg>
-                  View only
+                  {tr('View only')}
                 </button>
                 <button
                   onClick={() => setPermission('edit')}
@@ -160,12 +163,12 @@ export function ShareDialog({ onClose }: Props) {
                     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                     <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                   </svg>
-                  Can edit
+                  {tr('Can edit')}
                 </button>
               </div>
               {permission === 'edit' && (
                 <div style={{ fontSize: 11, color: '#888', marginBottom: 8 }}>
-                  Recipients can open the file in Crossdraw and edit together in real-time.
+                  {tr('Recipients can open the file in Crossdraw and edit together in real-time.')}
                 </div>
               )}
 
@@ -177,14 +180,14 @@ export function ShareDialog({ onClose }: Props) {
                   onChange={(e) => setUsePassword(e.target.checked)}
                   style={checkboxStyle}
                 />
-                Password protect
+                {tr('Password protect')}
               </label>
               {usePassword && (
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter password"
+                  placeholder={tr('Enter password')}
                   style={inputStyle}
                 />
               )}
@@ -197,7 +200,7 @@ export function ShareDialog({ onClose }: Props) {
                   onChange={(e) => setUseExpiry(e.target.checked)}
                   style={checkboxStyle}
                 />
-                Set expiration date
+                {tr('Set expiration date')}
               </label>
               {useExpiry && (
                 <input
@@ -218,7 +221,11 @@ export function ShareDialog({ onClose }: Props) {
                 opacity: loading || (usePassword && !password) || (useExpiry && !expiryDate) ? 0.5 : 1,
               }}
             >
-              {loading ? 'Generating...' : permission === 'edit' ? 'Generate Edit Link' : 'Generate Share Link'}
+              {loading
+                ? tr('Generating...')
+                : permission === 'edit'
+                  ? tr('Generate Edit Link')
+                  : tr('Generate Share Link')}
             </button>
           </div>
         )}
@@ -226,7 +233,9 @@ export function ShareDialog({ onClose }: Props) {
         {/* Existing shares */}
         {shares.length > 0 && (
           <div style={{ ...sectionStyle, borderTop: '1px solid #2a2a2a', marginTop: 0 }}>
-            <h3 style={{ fontSize: 13, fontWeight: 600, color: '#999', marginBottom: 8 }}>Active Share Links</h3>
+            <h3 style={{ fontSize: 13, fontWeight: 600, color: '#999', marginBottom: 8 }}>
+              {tr('Active Share Links')}
+            </h3>
             <div style={{ maxHeight: 240, overflowY: 'auto' }}>
               {shares.map((share) => (
                 <div key={share.slug} style={shareRowStyle}>
@@ -255,17 +264,18 @@ export function ShareDialog({ onClose }: Props) {
                           border: `1px solid ${share.permission === 'edit' ? 'rgba(34,197,94,0.3)' : 'rgba(100,100,100,0.3)'}`,
                         }}
                       >
-                        {share.permission === 'edit' ? 'edit' : 'view'}
+                        {share.permission === 'edit' ? tr('edit') : tr('view')}
                       </span>
-                      {share.viewCount} view{share.viewCount !== 1 ? 's' : ''}
+                      {share.viewCount} {tr('view')}
+                      {share.viewCount !== 1 ? 's' : ''}
                       {' \u00b7 '}
                       {formatDate(share.createdAt)}
                       {share.hasPassword && ' \u00b7 Password'}
-                      {share.expiresAt && ` \u00b7 Expires ${formatDate(share.expiresAt)}`}
+                      {share.expiresAt && ` \u00b7 ${tr('Expires')} ${formatDate(share.expiresAt)}`}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 4 }}>
-                    <button onClick={() => handleCopyLink(share.slug)} style={iconButtonStyle} title="Copy link">
+                    <button onClick={() => handleCopyLink(share.slug)} style={iconButtonStyle} title={tr('Copy link')}>
                       {copied === share.slug ? (
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2">
                           <polyline points="20 6 9 17 4 12" />
@@ -284,7 +294,11 @@ export function ShareDialog({ onClose }: Props) {
                         </svg>
                       )}
                     </button>
-                    <button onClick={() => handleDeleteShare(share.slug)} style={iconButtonStyle} title="Delete share">
+                    <button
+                      onClick={() => handleDeleteShare(share.slug)}
+                      style={iconButtonStyle}
+                      title={tr('Delete share')}
+                    >
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                         <polyline points="3 6 5 6 21 6" />
                         <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />

@@ -1,9 +1,11 @@
+import { useLabel } from '@/i18n'
 import { useState, useCallback } from 'react'
 import { produce } from 'immer'
 import { useEditorStore } from '@/store/editor.store'
 import type { DesignDocument } from '@/types'
 
 export function ArtboardNavigator() {
+  const tr = useLabel()
   const artboards = useEditorStore((s) => s.document.artboards)
   const viewport = useEditorStore((s) => s.viewport)
   const showRulers = useEditorStore((s) => s.showRulers)
@@ -131,7 +133,7 @@ export function ArtboardNavigator() {
             fontSize: 'var(--font-size-sm, 12px)',
           }}
         >
-          Add Artboard
+          {tr('Add Artboard')}
         </button>
         <button
           onClick={handleAddInfiniteArtboard}
@@ -147,7 +149,7 @@ export function ArtboardNavigator() {
             fontSize: 'var(--font-size-sm, 12px)',
           }}
         >
-          ∞ Add Infinite Canvas
+          {tr('∞ Add Infinite Canvas')}
         </button>
       </div>
 
@@ -162,7 +164,7 @@ export function ArtboardNavigator() {
               color: 'var(--text-tertiary)',
             }}
           >
-            No artboards
+            {tr('No artboards')}
           </div>
         )}
 
@@ -223,7 +225,7 @@ export function ArtboardNavigator() {
                       e.stopPropagation()
                       handleStartRename(ab.id, ab.name)
                     }}
-                    title="Click to rename"
+                    title={tr('Click to rename')}
                     style={{
                       display: 'block',
                       fontSize: 'var(--font-size-sm, 12px)',
@@ -244,7 +246,7 @@ export function ArtboardNavigator() {
                     color: 'var(--text-tertiary)',
                   }}
                 >
-                  {ab.isInfinite ? 'Infinite' : `${ab.width} x ${ab.height}`} &middot; ({Math.round(ab.x)},{' '}
+                  {ab.isInfinite ? tr('Infinite') : `${ab.width} x ${ab.height}`} &middot; ({Math.round(ab.x)},{' '}
                   {Math.round(ab.y)})
                 </span>
               </div>
@@ -256,7 +258,7 @@ export function ArtboardNavigator() {
                   deleteArtboard(ab.id)
                 }}
                 disabled={artboards.length <= 1}
-                title={artboards.length <= 1 ? 'Cannot delete the only artboard' : 'Delete artboard'}
+                title={artboards.length <= 1 ? tr('Cannot delete the only artboard') : tr('Delete artboard')}
                 style={{
                   padding: '2px 6px',
                   border: '1px solid var(--border-subtle)',
@@ -269,7 +271,7 @@ export function ArtboardNavigator() {
                   opacity: artboards.length <= 1 ? 0.4 : 1,
                 }}
               >
-                Delete
+                {tr('Delete')}
               </button>
             </div>
           )

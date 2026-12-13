@@ -548,7 +548,9 @@ export function TabGroup({ group, column, groupIndex, style }: TabGroupProps) {
         >
           {ActiveComponent && (
             <Suspense
-              fallback={<div style={{ padding: 8, fontSize: 12, color: 'var(--text-secondary)' }}>Loading...</div>}
+              fallback={
+                <div style={{ padding: 8, fontSize: 12, color: 'var(--text-secondary)' }}>{tr('Loading...')}</div>
+              }
             >
               <ActiveComponent />
             </Suspense>

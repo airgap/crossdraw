@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import type { Layer, VectorLayer } from '@/types'
@@ -113,9 +114,10 @@ const swatchStyle: React.CSSProperties = {
 }
 
 function Swatch({ color, onClick }: { color: string; onClick: () => void }) {
+  const tr = useLabel()
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-      <div style={{ ...swatchStyle, background: color }} title={`Click to apply ${color}`} onClick={onClick} />
+      <div style={{ ...swatchStyle, background: color }} title={`${tr('Click to apply')} ${color}`} onClick={onClick} />
       <span style={{ fontSize: 9, color: 'var(--text-tertiary)', fontFamily: 'monospace' }}>{color}</span>
     </div>
   )
@@ -124,6 +126,7 @@ function Swatch({ color, onClick }: { color: string; onClick: () => void }) {
 // --- Panel component ---
 
 export function ColorHarmonyPanel() {
+  const tr = useLabel()
   const selection = useEditorStore((s) => s.selection)
   const setFill = useEditorStore((s) => s.setFill)
 
@@ -174,7 +177,7 @@ export function ColorHarmonyPanel() {
             letterSpacing: '0.5px',
           }}
         >
-          Base Color
+          {tr('Base Color')}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <input
@@ -224,11 +227,11 @@ export function ColorHarmonyPanel() {
               letterSpacing: '0.5px',
             }}
           >
-            {harmony.label}
+            {tr(harmony.label)}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {harmony.colors.map((color, i) => (
-              <Swatch key={`${harmony.label}-${i}`} color={color} onClick={() => applyColor(color)} />
+              <Swatch key={`${tr(harmony.label)}-${i}`} color={color} onClick={() => applyColor(color)} />
             ))}
           </div>
         </div>

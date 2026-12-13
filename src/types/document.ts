@@ -191,6 +191,7 @@ export interface SmartObjectLayer extends BaseLayer {
   embeddedData?: {
     format: 'design' | 'svg' | 'psd' | 'png' | 'jpg'
     data: string // base64 encoded
+    project?: string
     originalWidth: number
     originalHeight: number
   }
@@ -1013,6 +1014,7 @@ export interface PhotoFilterEffectParams {
 
 export interface BlackWhiteMixerEffectParams {
   kind: 'black-white'
+  tintColor?: string
   reds: number
   yellows: number
   greens: number
@@ -1027,6 +1029,8 @@ export interface ColorAdjustEffectParams {
   levels?: number
   thresholdValue?: number
   vibranceAmount?: number
+  vibranceSaturation?: number
+  channelGray?: [number, number, number]
   inputCurves?: Partial<Record<'red' | 'green' | 'blue', [number, number][]>>
   outputCurves?: Partial<Record<'red' | 'green' | 'blue', [number, number][]>>
   channelMatrix?: {

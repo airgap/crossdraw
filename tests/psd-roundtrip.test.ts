@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Canvas, Path2D as NativePath, ImageData as NativeImageData } from '@napi-rs/canvas'
 import { clearCanvasPool } from '@/render/canvas-pool'
+import { defaultSelectiveColorParams } from '@/filters/selective-color'
 import { zlibSync } from 'fflate'
 import { decodeDocument, encodeDocument } from '@/io/file-format'
 import { exportArtboardToPSD } from '@/io/psd-export'
 import { importPSD } from '@/io/psd-import'
 import { renderArtboardCanvas } from '@/io/raster-export'
 import { deleteRasterData, getRasterData, storeRasterData } from '@/store/raster-data'
-import type { DesignDocument, GroupLayer, Layer, RasterLayer } from '@/types'
+import type { DesignDocument, FilterLayer, GroupLayer, Layer, RasterLayer } from '@/types'
 
 const globals = {
   Path2D: globalThis.Path2D,
@@ -202,6 +203,76 @@ describe('editable PSD adjustments', () => {
   test('individually preserve render, parameters, RGB profile and print resolution across PSD and cold .crow reopen', async () => {
     const source = [30, 130, 230, 255, 60, 160, 210, 255, 70, 80, 90, 255]
     const layers: Layer[] = [
+      {
+        ...base('vibA'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 80 },
+      },
+      {
+        ...base('vibA'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: -40 },
+      },
+      {
+        ...base('vibA'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 21, vibranceSaturation: -4 },
+      },
+      {
+        ...base('mixr'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'channel-mixer', channelGray: [-0.1, 0.95, 0.15] },
+      },
+      {
+        ...base('blwh'),
+        type: 'filter',
+        filterParams: {
+          kind: 'black-white',
+          reds: -40,
+          yellows: 235,
+          greens: 144,
+          cyans: -68,
+          blues: -3,
+          magentas: -107,
+          tintColor: '#389dd7',
+        },
+      },
+      { ...base('expA'), type: 'filter', filterParams: { kind: 'exposure', exposure: -1, offset: 0.125, gamma: 1.25 } },
+      { ...base('brit'), type: 'filter', filterParams: { kind: 'brightness-contrast', brightness: 13, contrast: -10 } },
+      {
+        ...base('blwh'),
+        type: 'filter',
+        filterParams: { kind: 'black-white', reds: 10, yellows: -5, greens: 15, cyans: 75, blues: 12, magentas: 28 },
+      },
+      {
+        ...base('phfl'),
+        type: 'filter',
+        filterParams: { kind: 'photo-filter', color: '#fa770c', density: 45, preserveLuminosity: true },
+      },
+      {
+        ...base('grdm'),
+        type: 'filter',
+        filterParams: { kind: 'gradient-map', color: '#336699', endColor: '#aabbcc' },
+      },
+      {
+        ...base('selc'),
+        type: 'filter',
+        filterParams: {
+          kind: 'selective-color',
+          method: 'absolute',
+          ...defaultSelectiveColorParams(),
+          cyans: { cyan: -46, magenta: 10, yellow: 0, black: 25 },
+        },
+      },
+      {
+        ...base('clrL'),
+        type: 'filter',
+        filterParams: {
+          kind: 'lut',
+          size: 2,
+          lutData: [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1],
+        },
+      },
       { ...base('nvrt'), type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'invert' } },
       { ...base('post'), type: 'filter', filterParams: { kind: 'color-adjust', adjustType: 'posterize', levels: 8 } },
       {
@@ -287,6 +358,40 @@ describe('editable PSD adjustments', () => {
     expect(await pixels(edited)).toEqual([0, 0, 0, 255, 60, 70, 80, 255, 90, 100, 110, 255])
   })
 
+  test('vibrance percentages are normalized before the pixel transform', async () => {
+    const doc = documentWith(bitmap('Base', [100, 80, 60, 255]), {
+      ...base('Vibrance'),
+      type: 'filter',
+      filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 50 },
+    })
+    // Saturation is 40%, so the expected shift is 0.5 × 0.6 × 20 on either side of the mean.
+    expect((await pixels(doc)).slice(0, 4)).toEqual([106, 80, 54, 255])
+    expect((await pixels(await importPSD(await exportArtboardToPSD(doc)))).slice(0, 4)).toEqual([106, 80, 54, 255])
+  })
+
+  test('combined vibrance, tint and monochrome controls alter the intended channels', async () => {
+    const layer: FilterLayer = {
+      ...base('Adjust'),
+      type: 'filter',
+      filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 50, vibranceSaturation: -100 },
+    }
+    const doc = documentWith(bitmap('Base', [100, 80, 60, 255, 128, 128, 128, 255, 0, 0, 0, 255]), layer)
+    expect((await pixels(doc)).slice(0, 4)).toEqual([80, 80, 80, 255])
+    layer.filterParams = { kind: 'color-adjust', adjustType: 'channel-mixer', channelGray: [0, 0, 1] }
+    expect((await pixels(doc)).slice(0, 4)).toEqual([60, 60, 60, 255])
+    layer.filterParams = {
+      kind: 'black-white',
+      reds: 0,
+      yellows: 0,
+      greens: 0,
+      cyans: 0,
+      blues: 0,
+      magentas: 0,
+      tintColor: '#ff0000',
+    }
+    expect((await pixels(doc)).slice(4)).toEqual([255, 1, 1, 255, 0, 0, 0, 255])
+  })
+
   test('refuses unsupported, lossy or unrepresentable export settings before rendering', async () => {
     const layers: Layer[] = [
       {
@@ -325,6 +430,16 @@ describe('editable PSD adjustments', () => {
         },
       },
       {
+        ...base('Invalid gray coefficients'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'channel-mixer', channelGray: [0, 0, 2.1] },
+      },
+      {
+        ...base('Invalid saturation'),
+        type: 'filter',
+        filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceSaturation: -120 },
+      },
+      {
         ...base('Fractional mixer'),
         type: 'filter',
         filterParams: {
@@ -360,7 +475,7 @@ describe('editable PSD adjustments', () => {
       {
         ...base('Unsupported'),
         type: 'filter',
-        filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 80 },
+        filterParams: { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 101 },
       },
     ]
     for (const layer of layers) await expect(exportArtboardToPSD(documentWith(layer))).rejects.toThrow(layer.name)

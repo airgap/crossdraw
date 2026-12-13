@@ -1,7 +1,9 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useRef } from 'react'
 import { getCurrentUser, login, logout, type AuthUser } from '@/auth/auth'
 
 export function UserProfile() {
+  const tr = useLabel()
   const [user, setUser] = useState<AuthUser | null>(getCurrentUser)
   const [showMenu, setShowMenu] = useState(false)
   const [glowing, setGlowing] = useState(false)
@@ -66,7 +68,7 @@ export function UserProfile() {
             animation: glowing ? 'signin-glow 800ms ease-in-out 2' : 'none',
           }}
         >
-          Sign in
+          {tr('Sign in')}
         </button>
       </>
     )
@@ -161,7 +163,7 @@ export function UserProfile() {
 
           {/* Menu items */}
           <MenuItem
-            label="Sign out"
+            label={tr('Sign out')}
             onClick={() => {
               logout()
               setShowMenu(false)

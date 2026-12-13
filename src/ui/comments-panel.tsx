@@ -1,3 +1,4 @@
+import { useLanguage, useLabel } from '@/i18n'
 import { useState } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import { EmptyState } from '@/ui/empty-state'
@@ -7,6 +8,8 @@ import type { Comment } from '@/types'
 type Filter = 'all' | 'unresolved' | 'resolved'
 
 export function CommentsPanel() {
+  const tr = useLabel()
+  const locale = useLanguage((s) => s.locale)
   const comments = useEditorStore((s) => s.document.comments ?? [])
   const selectedCommentId = useEditorStore((s) => s.selectedCommentId)
   const selectComment = useEditorStore((s) => s.selectComment)
@@ -53,7 +56,7 @@ export function CommentsPanel() {
   function formatDate(iso: string): string {
     try {
       const d = new Date(iso)
-      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      return d.toLocaleDateString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     } catch {
       return iso
     }
@@ -86,7 +89,7 @@ export function CommentsPanel() {
               background: filter === f ? 'var(--accent)' : 'var(--bg-hover)',
             }}
           >
-            {f.charAt(0).toUpperCase() + f.slice(1)}
+            {tr(f.charAt(0).toUpperCase() + f.slice(1))}
             {f === 'all' && ` (${comments.length})`}
             {f === 'unresolved' && ` (${comments.filter((c) => !c.resolved).length})`}
             {f === 'resolved' && ` (${comments.filter((c) => c.resolved).length})`}
@@ -98,9 +101,15 @@ export function CommentsPanel() {
       <div style={{ flex: 1, overflowY: 'auto', padding: 'var(--space-1)' }}>
         {filtered.length === 0 &&
           (comments.length === 0 ? (
-            <EmptyState message="No comments yet" hint="Use the Comment tool (C) to add annotations to the canvas." />
+            <EmptyState
+              message={tr('No comments yet')}
+              hint={tr('Use the Comment tool (C) to add annotations to the canvas.')}
+            />
           ) : (
-            <EmptyState message="No comments match this filter" hint="Try selecting a different filter above." />
+            <EmptyState
+              message={tr('No comments match this filter')}
+              hint={tr('Try selecting a different filter above.')}
+            />
           ))}
         {filtered.map((comment) => {
           const isExpanded = expandedId === comment.id
@@ -174,7 +183,7 @@ export function CommentsPanel() {
                   </div>
                   {comment.replies.length > 0 && !isExpanded && (
                     <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 2 }}>
-                      {comment.replies.length} {comment.replies.length === 1 ? 'reply' : 'replies'}
+                      {comment.replies.length} {comment.replies.length === 1 ? tr('reply') : tr('replies')}
                     </div>
                   )}
                 </div>
@@ -203,7 +212,7 @@ export function CommentsPanel() {
                     fontSize: 10,
                   }}
                 >
-                  {isExpanded ? 'Collapse' : 'Expand'}
+                  {isExpanded ? tr('Collapse') : tr('Expand')}
                 </button>
                 <button
                   onClick={(e) => {
@@ -220,7 +229,7 @@ export function CommentsPanel() {
                     fontSize: 10,
                   }}
                 >
-                  {comment.resolved ? 'Unresolve' : 'Resolve'}
+                  {comment.resolved ? tr('Unresolve') : tr('Resolve')}
                 </button>
                 <button
                   onClick={(e) => {
@@ -237,7 +246,7 @@ export function CommentsPanel() {
                     fontSize: 10,
                   }}
                 >
-                  Delete
+                  {tr('Delete')}
                 </button>
               </div>
 
@@ -280,7 +289,7 @@ export function CommentsPanel() {
                   <div style={{ display: 'flex', gap: 'var(--space-1)', marginTop: 'var(--space-2)' }}>
                     <input
                       type="text"
-                      placeholder="Reply..."
+                      placeholder={tr('Reply...')}
                       value={replyTexts[comment.id] ?? ''}
                       onChange={(e) => setReplyTexts((prev) => ({ ...prev, [comment.id]: e.target.value }))}
                       onKeyDown={(e) => {
@@ -312,7 +321,7 @@ export function CommentsPanel() {
                         fontSize: 11,
                       }}
                     >
-                      Send
+                      {tr('Send')}
                     </button>
                   </div>
                 </div>

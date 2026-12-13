@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { getLayerBBox } from '@/math/bbox'
 import { useEffect, useState, useCallback } from 'react'
@@ -252,6 +253,7 @@ const propValueStyle: React.CSSProperties = {
 // ── Components ──
 
 function PropertyRow({ name, value }: { name: string; value: string }) {
+  const tr = useLabel()
   const [copied, setCopied] = useState(false)
 
   const handleClick = useCallback(() => {
@@ -268,10 +270,10 @@ function PropertyRow({ name, value }: { name: string; value: string }) {
         ...rowStyle,
         background: copied ? 'rgba(74, 125, 255, 0.15)' : 'transparent',
       }}
-      title={`Click to copy: ${name}: ${value};`}
+      title={`${tr('Click to copy:')} ${name}: ${value};`}
     >
       <span style={propNameStyle}>{name}:</span>
-      <span style={propValueStyle}>{copied ? 'Copied!' : value}</span>
+      <span style={propValueStyle}>{copied ? tr('Copied!') : value}</span>
     </div>
   )
 }
@@ -395,6 +397,7 @@ function BoxModelDiagram({ layer, artboard }: { layer: Layer; artboard: Artboard
 }
 
 function SpacingSection({ layer, artboard }: { layer: Layer; artboard: Artboard }) {
+  const tr = useLabel()
   const bbox = getLayerBBox(layer, artboard)
 
   // Distance to artboard edges
@@ -437,7 +440,7 @@ function SpacingSection({ layer, artboard }: { layer: Layer; artboard: Artboard 
 
   return (
     <div>
-      <div style={sectionLabelStyle}>Spacing to Artboard</div>
+      <div style={sectionLabelStyle}>{tr('Spacing to Artboard')}</div>
       <PropertyRow name="top" value={`${toTop}px`} />
       <PropertyRow name="right" value={`${toRight}px`} />
       <PropertyRow name="bottom" value={`${toBottom}px`} />
@@ -445,7 +448,7 @@ function SpacingSection({ layer, artboard }: { layer: Layer; artboard: Artboard 
 
       {(nearestUp || nearestDown || nearestLeft || nearestRight) && (
         <>
-          <div style={{ ...sectionLabelStyle, marginTop: 8 }}>Nearest Siblings</div>
+          <div style={{ ...sectionLabelStyle, marginTop: 8 }}>{tr('Nearest Siblings')}</div>
           {nearestUp && <PropertyRow name={`up (${nearestUp.name})`} value={`${nearestUp.dist}px`} />}
           {nearestDown && <PropertyRow name={`down (${nearestDown.name})`} value={`${nearestDown.dist}px`} />}
           {nearestLeft && <PropertyRow name={`left (${nearestLeft.name})`} value={`${nearestLeft.dist}px`} />}
@@ -459,6 +462,7 @@ function SpacingSection({ layer, artboard }: { layer: Layer; artboard: Artboard 
 // ── Main Panel ──
 
 export function CSSInspectPanel() {
+  const tr = useLabel()
   const selection = useEditorStore((s) => s.selection)
   const setShowInspectOverlay = useEditorStore((s) => s.setShowInspectOverlay)
   const [allCopied, setAllCopied] = useState(false)
@@ -487,14 +491,16 @@ export function CSSInspectPanel() {
 
   if (!artboard) {
     return (
-      <div style={{ padding: 'var(--space-2, 8px)', color: 'var(--text-tertiary)', fontSize: 12 }}>No artboard</div>
+      <div style={{ padding: 'var(--space-2, 8px)', color: 'var(--text-tertiary)', fontSize: 12 }}>
+        {tr('No artboard')}
+      </div>
     )
   }
 
   if (!selectedLayer) {
     return (
       <div style={{ padding: 'var(--space-2, 8px)', color: 'var(--text-tertiary)', fontSize: 12, textAlign: 'center' }}>
-        Select a layer to inspect CSS properties
+        {tr('Select a layer to inspect CSS properties')}
       </div>
     )
   }
@@ -548,20 +554,20 @@ export function CSSInspectPanel() {
             color: allCopied ? '#fff' : 'var(--text-secondary)',
           }}
         >
-          {allCopied ? 'Copied!' : 'Copy All'}
+          {allCopied ? tr('Copied!') : tr('Copy All')}
         </button>
       </div>
 
       {/* Box Model */}
       <div>
-        <div style={sectionLabelStyle}>Box Model</div>
+        <div style={sectionLabelStyle}>{tr('Box Model')}</div>
         <BoxModelDiagram layer={selectedLayer} artboard={artboard} />
       </div>
 
       {/* Position & Size */}
       {positionProps.length > 0 && (
         <div>
-          <div style={sectionLabelStyle}>Position & Size</div>
+          <div style={sectionLabelStyle}>{tr('Position & Size')}</div>
           {positionProps.map((p) => (
             <PropertyRow key={p.name} name={p.name} value={p.value} />
           ))}
@@ -571,7 +577,7 @@ export function CSSInspectPanel() {
       {/* Typography */}
       {typographyProps.length > 0 && (
         <div>
-          <div style={sectionLabelStyle}>Typography</div>
+          <div style={sectionLabelStyle}>{tr('Typography')}</div>
           {typographyProps.map((p) => (
             <PropertyRow key={p.name} name={p.name} value={p.value} />
           ))}
@@ -581,7 +587,7 @@ export function CSSInspectPanel() {
       {/* Fill & Stroke */}
       {visualProps.length > 0 && (
         <div>
-          <div style={sectionLabelStyle}>Fill & Stroke</div>
+          <div style={sectionLabelStyle}>{tr('Fill & Stroke')}</div>
           {visualProps.map((p) => (
             <PropertyRow key={p.name} name={p.name} value={p.value} />
           ))}
@@ -593,7 +599,7 @@ export function CSSInspectPanel() {
 
       {/* Raw CSS preview */}
       <div>
-        <div style={sectionLabelStyle}>CSS Output</div>
+        <div style={sectionLabelStyle}>{tr('CSS Output')}</div>
         <pre
           style={{
             fontFamily: monoFont,

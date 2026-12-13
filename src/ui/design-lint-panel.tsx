@@ -1,3 +1,4 @@
+import { useLabel, formatLabel } from '@/i18n'
 import { useState, useCallback, useMemo } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import type { DesignDocument, Artboard, Layer, VectorLayer, TextLayer } from '@/types'
@@ -22,6 +23,7 @@ export interface LintFinding {
   ruleId: LintRuleId
   severity: LintSeverity
   description: string
+  details?: Record<string, string | number>
   layerId: string
   layerName: string
   artboardId: string
@@ -231,7 +233,9 @@ export function lintInconsistentSpacing(doc: DesignDocument): LintFinding[] {
             findings.push({
               ruleId: 'inconsistent-spacing',
               severity: 'warning',
-              description: `Horizontal spacing (${s.spacing.toFixed(1)}px) differs from average (${avgSpacing.toFixed(1)}px) in group of similar layers`,
+              description:
+                'Horizontal spacing ({spacing}px) differs from average ({average}px) in group of similar layers',
+              details: { spacing: s.spacing.toFixed(1), average: avgSpacing.toFixed(1) },
               layerId: f.flat.layer.id,
               layerName: f.flat.layer.name,
               artboardId: artboard.id,
@@ -260,7 +264,9 @@ export function lintInconsistentSpacing(doc: DesignDocument): LintFinding[] {
             findings.push({
               ruleId: 'inconsistent-spacing',
               severity: 'warning',
-              description: `Vertical spacing (${s.spacing.toFixed(1)}px) differs from average (${avgSpacing.toFixed(1)}px) in group of similar layers`,
+              description:
+                'Vertical spacing ({spacing}px) differs from average ({average}px) in group of similar layers',
+              details: { spacing: s.spacing.toFixed(1), average: avgSpacing.toFixed(1) },
               layerId: f.flat.layer.id,
               layerName: f.flat.layer.name,
               artboardId: artboard.id,
@@ -296,7 +302,8 @@ export function lintMisalignedLayers(doc: DesignDocument): LintFinding[] {
           findings.push({
             ruleId: 'misaligned-layers',
             severity: 'info',
-            description: `Left edge is ${leftDiff.toFixed(1)}px off from "${b.flat.layer.name}" — consider aligning`,
+            description: 'Left edge is {offset}px off from "{name}" — consider aligning',
+            details: { offset: leftDiff.toFixed(1), name: b.flat.layer.name },
             layerId: a.flat.layer.id,
             layerName: a.flat.layer.name,
             artboardId: artboard.id,
@@ -317,7 +324,8 @@ export function lintMisalignedLayers(doc: DesignDocument): LintFinding[] {
           findings.push({
             ruleId: 'misaligned-layers',
             severity: 'info',
-            description: `Top edge is ${topDiff.toFixed(1)}px off from "${b.flat.layer.name}" — consider aligning`,
+            description: 'Top edge is {offset}px off from "{name}" — consider aligning',
+            details: { offset: topDiff.toFixed(1), name: b.flat.layer.name },
             layerId: a.flat.layer.id,
             layerName: a.flat.layer.name,
             artboardId: artboard.id,
@@ -340,7 +348,8 @@ export function lintMisalignedLayers(doc: DesignDocument): LintFinding[] {
           findings.push({
             ruleId: 'misaligned-layers',
             severity: 'info',
-            description: `Right edge is ${rightDiff.toFixed(1)}px off from "${b.flat.layer.name}" — consider aligning`,
+            description: 'Right edge is {offset}px off from "{name}" — consider aligning',
+            details: { offset: rightDiff.toFixed(1), name: b.flat.layer.name },
             layerId: a.flat.layer.id,
             layerName: a.flat.layer.name,
             artboardId: artboard.id,
@@ -363,7 +372,8 @@ export function lintMisalignedLayers(doc: DesignDocument): LintFinding[] {
           findings.push({
             ruleId: 'misaligned-layers',
             severity: 'info',
-            description: `Bottom edge is ${bottomDiff.toFixed(1)}px off from "${b.flat.layer.name}" — consider aligning`,
+            description: 'Bottom edge is {offset}px off from "{name}" — consider aligning',
+            details: { offset: bottomDiff.toFixed(1), name: b.flat.layer.name },
             layerId: a.flat.layer.id,
             layerName: a.flat.layer.name,
             artboardId: artboard.id,
@@ -467,7 +477,8 @@ export function lintDuplicateColors(doc: DesignDocument): LintFinding[] {
           findings.push({
             ruleId: 'duplicate-colors',
             severity: 'warning',
-            description: `Color ${colorA} is very similar to ${colorB} (delta ${delta.toFixed(1)}) — consider consolidating`,
+            description: 'Color {first} is very similar to {second} (delta {delta}) — consider consolidating',
+            details: { first: colorA, second: colorB, delta: delta.toFixed(1) },
             layerId: ref.layerId,
             layerName: ref.layerName,
             artboardId: ref.artboardId,
@@ -522,7 +533,8 @@ export function lintFontInconsistency(doc: DesignDocument): LintFinding[] {
           findings.push({
             ruleId: 'font-inconsistency',
             severity: 'warning',
-            description: `Font family "${ti.layer.fontFamily}" is similar to "${familyGroups.get(a)![0]!.layer.fontFamily}" — consider standardizing`,
+            description: 'Font family "{font}" is similar to "{other}" — consider standardizing',
+            details: { font: ti.layer.fontFamily, other: familyGroups.get(a)![0]!.layer.fontFamily },
             layerId: ti.layer.id,
             layerName: ti.layer.name,
             artboardId: ti.artboardId,
@@ -551,7 +563,8 @@ export function lintFontInconsistency(doc: DesignDocument): LintFinding[] {
         findings.push({
           ruleId: 'font-inconsistency',
           severity: 'info',
-          description: `Font size ${ti.layer.fontSize}px is close to ${sizeA}px used elsewhere — consider standardizing`,
+          description: 'Font size {size}px is close to {other}px used elsewhere — consider standardizing',
+          details: { size: ti.layer.fontSize, other: sizeA },
           layerId: ti.layer.id,
           layerName: ti.layer.name,
           artboardId: ti.artboardId,
@@ -727,6 +740,7 @@ const DEFAULT_ENABLED_RULES = new Set<LintRuleId>([
 ])
 
 export function DesignLintPanel() {
+  const tr = useLabel()
   const doc = useEditorStore((s) => s.document)
   const selectLayer = useEditorStore((s) => s.selectLayer)
   const deleteLayer = useEditorStore((s) => s.deleteLayer)
@@ -853,7 +867,7 @@ export function DesignLintPanel() {
           fontWeight: 600,
         }}
       >
-        Scan Design
+        {tr('Scan Design')}
       </button>
 
       {/* Rule toggle button */}
@@ -869,7 +883,7 @@ export function DesignLintPanel() {
           fontSize: 11,
         }}
       >
-        {showRuleConfig ? 'Hide Rules' : 'Configure Rules'}
+        {showRuleConfig ? tr('Hide Rules') : tr('Configure Rules')}
       </button>
 
       {/* Rule config */}
@@ -900,7 +914,7 @@ export function DesignLintPanel() {
                 onChange={() => toggleRule(rule.id)}
                 style={{ margin: 0 }}
               />
-              {rule.label}
+              {tr(rule.label)}
             </label>
           ))}
         </div>
@@ -918,8 +932,8 @@ export function DesignLintPanel() {
           }}
         >
           {findings.length === 0
-            ? 'No issues found'
-            : `${warningCount} warning${warningCount !== 1 ? 's' : ''}, ${infoCount} suggestion${infoCount !== 1 ? 's' : ''}`}
+            ? tr('No issues found')
+            : `${warningCount} ${tr(warningCount === 1 ? 'warning' : 'warnings')}, ${infoCount} ${tr(infoCount === 1 ? 'suggestion' : 'suggestions')}`}
         </div>
       )}
 
@@ -931,60 +945,64 @@ export function DesignLintPanel() {
             return (
               <div key={rule.id}>
                 <div style={sectionHeaderStyle}>
-                  {rule.label} ({rulefindings.length})
+                  {tr(rule.label)} ({rulefindings.length})
                 </div>
-                {rulefindings.map((finding, idx) => (
-                  <div
-                    key={`${finding.layerId}-${idx}`}
-                    style={findingRowStyle}
-                    onMouseEnter={(e) => {
-                      ;(e.currentTarget as HTMLDivElement).style.background = 'var(--bg-hover, rgba(255,255,255,0.08))'
-                    }}
-                    onMouseLeave={(e) => {
-                      ;(e.currentTarget as HTMLDivElement).style.background = 'transparent'
-                    }}
-                    onClick={() => handleFindingClick(finding)}
-                  >
-                    <SeverityIcon severity={finding.severity} />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 11,
-                          color: 'var(--text-primary)',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                        title={finding.description}
-                      >
-                        {finding.description}
+                {rulefindings.map((finding, idx) => {
+                  const message = formatLabel(tr(finding.description), finding.details ?? {})
+                  return (
+                    <div
+                      key={`${finding.layerId}-${idx}`}
+                      style={findingRowStyle}
+                      onMouseEnter={(e) => {
+                        ;(e.currentTarget as HTMLDivElement).style.background =
+                          'var(--bg-hover, rgba(255,255,255,0.08))'
+                      }}
+                      onMouseLeave={(e) => {
+                        ;(e.currentTarget as HTMLDivElement).style.background = 'transparent'
+                      }}
+                      onClick={() => handleFindingClick(finding)}
+                    >
+                      <SeverityIcon severity={finding.severity} />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--text-primary)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                          title={message}
+                        >
+                          {message}
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>{finding.layerName}</div>
                       </div>
-                      <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>{finding.layerName}</div>
+                      {finding.fixAction && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleFix(finding)
+                          }}
+                          style={{
+                            padding: '2px 8px',
+                            border: '1px solid var(--border-subtle)',
+                            borderRadius: 'var(--radius-sm, 4px)',
+                            background: 'transparent',
+                            color: 'var(--accent)',
+                            cursor: 'pointer',
+                            fontSize: 10,
+                            fontWeight: 600,
+                            flexShrink: 0,
+                          }}
+                          title={tr('Auto-fix this issue')}
+                        >
+                          {tr('Fix')}
+                        </button>
+                      )}
                     </div>
-                    {finding.fixAction && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleFix(finding)
-                        }}
-                        style={{
-                          padding: '2px 8px',
-                          border: '1px solid var(--border-subtle)',
-                          borderRadius: 'var(--radius-sm, 4px)',
-                          background: 'transparent',
-                          color: 'var(--accent)',
-                          cursor: 'pointer',
-                          fontSize: 10,
-                          fontWeight: 600,
-                          flexShrink: 0,
-                        }}
-                        title="Auto-fix this issue"
-                      >
-                        Fix
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )
           })}

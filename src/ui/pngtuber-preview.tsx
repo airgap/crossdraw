@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useRef, useEffect, useState, useMemo, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import type { Layer, Artboard } from '@/types'
@@ -75,6 +76,7 @@ function renderLayerToContext(
 }
 
 export function PNGTuberPreview() {
+  const tr = useLabel()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const document = useEditorStore((s) => s.document)
   const viewport = useEditorStore((s) => s.viewport)
@@ -190,7 +192,7 @@ export function PNGTuberPreview() {
           color: 'var(--text-tertiary)',
         }}
       >
-        PNGtuber mode is not enabled
+        {tr('PNGtuber mode is not enabled')}
       </div>
     )
   }
@@ -246,7 +248,7 @@ export function PNGTuberPreview() {
             fontWeight: 'bold',
           }}
         >
-          Expression
+          {tr('Expression')}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
           {expressions.map((expr) => (
@@ -277,7 +279,7 @@ export function PNGTuberPreview() {
               }
             }}
           />
-          <span>Simulate Talking</span>
+          <span>{tr('Simulate Talking')}</span>
         </label>
       </div>
 
@@ -291,7 +293,8 @@ export function PNGTuberPreview() {
             fontWeight: 'bold',
           }}
         >
-          Visible Layers ({visibleLayers.length})
+          {tr('Visible Layers (')}
+          {visibleLayers.length})
         </div>
         <div style={{ maxHeight: '120px', overflow: 'auto' }}>
           {visibleLayers.map((layer) => (

@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { v4 as uuid } from 'uuid'
 import { segmentsToPath2D } from '@/math/path'
 import { getPathBBox } from '@/math/bbox'
@@ -474,8 +475,17 @@ export async function importPDF(
         await page.render({ canvas: null, canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport }).promise
         state.alpha = 1
         imageLayer(ctx.getImageData(0, 0, width, height), { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 })
-        warnings.add(`Page ${n} contains complex content and will become a single image.`)
-      } else if (tiles.size) warnings.add(`Page ${n} uses repeating image tiles with editable vector boundaries.`)
+        warnings.add(
+          translateLabel('Page {n} contains complex content and will become a single image.').replace('{n}', () =>
+            String(n),
+          ),
+        )
+      } else if (tiles.size)
+        warnings.add(
+          translateLabel('Page {n} uses repeating image tiles with editable vector boundaries.').replace('{n}', () =>
+            String(n),
+          ),
+        )
       artboards.push({ id: uuid(), name: `Page ${n}`, x, y: 0, width, height, backgroundColor: '#ffffff', layers })
       x += width + 64
       page.cleanup()

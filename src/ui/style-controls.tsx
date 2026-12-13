@@ -27,6 +27,50 @@ export function AdjustmentControls({
   const [channel, setChannel] = useState<'red' | 'green' | 'blue'>('red')
   const ranges = ['reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas', 'whites', 'neutrals', 'blacks'] as const
   const [range, setRange] = useState<(typeof ranges)[number]>('reds')
+  if (params.kind === 'color-adjust' && params.adjustType === 'vibrance')
+    return (
+      <StyleSlider
+        label={tr('Saturation')}
+        min={-100}
+        max={100}
+        value={params.vibranceSaturation ?? 0}
+        onChange={(vibranceSaturation) => change({ vibranceSaturation })}
+      />
+    )
+  if (params.kind === 'black-white')
+    return (
+      <>
+        {(['reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas'] as const).map((key) => (
+          <StyleSlider
+            key={key}
+            label={tr(key)}
+            min={-300}
+            max={300}
+            value={params[key]}
+            onChange={(value) => change({ [key]: value })}
+          />
+        ))}
+        <div style={row}>
+          <label>
+            <input
+              type="checkbox"
+              checked={params.tintColor !== undefined}
+              onChange={(e) => change({ tintColor: e.currentTarget.checked ? '#c59b69' : undefined })}
+            />{' '}
+            {tr('Tint')}
+          </label>
+          {params.tintColor && (
+            <input
+              aria-label={tr('Tint')}
+              style={input}
+              type="color"
+              value={params.tintColor}
+              onChange={(e) => change({ tintColor: e.currentTarget.value })}
+            />
+          )}
+        </div>
+      </>
+    )
   if (params.kind === 'gradient-map')
     return (
       <>
@@ -126,6 +170,7 @@ export function AdjustmentControls({
     )
   if (params.kind === 'color-adjust' && params.adjustType === 'channel-mixer') {
     const matrix = params.channelMatrix ?? { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 }
+    const gray = params.channelGray
     const curves = params[stage]
     const points: [number, number][] = curves?.[channel] ?? [
       [0, 0],
@@ -142,25 +187,56 @@ export function AdjustmentControls({
     }
     return (
       <>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))' }}>
-          {(Object.keys(matrix) as (keyof typeof matrix)[]).map((key) => (
-            <label key={key}>
-              {key.toUpperCase()}
-              <input
-                style={{ ...field, width: '95%' }}
-                type="number"
-                step=".01"
-                min="-4"
-                max="4"
-                value={matrix[key]}
-                onChange={(e) => {
-                  if (Number.isFinite(e.currentTarget.valueAsNumber))
-                    change({ channelMatrix: { ...matrix, [key]: e.currentTarget.valueAsNumber } })
-                }}
-              />
-            </label>
-          ))}
-        </div>
+        <label>
+          <input
+            type="checkbox"
+            checked={!!gray}
+            onChange={(e) =>
+              change(
+                e.currentTarget.checked
+                  ? { channelGray: [0.3, 0.59, 0.11], channelMatrix: undefined }
+                  : { channelGray: undefined },
+              )
+            }
+          />{' '}
+          {tr('Monochrome')}
+        </label>
+        {gray ? (
+          (['Red', 'Green', 'Blue'] as const).map((label, i) => (
+            <StyleSlider
+              key={label}
+              label={tr(label)}
+              min={-200}
+              max={200}
+              value={Math.round(gray[i]! * 100)}
+              onChange={(v) => {
+                const channelGray: typeof gray = [...gray]
+                channelGray[i] = v / 100
+                change({ channelGray })
+              }}
+            />
+          ))
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))' }}>
+            {(Object.keys(matrix) as (keyof typeof matrix)[]).map((key) => (
+              <label key={key}>
+                {key.toUpperCase()}
+                <input
+                  style={{ ...field, width: '95%' }}
+                  type="number"
+                  step=".01"
+                  min="-4"
+                  max="4"
+                  value={matrix[key]}
+                  onChange={(e) => {
+                    if (Number.isFinite(e.currentTarget.valueAsNumber))
+                      change({ channelMatrix: { ...matrix, [key]: e.currentTarget.valueAsNumber } })
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+        )}
         <label style={row}>
           {tr('Curves')}
           <select style={field} value={stage} onChange={(e) => setStage(e.currentTarget.value as typeof stage)}>

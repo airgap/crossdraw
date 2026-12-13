@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import React, { useState, useMemo } from 'react'
 import { applyConstraints } from '@/tools/constraints'
 import type { Artboard, BaseLayer } from '@/types'
@@ -103,6 +104,7 @@ export function DevicePreview({
   containerHeight = 600,
   showFrame = true,
 }: DevicePreviewProps): React.JSX.Element {
+  const tr = useLabel()
   const [selectedCategory, setSelectedCategory] = useState<DevicePreset['category'] | 'all'>('all')
 
   const presets = useMemo(() => {
@@ -153,7 +155,7 @@ export function DevicePreview({
               height: 'var(--height-button-sm)',
             }}
           >
-            {cat === 'all' ? 'All' : cat.charAt(0).toUpperCase() + cat.slice(1)}
+            {cat === 'all' ? tr('All') : cat.charAt(0).toUpperCase() + cat.slice(1)}
           </button>
         ))}
       </div>
@@ -199,7 +201,7 @@ export function DevicePreview({
                   color: 'var(--text-disabled)',
                 }}
               >
-                Preview
+                {tr('Preview')}
               </div>
             </div>
           </div>

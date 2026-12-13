@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import type { ConnectionState } from '@/collab/collab-provider'
@@ -27,6 +28,7 @@ const STATUS_COLORS: Record<ConnectionState, string> = {
 }
 
 export function CollabPanel() {
+  const tr = useLabel()
   const collabProvider = useEditorStore((s) => s.collabProvider)
   const collabPresences = useEditorStore((s) => s.collabPresences)
   const startCollabSession = useEditorStore((s) => s.startCollabSession)
@@ -101,12 +103,12 @@ export function CollabPanel() {
       {/* Session Configuration */}
       {!isActive && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-          <label style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>Room ID</label>
+          <label style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>{tr('Room ID')}</label>
           <input
             type="text"
             value={roomId}
             onChange={(e) => setRoomId(e.target.value)}
-            placeholder="Enter room ID"
+            placeholder={tr('Enter room ID')}
             style={{
               background: 'var(--bg-input)',
               border: '1px solid var(--border-default)',
@@ -119,7 +121,7 @@ export function CollabPanel() {
           />
 
           <label style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)', marginTop: 4 }}>
-            Server URL
+            {tr('Server URL')}
           </label>
           <input
             type="text"
@@ -153,7 +155,7 @@ export function CollabPanel() {
                 opacity: !roomId.trim() || !serverUrl.trim() ? 0.5 : 1,
               }}
             >
-              Start Session
+              {tr('Start Session')}
             </button>
             <button
               onClick={handleJoin}
@@ -170,7 +172,7 @@ export function CollabPanel() {
                 opacity: !roomId.trim() || !serverUrl.trim() ? 0.5 : 1,
               }}
             >
-              Join Session
+              {tr('Join Session')}
             </button>
           </div>
         </div>
@@ -191,7 +193,7 @@ export function CollabPanel() {
             }}
           >
             <div>
-              <div style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>Room</div>
+              <div style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>{tr('Room')}</div>
               <div style={{ color: 'var(--text-primary)', fontFamily: 'monospace' }}>{collabProvider.roomId}</div>
             </div>
           </div>
@@ -199,7 +201,8 @@ export function CollabPanel() {
           {/* Connected Users */}
           <div style={{ marginTop: 'var(--space-2)' }}>
             <div style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)', marginBottom: 6 }}>
-              Connected Users ({collabPresences.length + 1})
+              {tr('Connected Users (')}
+              {collabPresences.length + 1})
             </div>
 
             {/* Self */}
@@ -220,7 +223,7 @@ export function CollabPanel() {
                   flexShrink: 0,
                 }}
               />
-              <span style={{ color: 'var(--text-primary)' }}>You</span>
+              <span style={{ color: 'var(--text-primary)' }}>{tr('You')}</span>
             </div>
 
             {/* Remote users */}
@@ -246,7 +249,7 @@ export function CollabPanel() {
                 <span style={{ color: 'var(--text-primary)' }}>{p.name}</span>
                 {p.selectedLayerIds.length > 0 && (
                   <span style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>
-                    ({p.selectedLayerIds.length} selected)
+                    ({p.selectedLayerIds.length} {tr('selected)')}
                   </span>
                 )}
               </div>
@@ -268,7 +271,7 @@ export function CollabPanel() {
                 fontSize: 'var(--font-size-base)',
               }}
             >
-              {copied ? 'Copied!' : 'Copy Invite Link'}
+              {copied ? tr('Copied!') : tr('Copy Invite Link')}
             </button>
           </div>
 
@@ -285,7 +288,7 @@ export function CollabPanel() {
               marginTop: 'var(--space-1)',
             }}
           >
-            Leave Session
+            {tr('Leave Session')}
           </button>
         </div>
       )}

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { CelTimeline } from './cel-timeline'
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { v4 as uuid } from 'uuid'
@@ -65,6 +66,7 @@ const EASING_OPTIONS: Keyframe['easing'][] = ['linear', 'ease-in', 'ease-out', '
 // ── Component ──
 
 export function AnimationTimeline() {
+  const tr = useLabel()
   const doc = useEditorStore((s) => s.document)
   const selection = useEditorStore((s) => s.selection)
   const updateLayer = useEditorStore((s) => s.updateLayer)
@@ -443,13 +445,15 @@ export function AnimationTimeline() {
           padding: '4px 8px',
           borderBottom: '1px solid var(--border-subtle)',
           flexShrink: 0,
-          height: HEADER_HEIGHT,
+          minHeight: HEADER_HEIGHT,
+          overflowX: 'auto',
+          whiteSpace: 'nowrap',
         }}
       >
         {/* Play/Pause */}
         <button
           onClick={handlePlayPause}
-          title={playing ? 'Pause' : 'Play'}
+          title={playing ? tr('Pause') : tr('Play')}
           style={{
             background: playing ? 'var(--bg-active)' : 'var(--bg-hover)',
             border: '1px solid var(--border-default)',
@@ -457,6 +461,7 @@ export function AnimationTimeline() {
             color: 'var(--text-primary)',
             cursor: 'pointer',
             padding: '2px 8px',
+            flexShrink: 0,
             fontSize: 14,
             lineHeight: 1,
           }}
@@ -470,7 +475,7 @@ export function AnimationTimeline() {
         {/* Add Keyframe */}
         <button
           onClick={handleAddKeyframe}
-          title="Add Keyframe at current time"
+          title={tr('Add Keyframe at current time')}
           disabled={selection.layerIds.length === 0}
           style={{
             background: 'var(--bg-hover)',
@@ -479,16 +484,17 @@ export function AnimationTimeline() {
             color: selection.layerIds.length > 0 ? 'var(--text-primary)' : 'var(--text-disabled)',
             cursor: selection.layerIds.length > 0 ? 'pointer' : 'default',
             padding: '2px 8px',
+            flexShrink: 0,
             fontSize: 'var(--font-size-sm)',
           }}
         >
-          + Keyframe
+          {tr('+ Keyframe')}
         </button>
 
         {/* Delete Keyframe */}
         <button
           onClick={handleDeleteKeyframe}
-          title="Delete selected keyframe"
+          title={tr('Delete selected keyframe')}
           disabled={!selectedKeyframeId}
           style={{
             background: 'var(--bg-hover)',
@@ -497,10 +503,11 @@ export function AnimationTimeline() {
             color: selectedKeyframeId ? 'var(--text-primary)' : 'var(--text-disabled)',
             cursor: selectedKeyframeId ? 'pointer' : 'default',
             padding: '2px 8px',
+            flexShrink: 0,
             fontSize: 'var(--font-size-sm)',
           }}
         >
-          Delete
+          {tr('Delete')}
         </button>
 
         {/* Spacer */}
@@ -508,7 +515,7 @@ export function AnimationTimeline() {
 
         {/* Duration input */}
         <label style={{ color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 4 }}>
-          Duration:
+          {tr('Duration:')}
           <input
             type="number"
             min={100}
@@ -531,7 +538,7 @@ export function AnimationTimeline() {
         {/* Loop toggle */}
         <button
           onClick={handleToggleLoop}
-          title="Toggle loop"
+          title={tr('Toggle loop')}
           style={{
             background: selectedTrack?.loop ? 'var(--bg-active)' : 'var(--bg-hover)',
             border: '1px solid var(--border-default)',
@@ -542,7 +549,7 @@ export function AnimationTimeline() {
             fontSize: 'var(--font-size-sm)',
           }}
         >
-          Loop
+          {tr('Loop')}
         </button>
       </div>
 
@@ -580,7 +587,7 @@ export function AnimationTimeline() {
             >
               {layer.name}
               {layer.animation?.loop && (
-                <span style={{ marginLeft: 4, color: 'var(--text-disabled)', fontSize: 9 }}>[loop]</span>
+                <span style={{ marginLeft: 4, color: 'var(--text-disabled)', fontSize: 9 }}>{tr('[loop]')}</span>
               )}
             </div>
           ))}
@@ -763,7 +770,7 @@ export function AnimationTimeline() {
                 fontSize: 'var(--font-size-sm)',
               }}
             >
-              Select a layer and click "+ Keyframe" to start animating
+              {tr('Select a layer and click "+ Keyframe" to start animating')}
             </div>
           )}
         </div>
@@ -794,7 +801,7 @@ export function AnimationTimeline() {
               letterSpacing: 1,
             }}
           >
-            Easing
+            {tr('Easing')}
           </div>
           {EASING_OPTIONS.map((easing) => (
             <div

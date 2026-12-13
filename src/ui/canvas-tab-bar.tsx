@@ -1,6 +1,8 @@
+import { useLabel } from '@/i18n'
 import { useEditorStore } from '@/store/editor.store'
 
 export function CanvasTabBar() {
+  const tr = useLabel()
   const artboards = useEditorStore((s) => s.document.artboards)
   const activeTabId = useEditorStore((s) => s.activeTabId)
   const switchTab = useEditorStore((s) => s.switchTab)
@@ -43,7 +45,7 @@ export function CanvasTabBar() {
           whiteSpace: 'nowrap',
         }}
       >
-        Canvas
+        {tr('Canvas')}
       </div>
 
       {/* Infinite artboard tabs */}
@@ -95,7 +97,7 @@ export function CanvasTabBar() {
                 ;(e.currentTarget as HTMLElement).style.background = 'transparent'
                 ;(e.currentTarget as HTMLElement).style.color = 'var(--text-tertiary)'
               }}
-              title="Convert back to bounded artboard"
+              title={tr('Convert back to bounded artboard')}
             >
               ✕
             </span>

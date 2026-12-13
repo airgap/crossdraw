@@ -34,6 +34,7 @@ export function sampleColor(
   canvas: HTMLCanvasElement,
   screenX: number,
   screenY: number,
+  working?: { x: number; y: number; image: ImageData },
 ): { hex: string; opacity: number } {
   const ctx = canvas.getContext('2d')
   if (!ctx) return { hex: '#000000', opacity: 0 }
@@ -43,7 +44,17 @@ export function sampleColor(
   const x = Math.round((screenX - rect.left) * dpr)
   const y = Math.round((screenY - rect.top) * dpr)
 
-  const pixel = ctx.getImageData(x, y, 1, 1).data
+  let pixel: Uint8ClampedArray
+  if (
+    working &&
+    x >= working.x &&
+    y >= working.y &&
+    x < working.x + working.image.width &&
+    y < working.y + working.image.height
+  ) {
+    const offset = ((y - working.y) * working.image.width + x - working.x) * 4
+    pixel = working.image.data.subarray(offset, offset + 4)
+  } else pixel = ctx.getImageData(x, y, 1, 1).data
   const r = pixel[0]!
   const g = pixel[1]!
   const b = pixel[2]!

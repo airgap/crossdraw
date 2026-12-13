@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEditorStore } from '@/store/editor.store'
 import {
   alignLeft,
@@ -48,6 +49,7 @@ const distIcons = {
 }
 
 export function AlignPanel() {
+  const tr = useLabel()
   const selCount = useEditorStore((s) => s.selection.layerIds.length)
   const [toArtboard, setToArtboard] = useState(false)
 
@@ -85,7 +87,7 @@ export function AlignPanel() {
             color: !toArtboard ? '#fff' : 'var(--text-secondary)',
           }}
         >
-          Selection
+          {tr('Selection')}
         </button>
         <button
           onClick={() => setToArtboard(true)}
@@ -100,7 +102,7 @@ export function AlignPanel() {
             color: toArtboard ? '#fff' : 'var(--text-secondary)',
           }}
         >
-          Artboard
+          {tr('Artboard')}
         </button>
       </div>
 
@@ -115,14 +117,14 @@ export function AlignPanel() {
             letterSpacing: '0.5px',
           }}
         >
-          Align
+          {tr('Align')}
         </div>
         <div style={{ display: 'flex', gap: 2 }}>
           <button
             disabled={alignDisabled}
             onClick={() => alignLeft(toArtboard)}
             style={btnStyle(alignDisabled)}
-            title="Align Left"
+            title={tr('Align Left')}
           >
             <AlignIcon d={alignIcons.left} />
           </button>
@@ -130,7 +132,7 @@ export function AlignPanel() {
             disabled={alignDisabled}
             onClick={() => alignCenterH(toArtboard)}
             style={btnStyle(alignDisabled)}
-            title="Align Center"
+            title={tr('Align Center')}
           >
             <AlignIcon d={alignIcons.centerH} />
           </button>
@@ -138,7 +140,7 @@ export function AlignPanel() {
             disabled={alignDisabled}
             onClick={() => alignRight(toArtboard)}
             style={btnStyle(alignDisabled)}
-            title="Align Right"
+            title={tr('Align Right')}
           >
             <AlignIcon d={alignIcons.right} />
           </button>
@@ -146,7 +148,7 @@ export function AlignPanel() {
             disabled={alignDisabled}
             onClick={() => alignTop(toArtboard)}
             style={btnStyle(alignDisabled)}
-            title="Align Top"
+            title={tr('Align Top')}
           >
             <AlignIcon d={alignIcons.top} />
           </button>
@@ -154,7 +156,7 @@ export function AlignPanel() {
             disabled={alignDisabled}
             onClick={() => alignMiddleV(toArtboard)}
             style={btnStyle(alignDisabled)}
-            title="Align Middle"
+            title={tr('Align Middle')}
           >
             <AlignIcon d={alignIcons.middleV} />
           </button>
@@ -162,7 +164,7 @@ export function AlignPanel() {
             disabled={alignDisabled}
             onClick={() => alignBottom(toArtboard)}
             style={btnStyle(alignDisabled)}
-            title="Align Bottom"
+            title={tr('Align Bottom')}
           >
             <AlignIcon d={alignIcons.bottom} />
           </button>
@@ -180,14 +182,14 @@ export function AlignPanel() {
             letterSpacing: '0.5px',
           }}
         >
-          Distribute
+          {tr('Distribute')}
         </div>
         <div style={{ display: 'flex', gap: 2 }}>
           <button
             disabled={distDisabled}
             onClick={() => distributeH()}
             style={btnStyle(distDisabled)}
-            title="Distribute Horizontally"
+            title={tr('Distribute Horizontally')}
           >
             <AlignIcon d={distIcons.h} />
           </button>
@@ -195,7 +197,7 @@ export function AlignPanel() {
             disabled={distDisabled}
             onClick={() => distributeV()}
             style={btnStyle(distDisabled)}
-            title="Distribute Vertically"
+            title={tr('Distribute Vertically')}
           >
             <AlignIcon d={distIcons.v} />
           </button>
@@ -203,7 +205,7 @@ export function AlignPanel() {
             disabled={distDisabled}
             onClick={() => distributeSpacingH()}
             style={btnStyle(distDisabled)}
-            title="Distribute Spacing H"
+            title={tr('Distribute Spacing H')}
           >
             <AlignIcon d={distIcons.spacingH} />
           </button>
@@ -211,7 +213,7 @@ export function AlignPanel() {
             disabled={distDisabled}
             onClick={() => distributeSpacingV()}
             style={btnStyle(distDisabled)}
-            title="Distribute Spacing V"
+            title={tr('Distribute Spacing V')}
           >
             <AlignIcon d={distIcons.spacingV} />
           </button>

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect } from 'react'
 
 const R2_BASE = '/releases'
@@ -233,6 +234,7 @@ function detectPlatform(): string {
 }
 
 export function DownloadPage() {
+  const tr = useLabel()
   const [hovered, setHovered] = useState<string | null>(null)
   const platform = detectPlatform()
 
@@ -294,7 +296,7 @@ export function DownloadPage() {
           onMouseEnter={(e) => (e.currentTarget.style.color = '#fff')}
           onMouseLeave={(e) => (e.currentTarget.style.color = '#888')}
         >
-          Open Editor
+          {tr('Open Editor')}
         </a>
       </nav>
 
@@ -309,10 +311,10 @@ export function DownloadPage() {
             color: '#fff',
           }}
         >
-          Download Crossdraw
+          {tr('Download Crossdraw')}
         </h1>
         <p style={{ fontSize: 18, color: '#888', marginTop: 12, maxWidth: 500, marginInline: 'auto' }}>
-          Vector &amp; raster design editor. Desktop app, mobile, or standalone server.
+          {tr('Vector & raster design editor. Desktop app, mobile, or standalone server.')}
         </p>
       </div>
 
@@ -339,7 +341,7 @@ export function DownloadPage() {
             onMouseLeave={(e) => (e.currentTarget.style.background = '#2563eb')}
           >
             <recommended.icon size={24} />
-            Download for {recommended.platform}
+            {tr('Download for')} {recommended.platform}
           </button>
           <div style={{ color: '#666', fontSize: 13, marginTop: 8 }}>{recommended.filename}</div>
         </div>
@@ -359,7 +361,7 @@ export function DownloadPage() {
           }}
         >
           <MonitorIcon size={22} />
-          Desktop App
+          {tr('Desktop App')}
         </h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12 }}>
           {desktopReleases.map((r) => (
@@ -393,7 +395,7 @@ export function DownloadPage() {
             <rect x="5" y="2" width="14" height="20" rx="2" />
             <line x1="12" y1="18" x2="12.01" y2="18" />
           </svg>
-          Mobile
+          {tr('Mobile')}
         </h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12 }}>
           {mobileReleases.map((r) => (
@@ -415,10 +417,10 @@ export function DownloadPage() {
           }}
         >
           <ServerIcon size={22} />
-          Standalone Server
+          {tr('Standalone Server')}
         </h2>
         <p style={{ color: '#888', fontSize: 14, marginBottom: 16 }}>
-          Single-binary web server with embedded assets. Run it anywhere, access Crossdraw from your browser.
+          {tr('Single-binary web server with embedded assets. Run it anywhere, access Crossdraw from your browser.')}
         </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12 }}>
           {serverReleases.map((r) => (
@@ -453,10 +455,10 @@ export function DownloadPage() {
             <rect x="3" y="8.5" width="18" height="13" rx="2" />
             <path d="M8 15h8" />
           </svg>
-          Editor Extensions
+          {tr('Editor Extensions')}
         </h2>
         <p style={{ color: '#888', fontSize: 14, marginBottom: 16 }}>
-          Edit image assets directly inside your IDE with multiplayer support. Install via{' '}
+          {tr('Edit image assets directly inside your IDE with multiplayer support. Install via')}{' '}
           <code style={{ background: '#1a1a1a', padding: '2px 6px', borderRadius: 4, fontSize: 13 }}>
             code --install-extension crossdraw-vscode-0.1.0.vsix
           </code>
@@ -482,7 +484,7 @@ export function DownloadPage() {
           fontSize: 13,
         }}
       >
-        Built by airgap
+        {tr('Built by airgap')}
       </div>
     </div>
   )
@@ -497,6 +499,7 @@ function DownloadCard({
   hovered: boolean
   onHover: (f: string | null) => void
 }) {
+  const tr = useLabel()
   const Icon = release.icon
   const isBuiltIn = !release.filename
   const key = release.filename || release.name
@@ -528,7 +531,7 @@ function DownloadCard({
       <div>
         <div style={{ fontWeight: 600, fontSize: 14 }}>{release.name}</div>
         <div style={{ color: '#666', fontSize: 12 }}>
-          {isBuiltIn ? 'Built-in — no install needed' : release.filename}
+          {isBuiltIn ? tr('Built-in — no install needed') : release.filename}
         </div>
       </div>
     </button>

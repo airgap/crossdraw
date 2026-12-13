@@ -1,3 +1,4 @@
+import { useLanguage, useLabel, translateLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import {
@@ -13,9 +14,9 @@ import type { SymbolDefinition } from '@/types'
 
 // ── Helpers ──
 
-function formatDate(iso: string): string {
+function formatDate(iso: string, locale: string): string {
   try {
-    return new Date(iso).toLocaleDateString(undefined, {
+    return new Date(iso).toLocaleDateString(locale, {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -28,6 +29,8 @@ function formatDate(iso: string): string {
 // ── Component ──
 
 export function LibraryPanel() {
+  const tr = useLabel()
+  const locale = useLanguage((s) => s.locale)
   const [libraries, setLibraries] = useState<LibraryEntry[]>([])
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [expandedData, setExpandedData] = useState<LibraryData | null>(null)
@@ -43,7 +46,7 @@ export function LibraryPanel() {
   const refresh = useCallback(async () => {
     const config = getCloudConfig()
     if (!config.serverUrl) {
-      setError('No cloud server configured. Set a server URL in cloud settings.')
+      setError(translateLabel('No cloud server configured. Set a server URL in cloud settings.'))
       return
     }
     setLoading(true)
@@ -52,7 +55,7 @@ export function LibraryPanel() {
       const result = await listLibraries(config)
       setLibraries(result)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load libraries')
+      setError(err instanceof Error ? err.message : translateLabel('Failed to load libraries'))
     } finally {
       setLoading(false)
     }
@@ -65,12 +68,12 @@ export function LibraryPanel() {
   const handlePublish = useCallback(async () => {
     const config = getCloudConfig()
     if (!config.serverUrl) {
-      setError('No cloud server configured.')
+      setError(translateLabel('No cloud server configured.'))
       return
     }
 
     const doc = useEditorStore.getState().document
-    const name = prompt('Library name:', doc.metadata.title || 'My Library')
+    const name = prompt(translateLabel('Library name:'), doc.metadata.title || 'My Library')
     if (!name || !name.trim()) return
 
     setPublishing(true)
@@ -89,7 +92,7 @@ export function LibraryPanel() {
       )
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to publish library')
+      setError(err instanceof Error ? err.message : translateLabel('Failed to publish library'))
     } finally {
       setPublishing(false)
     }
@@ -108,7 +111,7 @@ export function LibraryPanel() {
         const data = await getLibrary(id)
         setExpandedData(data)
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load library')
+        setError(err instanceof Error ? err.message : translateLabel('Failed to load library'))
         setExpandedId(null)
       }
     },
@@ -117,7 +120,7 @@ export function LibraryPanel() {
 
   const handleDelete = useCallback(
     async (id: string) => {
-      if (!confirm('Delete this library? This cannot be undone.')) return
+      if (!confirm(translateLabel('Delete this library? This cannot be undone.'))) return
       try {
         await deleteLibrary(id)
         unsubscribeFromLibrary(id)
@@ -127,7 +130,7 @@ export function LibraryPanel() {
         }
         await refresh()
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to delete library')
+        setError(err instanceof Error ? err.message : translateLabel('Failed to delete library'))
       }
     },
     [expandedId, refresh, unsubscribeFromLibrary],
@@ -170,7 +173,7 @@ export function LibraryPanel() {
   return (
     <div style={{ padding: 8, fontSize: 'var(--font-size-base)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <strong>Team Libraries</strong>
+        <strong>{tr('Team Libraries')}</strong>
         <div style={{ display: 'flex', gap: 4 }}>
           <button
             onClick={refresh}
@@ -185,7 +188,7 @@ export function LibraryPanel() {
               color: 'var(--text-primary)',
             }}
           >
-            Refresh
+            {tr('Refresh')}
           </button>
           <button
             onClick={handlePublish}
@@ -200,7 +203,7 @@ export function LibraryPanel() {
               color: '#fff',
             }}
           >
-            {publishing ? 'Publishing...' : 'Publish Library'}
+            {publishing ? tr('Publishing...') : tr('Publish Library')}
           </button>
         </div>
       </div>
@@ -222,12 +225,12 @@ export function LibraryPanel() {
       )}
 
       {loading && libraries.length === 0 && (
-        <div style={{ color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>Loading...</div>
+        <div style={{ color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>{tr('Loading...')}</div>
       )}
 
       {!loading && libraries.length === 0 && !error && (
         <div style={{ color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>
-          No libraries published yet. Use "Publish Library" to share symbols and styles with your team.
+          {tr('No libraries published yet. Use "Publish Library" to share symbols and styles with your team.')}
         </div>
       )}
 
@@ -282,13 +285,13 @@ export function LibraryPanel() {
                         flexShrink: 0,
                       }}
                     >
-                      Update Available
+                      {tr('Update Available')}
                     </span>
                   )}
                 </div>
                 <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
                   <span style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-                    {lib.symbolCount} symbols, {lib.styleCount} styles
+                    {lib.symbolCount} {tr('symbols,')} {lib.styleCount} {tr('styles')}
                   </span>
                 </div>
               </div>
@@ -319,7 +322,7 @@ export function LibraryPanel() {
                     color: subscribed ? '#fff' : 'var(--text-primary)',
                   }}
                 >
-                  {subscribed ? 'Subscribed' : 'Subscribe'}
+                  {subscribed ? tr('Subscribed') : tr('Subscribe')}
                 </button>
                 {updateAvailable && (
                   <button
@@ -337,11 +340,13 @@ export function LibraryPanel() {
                       color: '#fff',
                     }}
                   >
-                    Accept Update
+                    {tr('Accept Update')}
                   </button>
                 )}
                 <div style={{ flex: 1 }} />
-                <span style={{ color: 'var(--text-secondary)', fontSize: 10 }}>{formatDate(lib.updatedAt)}</span>
+                <span style={{ color: 'var(--text-secondary)', fontSize: 10 }}>
+                  {formatDate(lib.updatedAt, locale)}
+                </span>
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
@@ -356,9 +361,9 @@ export function LibraryPanel() {
                     borderRadius: 3,
                     color: 'var(--text-secondary)',
                   }}
-                  title="Delete library"
+                  title={tr('Delete library')}
                 >
-                  Delete
+                  {tr('Delete')}
                 </button>
               </div>
 
@@ -376,7 +381,8 @@ export function LibraryPanel() {
                   {expandedData.symbols.length > 0 && (
                     <div style={{ marginBottom: 8 }}>
                       <div style={{ fontWeight: 600, fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>
-                        Symbols ({expandedData.symbols.length})
+                        {tr('Symbols (')}
+                        {expandedData.symbols.length})
                       </div>
                       {expandedData.symbols.map((sym) => (
                         <div
@@ -402,7 +408,7 @@ export function LibraryPanel() {
                               color: 'var(--text-primary)',
                             }}
                           >
-                            Use
+                            {tr('Use')}
                           </button>
                         </div>
                       ))}
@@ -413,7 +419,8 @@ export function LibraryPanel() {
                   {expandedData.textStyles.length > 0 && (
                     <div style={{ marginBottom: 8 }}>
                       <div style={{ fontWeight: 600, fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>
-                        Text Styles ({expandedData.textStyles.length})
+                        {tr('Text Styles (')}
+                        {expandedData.textStyles.length})
                       </div>
                       {expandedData.textStyles.map((style) => (
                         <div key={style.id} style={{ padding: '2px 4px', fontSize: 12 }}>
@@ -427,7 +434,8 @@ export function LibraryPanel() {
                   {expandedData.colorStyles.length > 0 && (
                     <div style={{ marginBottom: 8 }}>
                       <div style={{ fontWeight: 600, fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>
-                        Color Styles ({expandedData.colorStyles.length})
+                        {tr('Color Styles (')}
+                        {expandedData.colorStyles.length})
                       </div>
                       {expandedData.colorStyles.map((style) => (
                         <div
@@ -454,11 +462,12 @@ export function LibraryPanel() {
                   {expandedData.effectStyles.length > 0 && (
                     <div style={{ marginBottom: 8 }}>
                       <div style={{ fontWeight: 600, fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>
-                        Effect Styles ({expandedData.effectStyles.length})
+                        {tr('Effect Styles (')}
+                        {expandedData.effectStyles.length})
                       </div>
                       {expandedData.effectStyles.map((style) => (
                         <div key={style.id} style={{ padding: '2px 4px', fontSize: 12 }}>
-                          {style.name} ({style.effects.length} effects)
+                          {style.name} ({style.effects.length} {tr('effects)')}
                         </div>
                       ))}
                     </div>
@@ -468,11 +477,12 @@ export function LibraryPanel() {
                   {expandedData.variables.length > 0 && (
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>
-                        Variables ({expandedData.variables.length} collections)
+                        {tr('Variables (')}
+                        {expandedData.variables.length} {tr('collections)')}
                       </div>
                       {expandedData.variables.map((coll) => (
                         <div key={coll.id} style={{ padding: '2px 4px', fontSize: 12 }}>
-                          {coll.name} ({coll.variables.length} variables)
+                          {coll.name} ({coll.variables.length} {tr('variables)')}
                         </div>
                       ))}
                     </div>
@@ -484,7 +494,7 @@ export function LibraryPanel() {
                     expandedData.effectStyles.length === 0 &&
                     expandedData.variables.length === 0 && (
                       <div style={{ color: 'var(--text-secondary)', fontSize: 12, textAlign: 'center', padding: 8 }}>
-                        This library is empty.
+                        {tr('This library is empty.')}
                       </div>
                     )}
                 </div>
@@ -492,7 +502,7 @@ export function LibraryPanel() {
 
               {expandedId === lib.id && !expandedData && (
                 <div style={{ padding: 12, textAlign: 'center', color: 'var(--text-secondary)', fontSize: 12 }}>
-                  Loading library data...
+                  {tr('Loading library data...')}
                 </div>
               )}
             </div>

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useMemo, useCallback } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import { generateCSS, type CSSOptions } from '@/codegen/css-generator'
@@ -53,6 +54,7 @@ const labelStyle: React.CSSProperties = {
 }
 
 export function CodeGenPanel() {
+  const tr = useLabel()
   const [language, setLanguage] = useState<Language>('css')
   const [reactStyling, setReactStyling] = useState<ReactStyling>('inline')
   const [cssUnits, setCSSUnits] = useState<CSSUnit>('px')
@@ -126,7 +128,7 @@ export function CodeGenPanel() {
     <div style={{ padding: 'var(--space-2, 8px)', display: 'flex', flexDirection: 'column', gap: 8, height: '100%' }}>
       {/* Language selector */}
       <div>
-        <div style={labelStyle}>Language</div>
+        <div style={labelStyle}>{tr('Language')}</div>
         <div style={{ display: 'flex', gap: 4 }}>
           <button onClick={() => setLanguage('css')} style={buttonStyle(language === 'css')}>
             CSS
@@ -146,10 +148,10 @@ export function CodeGenPanel() {
       {/* Language-specific options */}
       {language === 'react' && (
         <div>
-          <div style={labelStyle}>Styling</div>
+          <div style={labelStyle}>{tr('Styling')}</div>
           <div style={{ display: 'flex', gap: 4 }}>
             <button onClick={() => setReactStyling('inline')} style={smallButtonStyle(reactStyling === 'inline')}>
-              Inline
+              {tr('Inline')}
             </button>
             <button onClick={() => setReactStyling('tailwind')} style={smallButtonStyle(reactStyling === 'tailwind')}>
               Tailwind
@@ -158,7 +160,7 @@ export function CodeGenPanel() {
               onClick={() => setReactStyling('styled-components')}
               style={smallButtonStyle(reactStyling === 'styled-components')}
             >
-              Styled
+              {tr('Styled')}
             </button>
           </div>
         </div>
@@ -167,7 +169,7 @@ export function CodeGenPanel() {
       {language === 'css' && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-            <div style={{ ...labelStyle, marginBottom: 0 }}>Units</div>
+            <div style={{ ...labelStyle, marginBottom: 0 }}>{tr('Units')}</div>
             <button onClick={() => setCSSUnits('px')} style={smallButtonStyle(cssUnits === 'px')}>
               px
             </button>
@@ -192,7 +194,7 @@ export function CodeGenPanel() {
                 onChange={(e) => setIncludePosition(e.target.checked)}
                 style={{ margin: 0 }}
               />
-              Position
+              {tr('Position')}
             </label>
           </div>
         </div>
@@ -210,10 +212,10 @@ export function CodeGenPanel() {
         >
           <div style={labelStyle}>
             {selectedLayers.length === 0
-              ? 'No Selection'
+              ? tr('No Selection')
               : selectedLayers.length === 1
                 ? selectedLayers[0]!.name
-                : `${selectedLayers.length} layers`}
+                : `${selectedLayers.length} ${tr('layers')}`}
           </div>
           <button
             onClick={handleCopy}
@@ -230,7 +232,7 @@ export function CodeGenPanel() {
               transition: 'background 0.15s, color 0.15s',
             }}
           >
-            {copied ? 'Copied!' : 'Copy'}
+            {copied ? tr('Copied!') : tr('Copy')}
           </button>
         </div>
         <pre

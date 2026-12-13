@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useMemo } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import type { Layer, PNGTuberTag } from '@/types'
@@ -60,6 +61,7 @@ function computeValidation(allLayers: Layer[], expressions: string[]): Validatio
 }
 
 export function PNGTuberPanel() {
+  const tr = useLabel()
   const document = useEditorStore((s) => s.document)
   const selection = useEditorStore((s) => s.selection)
   const setPNGTuberEnabled = useEditorStore((s) => s.setPNGTuberEnabled)
@@ -172,7 +174,7 @@ export function PNGTuberPanel() {
       <div style={sectionStyle}>
         <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
           <input type="checkbox" checked={enabled} onChange={(e) => setPNGTuberEnabled(e.target.checked)} />
-          <span style={{ fontWeight: 'bold' }}>PNGtuber Mode</span>
+          <span style={{ fontWeight: 'bold' }}>{tr('PNGtuber Mode')}</span>
         </label>
       </div>
 
@@ -180,7 +182,7 @@ export function PNGTuberPanel() {
         <>
           {/* Expression List Manager */}
           <div style={sectionStyle}>
-            <span style={{ ...labelStyle, fontWeight: 'bold' }}>Expressions</span>
+            <span style={{ ...labelStyle, fontWeight: 'bold' }}>{tr('Expressions')}</span>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               {expressions.map((expr) => (
                 <div key={expr} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -224,8 +226,8 @@ export function PNGTuberPanel() {
                       onClick={() => setDefaultExpression(expr)}
                       title={
                         defaultExpression === expr
-                          ? 'Default expression (double-click to rename)'
-                          : 'Click to set as default, double-click to rename'
+                          ? tr('Default expression (double-click to rename)')
+                          : tr('Click to set as default, double-click to rename')
                       }
                     >
                       {expr}
@@ -235,7 +237,7 @@ export function PNGTuberPanel() {
                   <button
                     style={{ ...buttonStyle, padding: '2px 6px', fontSize: '10px' }}
                     onClick={() => removeExpression(expr)}
-                    title="Remove expression"
+                    title={tr('Remove expression')}
                   >
                     X
                   </button>
@@ -245,7 +247,7 @@ export function PNGTuberPanel() {
             <div style={{ display: 'flex', gap: '4px', marginTop: '6px' }}>
               <input
                 style={{ ...inputStyle, flex: 1 }}
-                placeholder="New expression name..."
+                placeholder={tr('New expression name...')}
                 value={newExpressionName}
                 onChange={(e) => setNewExpressionName(e.target.value)}
                 onKeyDown={(e) => {
@@ -264,7 +266,7 @@ export function PNGTuberPanel() {
                   }
                 }}
               >
-                Add
+                {tr('Add')}
               </button>
             </div>
           </div>
@@ -272,11 +274,13 @@ export function PNGTuberPanel() {
           {/* Per-Layer Controls */}
           {selectedLayer && selectedArtboardId && (
             <div style={sectionStyle}>
-              <span style={{ ...labelStyle, fontWeight: 'bold' }}>Layer: {selectedLayer.name}</span>
+              <span style={{ ...labelStyle, fontWeight: 'bold' }}>
+                {tr('Layer:')} {selectedLayer.name}
+              </span>
 
               {/* Part Tag */}
               <div style={{ marginBottom: '6px' }}>
-                <span style={labelStyle}>Part Tag</span>
+                <span style={labelStyle}>{tr('Part Tag')}</span>
                 <select
                   style={selectStyle}
                   value={selectedLayer.pngtuberTag ?? 'none'}
@@ -287,7 +291,7 @@ export function PNGTuberPanel() {
                 >
                   {PART_TAGS.map((tag) => (
                     <option key={tag} value={tag}>
-                      {tag === 'none' ? '(none)' : tag}
+                      {tag === 'none' ? tr('(none)') : tag}
                     </option>
                   ))}
                 </select>
@@ -295,7 +299,7 @@ export function PNGTuberPanel() {
 
               {/* Expression Assignment */}
               <div style={{ marginBottom: '6px' }}>
-                <span style={labelStyle}>Expression</span>
+                <span style={labelStyle}>{tr('Expression')}</span>
                 <select
                   style={selectStyle}
                   value={selectedLayer.pngtuberExpression ?? 'all'}
@@ -304,7 +308,7 @@ export function PNGTuberPanel() {
                     setLayerExpression(selectedArtboardId, selectedLayer.id, val === 'all' ? undefined : val)
                   }}
                 >
-                  <option value="all">All expressions</option>
+                  <option value="all">{tr('All expressions')}</option>
                   {expressions.map((expr) => (
                     <option key={expr} value={expr}>
                       {expr}
@@ -315,7 +319,9 @@ export function PNGTuberPanel() {
 
               {/* Parallax Depth */}
               <div style={{ marginBottom: '6px' }}>
-                <span style={labelStyle}>Parallax Depth: {(selectedLayer.parallaxDepth ?? 0).toFixed(2)}</span>
+                <span style={labelStyle}>
+                  {tr('Parallax Depth:')} {(selectedLayer.parallaxDepth ?? 0).toFixed(2)}
+                </span>
                 <input
                   type="range"
                   min="0"
@@ -335,8 +341,8 @@ export function PNGTuberPanel() {
                     color: 'var(--text-tertiary, #666)',
                   }}
                 >
-                  <span>Background (0)</span>
-                  <span>Foreground (1)</span>
+                  <span>{tr('Background (0)')}</span>
+                  <span>{tr('Foreground (1)')}</span>
                 </div>
               </div>
             </div>
@@ -344,13 +350,13 @@ export function PNGTuberPanel() {
 
           {!selectedLayer && (
             <div style={{ ...sectionStyle, color: 'var(--text-tertiary, #666)', textAlign: 'center' }}>
-              Select a layer to configure PNGtuber properties
+              {tr('Select a layer to configure PNGtuber properties')}
             </div>
           )}
 
           {/* File Size Indicator */}
           <div style={sectionStyle}>
-            <span style={{ ...labelStyle, fontWeight: 'bold' }}>File Size</span>
+            <span style={{ ...labelStyle, fontWeight: 'bold' }}>{tr('File Size')}</span>
             <div
               style={{
                 padding: '4px 6px',
@@ -359,14 +365,14 @@ export function PNGTuberPanel() {
                 color: fileSizeOverLimit ? 'var(--error-color, #ff6666)' : 'var(--success-color, #88cc88)',
               }}
             >
-              {fileSizeMB} MB / {maxFileSizeMB} MB recommended max
+              {fileSizeMB} MB / {maxFileSizeMB} {tr('MB recommended max')}
             </div>
           </div>
 
           {/* Validation Warnings */}
           {warnings.length > 0 && (
             <div style={sectionStyle}>
-              <span style={{ ...labelStyle, fontWeight: 'bold' }}>Warnings</span>
+              <span style={{ ...labelStyle, fontWeight: 'bold' }}>{tr('Warnings')}</span>
               {warnings.map((w, i) => (
                 <div
                   key={i}

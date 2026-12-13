@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEditorStore } from '@/store/editor.store'
 import { v4 as uuid } from 'uuid'
 import { useState } from 'react'
@@ -96,6 +97,7 @@ function SliceRow({
   artboardId: string
   artboardName: string
 }) {
+  const tr = useLabel()
   const updateSlice = useEditorStore((s) => s.updateSlice)
   const removeSlice = useEditorStore((s) => s.removeSlice)
   const [editing, setEditing] = useState(false)
@@ -162,7 +164,7 @@ function SliceRow({
         ) : (
           <span
             onDoubleClick={() => setEditing(true)}
-            title="Double-click to rename"
+            title={tr('Double-click to rename')}
             style={{
               flex: 1,
               fontSize: 12,
@@ -180,7 +182,7 @@ function SliceRow({
         <span style={{ fontSize: 10, color: 'var(--text-tertiary)', flexShrink: 0 }}>{artboardName}</span>
         <button
           onClick={() => removeSlice(artboardId, slice.id)}
-          title="Delete slice"
+          title={tr('Delete slice')}
           style={{
             ...smallBtnStyle,
             padding: '1px 5px',
@@ -224,7 +226,7 @@ function SliceRow({
           }
           style={selectStyle}
           disabled={slice.format === 'svg'}
-          title={slice.format === 'svg' ? 'Scale not applicable to SVG' : undefined}
+          title={slice.format === 'svg' ? tr('Scale not applicable to SVG') : undefined}
         >
           {SCALE_OPTIONS.map((s) => (
             <option key={s} value={s}>
@@ -238,7 +240,7 @@ function SliceRow({
           disabled={exporting}
           style={{ ...accentBtnStyle, marginLeft: 'auto', opacity: exporting ? 0.6 : 1 }}
         >
-          {exporting ? 'Exporting...' : 'Export'}
+          {exporting ? tr('Exporting...') : tr('Export')}
         </button>
       </div>
     </div>
@@ -246,6 +248,7 @@ function SliceRow({
 }
 
 export function BatchExportPanel() {
+  const tr = useLabel()
   const artboards = useEditorStore((s) => s.document.artboards)
   const addSlice = useEditorStore((s) => s.addSlice)
   const [exportingAll, setExportingAll] = useState(false)
@@ -288,13 +291,13 @@ export function BatchExportPanel() {
           cursor: allSlices.length === 0 || exportingAll ? 'default' : 'pointer',
         }}
       >
-        {exportingAll ? 'Exporting...' : `Export All (${allSlices.length})`}
+        {exportingAll ? tr('Exporting...') : `${tr('Export All')} (${allSlices.length})`}
       </button>
 
       {/* Slice list */}
       {allSlices.length === 0 && (
         <div style={{ fontSize: 11, color: 'var(--text-tertiary)', textAlign: 'center', padding: '12px 0' }}>
-          No export slices. Add a slice from an artboard below.
+          {tr('No export slices. Add a slice from an artboard below.')}
         </div>
       )}
 
@@ -306,7 +309,7 @@ export function BatchExportPanel() {
 
       {/* Add Slice section — one button per artboard */}
       <div>
-        <div style={{ ...labelStyle, marginBottom: 6 }}>Add Slice</div>
+        <div style={{ ...labelStyle, marginBottom: 6 }}>{tr('Add Slice')}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           {artboards.map((ab) => (
             <button

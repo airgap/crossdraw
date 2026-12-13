@@ -1,3 +1,4 @@
+import { useLabel, translateLabel } from '@/i18n'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { FONT_CATALOG, CATEGORIES, type CatalogFont, type FontCategory } from '@/fonts/catalog'
 import { loadFont, getCatalogFont, loadInstalledFace, type InstalledFace } from '@/fonts/loader'
@@ -111,6 +112,7 @@ const DROPDOWN_HEIGHT = ITEM_HEIGHT * MAX_VISIBLE
 const OVERSCAN = 4 // extra items above/below viewport
 
 export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeightChange }: FontPickerProps) {
+  const tr = useLabel()
   const [installed, setInstalled] = useState<InstalledFace[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -162,7 +164,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
       for (const face of await browser.queryLocalFonts()) {
         if (!families.has(face.family) || /^(regular|normal|book)$/i.test(face.style)) families.set(face.family, face)
       }
-      if (!families.size) throw new Error('No installed fonts available. Check browser permissions.')
+      if (!families.size) throw new Error(translateLabel('No installed fonts available. Check browser permissions.'))
       setInstalled([...families.values()].sort((a, b) => a.family.localeCompare(b.family)))
     } catch (error) {
       setError(String(error))
@@ -293,7 +295,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
             ref={searchRef}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={installed ? 'Search installed fonts...' : 'Search 1,929 fonts...'}
+            placeholder={installed ? tr('Search installed fonts...') : tr('Search 1,929 fonts...')}
             style={{
               background: 'var(--bg-input)',
               border: 'none',
@@ -307,7 +309,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
 
           {browser?.queryLocalFonts && (
             <button type="button" disabled={loading} onClick={() => (installed ? setInstalled(null) : showInstalled())}>
-              {installed ? 'Browse catalog' : 'Browse installed fonts'}
+              {installed ? tr('Browse catalog') : tr('Browse installed fonts')}
             </button>
           )}
           {error && <span role="alert">{error}</span>}
@@ -320,7 +322,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
                 padding: '0 4px',
               }}
             >
-              <CategoryTab label="All" active={category === null} onClick={() => setCategory(null)} />
+              <CategoryTab label={tr('All')} active={category === null} onClick={() => setCategory(null)} />
               {CATEGORIES.map((cat) => (
                 <CategoryTab
                   key={cat}
@@ -342,7 +344,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
                   textAlign: 'center',
                 }}
               >
-                No fonts match
+                {tr('No fonts match')}
               </div>
             ) : (
               <div style={{ height: totalHeight, position: 'relative' }}>
@@ -455,11 +457,13 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
               justifyContent: 'space-between',
             }}
           >
-            <span>{filtered.length} fonts</span>
+            <span>
+              {filtered.length} {tr('fonts')}
+            </span>
             <span>
               {installed
-                ? 'Local fonts stay on this device. Select again after restart for OpenType.'
-                : 'All fonts licensed for commercial use (OFL / Apache 2.0)'}
+                ? tr('Local fonts stay on this device. Select again after restart for OpenType.')
+                : tr('All fonts licensed for commercial use (OFL / Apache 2.0)')}
             </span>
           </div>
         </div>

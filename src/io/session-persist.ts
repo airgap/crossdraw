@@ -1,3 +1,4 @@
+import { MIN_ZOOM, MAX_ZOOM } from '@/math/viewport-constants'
 import { linkedSources, restoreLinkedSources } from '@/layers/linked-sources'
 import { v4 as uuid } from 'uuid'
 import { translateLabel } from '@/i18n'
@@ -17,6 +18,8 @@ import type { DesignDocument } from '@/types'
 const STORE = 'session'
 const LAST = 'last-document'
 const CHECKPOINT_MS = 2000
+const LAST_VIEW = 'crossdraw:last-draft-view'
+export const restoredViews = new WeakSet<DesignDocument>()
 
 export type DraftInfo = {
   id: string
@@ -226,6 +229,25 @@ export async function restoreLastDocument(id?: string, previous = false): Promis
   const doc = decodeDocument(bytes)
   if (typeof last === 'string') draftKeys.set(doc, last)
   if (sources) restoreLinkedSources(sources)
+  let viewport = { ...useEditorStore.getState().viewport, artboardId: null as string | null }
+  try {
+    const raw = localStorage.getItem(LAST_VIEW)
+    if (raw && !previous) {
+      const { key, zoom, panX, panY, artboardId } = JSON.parse(raw)
+      if (
+        key === draftKey(doc) &&
+        (artboardId === null || doc.artboards.some((b) => b.id === artboardId)) &&
+        [zoom, panX, panY].every(Number.isFinite) &&
+        zoom >= MIN_ZOOM &&
+        zoom <= MAX_ZOOM
+      ) {
+        viewport = { ...viewport, zoom, panX, panY, artboardId }
+        restoredViews.add(doc)
+      }
+    }
+  } catch (error) {
+    addToast(translateLabel('Could not restore canvas position.') + ' ' + String(error), 'warning')
+  }
   useEditorStore.setState({
     document: doc,
     history: [],
@@ -234,7 +256,8 @@ export async function restoreLastDocument(id?: string, previous = false): Promis
     isDirty: true,
     filePath: null,
     cloudFileId: null,
-    activeTabId: 'overview',
+    viewport,
+    activeTabId: viewport.artboardId ?? 'overview',
     tabViewports: {},
   })
   loadDocumentFonts(doc)
@@ -247,6 +270,26 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
   let writes = Promise.resolve()
   let revision = 0
   let journal: string[] = []
+  let viewTimer: ReturnType<typeof setTimeout> | undefined
+  let viewFailed = false
+
+  // Panning must not rewrite the artwork or rotate its recovery history.
+  function saveView() {
+    if (!viewTimer) return
+    clearTimeout(viewTimer)
+    viewTimer = undefined
+    const {
+      document,
+      viewport: { zoom, panX, panY, artboardId },
+    } = useEditorStore.getState()
+    try {
+      localStorage.setItem(LAST_VIEW, JSON.stringify({ key: draftKey(document), zoom, panX, panY, artboardId }))
+      viewFailed = false
+    } catch (error) {
+      if (!viewFailed) addToast(translateLabel('Could not save canvas position.') + ' ' + String(error), 'warning')
+      viewFailed = true
+    }
+  }
 
   function flush() {
     clearTimeout(timer)
@@ -314,6 +357,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
   }
 
   function beforeSwitch() {
+    saveView()
     flush()
     if (pending) throw new Error('Could not capture the outgoing drawing. Save a copy before switching.')
   }
@@ -331,6 +375,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
       journal = []
       report('')
     }
+    if (state.viewport !== prev.viewport && !viewTimer) viewTimer = setTimeout(saveView, 300)
     if (state.document === prev.document && state.history === prev.history && state.historyIndex === prev.historyIndex)
       return
     if (isPencilDrawing() || isSmudgeDrawing() || isMixerDrawing() || isBrushDrawing() || isEraserDrawing()) return
@@ -355,16 +400,22 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     flush()
   }
   function onVisibility() {
-    if (document.hidden) flush()
+    if (document.hidden) {
+      saveView()
+      flush()
+    }
   }
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('crossdraw:source-relinked', onRelink)
+  window.addEventListener('pagehide', saveView)
   window.addEventListener('pagehide', flush)
   return () => {
     beforeDocumentReplacement.delete(beforeSwitch)
     unsubscribe()
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('crossdraw:source-relinked', onRelink)
+    window.removeEventListener('pagehide', saveView)
+    saveView()
     window.removeEventListener('pagehide', flush)
     flush()
   }

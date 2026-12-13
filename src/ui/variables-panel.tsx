@@ -1,3 +1,4 @@
+import { useLabel, translateLabel } from '@/i18n'
 import { useState, useRef, useCallback } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import type { VariableCollection, Variable, VariableValue, VariableType } from '@/variables/variable-types'
@@ -6,6 +7,7 @@ import { getInheritedVariables, getEffectiveValue, wouldCreateCycle } from '@/va
 // ── Variables Panel ──
 
 export function VariablesPanel() {
+  const tr = useLabel()
   const collections = useEditorStore((s) => s.document.variableCollections ?? [])
   const activeModeIds = useEditorStore((s) => s.activeModeIds)
   const addVariableCollection = useEditorStore((s) => s.addVariableCollection)
@@ -115,7 +117,7 @@ export function VariablesPanel() {
       <div style={{ padding: 'var(--space-2)', borderBottom: '1px solid var(--border-subtle)' }}>
         <input
           type="text"
-          placeholder="Search variables..."
+          placeholder={tr('Search variables...')}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           style={{
@@ -143,9 +145,9 @@ export function VariablesPanel() {
               fontSize: 'var(--font-size-sm)',
             }}
           >
-            No variable collections yet.
+            {tr('No variable collections yet.')}
             <br />
-            Click "+" below to create one.
+            {tr('Click "+" below to create one.')}
           </div>
         )}
 
@@ -196,7 +198,7 @@ export function VariablesPanel() {
       >
         <button
           onClick={handleCreateCollection}
-          title="Create variable collection"
+          title={tr('Create variable collection')}
           style={{
             padding: '4px 12px',
             border: 'none',
@@ -207,7 +209,7 @@ export function VariablesPanel() {
             cursor: 'pointer',
           }}
         >
-          + Collection
+          {tr('+ Collection')}
         </button>
       </div>
 
@@ -228,10 +230,10 @@ export function VariablesPanel() {
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <ContextMenuItem label="Rename" onClick={handleRenameVariable} />
-          <ContextMenuItem label="Duplicate" onClick={handleDuplicateVariable} />
+          <ContextMenuItem label={tr('Rename')} onClick={handleRenameVariable} />
+          <ContextMenuItem label={tr('Duplicate')} onClick={handleDuplicateVariable} />
           <div style={{ height: 1, background: 'var(--border-subtle)', margin: '4px 8px' }} />
-          <ContextMenuItem label="Delete" onClick={handleDeleteVariable} danger />
+          <ContextMenuItem label={tr('Delete')} onClick={handleDeleteVariable} danger />
         </div>
       )}
     </div>
@@ -311,6 +313,7 @@ function CollectionRow({
   onDragOver,
   onDrop,
 }: CollectionRowProps) {
+  const tr = useLabel()
   const [showTypeSelector, setShowTypeSelector] = useState(false)
   const isEditingCollectionName = editingName?.type === 'collection' && editingName.id === collection.id
 
@@ -364,7 +367,7 @@ function CollectionRow({
         </span>
 
         <button
-          title="Delete collection"
+          title={tr('Delete collection')}
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
@@ -397,7 +400,7 @@ function CollectionRow({
             }}
           >
             <span style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-secondary)', marginRight: 4 }}>
-              Modes:
+              {tr('Modes:')}
             </span>
             {collection.modes.map((mode) => (
               <div key={mode.id} style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
@@ -417,7 +420,7 @@ function CollectionRow({
                 </button>
                 {collection.modes.length > 1 && (
                   <button
-                    title={`Remove mode "${mode.name}"`}
+                    title={`${tr('Remove mode')} "${mode.name}"`}
                     onClick={() => onRemoveMode(mode.id)}
                     style={{
                       border: 'none',
@@ -434,9 +437,9 @@ function CollectionRow({
               </div>
             ))}
             <button
-              title="Add mode"
+              title={tr('Add mode')}
               onClick={() => {
-                const name = prompt('Mode name:')
+                const name = prompt(translateLabel('Mode name:'))
                 if (name?.trim()) onAddMode(name.trim())
               }}
               style={{
@@ -464,7 +467,7 @@ function CollectionRow({
             }}
           >
             <span style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-secondary)', marginRight: 4 }}>
-              Extends:
+              {tr('Extends:')}
             </span>
             <select
               value={collection.extendsCollectionId ?? ''}
@@ -482,7 +485,7 @@ function CollectionRow({
                 fontSize: 'var(--font-size-sm)',
               }}
             >
-              <option value="">None</option>
+              <option value="">{tr('None')}</option>
               {eligibleExtends.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -525,7 +528,7 @@ function CollectionRow({
                 textAlign: 'center',
               }}
             >
-              No matching variables
+              {tr('No matching variables')}
             </div>
           )}
 
@@ -550,7 +553,7 @@ function CollectionRow({
                       cursor: 'pointer',
                     }}
                   >
-                    {typeIcon(t)} {t}
+                    {typeIcon(t)} {tr(t)}
                   </button>
                 ))}
                 <button
@@ -563,7 +566,7 @@ function CollectionRow({
                     fontSize: 'var(--font-size-sm)',
                   }}
                 >
-                  Cancel
+                  {tr('Cancel')}
                 </button>
               </>
             ) : (
@@ -579,7 +582,7 @@ function CollectionRow({
                   cursor: 'pointer',
                 }}
               >
-                + Variable
+                {tr('+ Variable')}
               </button>
             )}
           </div>
@@ -639,6 +642,7 @@ function VariableRow({
   onDragOver,
   onDrop,
 }: VariableRowProps) {
+  const tr = useLabel()
   // For inherited variables, resolve the effective value from the chain
   const currentValue =
     isInherited && !hasLocalOverride
@@ -665,7 +669,7 @@ function VariableRow({
       {/* Inherited indicator */}
       {isInherited && (
         <span
-          title="Inherited from parent collection"
+          title={tr('Inherited from parent collection')}
           style={{
             fontSize: 10,
             color: 'var(--text-secondary)',
@@ -686,7 +690,7 @@ function VariableRow({
           fontSize: 'var(--font-size-sm)',
           color: 'var(--text-secondary)',
         }}
-        title={variable.type}
+        title={tr(variable.type)}
       >
         {typeIcon(variable.type)}
       </span>
@@ -723,7 +727,7 @@ function VariableRow({
       {/* Reset to inherited button */}
       {onResetOverride && (
         <button
-          title="Reset to inherited value"
+          title={tr('Reset to inherited value')}
           onClick={(e) => {
             e.stopPropagation()
             onResetOverride()
@@ -756,6 +760,7 @@ function VariableValueEditor({
   value: VariableValue | null
   onChange: (v: VariableValue) => void
 }) {
+  const tr = useLabel()
   switch (type) {
     case 'color': {
       const colorVal = value?.type === 'color' ? value.value : '#000000'
@@ -832,7 +837,7 @@ function VariableValueEditor({
             onChange={(e) => onChange({ type: 'boolean', value: e.target.checked })}
           />
           <span style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-secondary)' }}>
-            {boolVal ? 'true' : 'false'}
+            {boolVal ? tr('true') : tr('false')}
           </span>
         </label>
       )

@@ -467,10 +467,17 @@ function applyColorAdjustEffect(source: OffscreenCanvas, params: ColorAdjustEffe
       result = applyDesaturate(imageData)
       break
     case 'vibrance':
-      result = applyVibrance(imageData, { amount: params.vibranceAmount ?? 50 })
+      result = applyVibrance(imageData, {
+        amount: (params.vibranceAmount ?? 50) / 100,
+        saturation: (params.vibranceSaturation ?? 0) / 100,
+      })
       break
     case 'channel-mixer': {
-      const m = params.channelMatrix ?? { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 }
+      let m = params.channelMatrix ?? { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 }
+      if (params.channelGray) {
+        const [r, g, b] = params.channelGray
+        m = { rr: r, rg: g, rb: b, gr: r, gg: g, gb: b, br: r, bg: g, bb: b }
+      }
       result = applyChannelMixer(imageData, {
         ...m,
         inputCurves: params.inputCurves,
@@ -582,14 +589,7 @@ function applyPhotoFilterEffect(source: OffscreenCanvas, params: PhotoFilterEffe
 function applyBlackWhiteMixerEffect(source: OffscreenCanvas, params: BlackWhiteMixerEffectParams): OffscreenCanvas {
   if (source.width === 0 || source.height === 0) return source
   const imageData = getPixels(source)
-  const result = applyBlackWhiteMixer(imageData, {
-    reds: params.reds,
-    yellows: params.yellows,
-    greens: params.greens,
-    cyans: params.cyans,
-    blues: params.blues,
-    magentas: params.magentas,
-  })
+  const result = applyBlackWhiteMixer(imageData, params)
   return putPixels(source, result)
 }
 

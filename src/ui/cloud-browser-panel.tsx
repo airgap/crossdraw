@@ -1,3 +1,4 @@
+import { useLanguage, useLabel, translateLabel } from '@/i18n'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import { encodeDocument } from '@/io/file-format'
@@ -36,10 +37,10 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function formatDate(iso: string): string {
+function formatDate(iso: string, locale: string): string {
   try {
     const d = new Date(iso)
-    return d.toLocaleDateString(undefined, {
+    return d.toLocaleDateString(locale, {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -52,6 +53,8 @@ function formatDate(iso: string): string {
 }
 
 export function CloudBrowserPanel() {
+  const tr = useLabel()
+  const locale = useLanguage((s) => s.locale)
   const [config, setConfig] = useState<CloudConfig>(() => getCloudConfig())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [files, setFiles] = useState<CloudFileEntry[]>([])
@@ -123,7 +126,7 @@ export function CloudBrowserPanel() {
         })
         setCloudFileId(entry.id)
       } catch (err) {
-        alert(`Failed to open cloud file: ${err instanceof Error ? err.message : err}`)
+        alert(`${translateLabel('Failed to open cloud file:')} ${err instanceof Error ? err.message : err}`)
       } finally {
         setLoading(false)
       }
@@ -149,7 +152,7 @@ export function CloudBrowserPanel() {
       }
       useEditorStore.setState({ isDirty: false })
     } catch (err) {
-      alert(`Failed to save to cloud: ${err instanceof Error ? err.message : err}`)
+      alert(`${translateLabel('Failed to save to cloud:')} ${err instanceof Error ? err.message : err}`)
     } finally {
       setLoading(false)
     }
@@ -166,7 +169,7 @@ export function CloudBrowserPanel() {
           setCloudFileId(null)
         }
       } catch (err) {
-        alert(`Failed to delete file: ${err instanceof Error ? err.message : err}`)
+        alert(`${translateLabel('Failed to delete file:')} ${err instanceof Error ? err.message : err}`)
       } finally {
         setLoading(false)
         setConfirmDeleteId(null)
@@ -254,7 +257,7 @@ export function CloudBrowserPanel() {
         />
         <span style={{ flex: 1, color: 'var(--text-secondary, #aaa)' }}>{STATUS_LABELS[status]}</span>
         <button style={btnStyle} onClick={refresh} disabled={loading || !config.serverUrl}>
-          Refresh
+          {tr('Refresh')}
         </button>
       </div>
 
@@ -286,7 +289,7 @@ export function CloudBrowserPanel() {
           }}
           onClick={() => setSettingsOpen(!settingsOpen)}
         >
-          <span>Settings</span>
+          <span>{tr('Settings')}</span>
           <span>{settingsOpen ? '\u25B2' : '\u25BC'}</span>
         </button>
         {settingsOpen && (
@@ -301,7 +304,7 @@ export function CloudBrowserPanel() {
           >
             <label style={{ display: 'block', marginBottom: '8px' }}>
               <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-secondary, #aaa)' }}>
-                Server URL
+                {tr('Server URL')}
               </span>
               <input
                 type="text"
@@ -313,14 +316,14 @@ export function CloudBrowserPanel() {
             </label>
             <label style={{ display: 'block' }}>
               <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-secondary, #aaa)' }}>
-                API Key
+                {tr('API Key')}
               </span>
               <input
                 type="password"
                 style={inputStyle}
                 value={config.apiKey}
                 onChange={(e) => handleConfigChange('apiKey', e.target.value)}
-                placeholder="Leave blank for dev mode"
+                placeholder={tr('Leave blank for dev mode')}
               />
             </label>
           </div>
@@ -334,7 +337,7 @@ export function CloudBrowserPanel() {
           onClick={handleSaveToCloud}
           disabled={loading || status !== 'connected'}
         >
-          {cloudFileId ? 'Update in Cloud' : 'Save to Cloud'}
+          {cloudFileId ? tr('Update in Cloud') : tr('Save to Cloud')}
         </button>
         <label
           style={{
@@ -353,7 +356,7 @@ export function CloudBrowserPanel() {
             onChange={(e) => setAutoSave(e.target.checked)}
             disabled={status !== 'connected'}
           />
-          Auto-save
+          {tr('Auto-save')}
         </label>
       </div>
 
@@ -367,7 +370,7 @@ export function CloudBrowserPanel() {
               color: 'var(--text-secondary, #888)',
             }}
           >
-            No files in cloud storage
+            {tr('No files in cloud storage')}
           </div>
         )}
         {files.map((entry) => (
@@ -395,24 +398,24 @@ export function CloudBrowserPanel() {
               }}
             >
               <span>{formatFileSize(entry.size)}</span>
-              <span>{formatDate(entry.updatedAt)}</span>
+              <span>{formatDate(entry.updatedAt, locale)}</span>
             </div>
             <div style={{ display: 'flex', gap: '6px' }}>
               <button style={btnStyle} onClick={() => handleOpen(entry)} disabled={loading}>
-                Open
+                {tr('Open')}
               </button>
               {confirmDeleteId === entry.id ? (
                 <>
                   <button style={btnDangerStyle} onClick={() => handleDelete(entry.id)} disabled={loading}>
-                    Confirm
+                    {tr('Confirm')}
                   </button>
                   <button style={btnStyle} onClick={() => setConfirmDeleteId(null)}>
-                    Cancel
+                    {tr('Cancel')}
                   </button>
                 </>
               ) : (
                 <button style={btnStyle} onClick={() => setConfirmDeleteId(entry.id)} disabled={loading}>
-                  Delete
+                  {tr('Delete')}
                 </button>
               )}
             </div>

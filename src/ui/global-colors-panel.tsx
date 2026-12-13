@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useRef } from 'react'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore } from '@/store/editor.store'
@@ -34,6 +35,7 @@ function extractColorsFromLayers(layers: Layer[]): string[] {
 }
 
 export function GlobalColorsPanel() {
+  const tr = useLabel()
   const colors = useEditorStore((s) => s.document.assets.colors)
   const selection = useEditorStore((s) => s.selection)
   const document = useEditorStore((s) => s.document)
@@ -225,7 +227,7 @@ export function GlobalColorsPanel() {
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           }}
-          title="Double-click to rename"
+          title={tr('Double-click to rename')}
         >
           {color.name}
         </span>
@@ -276,7 +278,7 @@ export function GlobalColorsPanel() {
           flexShrink: 0,
           padding: 0,
         }}
-        title="Delete color"
+        title={tr('Delete color')}
       >
         ×
       </button>
@@ -288,7 +290,7 @@ export function GlobalColorsPanel() {
       {/* Header actions */}
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
         <button onClick={handleAddColor} style={btnStyle}>
-          + Add Color
+          {tr('+ Add Color')}
         </button>
         <button
           onClick={handleAddFromSelection}
@@ -299,7 +301,7 @@ export function GlobalColorsPanel() {
             cursor: selectedLayers.length === 0 ? 'default' : 'pointer',
           }}
         >
-          + From Selection
+          {tr('+ From Selection')}
         </button>
       </div>
 
@@ -316,7 +318,7 @@ export function GlobalColorsPanel() {
               color: groupFilter === null ? '#fff' : 'var(--text-secondary)',
             }}
           >
-            All
+            {tr('All')}
           </button>
           {allGroupNames.map((g) => (
             <button
@@ -339,9 +341,9 @@ export function GlobalColorsPanel() {
       {/* Color list */}
       {colors.length === 0 && (
         <div style={{ fontSize: 11, color: 'var(--text-tertiary)', textAlign: 'center', padding: '12px 0' }}>
-          No document colors yet.
+          {tr('No document colors yet.')}
           <br />
-          Add colors to share them across layers.
+          {tr('Add colors to share them across layers.')}
         </div>
       )}
 
@@ -358,7 +360,7 @@ export function GlobalColorsPanel() {
                 letterSpacing: '0.5px',
               }}
             >
-              Ungrouped
+              {tr('Ungrouped')}
             </div>
           )}
           {filteredUngrouped.map(renderColorEntry)}
@@ -420,7 +422,7 @@ export function GlobalColorsPanel() {
               letterSpacing: '0.5px',
             }}
           >
-            Assign Group
+            {tr('Assign Group')}
           </div>
           <div style={{ display: 'flex', gap: 4 }}>
             <select
@@ -443,7 +445,7 @@ export function GlobalColorsPanel() {
             </select>
             <input
               id="gc-group-input"
-              placeholder="Group name"
+              placeholder={tr('Group name')}
               style={{
                 flex: 1,
                 fontSize: 11,
@@ -462,7 +464,7 @@ export function GlobalColorsPanel() {
               }}
               style={btnStyle}
             >
-              Set
+              {tr('Set')}
             </button>
           </div>
         </div>

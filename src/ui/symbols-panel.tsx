@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { SymbolContent } from '@/ui/symbol-content'
 import { useState } from 'react'
 import { v4 as uuid } from 'uuid'
@@ -45,6 +46,7 @@ const sectionLabelStyle: React.CSSProperties = {
 }
 
 export function SymbolsPanel() {
+  const tr = useLabel()
   const symbols = useEditorStore((s) => s.document.symbols ?? [])
   const selection = useEditorStore((s) => s.selection.layerIds)
   const viewport = useEditorStore((s) => s.viewport)
@@ -126,7 +128,7 @@ export function SymbolsPanel() {
             opacity: hasSelection ? 1 : 0.5,
           }}
         >
-          Create Symbol
+          {tr('Create Symbol')}
         </button>
         {!hasSelection && (
           <div
@@ -137,7 +139,7 @@ export function SymbolsPanel() {
               textAlign: 'center',
             }}
           >
-            Select layers to create a symbol
+            {tr('Select layers to create a symbol')}
           </div>
         )}
       </div>
@@ -153,7 +155,7 @@ export function SymbolsPanel() {
               color: 'var(--text-tertiary)',
             }}
           >
-            No symbols defined
+            {tr('No symbols defined')}
           </div>
         )}
 
@@ -190,7 +192,7 @@ export function SymbolsPanel() {
                   width: 16,
                   textAlign: 'center',
                 }}
-                title="Show properties & variants"
+                title={tr('Show properties & variants')}
               >
                 {expandedSymbolId === sym.id ? '\u25BC' : '\u25B6'}
               </button>
@@ -218,7 +220,7 @@ export function SymbolsPanel() {
                 ) : (
                   <span
                     onClick={() => handleStartRename(sym.id, sym.name)}
-                    title="Click to rename"
+                    title={tr('Click to rename')}
                     style={{
                       display: 'block',
                       fontSize: 'var(--font-size-sm, 12px)',
@@ -238,7 +240,7 @@ export function SymbolsPanel() {
                     color: 'var(--text-tertiary)',
                   }}
                 >
-                  {Math.round(sym.width)} x {Math.round(sym.height)} &middot; {sym.layers.length} layer
+                  {Math.round(sym.width)} x {Math.round(sym.height)} &middot; {sym.layers.length} {tr('layer')}
                   {sym.layers.length !== 1 ? 's' : ''}
                 </span>
               </div>
@@ -249,19 +251,19 @@ export function SymbolsPanel() {
                   if (activeArtboardId) createSymbolInstance(activeArtboardId, sym.id)
                 }}
                 disabled={!activeArtboardId}
-                title="Insert instance"
+                title={tr('Insert instance')}
                 style={{
                   ...tinyBtnStyle,
                   padding: '2px 8px',
                   cursor: activeArtboardId ? 'pointer' : 'default',
                 }}
               >
-                Insert
+                {tr('Insert')}
               </button>
 
               {/* Delete button */}
-              <button onClick={() => deleteSymbolDefinition(sym.id)} title="Delete symbol" style={tinyBtnStyle}>
-                Delete
+              <button onClick={() => deleteSymbolDefinition(sym.id)} title={tr('Delete symbol')} style={tinyBtnStyle}>
+                {tr('Delete')}
               </button>
             </div>
 
@@ -314,6 +316,7 @@ function SymbolDetail({
   markAsSlot: (symbolId: string, layerId: string, slotName: string) => void
   unmarkSlot: (symbolId: string, layerId: string) => void
 }) {
+  const tr = useLabel()
   const [showNewProp, setShowNewProp] = useState(false)
   const [newPropName, setNewPropName] = useState('')
   const [newPropType, setNewPropType] = useState<ComponentProperty['type']>('boolean')
@@ -391,9 +394,11 @@ function SymbolDetail({
     >
       <SymbolContent master={symbol} />
       {/* ── Component Properties ── */}
-      <div style={sectionLabelStyle}>Component Properties</div>
+      <div style={sectionLabelStyle}>{tr('Component Properties')}</div>
       {props.length === 0 && (
-        <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginBottom: 4 }}>No properties defined</div>
+        <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginBottom: 4 }}>
+          {tr('No properties defined')}
+        </div>
       )}
       {props.map((prop) => (
         <div
@@ -414,14 +419,14 @@ function SymbolDetail({
               whiteSpace: 'nowrap',
               color: 'var(--text-primary)',
             }}
-            title={`${prop.name} (${prop.type}) — default: ${String(prop.defaultValue)}${prop.targetLayerId ? ` — target: ${prop.targetLayerId}` : ''}`}
+            title={`${prop.name} (${tr(prop.type)}) — ${tr('default:')} ${String(prop.defaultValue)}${prop.targetLayerId ? ` — ${tr('target:')} ${prop.targetLayerId}` : ''}`}
           >
             {prop.name}
-            <span style={{ color: 'var(--text-tertiary)', marginLeft: 4 }}>{prop.type}</span>
+            <span style={{ color: 'var(--text-tertiary)', marginLeft: 4 }}>{tr(prop.type)}</span>
           </span>
           <button
             onClick={() => removeComponentProperty(symbol.id, prop.id)}
-            title="Remove property"
+            title={tr('Remove property')}
             style={{ ...tinyBtnStyle, fontSize: 10, padding: '0 4px' }}
           >
             x
@@ -441,7 +446,7 @@ function SymbolDetail({
         >
           <div style={{ display: 'flex', gap: 4, marginBottom: 4 }}>
             <input
-              placeholder="Name"
+              placeholder={tr('Name')}
               value={newPropName}
               onChange={(e) => setNewPropName(e.target.value)}
               style={{ ...smallInputStyle, flex: 1 }}
@@ -452,15 +457,15 @@ function SymbolDetail({
               onChange={(e) => setNewPropType(e.target.value as ComponentProperty['type'])}
               style={{ ...smallInputStyle, width: 90 }}
             >
-              <option value="boolean">Boolean</option>
-              <option value="text">Text</option>
-              <option value="enum">Enum</option>
-              <option value="instance-swap">Instance Swap</option>
+              <option value="boolean">{tr('Boolean')}</option>
+              <option value="text">{tr('Text')}</option>
+              <option value="enum">{tr('Enum')}</option>
+              <option value="instance-swap">{tr('Instance Swap')}</option>
             </select>
           </div>
           <div style={{ display: 'flex', gap: 4, marginBottom: 4 }}>
             <input
-              placeholder={newPropType === 'boolean' ? 'true / false' : 'Default value'}
+              placeholder={newPropType === 'boolean' ? 'true / false' : tr('Default value')}
               value={newPropDefault}
               onChange={(e) => setNewPropDefault(e.target.value)}
               style={{ ...smallInputStyle, flex: 1 }}
@@ -469,7 +474,7 @@ function SymbolDetail({
           {newPropType === 'enum' && (
             <div style={{ marginBottom: 4 }}>
               <input
-                placeholder="Options (comma-separated)"
+                placeholder={tr('Options (comma-separated)')}
                 value={newPropOptions}
                 onChange={(e) => setNewPropOptions(e.target.value)}
                 style={smallInputStyle}
@@ -482,7 +487,7 @@ function SymbolDetail({
               onChange={(e) => setNewPropTargetLayer(e.target.value)}
               style={smallInputStyle}
             >
-              <option value="">No target layer</option>
+              <option value="">{tr('No target layer')}</option>
               {flatLayers.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.label}
@@ -492,23 +497,23 @@ function SymbolDetail({
           </div>
           <div style={{ display: 'flex', gap: 4 }}>
             <button onClick={handleAddProperty} style={{ ...tinyBtnStyle, background: 'var(--accent)', color: '#fff' }}>
-              Add
+              {tr('Add')}
             </button>
             <button onClick={() => setShowNewProp(false)} style={tinyBtnStyle}>
-              Cancel
+              {tr('Cancel')}
             </button>
           </div>
         </div>
       ) : (
         <button onClick={() => setShowNewProp(true)} style={{ ...tinyBtnStyle, marginTop: 4, fontSize: 10 }}>
-          + Add Property
+          {tr('+ Add Property')}
         </button>
       )}
 
       {/* ── Variants ── */}
-      <div style={{ ...sectionLabelStyle, marginTop: 12 }}>Variants</div>
+      <div style={{ ...sectionLabelStyle, marginTop: 12 }}>{tr('Variants')}</div>
       {variants.length === 0 && (
-        <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginBottom: 4 }}>No variants defined</div>
+        <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginBottom: 4 }}>{tr('No variants defined')}</div>
       )}
       {variants.map((variant) => (
         <div
@@ -529,13 +534,13 @@ function SymbolDetail({
               whiteSpace: 'nowrap',
               color: 'var(--text-primary)',
             }}
-            title={`Variant: ${variant.name} — ${Object.keys(variant.propertyValues).length} property overrides, ${Object.keys(variant.layerOverrides).length} layer overrides`}
+            title={`${tr('Variant:')} ${variant.name} — ${Object.keys(variant.propertyValues).length} ${tr('property overrides,')} ${Object.keys(variant.layerOverrides).length} ${tr('layer overrides')}`}
           >
             {variant.name}
           </span>
           <button
             onClick={() => removeVariant(symbol.id, variant.id)}
-            title="Remove variant"
+            title={tr('Remove variant')}
             style={{ ...tinyBtnStyle, fontSize: 10, padding: '0 4px' }}
           >
             x
@@ -555,7 +560,7 @@ function SymbolDetail({
         >
           <div style={{ display: 'flex', gap: 4, marginBottom: 4 }}>
             <input
-              placeholder="Variant name (e.g. Hover)"
+              placeholder={tr('Variant name (e.g. Hover)')}
               value={newVariantName}
               onChange={(e) => setNewVariantName(e.target.value)}
               style={{ ...smallInputStyle, flex: 1 }}
@@ -568,21 +573,21 @@ function SymbolDetail({
           </div>
           <div style={{ display: 'flex', gap: 4 }}>
             <button onClick={handleAddVariant} style={{ ...tinyBtnStyle, background: 'var(--accent)', color: '#fff' }}>
-              Add
+              {tr('Add')}
             </button>
             <button onClick={() => setShowNewVariant(false)} style={tinyBtnStyle}>
-              Cancel
+              {tr('Cancel')}
             </button>
           </div>
         </div>
       ) : (
         <button onClick={() => setShowNewVariant(true)} style={{ ...tinyBtnStyle, marginTop: 4, fontSize: 10 }}>
-          + Add Variant
+          {tr('+ Add Variant')}
         </button>
       )}
 
       {/* ── Slots ── */}
-      <div style={{ ...sectionLabelStyle, marginTop: 12 }}>Slots</div>
+      <div style={{ ...sectionLabelStyle, marginTop: 12 }}>{tr('Slots')}</div>
       {(() => {
         const groupLayers = flatLayers.filter((fl) => {
           const layer = findLayerInTree(symbol.layers, fl.id)
@@ -591,7 +596,7 @@ function SymbolDetail({
         if (groupLayers.length === 0) {
           return (
             <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginBottom: 4 }}>
-              No group layers available for slots
+              {tr('No group layers available for slots')}
             </div>
           )
         }
@@ -619,7 +624,7 @@ function SymbolDetail({
                   color: 'var(--text-primary)',
                   minWidth: 0,
                 }}
-                title={isSlot ? `Slot: ${layer.slotName ?? ''}` : 'Click to mark as slot'}
+                title={isSlot ? `${tr('Slot:')} ${layer.slotName ?? ''}` : tr('Click to mark as slot')}
               >
                 <input
                   type="checkbox"
@@ -651,7 +656,7 @@ function SymbolDetail({
               </label>
               {isSlot && (
                 <input
-                  placeholder="Slot name"
+                  placeholder={tr('Slot name')}
                   value={slotNameEditing[fl.id] ?? layer.slotName ?? ''}
                   onChange={(e) => {
                     setSlotNameEditing((prev) => ({ ...prev, [fl.id]: e.target.value }))
@@ -725,6 +730,7 @@ function InstanceSlotEditor({
   setSlotContent: (artboardId: string, instanceLayerId: string, slotName: string, content: Layer[]) => void
   clearSlotContent: (artboardId: string, instanceLayerId: string, slotName: string) => void
 }) {
+  const tr = useLabel()
   const slots = collectSlots(symbol.layers)
   if (slots.length === 0) return null
 
@@ -756,7 +762,7 @@ function InstanceSlotEditor({
         marginLeft: 12,
       }}
     >
-      <div style={sectionLabelStyle}>Instance Slots</div>
+      <div style={sectionLabelStyle}>{tr('Instance Slots')}</div>
       {instances.map((inst) => (
         <div key={inst.id} style={{ marginBottom: 8 }}>
           <div
@@ -792,13 +798,13 @@ function InstanceSlotEditor({
                     whiteSpace: 'nowrap',
                     color: 'var(--text-primary)',
                   }}
-                  title={`Slot: ${slot.slotName}${isFilled ? ` (${filled.length} layer${filled.length !== 1 ? 's' : ''})` : ' (default)'}`}
+                  title={`${tr('Slot:')} ${slot.slotName}${isFilled ? ` (${filled.length} ${tr(filled.length === 1 ? 'layer' : 'layers')})` : ' (' + tr('default') + ')'}`}
                 >
                   {slot.slotName}
                   <span style={{ color: 'var(--text-tertiary)', marginLeft: 4 }}>
                     {isFilled
-                      ? `${filled.length} layer${filled.length !== 1 ? 's' : ''}`
-                      : `default (${slot.defaultChildCount})`}
+                      ? `${filled.length} ${tr(filled.length === 1 ? 'layer' : 'layers')}`
+                      : `${tr('default')} (${slot.defaultChildCount})`}
                   </span>
                 </span>
                 <button
@@ -820,18 +826,18 @@ function InstanceSlotEditor({
                     }
                     setSlotContent(artboardId, inst.id, slot.slotName, [placeholderLayer])
                   }}
-                  title="Edit slot content"
+                  title={tr('Edit slot content')}
                   style={{ ...tinyBtnStyle, fontSize: 10, padding: '1px 5px' }}
                 >
-                  Edit Slot
+                  {tr('Edit Slot')}
                 </button>
                 {isFilled && (
                   <button
                     onClick={() => clearSlotContent(artboardId, inst.id, slot.slotName)}
-                    title="Reset to default content"
+                    title={tr('Reset to default content')}
                     style={{ ...tinyBtnStyle, fontSize: 10, padding: '1px 5px' }}
                   >
-                    Reset to Default
+                    {tr('Reset to Default')}
                   </button>
                 )}
               </div>

@@ -1,3 +1,7 @@
+import { decodeSource } from '@/layers/smart-object'
+import type { ProjectFrame } from '@/ui/source-editor'
+import { loadDocumentFonts } from '@/fonts/loader'
+import { translateLabel, useLabel } from '@/i18n'
 import { endStroke } from '@/tools/brush'
 import { endSmudgeStroke } from '@/tools/smudge'
 import { endMixerStroke } from '@/tools/mixer-brush'
@@ -17,7 +21,7 @@ import { ToolOptionsBar } from '@/ui/tool-options-bar'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { storeRasterData } from '@/store/raster-data'
 import { decodeDocument, encodeDocument } from '@/io/file-format'
-import { exportArtboardToBlob } from '@/io/raster-export'
+import { renderArtboardCanvas, exportArtboardToBlob } from '@/io/raster-export'
 import type { RasterLayer } from '@/types'
 import {
   EMBED_FLAG_PARAM,
@@ -227,6 +231,13 @@ let parentOrigin = '*'
 
 export function EmbedApp() {
   const [mode, setMode] = useState<EditorMode>(resolveInitialMode)
+  const tr = useLabel()
+  const source =
+    new URLSearchParams(location.search).get(EMBED_MODE_PARAM) === 'source' &&
+    window.frameElement &&
+    'sourceProject' in window.frameElement
+      ? (window.frameElement as ProjectFrame | null)
+      : null
   const modeConfig = getModeConfig(mode)
   const [ready, setReady] = useState(false)
   const imageName = useRef<string>()
@@ -238,6 +249,29 @@ export function EmbedApp() {
 
   useEffect(() => {
     if (ready) return
+    if (source) {
+      try {
+        const buffer = decodeSource(source.sourceProject).buffer
+        const doc = decodeDocument(buffer)
+        if (doc.artboards.length !== 1 || doc.artboards[0]!.isInfinite)
+          throw new Error(translateLabel('The source must contain one finite artboard.'))
+        useEditorStore.setState({
+          document: doc,
+          history: [],
+          historyIndex: -1,
+          selection: { layerIds: [] },
+          isDirty: false,
+          activeTabId: 'overview',
+          tabViewports: {},
+        })
+        loadDocumentFonts(doc)
+        setupKeyboardShortcuts()
+        setReady(true)
+      } catch (error) {
+        source.failProject(String(error))
+      }
+      return
+    }
     // Start with a transparent 512x512 canvas so the editor is interactive
     // before the host ships an initial image.
     const store = useEditorStore.getState()
@@ -251,17 +285,18 @@ export function EmbedApp() {
     })
     setupKeyboardShortcuts()
     setReady(true)
-  }, [ready])
+  }, [ready, source])
 
   // Broadcast ready once the React tree has mounted and the store is primed.
   useEffect(() => {
-    if (!ready || announcedReady.current) return
+    if (source || !ready || announcedReady.current) return
     announcedReady.current = true
     post({ type: 'crossdraw:ready' })
-  }, [ready])
+  }, [ready, source])
 
   // Forward dirty-state changes to the host so it can enable a Save CTA.
   useEffect(() => {
+    if (source) return
     let last = useEditorStore.getState().isDirty
     return useEditorStore.subscribe((state) => {
       if (state.isDirty !== last) {
@@ -298,13 +333,14 @@ export function EmbedApp() {
       setCanSave(true)
       return true
     } catch (error) {
-      if (current()) addToast(`Could not load drawing. ${String(error)}`, 'error')
+      if (current()) addToast(`${translateLabel('Could not load drawing.')} ${String(error)}`, 'error')
       return false
     }
   }
 
   // Handle inbound messages from the host.
   useEffect(() => {
+    if (source) return
     const handler = async (event: MessageEvent<HostMessage>) => {
       if (
         event.source !== window.parent ||
@@ -356,13 +392,16 @@ export function EmbedApp() {
       }
     }
     const receive = (event: MessageEvent<HostMessage>) => {
-      handler(event).catch((error) => addToast(`Could not process drawing. ${String(error)}`, 'error'))
+      handler(event).catch((error) =>
+        addToast(`${translateLabel('Could not process drawing.')} ${String(error)}`, 'error'),
+      )
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
   }, [])
 
   function onCancel() {
+    if (source) return source.cancelProject()
     loadVersion.current++
     activeLoad.current = Promise.resolve(true)
     saving.current = false
@@ -371,18 +410,34 @@ export function EmbedApp() {
   }
 
   async function onDone() {
-    if (!canSave || saving.current || parentOrigin === '*') return
+    if (!canSave || saving.current || (!source && parentOrigin === '*')) return
     const version = loadVersion.current
     saving.current = true
     setCanSave(false)
     try {
       if (!(await activeLoad.current) || version !== loadVersion.current) return
+      if (source) {
+        finishDrawing()
+        const doc = useEditorStore.getState().document
+        const board = doc.artboards[0]!
+        if (doc.artboards.length !== 1 || board.isInfinite)
+          throw new Error(tr('The source must contain one finite artboard.'))
+        const canvas = await renderArtboardCanvas(board)
+        if (useEditorStore.getState().document !== doc)
+          throw new Error(tr('The drawing changed while editing the source.'))
+        source.applyProject(
+          encodeDocument(doc),
+          canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height),
+        )
+        return
+      }
       if (mode !== 'attachment') return sendProject()
       const { bytes, mimeType } = await exportCurrentArtboard('png')
       if (version === loadVersion.current)
         post({ type: 'crossdraw:save-image', payload: { bytes, mimeType, name: imageName.current } }, parentOrigin)
     } catch (error) {
-      if (version === loadVersion.current) addToast(`Could not send drawing. ${String(error)}`, 'error')
+      if (version === loadVersion.current)
+        addToast(`${translateLabel('Could not send drawing.')} ${String(error)}`, 'error')
     } finally {
       if (version === loadVersion.current) {
         saving.current = false
@@ -409,7 +464,7 @@ export function EmbedApp() {
 
   return (
     <div style={rootStyle}>
-      {modeConfig.menuBar && <MenuBar />}
+      {!source && modeConfig.menuBar && <MenuBar />}
       {modeConfig.toolOptionsBar && <ToolOptionsBar />}
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
         <Toolbar modeConfig={modeConfig} />
@@ -421,13 +476,14 @@ export function EmbedApp() {
       <CanvasContextMenu />
 
       <ToastContainer />
-      {mode !== 'full' && (
+      {(source || mode !== 'full') && (
         <div style={ctaBarStyle}>
+          {source?.sourceLinked && <span>{tr('Editing a linked source embeds an independent copy.')}</span>}
           <button style={cancelBtnStyle} onClick={onCancel}>
-            Cancel
+            {tr('Cancel')}
           </button>
           <button style={doneBtnStyle} disabled={!canSave} onClick={onDone}>
-            {mode === 'attachment' ? 'Done' : 'Save project'}
+            {source ? tr('Apply source changes') : mode === 'attachment' ? tr('Done') : tr('Save project')}
           </button>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { useLabel } from '@/i18n'
+import { useLabel, useLanguage, translateLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { openDesignBuffer, openFile, openFileAsDocument } from '@/io/open-file'
 import { NewDocumentModal } from '@/ui/new-document-modal'
@@ -8,7 +8,7 @@ import { newDocumentFromClipboardBlob } from '@/tools/import-image'
 
 // ── Relative time formatter ──
 
-function formatRelativeTime(isoDate: string): string {
+function formatRelativeTime(isoDate: string, locale: 'en' | 'es'): string {
   const now = Date.now()
   const then = new Date(isoDate).getTime()
   const diffMs = now - then
@@ -17,21 +17,22 @@ function formatRelativeTime(isoDate: string): string {
   const diffHr = Math.floor(diffMin / 60)
   const diffDay = Math.floor(diffHr / 24)
 
-  if (diffSec < 60) return 'Just now'
-  if (diffMin < 60) return `${diffMin} minute${diffMin === 1 ? '' : 's'} ago`
-  if (diffHr < 24) return `${diffHr} hour${diffHr === 1 ? '' : 's'} ago`
-  if (diffDay === 1) return 'Yesterday'
-  if (diffDay < 7) return `${diffDay} days ago`
+  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'always' })
+  if (diffSec < 60) return translateLabel('Just now')
+  if (diffMin < 60) return formatter.format(-diffMin, 'minute')
+  if (diffHr < 24) return formatter.format(-diffHr, 'hour')
+  if (diffDay === 1) return translateLabel('Yesterday')
+  if (diffDay < 7) return formatter.format(-diffDay, 'day')
   if (diffDay < 30) {
     const weeks = Math.floor(diffDay / 7)
-    return `${weeks} week${weeks === 1 ? '' : 's'} ago`
+    return formatter.format(-weeks, 'week')
   }
   if (diffDay < 365) {
     const months = Math.floor(diffDay / 30)
-    return `${months} month${months === 1 ? '' : 's'} ago`
+    return formatter.format(-months, 'month')
   }
   const years = Math.floor(diffDay / 365)
-  return `${years} year${years === 1 ? '' : 's'} ago`
+  return formatter.format(-years, 'year')
 }
 
 // ── Open a recent file by its path ──
@@ -63,7 +64,9 @@ async function openRecentByPath(entry: RecentFileEntry) {
       }
     } catch (err) {
       console.error('Failed to open recent file:', err)
-      alert(`Failed to open file: ${err instanceof Error ? err.message : 'Unknown error'}`)
+      alert(
+        `${translateLabel('Failed to open file:')} ${err instanceof Error ? err.message : translateLabel('Unknown error')}`,
+      )
     }
   } else {
     // Web: the path is an IndexedDB key or similar — fall back to file picker
@@ -287,6 +290,7 @@ export function SplashScreen({ onReady }: { onReady: () => void }) {
 // ── Recent file list item ──
 
 function RecentFileItem({ entry, onClick }: { entry: RecentFileEntry; onClick: () => void }) {
+  const locale = useLanguage((s) => s.locale)
   const [hovered, setHovered] = useState(false)
 
   // Extract filename from path
@@ -343,7 +347,7 @@ function RecentFileItem({ entry, onClick }: { entry: RecentFileEntry; onClick: (
           flexShrink: 0,
         }}
       >
-        {formatRelativeTime(entry.lastOpened)}
+        {formatRelativeTime(entry.lastOpened, locale)}
       </div>
     </div>
   )

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { v4 as uuid } from 'uuid'
 import { useState } from 'react'
 import type { Gradient, GradientStop } from '@/types'
@@ -38,6 +39,7 @@ const btnStyle: React.CSSProperties = {
 const gradientTypes = ['linear', 'radial', 'conical', 'box', 'mesh'] as const
 
 export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onChange: (g: Gradient) => void }) {
+  const tr = useLabel()
   const [selectedStop, setSelectedStop] = useState(0)
 
   const cssGradient = buildCSSPreview(gradient)
@@ -66,7 +68,7 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
     <div>
       {/* Type selector */}
       <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: '#888', width: 30 }}>Type</span>
+        <span style={{ fontSize: 10, color: '#888', width: 30 }}>{tr('Type')}</span>
         <select
           style={{ ...inputStyle, width: 'auto', flex: 1 }}
           value={gradient.type}
@@ -81,7 +83,7 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
         >
           {gradientTypes.map((t) => (
             <option key={t} value={t}>
-              {t}
+              {tr(t)}
             </option>
           ))}
         </select>
@@ -182,7 +184,7 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
             </button>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: '#888', width: 30 }}>Pos</span>
+            <span style={{ fontSize: 10, color: '#888', width: 30 }}>{tr('Pos')}</span>
             <input
               type="range"
               min="0"
@@ -196,7 +198,7 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
             </span>
           </div>
           <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: '#888', width: 30 }}>Alpha</span>
+            <span style={{ fontSize: 10, color: '#888', width: 30 }}>{tr('Alpha')}</span>
             <input
               type="range"
               min="0"
@@ -214,14 +216,14 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
 
       {gradient.type !== 'mesh' && (
         <button style={{ ...btnStyle, marginBottom: 4 }} onClick={addStop}>
-          + Add Stop
+          {tr('+ Add Stop')}
         </button>
       )}
 
       {/* Angle (linear/conical) */}
       {(gradient.type === 'linear' || gradient.type === 'conical') && (
         <div style={rowStyle}>
-          <span style={{ fontSize: 10, color: '#888', width: 30 }}>Angle</span>
+          <span style={{ fontSize: 10, color: '#888', width: 30 }}>{tr('Angle')}</span>
           <input
             type="range"
             min="0"
@@ -237,7 +239,7 @@ export function GradientEditor({ gradient, onChange }: { gradient: Gradient; onC
       {/* Radius (radial/box) */}
       {(gradient.type === 'radial' || gradient.type === 'box') && (
         <div style={rowStyle}>
-          <span style={{ fontSize: 10, color: '#888', width: 30 }}>Radius</span>
+          <span style={{ fontSize: 10, color: '#888', width: 30 }}>{tr('Radius')}</span>
           <input
             type="range"
             min="10"
@@ -289,6 +291,7 @@ function MeshGridEditor({
   mesh: import('@/types').MeshGradientData
   onChange: (m: import('@/types').MeshGradientData) => void
 }) {
+  const tr = useLabel()
   const { rows, cols, points } = mesh
 
   function updatePoint(index: number, updates: Partial<import('@/types').MeshPoint>) {
@@ -321,7 +324,7 @@ function MeshGridEditor({
     <div style={{ marginTop: 4 }}>
       {/* Grid size controls */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 6, alignItems: 'center' }}>
-        <span style={{ fontSize: 10, color: '#888' }}>Grid</span>
+        <span style={{ fontSize: 10, color: '#888' }}>{tr('Grid')}</span>
         <input
           type="number"
           min="2"
@@ -381,7 +384,7 @@ function MeshGridEditor({
       </div>
 
       {/* Per-point opacity */}
-      <div style={{ fontSize: 10, color: '#888', marginBottom: 2 }}>Point Opacity</div>
+      <div style={{ fontSize: 10, color: '#888', marginBottom: 2 }}>{tr('Point Opacity')}</div>
       <div style={{ maxHeight: 80, overflowY: 'auto' }}>
         {points.map((pt, i) => (
           <div key={i} style={{ display: 'flex', gap: 4, alignItems: 'center', marginBottom: 2 }}>

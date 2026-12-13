@@ -26,6 +26,7 @@ export interface ExportSettings {
   svgPrecision: number
   svgMinify: boolean
   svgEmbedFonts: boolean
+  pdfX4?: boolean
   pdfDPI: number
   webpLossless: boolean
   region: ExportRegion
@@ -156,6 +157,7 @@ export async function performExport(settings: ExportSettings, artboardId?: strin
         allArtboards: settings.region === 'all-artboards',
         embedICC: settings.embedICC,
         dpi: settings.pdfDPI,
+        pdfX4: settings.printCMYK && settings.pdfX4,
         printerProfile,
       })
     }

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect } from 'react'
 
 const STORAGE_KEY = 'crossdraw:onboarding-complete'
@@ -60,6 +61,7 @@ function markOnboardingComplete(): void {
 }
 
 export function Onboarding() {
+  const tr = useLabel()
   const [visible, setVisible] = useState(false)
   const [step, setStep] = useState(0)
 
@@ -152,7 +154,7 @@ export function Onboarding() {
             fontWeight: 600,
           }}
         >
-          {step + 1}. {current.title}
+          {step + 1}. {tr(current.title)}
         </h2>
 
         {/* Description */}
@@ -164,7 +166,7 @@ export function Onboarding() {
             color: 'var(--text-secondary)',
           }}
         >
-          {current.description}
+          {tr(current.description)}
         </p>
 
         {/* Buttons */}
@@ -193,7 +195,7 @@ export function Onboarding() {
               ;(e.currentTarget as HTMLElement).style.background = 'none'
             }}
           >
-            Skip
+            {tr('Skip')}
           </button>
 
           <div style={{ display: 'flex', gap: 8 }}>
@@ -210,7 +212,7 @@ export function Onboarding() {
                   borderRadius: 'var(--radius-md, 6px)',
                 }}
               >
-                Back
+                {tr('Back')}
               </button>
             )}
             <button
@@ -226,7 +228,7 @@ export function Onboarding() {
                 borderRadius: 'var(--radius-md, 6px)',
               }}
             >
-              {isLast ? 'Done' : 'Next'}
+              {isLast ? tr('Done') : tr('Next')}
             </button>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import {
   hexToRgba,
@@ -471,6 +472,7 @@ function AlphaSlider({
 // ─── Main ColorPicker Component ────────────────────────────────
 
 export function ColorPicker({ color, opacity = 1, onChange, onSecondaryChange, embedded = false }: ColorPickerProps) {
+  const tr = useLabel()
   const setActiveTool = useEditorStore((s) => s.setActiveTool)
 
   // Track whether current drag is right-click (for secondary color)
@@ -699,7 +701,7 @@ export function ColorPicker({ color, opacity = 1, onChange, onSecondaryChange, e
         <div style={{ flex: 1 }} />
         <button
           onClick={handleEyedropper}
-          title="Eyedropper"
+          title={tr('Eyedropper')}
           style={{
             ...smallBtnStyle,
             fontSize: 14,
@@ -890,9 +892,9 @@ export function ColorPicker({ color, opacity = 1, onChange, onSecondaryChange, e
               alignItems: 'center',
             }}
           >
-            <span>Recent</span>
-            <button onClick={handleAddToPalette} style={smallBtnStyle} title="Add to palette">
-              + Palette
+            <span>{tr('Recent')}</span>
+            <button onClick={handleAddToPalette} style={smallBtnStyle} title={tr('Add to palette')}>
+              {tr('+ Palette')}
             </button>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
@@ -906,8 +908,8 @@ export function ColorPicker({ color, opacity = 1, onChange, onSecondaryChange, e
       {/* Add to palette standalone (if no recent colors) */}
       {recentColors.length === 0 && (
         <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
-          <button onClick={handleAddToPalette} style={smallBtnStyle} title="Add to palette">
-            + Palette
+          <button onClick={handleAddToPalette} style={smallBtnStyle} title={tr('Add to palette')}>
+            {tr('+ Palette')}
           </button>
         </div>
       )}

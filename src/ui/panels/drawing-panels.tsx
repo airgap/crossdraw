@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { getAllPresets, getActivePreset } from '@/tools/brush-presets'
@@ -47,6 +48,7 @@ export function Brushes() {
 const useReference = create<{ file: File | null }>(() => ({ file: null }))
 
 export function Reference() {
+  const tr = useLabel()
   const file = useReference((s) => s.file)
   const [url, setUrl] = useState('')
   useEffect(() => {
@@ -62,7 +64,7 @@ export function Reference() {
   return (
     <div style={{ padding: 8, display: 'grid', gap: 8 }}>
       <label>
-        Reference image
+        {tr('Reference image')}
         <input
           type="file"
           accept="image/png,image/jpeg,image/webp,image/gif"
@@ -78,11 +80,11 @@ export function Reference() {
         <>
           <img alt={file.name} src={url} style={{ width: '100%', objectFit: 'contain' }} />
           <button type="button" onClick={() => useReference.setState({ file: null })}>
-            Remove reference
+            {tr('Remove reference')}
           </button>
         </>
       )}
-      <small>Visible here for this session. Excluded from artwork and exports.</small>
+      <small>{tr('Visible here for this session. Excluded from artwork and exports.')}</small>
     </div>
   )
 }

@@ -4,26 +4,52 @@ import { handles, smartLayers, editableSmartObject } from './linked-sources'
 import { screenToDocument } from '@/math/viewport'
 import type { SmartObjectLayer } from '@/types'
 import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
-import { imageDataToBase64, updateSmartObject } from './smart-object'
+import { encodeSource, imageDataToBase64, updateSmartObject } from './smart-object'
 import { addToast } from '@/ui/toast'
 
 const refreshing = new Set<string>()
+// Closing a native conversion prompt can immediately refocus the window.
+const declined = new WeakMap<FileSystemFileHandle, string>()
 
 async function sourceImage(file: File) {
-  if (file.name.toLowerCase().endsWith('.psd')) {
-    const { importPSD } = await import('@/io/psd-import')
+  const name = file.name.toLowerCase()
+  if (name.endsWith('.psd') || name.endsWith('.svg')) {
+    const { encodeDocument } = await import('@/io/file-format')
     const { renderArtboardCanvas } = await import('@/io/raster-export')
     const { rasterReferences, deleteRasterData } = await import('@/store/raster-data')
-    const converted = await importPSD(await file.arrayBuffer(), (warnings) =>
-      window.confirm([tr('Place a rendered PSD copy?'), ...warnings].join('\n')),
-    )
+    const format = name.endsWith('.psd') ? ('psd' as const) : ('svg' as const)
+    let converted
+    if (format === 'psd') {
+      const { importPSD } = await import('@/io/psd-import')
+      converted = await importPSD(await file.arrayBuffer(), (warnings) =>
+        window.confirm([tr('Place a layered PSD copy?'), ...warnings.map(tr)].join('\n')),
+      )
+    } else {
+      const { importSVGFile } = await import('@/io/svg-import')
+      converted = await importSVGFile(file)
+      if (!converted.artboards[0]!.layers.length) {
+        if (!window.confirm(tr('This SVG has no editable layers. Place a rendered copy?')))
+          throw new DOMException('Cancelled', 'AbortError')
+        return renderedImage(file)
+      }
+      if (!window.confirm(tr('SVG conversion can change the appearance. Place an editable copy?')))
+        throw new DOMException('Cancelled', 'AbortError')
+      converted.artboards[0]!.backgroundColor = 'transparent'
+    }
     try {
-      const canvas = await renderArtboardCanvas(converted.artboards[0]!)
-      return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+      const board = converted.artboards[0]!
+      if (!board.layers.length) throw new Error(tr('The source contains no editable layers.'))
+      const canvas = await renderArtboardCanvas(board)
+      const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+      return { pixels, format, project: encodeSource(new Uint8Array(encodeDocument(converted))) }
     } finally {
       for (const id of rasterReferences(converted)) deleteRasterData(id)
     }
   }
+  return renderedImage(file)
+}
+
+async function renderedImage(file: File) {
   const url = URL.createObjectURL(file)
   try {
     const image = new Image()
@@ -32,7 +58,7 @@ async function sourceImage(file: File) {
     const canvas = new OffscreenCanvas(image.naturalWidth, image.naturalHeight)
     const ctx = canvas.getContext('2d')!
     ctx.drawImage(image, 0, 0)
-    return ctx.getImageData(0, 0, canvas.width, canvas.height)
+    return { pixels: ctx.getImageData(0, 0, canvas.width, canvas.height), format: 'png' as const, project: undefined }
   } finally {
     URL.revokeObjectURL(url)
   }
@@ -43,12 +69,22 @@ async function fileHash(file: File) {
   return Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('')
 }
 
-export async function readLinkedImage(layer: SmartObjectLayer, file: File) {
+export async function readLinkedImage(layer: SmartObjectLayer, file: File, automaticHandle?: FileSystemFileHandle) {
   const hash = await fileHash(file)
+  if (automaticHandle) {
+    if (declined.get(automaticHandle) === hash) return layer
+    declined.delete(automaticHandle)
+  }
   if (layer.linkedHash === hash && layer.linkedPath === file.name) return layer
-  const pixels = await sourceImage(file)
+  const { pixels, format, project } = await sourceImage(file).catch((error: unknown) => {
+    if (automaticHandle && error instanceof DOMException && error.name === 'AbortError')
+      declined.set(automaticHandle, hash)
+    throw error
+  })
+  const next = updateSmartObject(layer, imageDataToBase64(pixels), pixels.width, pixels.height)
   return {
-    ...updateSmartObject(layer, imageDataToBase64(pixels), pixels.width, pixels.height),
+    ...next,
+    embeddedData: { ...next.embeddedData!, format, project },
     sourceType: 'linked' as const,
     linkedPath: file.name,
     linkedHash: hash,
@@ -58,7 +94,7 @@ export async function readLinkedImage(layer: SmartObjectLayer, file: File) {
 async function refresh(layer: SmartObjectLayer, file: File, handle?: FileSystemFileHandle, automatic = false) {
   const board = getActiveArtboard()
   if (!board || layer.locked || useEditorStore.getState().readOnlyMode) return
-  const next = await readLinkedImage(layer, file)
+  const next = await readLinkedImage(layer, file, automatic ? handle : undefined)
   if (automatic && useEditorStore.getState().collabProvider) return
   const current = getActiveArtboard()
   if (
@@ -112,7 +148,7 @@ export async function placeImage(linked: boolean) {
     const picked = await pickImage()
     if (!picked) return
     const { file, handle } = picked
-    const pixels = await sourceImage(file)
+    const { pixels, format, project } = await sourceImage(file)
     const { width, height } = pixels
     const scale = board.isInfinite ? 1 : Math.min(1, board.width / width, board.height / height)
     let center = { x: board.width / 2, y: board.height / 2 }
@@ -143,7 +179,7 @@ export async function placeImage(linked: boolean) {
       sourceType: linked ? 'linked' : 'embedded',
       cachedWidth: width,
       cachedHeight: height,
-      embeddedData: { format: 'png', data: imageDataToBase64(pixels), originalWidth: width, originalHeight: height },
+      embeddedData: { format, project, data: imageDataToBase64(pixels), originalWidth: width, originalHeight: height },
     }
     if (linked) {
       source.linkedPath = file.name

@@ -1,3 +1,4 @@
+import { translateLabel } from '@/i18n'
 import { create } from 'zustand'
 import { v4 as uuid } from 'uuid'
 import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
@@ -54,7 +55,7 @@ export function beginPaintFill(x: number, y: number) {
   const target = settings.separate || settings.mode === 'select' ? undefined : selected
   if (!settings.separate && settings.mode !== 'select') {
     if (target?.type !== 'raster' || target.locked || !target.visible) {
-      addToast('Select a visible, unlocked paint layer or choose a new layer.', 'warning')
+      addToast(translateLabel('Select a visible, unlocked paint layer or choose a new layer.'), 'warning')
       return
     }
     const t = target.transform
@@ -69,13 +70,13 @@ export function beginPaintFill(x: number, y: number) {
       t.skewX ||
       t.skewY
     ) {
-      addToast('Use a new layer to fill over transformed artwork.', 'warning')
+      addToast(translateLabel('Use a new layer to fill over transformed artwork.'), 'warning')
       return
     }
   }
   const ref = board.layers.find((l) => l.id === settings.reference)
   if (settings.mode === 'bucket' && settings.reference && (!ref || !ref.visible)) {
-    addToast('Choose a visible reference layer.', 'warning')
+    addToast(translateLabel('Choose a visible reference layer.'), 'warning')
     return
   }
   // Keep a clipped stack together when inserting flats beneath its reference.
@@ -109,7 +110,7 @@ export function beginPaintFill(x: number, y: number) {
       })
       .catch((error: Error) => {
         if (gesture === active) cancelPaintFill()
-        addToast(`Could not fill artwork — ${error.message}`, 'error')
+        addToast(`${translateLabel('Could not fill artwork —')} ${error.message}`, 'error')
       })
   }
 }

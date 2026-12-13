@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState } from 'react'
 import type { Layer, SymbolInstanceLayer, SymbolDefinition } from '@/types'
 import { findLayerDeep, useEditorStore } from '@/store/editor.store'
@@ -16,6 +17,7 @@ export function SymbolContent({
   instance?: SymbolInstanceLayer
   artboardId?: string
 }) {
+  const tr = useLabel()
   const [id, setId] = useState('')
   const layers = contents(master.layers)
   const selected = layers.find((l) => l.id === id) ?? layers[0]
@@ -39,7 +41,7 @@ export function SymbolContent({
   return (
     <div style={{ display: 'grid', gap: 5, fontSize: 11, marginBlock: 8 }}>
       <label>
-        {instance ? 'Override' : 'Master content'}
+        {instance ? tr('Override') : tr('Master content')}
         <select style={{ display: 'block', width: '100%' }} value={selected.id} onChange={(e) => setId(e.target.value)}>
           {layers.map((layer) => (
             <option key={layer.id} value={layer.id}>
@@ -49,20 +51,21 @@ export function SymbolContent({
         </select>
       </label>
       <label>
-        <input type="checkbox" checked={visible} onChange={(e) => apply({ visible: e.target.checked })} /> Visible
+        <input type="checkbox" checked={visible} onChange={(e) => apply({ visible: e.target.checked })} />{' '}
+        {tr('Visible')}
       </label>
       {selected.type === 'text' && (
         <input
-          aria-label="Symbol text"
+          aria-label={tr('Symbol text')}
           value={override?.text ?? selected.text}
           onChange={(e) => apply({ text: e.target.value })}
         />
       )}
       {fill?.type === 'solid' && fill.color && (
         <label>
-          Fill{' '}
+          {tr('Fill')}{' '}
           <input
-            aria-label="Symbol fill"
+            aria-label={tr('Symbol fill')}
             type="color"
             value={fill.color.slice(0, 7)}
             onChange={(e) => apply({ fill: { ...fill, color: e.target.value } })}
@@ -80,7 +83,7 @@ export function SymbolContent({
                 useEditorStore.getState().updateLayer(artboardId!, instance.id, { overrides })
               }}
             >
-              Reset override
+              {tr('Reset override')}
             </button>
           )}
           <button
@@ -94,7 +97,7 @@ export function SymbolContent({
               }
             }}
           >
-            Detach instance
+            {tr('Detach instance')}
           </button>
         </>
       )}

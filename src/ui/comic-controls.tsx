@@ -1,8 +1,10 @@
+import { useLabel } from '@/i18n'
 import { useEditorStore } from '@/store/editor.store'
 import { updateFrame } from '@/tools/comic-frame'
 import type { Artboard, GroupLayer } from '@/types'
 
 export function ComicControls({ board, group }: { board: Artboard; group: GroupLayer }) {
+  const tr = useLabel()
   const dpi = useEditorStore((s) => s.document.metadata.dpi ?? 96)
   const frame = group.comicFrame!
   const panel = frame.kind === 'panel'
@@ -12,7 +14,7 @@ export function ComicControls({ board, group }: { board: Artboard; group: GroupL
   const row = { display: 'flex', gap: 6, justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }
   return (
     <section style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
-      <strong>{panel ? 'Comic panel' : 'Speech balloon'}</strong>
+      <strong>{panel ? tr('Comic panel') : tr('Speech balloon')}</strong>
       {(['width', 'height', 'gutter'] as const).map(
         (key) =>
           (panel || key !== 'gutter') && (
@@ -32,11 +34,12 @@ export function ComicControls({ board, group }: { board: Artboard; group: GroupL
           ),
       )}
       <span style={{ fontSize: 11 }}>
-        {((frame.width * 25.4) / dpi).toFixed(1)} × {((frame.height * 25.4) / dpi).toFixed(1)} mm at {dpi} dpi
+        {((frame.width * 25.4) / dpi).toFixed(1)} × {((frame.height * 25.4) / dpi).toFixed(1)} {tr('mm at')} {dpi}{' '}
+        {tr('dpi')}
       </span>
       {text?.type === 'text' && (
         <label style={{ fontSize: 11 }}>
-          Lettering
+          {tr('Lettering')}
           <textarea
             rows={3}
             value={text.text}
@@ -48,7 +51,7 @@ export function ComicControls({ board, group }: { board: Artboard; group: GroupL
       {tone?.type === 'fill' && (
         <>
           <label style={row}>
-            Dot spacing (px)
+            {tr('Dot spacing (px)')}
             <input
               type="number"
               style={{ width: 84 }}
@@ -64,7 +67,7 @@ export function ComicControls({ board, group }: { board: Artboard; group: GroupL
             />
           </label>
           <label style={row}>
-            Tone opacity
+            {tr('Tone opacity')}
             <input
               type="range"
               min={0}
@@ -78,14 +81,14 @@ export function ComicControls({ board, group }: { board: Artboard; group: GroupL
       )}
       {panel && board.layers.includes(group) && (
         <label style={{ fontSize: 11 }}>
-          Clip artwork inside panel
+          {tr('Clip artwork inside panel')}
           <select
             style={{ display: 'block', width: '100%' }}
             value=""
             onChange={(e) => store.moveLayerToGroup(board.id, e.target.value, group.id)}
           >
             <option value="" disabled>
-              Move a layer inside…
+              {tr('Move a layer inside…')}
             </option>
             {board.layers
               .filter((l) => l.id !== group.id)

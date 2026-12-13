@@ -1,3 +1,4 @@
+import { editableSmartObject } from '@/layers/linked-sources'
 import { useLabel } from '@/i18n'
 import { editSource } from '@/ui/source-editor'
 import { useState, useRef, useEffect, useCallback } from 'react'
@@ -197,16 +198,16 @@ export function LayersPanel() {
             padding: '2px',
             fontSize: 'var(--font-size-xs)',
             color: 'var(--text-primary)',
-            width: 50,
+            flexShrink: 0,
             height: 'var(--height-input)',
           }}
         >
           <option value="">{tr('All')}</option>
-          <option value="vector">Vec</option>
-          <option value="raster">Img</option>
-          <option value="text">Txt</option>
-          <option value="group">Grp</option>
-          <option value="filter">Flt</option>
+          <option value="vector">{tr('Vec')}</option>
+          <option value="raster">{tr('Img')}</option>
+          <option value="text">{tr('Txt')}</option>
+          <option value="group">{tr('Grp')}</option>
+          <option value="filter">{tr('Flt')}</option>
         </select>
       </div>
       <div style={{ flex: 1, overflowY: 'auto', padding: 'var(--space-1)' }}>
@@ -315,7 +316,10 @@ function LayerRow({
           if (!isEditing) selectLayer(layer.id, e.shiftKey)
         }}
         onDoubleClick={() => {
-          if (layer.type === 'smart-object' && depth === 0) editSource(layer)
+          if (layer.type === 'smart-object') {
+            const board = getActiveArtboard()
+            if (board && editableSmartObject(board.layers, layer.id) === layer) editSource(layer)
+          }
           if (layer.type === 'filter' || layer.type === 'adjustment') {
             selectLayer(layer.id)
             const store = usePanelLayoutStore.getState()
@@ -399,7 +403,7 @@ function LayerRow({
 
         {/* Type icon */}
         <span
-          title={layer.type === 'smart-object' && depth === 0 ? tr('Double-click to edit embedded pixels') : undefined}
+          title={layer.type === 'smart-object' ? tr('Double-click to edit source') : undefined}
           style={{
             color: isSelected ? 'rgba(255,255,255,0.7)' : 'var(--text-secondary)',
             width: 14,
