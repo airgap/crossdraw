@@ -240,6 +240,23 @@ function orient(mark: Mark, reverse: boolean) {
 }
 
 export function joinInk(first: Mark, second: Mark) {
+  // A joined path can vary width along its length, but the rest of its appearance is shared.
+  const leftStyle = first.stroke
+  const rightStyle = second.stroke
+  if (
+    first.opacity !== second.opacity ||
+    first.blendMode !== second.blendMode ||
+    leftStyle.color.toLowerCase() !== rightStyle.color.toLowerCase() ||
+    leftStyle.opacity !== rightStyle.opacity ||
+    leftStyle.linecap !== rightStyle.linecap ||
+    leftStyle.linejoin !== rightStyle.linejoin ||
+    leftStyle.position !== rightStyle.position ||
+    (leftStyle.linejoin === 'miter' && leftStyle.miterLimit !== rightStyle.miterLimit) ||
+    JSON.stringify(leftStyle.dasharray ?? []) !== JSON.stringify(rightStyle.dasharray ?? []) ||
+    JSON.stringify(leftStyle.wiggle) !== JSON.stringify(rightStyle.wiggle)
+  )
+    return null
+
   const a = first.paths[0].segments,
     b = second.paths[0].segments
   let gap = Infinity,

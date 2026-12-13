@@ -1,4 +1,6 @@
-import { flattenSegments, getPointOnPolyline, polylineLength } from '@/tools/text-on-path'
+import { flattenPath } from './variable-stroke'
+import { vectorPivot } from './vector-transform'
+import { getPointOnPolyline, polylineLength } from '@/tools/text-on-path'
 import type { PathText } from '@/fonts/glyph-paths'
 import type { TextLayer, VectorLayer } from '@/types'
 
@@ -73,12 +75,23 @@ export function drawHorizontalText(
         x += measure(char) + letter
       }
   }
-  if (guide?.paths[0]) {
-    const t = guide.transform
+  const path = guide?.paths[layer.pathIndex ?? 0]
+  if (guide) {
+    const t = path ? guide.transform : layer.transform
+    const pivot = path && vectorPivot(guide)
     ctx.translate(t.x, t.y)
+    if (pivot) ctx.translate(pivot.x, pivot.y)
     ctx.scale(t.scaleX, t.scaleY)
     ctx.rotate((t.rotation * Math.PI) / 180)
-    const points = flattenSegments(guide.paths[0].segments)
+    if (t.skewX || t.skewY) {
+      const sx = Math.tan(((t.skewX ?? 0) * Math.PI) / 180)
+      const sy = Math.tan(((t.skewY ?? 0) * Math.PI) / 180)
+      ctx.transform(1, sy, sx, 1, 0, 0)
+    }
+    if (pivot) ctx.translate(-pivot.x, -pivot.y)
+  }
+  if (path) {
+    const points = flattenPath(path)
     const length = polylineLength(points)
     const chars = [...layer.text.replaceAll('\n', ' ')]
     const advances = chars.map((ch) => measure(ch) + letter + (ch === ' ' ? (layer.wordSpacing ?? 0) : 0))

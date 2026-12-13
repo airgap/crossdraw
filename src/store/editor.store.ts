@@ -21,6 +21,7 @@ import type {
   Artboard,
   Layer,
   VectorLayer,
+  RasterLayer,
   GroupLayer,
   AdjustmentLayer,
   AdjustmentParams,
@@ -56,9 +57,17 @@ import type {
   Gradient,
   Transform,
 } from '@/types'
-import { beforePixelRestore, encodeDocument } from '@/io/file-format'
+import { beforePixelRestore, decodeDocument, encodeDocument } from '@/io/file-format'
+import { loadDocumentFonts } from '@/fonts/loader'
 import { isElectron } from '@/io/electron-bridge'
-import { getRasterData, updateRasterCache } from '@/store/raster-data'
+import {
+  deleteRasterData,
+  rasterReferences,
+  getRasterData,
+  storeRasterData,
+  updateRasterCache,
+} from '@/store/raster-data'
+import { checksum } from '@/io/checksum'
 import { endTextEdit, getTextEditState } from '@/tools/text-edit'
 import { cancelBrushStroke, endStroke, isBrushDrawing } from '@/tools/brush'
 import { cancelPencilStroke, endPencilStroke, isPencilDrawing } from '@/tools/pencil'
@@ -70,6 +79,8 @@ import { getInfiniteArtboardBounds } from '@/math/bbox'
 import {
   createSnapshot as createVersionSnapshotDB,
   getSnapshot as getVersionSnapshotDB,
+  readVersionArtwork,
+  type VersionSnapshot,
 } from '@/versioning/version-store'
 import { defaultVariableValue as varDefaultValue, wouldCreateCycle } from '@/variables/variable-types'
 import { generateBlend, createBlendGroup } from '@/tools/blend-tool'
@@ -110,6 +121,8 @@ export interface HistoryEntry {
   /** Reference IDs into the external raster-undo store */
   rasterBeforeId?: number
   rasterAfterId?: number
+  /** Undo or redo may be the only owner of a detached layer's pixels. */
+  changedChunks?: string[]
   /** Selection to restore on undo/redo; absent entries leave selection untouched. */
   selectionBefore?: SelectionState
   selectionAfter?: SelectionState
@@ -297,6 +310,7 @@ export interface EditorActions {
   reorderLayer: (artboardId: string, layerId: string, newIndex: number) => void
   moveLayerToGroup: (artboardId: string, layerId: string, groupId: string) => void
   moveLayerOutOfGroup: (artboardId: string, layerId: string, groupId: string, targetIndex: number) => void
+  insertScaledCopy: (source: RasterLayer, digest: number, result: ImageData) => boolean
   duplicateLayer: (artboardId: string, layerId: string | string[]) => void
 
   // Path
@@ -508,7 +522,7 @@ export interface EditorActions {
   setReadOnlyMode: (readOnly: boolean) => void
 
   // Version control
-  createVersionSnapshot: (name: string) => Promise<void>
+  createVersionSnapshot: (name: string, branch?: string, parentId?: string) => Promise<VersionSnapshot>
   revertToSnapshot: (snapshotId: string) => Promise<void>
 
   // Design variables
@@ -695,11 +709,18 @@ function appendHistory(state: EditorState, entry: HistoryEntry) {
   const entries = state.history.slice(0, state.historyIndex + 1)
   entries.push(entry)
   let bytes = 0
+  const counted = new Set<string>()
   let start = entries.length
   while (start > 0 && entries.length - start < MAX_HISTORY) {
     const candidate = entries[start - 1]!
     for (const id of [candidate.rasterBeforeId, candidate.rasterAfterId]) {
       if (id !== undefined) bytes += getSnapshot(id)!.data.byteLength
+    }
+    for (const id of candidate.changedChunks ?? []) {
+      if (counted.has(id)) continue
+      counted.add(id)
+      const pixels = getRasterData(id)
+      if (pixels) bytes += pixels.data.byteLength
     }
     // Retain the most recent undo even if a single edit exceeds the budget.
     if (bytes > RASTER_HISTORY_BYTES && start < entries.length) break
@@ -774,12 +795,16 @@ function applyRasterSnapshot(snapshotId: number) {
 }
 
 export const useEditorStore = create<EditorState & EditorActions>()((set, get) => {
-  async function saveFile(mode: 'save' | 'as' | 'copy') {
+  function finishDrawing() {
     endStroke()
     endSmudgeStroke()
     endMixerStroke()
     endEraserStroke()
     endPencilStroke()
+  }
+
+  async function saveFile(mode: 'save' | 'as' | 'copy') {
+    finishDrawing()
     const { document, filePath, history, historyIndex } = get()
     try {
       const buffer = encodeDocument(document)
@@ -820,22 +845,26 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     recipe: (draft: DesignDocument) => void,
     selection?: { before: SelectionState; after: SelectionState },
   ) {
+    if (get().readOnlyMode) return
+    // A command can arrive while a silent preview occupies the next layer index.
+    finishDrawing()
     const state = get()
-
-    // Read-only mode blocks all mutations
-    if (state.readOnlyMode) return
-
     const [nextDoc, patches, inversePatches] = produceWithPatches(state.document, recipe)
     if (patches.length === 0) return // no-op
 
+    const changed = rasterReferences(state.document)
+    for (const id of rasterReferences(nextDoc)) {
+      if (!changed.delete(id)) changed.add(id)
+    }
     set({
       document: nextDoc,
-      ...appendHistory(
-        state,
-        selection
-          ? { description, patches, inversePatches, selectionBefore: selection.before, selectionAfter: selection.after }
-          : { description, patches, inversePatches },
-      ),
+      ...appendHistory(state, {
+        description,
+        patches,
+        inversePatches,
+        ...(changed.size ? { changedChunks: [...changed] } : {}),
+        ...(selection ? { selectionBefore: selection.before, selectionAfter: selection.after } : {}),
+      }),
       ...(selection ? { selection: selection.after } : {}),
     })
 
@@ -1308,6 +1337,46 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
           runAutoLayoutOnGroup(artboard, groupId)
         }
       })
+    },
+
+    insertScaledCopy(source, digest, result) {
+      const state = get()
+      const board = getActiveArtboard()
+      if (
+        !board ||
+        state.readOnlyMode ||
+        state.selection.layerIds.length !== 1 ||
+        state.selection.layerIds[0] !== source.id ||
+        source.locked ||
+        !source.visible ||
+        source.mask ||
+        source.cropRegion ||
+        !board.layers.includes(source)
+      )
+        return false
+      const original = getRasterData(source.imageChunkId)
+      if (!original || checksum(original.data) !== digest) return false
+      const copy: RasterLayer = {
+        ...source,
+        id: uuid(),
+        name: source.name + ' (resized)',
+        width: result.width,
+        height: result.height,
+        imageChunkId: uuid(),
+        meshWarp: undefined,
+      }
+      storeRasterData(copy.imageChunkId, result)
+      const index = board.layers.indexOf(source)
+      mutateDocument(
+        'Content-aware scale',
+        (draft) => {
+          const target = findArtboard(draft, board.id)!
+          target.layers[index]!.visible = false
+          target.layers.splice(index + 1, 0, copy)
+        },
+        { before: state.selection, after: { layerIds: [copy.id] } },
+      )
+      return true
     },
 
     duplicateLayer(artboardId, layerId) {
@@ -2807,22 +2876,43 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // ── Version control ──
 
-    async createVersionSnapshot(name: string) {
-      const doc = get().document
-      await createVersionSnapshotDB(doc, name, 'main')
+    async createVersionSnapshot(name, branch = 'main', parentId) {
+      if (isFilling()) throw new Error('Finish the fill before saving a version.')
+      finishDrawing()
+      return createVersionSnapshotDB(get().document, name, branch, '', parentId)
     },
 
     async revertToSnapshot(snapshotId: string) {
+      const starting = get()
       const snapshot = await getVersionSnapshotDB(snapshotId)
-      if (!snapshot) return
-      const doc = JSON.parse(snapshot.documentData) as DesignDocument
+      if (!snapshot) throw new Error('This version no longer exists.')
+      const bytes = await readVersionArtwork(snapshot, starting.document.id)
+      const current = get()
+      if (current.collabProvider || current.readOnlyMode)
+        throw new Error('Restore versions in a local editable drawing.')
+      if (
+        current.document !== starting.document ||
+        current.history !== starting.history ||
+        current.historyIndex !== starting.historyIndex ||
+        isFilling() ||
+        isBrushDrawing() ||
+        isPencilDrawing() ||
+        isMixerDrawing() ||
+        isSmudgeDrawing() ||
+        isEraserDrawing()
+      )
+        throw new Error('The drawing changed. Finish editing and try again.')
+      const doc = decodeDocument(bytes)
       set({
         document: doc,
         history: [],
         historyIndex: -1,
         selection: { layerIds: [] },
         isDirty: true,
+        activeTabId: 'overview',
+        tabViewports: {},
       })
+      loadDocumentFonts(doc)
     },
 
     // ── AI ──
@@ -3808,14 +3898,21 @@ useEditorStore.subscribe((next, previous) => {
   if (next.document.id !== previous.document.id || (next.history.length === 0 && previous.history !== next.history))
     useHistoryBrush.setState({ source: null })
   if (next.history === previous.history) return
+  const detached = next.history.length === 0 ? rasterReferences(previous.document) : new Set<string>()
   const retained = new Set(next.history)
   const removed: number[] = []
   for (const entry of previous.history) {
     if (retained.has(entry)) continue
+    for (const id of entry.changedChunks ?? []) detached.add(id)
     if (entry.rasterBeforeId !== undefined) removed.push(entry.rasterBeforeId)
     if (entry.rasterAfterId !== undefined) removed.push(entry.rasterAfterId)
   }
   deleteSnapshots(removed)
+  if (detached.size) {
+    for (const entry of next.history) for (const id of entry.changedChunks ?? []) detached.delete(id)
+    for (const id of rasterReferences(next.document)) detached.delete(id)
+    for (const id of detached) deleteRasterData(id)
+  }
 })
 
 // Cancel before replacing pixels, since two files can share chunk IDs.

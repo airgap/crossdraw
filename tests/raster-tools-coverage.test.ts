@@ -180,10 +180,9 @@ const TEST_LAYER_ID = 'test-raster-layer'
 /** Set up a raster layer in the editor store for stroke-based tools. */
 function setupRasterLayer(w = 32, h = 32, fill = 128): ImageData {
   const img = makeImageData(w, h, fill)
-  storeRasterData(TEST_CHUNK_ID, img)
-
-  // Create a fresh document with the given dimensions
+  // Closing the preceding fixture releases its pixels under this same chunk ID.
   useEditorStore.getState().newDocument({ width: w, height: h })
+  storeRasterData(TEST_CHUNK_ID, img)
   // Re-read state after newDocument (zustand snapshot is stale after set)
   const artboardId = useEditorStore.getState().document.artboards[0]!.id
 

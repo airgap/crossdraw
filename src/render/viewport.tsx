@@ -1,3 +1,4 @@
+import { editSource } from '@/ui/source-editor'
 import { smartCanvas } from '@/layers/smart-object'
 import { renderPattern } from '@/render/pattern-fill'
 import { PaintReference } from '@/ui/paint-controls'
@@ -86,7 +87,12 @@ import {
   setTextEditRenderCallback,
 } from '@/tools/text-edit'
 import { renderRulers, renderGuides, renderGrid, RULER_SIZE } from '@/render/rulers'
-import { renderPerspectiveGrid, hitTestVanishingPoint } from '@/render/perspective-grid'
+import {
+  renderPerspectiveGrid,
+  hitTestVanishingPoint,
+  moveVanishingPoint,
+  type PerspectiveConfig,
+} from '@/render/perspective-grid'
 import { renderSnapLines } from '@/tools/snap'
 import { openCanvasContextMenu } from '@/ui/context-menu'
 import { attachTouchHandler, detachTouchHandler, releaseTouchPointers, penSamples } from '@/tools/touch-handler'
@@ -378,7 +384,12 @@ export function Viewport() {
   const handleMouseUpRef = useRef<(_e?: React.MouseEvent) => void>(() => {})
   const textDragStart = useRef<{ x: number; y: number; artboardId: string } | null>(null)
   const textDragEnd = useRef<{ x: number; y: number } | null>(null)
-  const vpDragState = useRef<{ artboardId: string; vpIndex: number } | null>(null)
+  const vpDragState = useRef<{
+    artboardId: string
+    vpIndex: number
+    original: PerspectiveConfig
+    preview: PerspectiveConfig
+  } | null>(null)
 
   // Rebuild spatial index when document changes
   useEffect(() => {
@@ -503,9 +514,12 @@ export function Viewport() {
     // Perspective grid overlay
     for (const artboard of artboardsToRender) {
       if (artboard.perspectiveGrid) {
+        const drag = vpDragState.current
         renderPerspectiveGrid(
           ctx,
-          artboard.perspectiveGrid,
+          drag?.artboardId === artboard.id && drag.original === artboard.perspectiveGrid
+            ? drag.preview
+            : artboard.perspectiveGrid,
           { x: artboard.x, y: artboard.y, width: getEffectiveWidth(artboard), height: artboard.height },
           viewport.zoom,
         )
@@ -1572,7 +1586,8 @@ export function Viewport() {
       }
       if (
         e.key === 'Escape' &&
-        (isFilling() ||
+        (vpDragState.current ||
+          isFilling() ||
           isMixerDrawing() ||
           isSmudgeDrawing() ||
           isPencilDrawing() ||
@@ -2005,7 +2020,12 @@ export function Viewport() {
           viewport.zoom,
         )
         if (vpIdx >= 0) {
-          vpDragState.current = { artboardId: ab.id, vpIndex: vpIdx }
+          vpDragState.current = {
+            artboardId: ab.id,
+            vpIndex: vpIdx,
+            original: ab.perspectiveGrid,
+            preview: ab.perspectiveGrid,
+          }
           isDragging.current = true
           e.preventDefault()
           return
@@ -2687,23 +2707,11 @@ export function Viewport() {
     // VP dragging for perspective grid
     if (vpDragState.current && isDragging.current) {
       const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
-      const store = useEditorStore.getState()
-      const ab = store.document.artboards.find((a) => a.id === vpDragState.current!.artboardId)
-      if (ab && ab.perspectiveGrid) {
-        const vpIdx = vpDragState.current.vpIndex
-        const newVPs = ab.perspectiveGrid.vanishingPoints.map((vp, i) =>
-          i === vpIdx ? { x: docPoint.x - ab.x, y: docPoint.y - ab.y } : { ...vp },
-        )
-        const newConfig = { ...ab.perspectiveGrid, vanishingPoints: newVPs }
-        // Use silent update to avoid undo spam during drag
-        useEditorStore.setState((s) => ({
-          document: {
-            ...s.document,
-            artboards: s.document.artboards.map((a) =>
-              a.id === vpDragState.current!.artboardId ? { ...a, perspectiveGrid: newConfig } : a,
-            ),
-          },
-        }))
+      const drag = vpDragState.current
+      const ab = useEditorStore.getState().document.artboards.find((a) => a.id === drag.artboardId)
+      if (ab?.perspectiveGrid === drag.original) {
+        // A transient position must stay out of recovery snapshots and undo history.
+        drag.preview = moveVanishingPoint(drag.original, drag.vpIndex, { x: docPoint.x - ab.x, y: docPoint.y - ab.y })
         render()
       }
       return
@@ -3109,12 +3117,13 @@ export function Viewport() {
 
     // Finish VP dragging — commit to undo history
     if (vpDragState.current) {
-      const store = useEditorStore.getState()
-      const ab = store.document.artboards.find((a) => a.id === vpDragState.current!.artboardId)
-      if (ab && ab.perspectiveGrid) {
-        store.setPerspectiveGrid(ab.id, ab.perspectiveGrid)
-      }
+      const drag = vpDragState.current
       vpDragState.current = null
+      const store = useEditorStore.getState()
+      const ab = store.document.artboards.find((a) => a.id === drag.artboardId)
+      if (ab?.perspectiveGrid === drag.original && drag.preview !== drag.original) {
+        store.setPerspectiveGrid(ab.id, drag.preview)
+      }
       isDragging.current = false
       render()
       return
@@ -3488,6 +3497,10 @@ export function Viewport() {
       for (const artboard of document.artboards) {
         for (const layer of artboard.layers) {
           if (!currentSelection.layerIds.includes(layer.id)) continue
+          if (layer.type === 'smart-object' && activeTool === 'select') {
+            editSource(layer)
+            return
+          }
           if (layer.type === 'text') {
             beginTextEdit(layer.id, artboard.id)
             return
@@ -3703,6 +3716,7 @@ export function Viewport() {
     handleMouseLeave()
   }
   function cancelDrawing() {
+    vpDragState.current = null
     if (isFilling()) cancelPaintFill()
     penContact.current = null
     penErase.current = null
@@ -3718,6 +3732,7 @@ export function Viewport() {
   // A pointer released outside the window may never deliver pointer-up.
   useEffect(() => {
     function finishDrawing() {
+      if (vpDragState.current) cancelDrawing()
       if (isFilling()) cancelPaintFill()
       releaseTouchPointers()
       penHover.current = null

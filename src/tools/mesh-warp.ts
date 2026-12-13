@@ -1,4 +1,6 @@
 import { v4 as uuid } from 'uuid'
+import type { RasterLayer, SmartObjectLayer } from '@/types'
+import { applyPerspectiveTransform, computeHomography, invertHomography } from './perspective-transform'
 import { checksum } from '@/io/checksum'
 /**
  * Mesh Warp tool — NxM grid deformation for raster layers.
@@ -31,7 +33,8 @@ export interface MeshWarpState {
   cols: number
   /** Layer bounds */
   layerBounds: { x: number; y: number; width: number; height: number }
-  /** Chunk ID of the raster layer */
+  sourceLayer: RasterLayer | SmartObjectLayer | null
+  perspective: boolean
   originalChecksum: number
   outputChecksum: number
   layerId: string | null
@@ -55,6 +58,8 @@ const state: MeshWarpState = {
   rows: 0,
   cols: 0,
   layerBounds: { x: 0, y: 0, width: 0, height: 0 },
+  sourceLayer: null,
+  perspective: false,
   originalChecksum: 0,
   outputChecksum: 0,
   layerId: null,
@@ -255,7 +260,10 @@ export function applyMeshWarp(
 /**
  * Begin a mesh warp session on the current raster layer.
  */
-export function beginMeshWarp(bounds: { x: number; y: number; width: number; height: number }): boolean {
+export function beginMeshWarp(
+  bounds: { x: number; y: number; width: number; height: number },
+  embedded?: ImageData,
+): boolean {
   const store = useEditorStore.getState()
   const artboard = getActiveArtboard()
   if (!artboard) return false
@@ -265,25 +273,27 @@ export function beginMeshWarp(bounds: { x: number; y: number; width: number; hei
   if (
     store.readOnlyMode ||
     store.selection.layerIds.length !== 1 ||
-    layer?.type !== 'raster' ||
+    (layer?.type !== 'raster' && layer?.type !== 'smart-object') ||
     layer.locked ||
     !layer.visible
   )
     return false
-  const mesh = layer.meshWarp
-  const source = getRasterData(mesh?.sourceChunkId ?? layer.imageChunkId)
-  const output = getRasterData(layer.imageChunkId)
+  const mesh = layer.type === 'raster' ? layer.meshWarp : layer.sourceWarp
+  const source = layer.type === 'raster' ? getRasterData(layer.meshWarp?.sourceChunkId ?? layer.imageChunkId) : embedded
+  const output = layer.type === 'raster' ? getRasterData(layer.imageChunkId) : embedded
   if (!source || !output) throw new Error('Missing mesh pixels')
-  if (mesh && mesh.renderedChecksum !== checksum(output.data)) {
+  if (layer.type === 'raster' && layer.meshWarp && layer.meshWarp.renderedChecksum !== checksum(output.data)) {
     throw new Error('Pixels changed after warping. Bake the current result before starting a new mesh.')
   }
   if (bounds.x !== 0 || bounds.y !== 0 || bounds.width !== source.width || bounds.height !== source.height)
     throw new Error('Use local pixel bounds for the mesh.')
+  state.sourceLayer = layer
+  state.perspective = !!mesh?.perspective
   state.originalChecksum = checksum(source.data)
   state.outputChecksum = checksum(output.data)
   state.originalSnapshot = source
   state.layerId = layer.id
-  state.chunkId = layer.imageChunkId
+  state.chunkId = layer.type === 'raster' ? layer.imageChunkId : null
   state.layerBounds = { ...bounds }
   state.rows = mesh ? mesh.grid.length - 1 : currentSettings.gridRows
   state.cols = mesh ? mesh.grid[0]!.length - 1 : currentSettings.gridCols
@@ -303,18 +313,84 @@ export function dragGridPoint(row: number, col: number, x: number, y: number): v
   state.gridPoints[row]![col] = { x, y }
 }
 
+export function resetMeshGrid(mode: 'mesh' | 'perspective' | 'arch') {
+  if (!state.active) throw new Error('No active mesh')
+  state.perspective = mode === 'perspective'
+  state.rows = state.perspective ? 1 : currentSettings.gridRows
+  state.cols = state.perspective ? 1 : currentSettings.gridCols
+  state.originalGrid = createGrid(state.layerBounds, state.rows, state.cols)
+  state.gridPoints = cloneGrid(state.originalGrid)
+  if (mode === 'arch') {
+    for (const row of state.gridPoints)
+      for (const point of row) {
+        const u = (2 * point.x) / state.layerBounds.width - 1
+        point.y = 0.8 * point.y + 0.2 * state.layerBounds.height * u * u
+      }
+  }
+}
+
+export function renderWarpGrid(source: ImageData, grid: Point2D[][], perspective: boolean) {
+  const rows = grid.length - 1
+  const cols = (grid[0]?.length ?? 0) - 1
+  if (
+    (perspective && (rows !== 1 || cols !== 1)) ||
+    rows < 1 ||
+    cols < 1 ||
+    grid.some(
+      (row) => row.length !== cols + 1 || row.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y)),
+    )
+  )
+    throw new Error('Invalid warp grid.')
+  const original = createGrid({ x: 0, y: 0, width: source.width, height: source.height }, rows, cols)
+  if (!perspective) return applyMeshWarp(source, grid, original, rows, cols)
+  return applyPerspectiveTransform(source, perspectiveMatrix(original, grid), 'bilinear')
+}
+
+function perspectiveMatrix(original: Point2D[][], grid: Point2D[][]) {
+  function corners(points: Point2D[][]): [Point2D, Point2D, Point2D, Point2D] {
+    return [points[0]![0]!, points[0]![1]!, points[1]![1]!, points[1]![0]!]
+  }
+  const target = corners(grid)
+  for (let i = 0; i < 4; i++) {
+    const a = target[i]!,
+      b = target[(i + 1) % 4]!,
+      c = target[(i + 2) % 4]!
+    if ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) <= 0)
+      throw new Error('Keep perspective corners in order.')
+  }
+  const matrix = computeHomography(corners(original), target)
+  if (!matrix || !invertHomography(matrix)) throw new Error('Invalid perspective corners.')
+  return matrix
+}
+
 export function meshPreview() {
   if (!state.originalSnapshot) throw new Error('No active mesh')
-  return applyMeshWarp(state.originalSnapshot, state.gridPoints, state.originalGrid, state.rows, state.cols)
+  return renderWarpGrid(state.originalSnapshot, state.gridPoints, state.perspective)
 }
 
 export function commitMeshWarp(): boolean {
-  if (!state.active || !state.chunkId || !state.originalSnapshot) return false
+  if (!state.active || !state.originalSnapshot) return false
   const board = getActiveArtboard()
   const layer = board?.layers.find((l) => l.id === state.layerId)
   const store = useEditorStore.getState()
-  if (!board || layer?.type !== 'raster' || layer.imageChunkId !== state.chunkId || layer.locked || store.readOnlyMode)
+  if (
+    !board ||
+    !layer ||
+    layer !== state.sourceLayer ||
+    store.selection.layerIds.length !== 1 ||
+    store.selection.layerIds[0] !== layer.id ||
+    layer.locked ||
+    store.readOnlyMode
+  )
     return false
+  const warp = { grid: cloneGrid(state.gridPoints), perspective: state.perspective ? (true as const) : undefined }
+  if (layer.type === 'smart-object') {
+    if (state.perspective) perspectiveMatrix(state.originalGrid, state.gridPoints)
+    store.updateLayer(board.id, layer.id, { sourceWarp: warp })
+    cancelMeshWarp()
+    return true
+  }
+  if (!state.chunkId || layer.imageChunkId !== state.chunkId) return false
   const current = getRasterData(state.chunkId)
   const original = getRasterData(layer.meshWarp?.sourceChunkId ?? state.chunkId)
   if (
@@ -333,7 +409,7 @@ export function commitMeshWarp(): boolean {
     imageChunkId,
     meshWarp: {
       sourceChunkId: layer.meshWarp?.sourceChunkId ?? state.chunkId,
-      grid: cloneGrid(state.gridPoints),
+      ...warp,
       renderedChecksum: checksum(result.data),
     },
   })
@@ -345,6 +421,7 @@ export function cancelMeshWarp(): void {
   state.rows = 0
   state.cols = 0
   state.active = false
+  state.sourceLayer = null
   state.layerId = null
   state.chunkId = null
   state.originalSnapshot = null

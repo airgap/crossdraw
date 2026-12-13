@@ -1,3 +1,4 @@
+import { editSource } from '@/ui/source-editor'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { usePanelLayoutStore } from '@/ui/panels/panel-layout-store'
@@ -22,6 +23,7 @@ import {
 const TYPE_ICONS: Record<string, LucideIcon> = {
   vector: PenTool,
   raster: Image,
+  'smart-object': Component,
   group: Folder,
   adjustment: SlidersHorizontal,
   text: Type,
@@ -310,6 +312,7 @@ function LayerRow({
           if (!isEditing) selectLayer(layer.id, e.shiftKey)
         }}
         onDoubleClick={() => {
+          if (layer.type === 'smart-object' && depth === 0) editSource(layer)
           if (layer.type === 'filter' || layer.type === 'adjustment') {
             selectLayer(layer.id)
             const store = usePanelLayoutStore.getState()
@@ -393,6 +396,7 @@ function LayerRow({
 
         {/* Type icon */}
         <span
+          title={layer.type === 'smart-object' && depth === 0 ? 'Double-click to edit embedded pixels' : undefined}
           style={{
             color: isSelected ? 'rgba(255,255,255,0.7)' : 'var(--text-secondary)',
             width: 14,

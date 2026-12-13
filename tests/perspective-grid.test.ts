@@ -2,12 +2,28 @@ import { describe, test, expect } from 'bun:test'
 import {
   createDefaultPerspectiveConfig,
   snapToPerspective,
+  moveVanishingPoint,
   projectToPlane,
   computeConvergenceLines,
   pointToLineDistance,
   projectPointOnLine,
 } from '@/render/perspective-grid'
 import type { PerspectiveConfig } from '@/types'
+
+test('dragging a horizon point moves the level horizon without changing the source grid', () => {
+  const original = createDefaultPerspectiveConfig(400, 300, '3-point')
+  const moved = moveVanishingPoint(original, 0, { x: 40, y: 72 })
+  expect(moved.horizonY).toBe(72)
+  expect(moved.vanishingPoints[0]).toEqual({ x: 40, y: 72 })
+  expect(moved.vanishingPoints[1]).toEqual({ x: original.vanishingPoints[1]!.x, y: 72 })
+  expect(moved.vanishingPoints[2]).toEqual(original.vanishingPoints[2]!)
+  expect(original).toEqual(createDefaultPerspectiveConfig(400, 300, '3-point'))
+  const vertical = moveVanishingPoint(moved, 2, { x: 90, y: -50 })
+  expect(vertical.vanishingPoints[2]).toEqual({ x: 90, y: -50 })
+  expect(vertical.horizonY).toBe(72)
+  expect(vertical.vanishingPoints.slice(0, 2)).toEqual(moved.vanishingPoints.slice(0, 2))
+  expect(moveVanishingPoint(moved, 0, { x: 40, y: 72 })).toBe(moved)
+})
 
 // ── Default config tests ──
 

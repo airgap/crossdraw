@@ -42,6 +42,19 @@ import { getRasterData, storeRasterData } from '@/store/raster-data'
 // ── Tests ──
 
 describe('createBrushDab', () => {
+  test('fractional pressure tips leave symmetric coverage between one and two pixels', () => {
+    for (const hardness of [0, 0.8, 1]) {
+      let prior = 0
+      for (const diameter of [1.05, 1.2, 1.4, 1.7, 1.95]) {
+        const { data } = createBrushDab(diameter, hardness, '#111111', 1)
+        expect(data[3]!).toBeGreaterThan(0)
+        expect(data[3]!).toBeGreaterThanOrEqual(prior)
+        expect([data[7], data[11], data[15]]).toEqual([data[3], data[3], data[3]])
+        prior = data[3]!
+      }
+    }
+  })
+
   test('creates ImageData of correct dimensions', () => {
     const dab = createBrushDab(20, 0.8, '#ff0000', 1)
     expect(dab.width).toBe(20)

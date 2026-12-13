@@ -8,22 +8,27 @@ import {
   dragGridPoint,
   getMeshWarpGrid,
   meshPreview,
+  resetMeshGrid,
 } from '@/tools/mesh-warp'
-import { imageDataToBase64, rasterizeSmartObject, updateSmartObject } from '@/layers/smart-object'
+import { imageDataToBase64, smartObjectSource, updateSmartObject } from '@/layers/smart-object'
 import type { SmartObjectLayer, RasterLayer } from '@/types'
 import { addToast } from '@/ui/toast'
 
 type Editable = SmartObjectLayer | RasterLayer
 
-export function editSource(layer: Editable) {
+export function editSource(layer: Editable, mesh = layer.type === 'raster') {
   if (layer.locked || useEditorStore.getState().readOnlyMode) return
-  const mesh = layer.type === 'raster'
   try {
-    if (mesh && !beginMeshWarp({ x: 0, y: 0, width: layer.width, height: layer.height }))
-      throw new Error('Select an unlocked paint layer.')
-    const pixels = mesh ? meshPreview() : rasterizeSmartObject(layer)
-    if (!pixels) throw new Error('The embedded source has no pixels. Relink the image first.')
+    const source = layer.type === 'smart-object' ? smartObjectSource(layer) : null
+    if (layer.type === 'smart-object' && !source)
+      throw new Error('The embedded source has no pixels. Relink the image first.')
+    const width = layer.type === 'raster' ? layer.width : layer.cachedWidth
+    const height = layer.type === 'raster' ? layer.height : layer.cachedHeight
+    if (mesh && !beginMeshWarp({ x: 0, y: 0, width, height }, source ?? undefined))
+      throw new Error('Select an unlocked, visible image.')
+    const pixels = mesh ? meshPreview() : source!
     const dialog = document.createElement('dialog')
+    dialog.setAttribute('aria-label', mesh ? 'Edit mesh' : 'Edit embedded pixels')
     dialog.style.cssText =
       'background:var(--bg-surface);color:var(--text-primary);border:1px solid var(--border-color);border-radius:12px;max-width:92vw'
     document.body.append(dialog)
@@ -34,7 +39,7 @@ export function editSource(layer: Editable) {
       dialog.remove()
     }
     dialog.addEventListener('keydown', (e) => e.stopPropagation())
-    root.render(<Editor layer={layer} initial={pixels} close={() => dialog.close()} />)
+    root.render(<Editor mesh={mesh} layer={layer} initial={pixels} close={() => dialog.close()} />)
     dialog.showModal()
   } catch (error) {
     if (mesh) cancelMeshWarp()
@@ -42,8 +47,17 @@ export function editSource(layer: Editable) {
   }
 }
 
-function Editor({ layer, initial, close }: { layer: Editable; initial: ImageData; close: () => void }) {
-  const mesh = layer.type === 'raster'
+function Editor({
+  mesh,
+  layer,
+  initial,
+  close,
+}: {
+  mesh: boolean
+  layer: Editable
+  initial: ImageData
+  close: () => void
+}) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{ row: number; col: number } | null>(null)
   const [color, setColor] = useState('#1065d1')
@@ -122,11 +136,19 @@ function Editor({ layer, initial, close }: { layer: Editable; initial: ImageData
       ctx.stroke()
     }
   }
+  function preview() {
+    try {
+      pixels.current = meshPreview()
+      setError('')
+    } catch (error) {
+      setError(String(error))
+    }
+    draw()
+  }
   function release() {
     if (!drag.current) return
     drag.current = null
-    pixels.current = meshPreview()
-    draw()
+    preview()
   }
   function apply() {
     const board = getActiveArtboard()
@@ -134,7 +156,7 @@ function Editor({ layer, initial, close }: { layer: Editable; initial: ImageData
     if (!board?.layers.includes(layer) || store.readOnlyMode) return setError('Source changed. Reopen the editor.')
     if (mesh) {
       if (!commitMeshWarp()) return setError('Cannot apply this mesh.')
-    } else {
+    } else if (layer.type === 'smart-object') {
       const content = canvas.current!.getContext('2d')!.getImageData(0, 0, initial.width, initial.height)
       const next = updateSmartObject(layer, imageDataToBase64(content), initial.width, initial.height)
       store.updateLayer(board.id, layer.id, {
@@ -152,7 +174,20 @@ function Editor({ layer, initial, close }: { layer: Editable; initial: ImageData
         {mesh ? 'Edit mesh' : 'Edit embedded pixels'} · {initial.width} × {initial.height}
       </strong>
       {mesh ? (
-        <span>Drag a handle. Release to preview the warp.</span>
+        <div>
+          <span>Drag a handle to warp. Reset handles to </span>
+          {(['mesh', 'perspective', 'arch'] as const).map((type) => (
+            <button
+              key={type}
+              onClick={() => {
+                resetMeshGrid(type)
+                preview()
+              }}
+            >
+              {type === 'arch' ? 'Arch envelope' : type === 'perspective' ? 'Perspective' : 'Mesh'}
+            </button>
+          ))}
+        </div>
       ) : (
         <div>
           <input
@@ -170,7 +205,9 @@ function Editor({ layer, initial, close }: { layer: Editable; initial: ImageData
             onChange={(e) => setSize(Number(e.target.value))}
           />
           {size} px
-          {layer.sourceType === 'linked' && ' · Applying embeds an independent copy and removes the link.'}
+          {layer.type === 'smart-object' &&
+            layer.sourceType === 'linked' &&
+            ' · Applying embeds an independent copy and removes the link.'}
         </div>
       )}
       <canvas
@@ -192,7 +229,9 @@ function Editor({ layer, initial, close }: { layer: Editable; initial: ImageData
       {error && <span role="alert">{error}</span>}
       <div style={{ display: 'flex', gap: 12, justifyContent: 'end' }}>
         <button onClick={close}>Cancel</button>
-        <button onClick={apply}>Apply</button>
+        <button disabled={!!error} onClick={apply}>
+          Apply
+        </button>
       </div>
     </div>
   )

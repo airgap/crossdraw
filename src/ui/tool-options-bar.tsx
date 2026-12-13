@@ -1,3 +1,4 @@
+import { openContentAwareScale } from '@/ui/content-aware-scale'
 import { v4 as presetId } from 'uuid'
 import { PaintControls } from '@/ui/paint-controls'
 import { InkControls } from '@/ui/ink-controls'
@@ -1366,6 +1367,7 @@ function ContentAwareScaleOptions() {
         checked={settings.protectMask}
         onChange={(v) => update({ protectMask: v })}
       />
+      <button onClick={openContentAwareScale}>Resize copy…</button>
     </>
   )
 }

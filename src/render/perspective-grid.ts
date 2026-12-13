@@ -51,6 +51,17 @@ export function createDefaultPerspectiveConfig(
   }
 }
 
+export function moveVanishingPoint(config: PerspectiveConfig, index: number, point: { x: number; y: number }) {
+  const previous = config.vanishingPoints[index]!
+  if (previous.x === point.x && previous.y === point.y) return config
+  // The first two points share the horizon. The third controls vertical convergence.
+  const horizonY = index < 2 ? point.y : config.horizonY
+  const vanishingPoints = config.vanishingPoints.map((vp, i) =>
+    i === index ? point : i < 2 ? { x: vp.x, y: horizonY } : vp,
+  )
+  return { ...config, horizonY, vanishingPoints }
+}
+
 /** Compute grid lines emanating from a vanishing point to evenly spaced edge targets.
  *  Returns an array of line segments: [vpX, vpY, targetX, targetY]. */
 function computeConvergenceLines(

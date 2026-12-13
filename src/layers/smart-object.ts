@@ -1,3 +1,4 @@
+import { renderWarpGrid } from '@/tools/mesh-warp'
 import { v4 as uuid } from 'uuid'
 import type { Layer, SmartObjectLayer, RasterLayer, Effect, DesignDocument, Artboard } from '@/types'
 import { getRasterData, storeRasterData } from '@/store/raster-data'
@@ -138,6 +139,12 @@ export function updateSmartObject(
 ): SmartObjectLayer {
   return {
     ...smartObj,
+    sourceWarp: smartObj.sourceWarp && {
+      ...smartObj.sourceWarp,
+      grid: smartObj.sourceWarp.grid.map((row) =>
+        row.map(({ x, y }) => ({ x: (x * width) / smartObj.cachedWidth, y: (y * height) / smartObj.cachedHeight })),
+      ),
+    },
     embeddedData: {
       format: smartObj.embeddedData?.format ?? 'png',
       data: newData,
@@ -155,9 +162,15 @@ export function updateSmartObject(
  * Decode the embedded data of a smart object to an ImageData for rendering.
  * Returns null if no embedded data is available or the data is empty.
  */
-export function rasterizeSmartObject(smartObj: SmartObjectLayer): ImageData | null {
+export function smartObjectSource(smartObj: SmartObjectLayer): ImageData | null {
   if (!smartObj.embeddedData || !smartObj.embeddedData.data) return null
   return base64ToImageData(smartObj.embeddedData.data, smartObj.cachedWidth, smartObj.cachedHeight)
+}
+
+export function rasterizeSmartObject(layer: SmartObjectLayer): ImageData | null {
+  const source = smartObjectSource(layer)
+  if (!source || !layer.sourceWarp) return source
+  return renderWarpGrid(source, layer.sourceWarp.grid, !!layer.sourceWarp.perspective)
 }
 
 // ─── Relinking ──────────────────────────────────────────────────
@@ -306,16 +319,16 @@ export function base64ToImageData(base64: string, width: number, height: number)
   }
 }
 
-const previews = new WeakMap<NonNullable<SmartObjectLayer['embeddedData']>, OffscreenCanvas>()
+const previews = new WeakMap<SmartObjectLayer, OffscreenCanvas>()
 
 export function smartCanvas(layer: SmartObjectLayer) {
   if (!layer.embeddedData?.data) throw new Error('Missing smart object content')
-  const cached = previews.get(layer.embeddedData)
+  const cached = previews.get(layer)
   if (cached) return cached
   const pixels = rasterizeSmartObject(layer)
   if (!pixels) throw new Error('Invalid smart object dimensions')
   const canvas = new OffscreenCanvas(pixels.width, pixels.height)
   canvas.getContext('2d')!.putImageData(pixels, 0, 0)
-  previews.set(layer.embeddedData, canvas)
+  previews.set(layer, canvas)
   return canvas
 }

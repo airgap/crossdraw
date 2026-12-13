@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { addToast } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
 import {
   listSnapshots,
@@ -8,12 +9,17 @@ import {
   deleteSnapshot,
   getSnapshot,
   diffSnapshots,
+  versionPixels,
   mergeSnapshots,
   type VersionSnapshot,
   type VersionBranch,
   type VersionDiff,
   type MergeConflict,
 } from '@/versioning/version-store'
+
+function versionError(error: unknown) {
+  addToast(`Version operation failed. ${String(error)}`, 'error')
+}
 
 export function VersionPanel() {
   const document = useEditorStore((s) => s.document)
@@ -33,12 +39,16 @@ export function VersionPanel() {
   const refreshData = useCallback(async () => {
     const docId = document.id
     const [snaps, brs] = await Promise.all([listSnapshots(docId), listBranches(docId)])
+    if (useEditorStore.getState().document.id !== docId) return
     setSnapshots(snaps)
     setBranches(brs)
   }, [document.id])
 
   useEffect(() => {
-    refreshData()
+    const refresh = () => refreshData().catch(versionError)
+    refresh()
+    window.addEventListener('crossdraw:version-saved', refresh)
+    return () => window.removeEventListener('crossdraw:version-saved', refresh)
   }, [refreshData])
 
   const handleCreateSnapshot = async () => {
@@ -48,7 +58,7 @@ export function VersionPanel() {
     const branchSnapshots = snapshots.filter((s) => s.branchName === activeBranch)
     const parentId = branchSnapshots.length > 0 ? branchSnapshots[branchSnapshots.length - 1]!.id : undefined
 
-    await createSnapshot(document, name, activeBranch, '', parentId)
+    await useEditorStore.getState().createVersionSnapshot(name, activeBranch, parentId)
     setSnapshotName('')
     await refreshData()
   }
@@ -65,7 +75,7 @@ export function VersionPanel() {
       fromSnapshotId = branchSnapshots[branchSnapshots.length - 1]!.id
     } else {
       // Create an initial snapshot first
-      const snap = await createSnapshot(document, 'Branch point', activeBranch)
+      const snap = await useEditorStore.getState().createVersionSnapshot('Branch point', activeBranch)
       fromSnapshotId = snap.id
     }
 
@@ -95,6 +105,7 @@ export function VersionPanel() {
       description: '',
       timestamp: new Date().toISOString(),
       documentData: JSON.stringify(document),
+      pixelChecksums: versionPixels(document),
       branchName: activeBranch,
     }
 
@@ -106,18 +117,7 @@ export function VersionPanel() {
   }
 
   const handleRevert = async (snapshotId: string) => {
-    const snapshot = await getSnapshot(snapshotId)
-    if (!snapshot) return
-
-    const doc = JSON.parse(snapshot.documentData)
-    useEditorStore.setState({
-      document: doc,
-      history: [],
-      historyIndex: -1,
-      selection: { layerIds: [] },
-      isDirty: true,
-    })
-
+    await useEditorStore.getState().revertToSnapshot(snapshotId)
     setConfirmRevert(null)
     setSelectedSnapshotId(null)
     setDiff(null)
@@ -281,7 +281,7 @@ export function VersionPanel() {
               value={newBranchName}
               onChange={(e) => setNewBranchName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') handleCreateBranch()
+                if (e.key === 'Enter') handleCreateBranch().catch(versionError)
               }}
               style={{
                 flex: 1,
@@ -294,7 +294,7 @@ export function VersionPanel() {
               }}
             />
             <button
-              onClick={handleCreateBranch}
+              onClick={() => handleCreateBranch().catch(versionError)}
               style={{
                 background: 'var(--accent)',
                 border: 'none',
@@ -320,7 +320,7 @@ export function VersionPanel() {
             value={snapshotName}
             onChange={(e) => setSnapshotName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') handleCreateSnapshot()
+              if (e.key === 'Enter') handleCreateSnapshot().catch(versionError)
             }}
             style={{
               flex: 1,
@@ -333,7 +333,7 @@ export function VersionPanel() {
             }}
           />
           <button
-            onClick={handleCreateSnapshot}
+            onClick={() => handleCreateSnapshot().catch(versionError)}
             disabled={!snapshotName.trim()}
             style={{
               background: snapshotName.trim() ? 'var(--accent)' : 'var(--bg-input)',
@@ -395,7 +395,7 @@ export function VersionPanel() {
                   ))}
               </select>
               <button
-                onClick={handleMerge}
+                onClick={() => handleMerge().catch(versionError)}
                 disabled={!mergeBranchName}
                 style={{
                   background: mergeBranchName ? 'var(--accent)' : 'var(--bg-input)',
@@ -467,7 +467,7 @@ export function VersionPanel() {
             </div>
           ))}
           <button
-            onClick={handleApplyResolutions}
+            onClick={() => handleApplyResolutions().catch(versionError)}
             disabled={mergeConflicts.some((c) => !c.resolution)}
             style={{
               width: '100%',
@@ -497,7 +497,7 @@ export function VersionPanel() {
         {[...branchSnapshots].reverse().map((snapshot) => (
           <div key={snapshot.id} style={{ marginBottom: 2 }}>
             <button
-              onClick={() => handleSelectSnapshot(snapshot.id)}
+              onClick={() => handleSelectSnapshot(snapshot.id).catch(versionError)}
               onMouseEnter={(e) => {
                 if (selectedSnapshotId !== snapshot.id)
                   (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'
@@ -555,7 +555,7 @@ export function VersionPanel() {
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
-                    handleDeleteSnapshot(snapshot.id)
+                    handleDeleteSnapshot(snapshot.id).catch(versionError)
                   }}
                   title="Delete version"
                   style={{
@@ -584,11 +584,11 @@ export function VersionPanel() {
                 }}
               >
                 <div style={{ color: 'var(--text-primary)', marginBottom: 4 }}>
-                  Revert to &quot;{snapshot.name}&quot;?
+                  Revert to &quot;{snapshot.name}&quot;? This replaces the current drawing and clears Undo.
                 </div>
                 <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
                   <button
-                    onClick={() => handleRevert(snapshot.id)}
+                    onClick={() => handleRevert(snapshot.id).catch(versionError)}
                     style={{
                       flex: 1,
                       background: '#ef4444',
@@ -654,7 +654,9 @@ export function VersionPanel() {
             <DiffEntry key={`l-mod-${entry.layerId}`} kind="modified" label={`Layer: ${entry.layerName}`} />
           ))}
 
-          {diff.addedLayers.length === 0 &&
+          {diff.pixelsChanged && <DiffEntry kind="modified" label="Raster pixels" />}
+          {!diff.pixelsChanged &&
+            diff.addedLayers.length === 0 &&
             diff.removedLayers.length === 0 &&
             diff.modifiedLayers.length === 0 &&
             diff.addedArtboards.length === 0 &&

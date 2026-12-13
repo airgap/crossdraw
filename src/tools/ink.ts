@@ -197,7 +197,13 @@ export function commitInkGesture(ink: InkGesture): boolean {
         return false
       }
       const joined = joinInk(first, mark)
-      if (!joined) return false
+      if (!joined) {
+        addToast(
+          'Join needs two non-empty strokes with matching color, opacity and caps. Width and pressure can differ.',
+          'info',
+        )
+        return false
+      }
       store.editInk(
         board.id,
         group.id,

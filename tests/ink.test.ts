@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { useToastStore } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
 import { beginPencilStroke, cancelPencilStroke, endPencilStroke, updatePencilStroke } from '@/tools/pencil'
 import { activeInkLayer, changeInkStroke, createInkLayer, eraseInkAt, selectedInkMark, useInkTool } from '@/tools/ink'
@@ -118,6 +119,44 @@ describe('Editable ink', () => {
     expect(exportArtboardToSVG(reopened)).toEqual(exportArtboardToSVG(state().document))
     expect(exportArtboardToSVG(reopened)).toContain('fill="#ff872d"')
   })
+  test('join refuses different colors, opacity and outer caps without changing either stroke or history', () => {
+    const first = draw([20, 20, 0.2], [100, 20, 0.6])
+    draw([240, 20, 0.4], [120, 20, 0.8])
+    for (const difference of [{ color: '#ff872d' }, { opacity: 0.6 }, { linecap: 'square' as const }]) {
+      gesture('pick', 180, 20)
+      changeInkStroke(board(), group(), { ...first.stroke, ...difference })
+      gesture('pick', 50, 20)
+      const { document, selection, historyIndex } = state()
+      const prior = useToastStore.getState().toasts.at(-1)
+      gesture('join', 180, 20)
+      expect(state().document).toBe(document)
+      expect(state().selection).toEqual(selection)
+      expect(state().historyIndex).toBe(historyIndex)
+      expect(group().children).toHaveLength(2)
+      const toast = useToastStore.getState().toasts.at(-1)
+      expect(toast).not.toBe(prior)
+      expect(toast?.message).toContain('matching color, opacity and caps')
+    }
+  })
+
+  test('join rescales pressure to preserve physical widths on a wider reversed stroke', () => {
+    const first = draw([20, 20, 0.2], [100, 20, 0.6])
+    draw([240, 20, 0.7], [120, 20, 0.3])
+    changeInkStroke(board(), group(), { width: first.stroke.width * 2 })
+    gesture('pick', 50, 20)
+    reversible(() => gesture('join', 180, 20))
+    expect(group().children).toHaveLength(1)
+    const joined = mark().stroke
+    expect(joined.width).toBe(first.stroke.width)
+    expect(joined.widthProfile).toEqual([
+      [0, 0.2],
+      [80 / 220, 0.6],
+      [100 / 220, 0.6],
+      [1, 1.4],
+    ])
+    expect(decodeDocument(encodeDocument(state().document)).artboards[0]!.layers[0]).toEqual(group())
+  })
+
   test('de Casteljau split, join and erase preserve cubic shape and width, including reversed endpoints', () => {
     const a = draw([20, 20, 0.2], [100, 100, 0.8], [180, 20, 0.2])
     reversible(() => gesture('split', 100, 100))

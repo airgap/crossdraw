@@ -185,6 +185,7 @@ export interface CloneLayer extends BaseLayer {
 
 export interface SmartObjectLayer extends BaseLayer {
   type: 'smart-object'
+  sourceWarp?: { grid: { x: number; y: number }[][]; perspective?: true }
   sourceType: 'embedded' | 'linked'
   /** Embedded: full document data stored inline */
   embeddedData?: {
@@ -402,7 +403,7 @@ export interface VectorLayer extends BaseLayer {
 export interface RasterLayer extends BaseLayer {
   type: 'raster'
   alphaLock?: boolean
-  meshWarp?: { sourceChunkId: string; grid: { x: number; y: number }[][]; renderedChecksum: number }
+  meshWarp?: { sourceChunkId: string; grid: { x: number; y: number }[][]; renderedChecksum: number; perspective?: true }
   /** Key into the raster data store (pixel data stored outside Immer) */
   imageChunkId: string
   width: number
@@ -613,6 +614,7 @@ export interface TextLayer extends BaseLayer {
   characterStyles?: CharacterStyleRange[]
   /** Text-on-path: reference to a vector layer's path. */
   pathReference?: string | null
+  pathIndex?: number
   /** Position along the path (0-1). */
   pathOffset?: number
   /** Text mode: 'point' for click-to-place (default), 'area' for bounded text box. */

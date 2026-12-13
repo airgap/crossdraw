@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { FONT_CATALOG, CATEGORIES, type CatalogFont, type FontCategory } from '@/fonts/catalog'
-import { loadFont, getCatalogFont } from '@/fonts/loader'
+import { loadFont, getCatalogFont, loadInstalledFace, type InstalledFace } from '@/fonts/loader'
 import previewMeta from '@/fonts/preview-meta.json'
 
 // ── Constants ──
@@ -111,6 +111,9 @@ const DROPDOWN_HEIGHT = ITEM_HEIGHT * MAX_VISIBLE
 const OVERSCAN = 4 // extra items above/below viewport
 
 export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeightChange }: FontPickerProps) {
+  const [installed, setInstalled] = useState<InstalledFace[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [isOpen, setIsOpen] = useState(false)
   const [category, setCategory] = useState<FontCategory | null>(null)
@@ -146,8 +149,38 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
     }
   }, [isOpen])
 
+  const browser =
+    typeof window === 'undefined'
+      ? undefined
+      : (window as Window & { queryLocalFonts?: () => Promise<InstalledFace[]> })
+  async function showInstalled() {
+    if (!browser?.queryLocalFonts) return
+    setLoading(true)
+    setError('')
+    try {
+      const families = new Map<string, InstalledFace>()
+      for (const face of await browser.queryLocalFonts()) {
+        if (!families.has(face.family) || /^(regular|normal|book)$/i.test(face.style)) families.set(face.family, face)
+      }
+      if (!families.size) throw new Error('No installed fonts available. Check browser permissions.')
+      setInstalled([...families.values()].sort((a, b) => a.family.localeCompare(b.family)))
+    } catch (error) {
+      setError(String(error))
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0
+    setScrollTop(0)
+  }, [search, installed, category])
+
   // Filter fonts
   const filtered = useMemo(() => {
+    if (installed)
+      return installed
+        .filter((face) => face.family.toLowerCase().includes(search.toLowerCase()))
+        .map((face) => ({ f: face.family, face }))
     let fonts = FONT_CATALOG
     if (category !== null) {
       const catIdx = CATEGORIES.indexOf(category)
@@ -158,7 +191,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
       fonts = fonts.filter((f) => f.f.toLowerCase().includes(q))
     }
     return fonts
-  }, [search, category])
+  }, [search, category, installed])
 
   // Virtual scrolling: only render visible items
   const handleScroll = useCallback(() => {
@@ -260,7 +293,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
             ref={searchRef}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search 1,929 fonts..."
+            placeholder={installed ? 'Search installed fonts...' : 'Search 1,929 fonts...'}
             style={{
               background: 'var(--bg-input)',
               border: 'none',
@@ -272,26 +305,32 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
             }}
           />
 
-          {/* Category filter tabs */}
-          <div
-            style={{
-              display: 'flex',
-              gap: 0,
-              borderBottom: '1px solid var(--border-subtle)',
-              padding: '0 4px',
-            }}
-          >
-            <CategoryTab label="All" active={category === null} onClick={() => setCategory(null)} />
-            {CATEGORIES.map((cat) => (
-              <CategoryTab
-                key={cat}
-                label={CATEGORY_LABELS[cat]}
-                active={category === cat}
-                onClick={() => setCategory(category === cat ? null : cat)}
-              />
-            ))}
-          </div>
-
+          {browser?.queryLocalFonts && (
+            <button type="button" disabled={loading} onClick={() => (installed ? setInstalled(null) : showInstalled())}>
+              {installed ? 'Browse catalog' : 'Browse installed fonts'}
+            </button>
+          )}
+          {error && <span role="alert">{error}</span>}
+          {!installed && (
+            <div
+              style={{
+                display: 'flex',
+                gap: 0,
+                borderBottom: '1px solid var(--border-subtle)',
+                padding: '0 4px',
+              }}
+            >
+              <CategoryTab label="All" active={category === null} onClick={() => setCategory(null)} />
+              {CATEGORIES.map((cat) => (
+                <CategoryTab
+                  key={cat}
+                  label={CATEGORY_LABELS[cat]}
+                  active={category === cat}
+                  onClick={() => setCategory(category === cat ? null : cat)}
+                />
+              ))}
+            </div>
+          )}
           {/* Font list — virtual scrolling */}
           <div ref={listRef} onScroll={handleScroll} style={{ height: DROPDOWN_HEIGHT, overflowY: 'auto' }}>
             {filtered.length === 0 ? (
@@ -313,8 +352,22 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
                   return (
                     <button
                       key={font.f}
-                      onClick={() => {
-                        loadFont(font)
+                      disabled={loading}
+                      onClick={async (e) => {
+                        const button = e.currentTarget
+                        if ('face' in font) {
+                          setLoading(true)
+                          setError('')
+                          try {
+                            await loadInstalledFace(font.face)
+                          } catch (error) {
+                            setError(String(error))
+                            return
+                          } finally {
+                            setLoading(false)
+                          }
+                          if (!button.isConnected) return
+                        } else loadFont(font)
                         onFamilyChange(font.f)
                         setIsOpen(false)
                         setSearch('')
@@ -353,7 +406,11 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
                           minWidth: 0,
                         }}
                       >
-                        <FontPreview family={font.f} color={isSelected ? '#fff' : 'var(--text-primary)'} />
+                        {'face' in font ? (
+                          <span style={{ fontFamily: font.f }}>{font.f}</span>
+                        ) : (
+                          <FontPreview family={font.f} color={isSelected ? '#fff' : 'var(--text-primary)'} />
+                        )}
                       </span>
                       <span
                         style={{
@@ -365,7 +422,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
                           alignItems: 'center',
                         }}
                       >
-                        {isVariable(font) && (
+                        {'w' in font && isVariable(font) && (
                           <span
                             style={{
                               background: isSelected ? 'rgba(255,255,255,0.2)' : 'var(--bg-input)',
@@ -378,7 +435,7 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
                             VAR
                           </span>
                         )}
-                        {CATEGORIES[font.c]}
+                        {'face' in font ? font.face.style : CATEGORIES[font.c]}
                       </span>
                     </button>
                   )
@@ -399,7 +456,11 @@ export function FontPicker({ value, weight, axisWeight, onFamilyChange, onWeight
             }}
           >
             <span>{filtered.length} fonts</span>
-            <span>All fonts licensed for commercial use (OFL / Apache 2.0)</span>
+            <span>
+              {installed
+                ? 'Local fonts stay on this device. Select again after restart for OpenType.'
+                : 'All fonts licensed for commercial use (OFL / Apache 2.0)'}
+            </span>
           </div>
         </div>
       )}

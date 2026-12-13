@@ -209,6 +209,15 @@ const fontSourcesPending = new Map<string, Array<() => void>>()
 /** Pre-fetched font binary data (URL → ArrayBuffer). */
 const fontBuffers = new Map<string, ArrayBuffer>()
 
+export type InstalledFace = { family: string; style: string; postscriptName: string; blob(): Promise<Blob> }
+
+export async function loadInstalledFace(face: InstalledFace) {
+  const src = 'local:' + face.postscriptName
+  if (!fontBuffers.has(src)) fontBuffers.set(src, await (await face.blob()).arrayBuffer())
+  fontSources.set(face.family, [{ weight: '400', style: 'normal', src }])
+  loaded.add(face.family)
+}
+
 /** Parse @font-face rules from Google Fonts CSS text. */
 function parseFontFaceCss(css: string): ParsedFontFace[] {
   const results: ParsedFontFace[] = []

@@ -220,6 +220,13 @@ export function getLayerBBox(layer: Layer, artboard: Artboard): BBox {
   switch (layer.type) {
     case 'vector':
       return getVectorLayerBBox(layer, artboard)
+    case 'smart-object':
+      return transformLocalBBox(
+        { minX: 0, minY: 0, maxX: layer.cachedWidth, maxY: layer.cachedHeight },
+        layer.transform,
+        artboard.x,
+        artboard.y,
+      )
     case 'raster':
       return transformLocalBBox(
         { minX: 0, minY: 0, maxX: layer.width, maxY: layer.height },

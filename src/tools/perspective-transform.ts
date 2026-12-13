@@ -230,7 +230,11 @@ export function invertHomography(H: number[]): number[] | null {
  * For each pixel in the output, find the corresponding source pixel via H_inv
  * and sample using bilinear interpolation.
  */
-export function applyPerspectiveTransform(src: ImageData, H: number[]): ImageData {
+export function applyPerspectiveTransform(
+  src: ImageData,
+  H: number[],
+  interpolation = currentSettings.interpolation,
+): ImageData {
   const { width: w, height: h } = src
   const Hinv = invertHomography(H)
   if (!Hinv) return new ImageData(w, h)
@@ -238,7 +242,7 @@ export function applyPerspectiveTransform(src: ImageData, H: number[]): ImageDat
   const dst = new ImageData(w, h)
   const dd = dst.data
 
-  const useNearest = currentSettings.interpolation === 'nearest'
+  const useNearest = interpolation === 'nearest'
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {

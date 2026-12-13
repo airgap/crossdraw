@@ -1,6 +1,10 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { storeRasterData, deleteRasterData, getRasterData } from '@/store/raster-data'
+import { useEditorStore } from '@/store/editor.store'
+import { parseDocument } from '@/io/file-format'
 import {
   diffDocuments,
+  readVersionArtwork,
   diffSnapshots,
   mergeDocuments,
   mergeSnapshots,
@@ -469,13 +473,13 @@ function createFakeIndexedDB() {
               return {
                 put: (item: any) => {
                   const keyPath = name === 'snapshots' ? 'id' : 'key'
-                  store.set(item[keyPath], JSON.parse(JSON.stringify(item)))
+                  store.set(item[keyPath], structuredClone(item))
                   return { onsuccess: null, onerror: null }
                 },
                 get: (key: string) => {
                   const req: any = { result: null, onsuccess: null, onerror: null }
                   setTimeout(() => {
-                    req.result = store.has(key) ? JSON.parse(JSON.stringify(store.get(key))) : undefined
+                    req.result = store.has(key) ? structuredClone(store.get(key)) : undefined
                     if (req.onsuccess) req.onsuccess()
                   }, 0)
                   return req
@@ -491,7 +495,7 @@ function createFakeIndexedDB() {
                       const results: any[] = []
                       for (const [, item] of store) {
                         if (item[indexDef.keyPath] === value) {
-                          results.push(JSON.parse(JSON.stringify(item)))
+                          results.push(structuredClone(item))
                         }
                       }
                       const req: any = { result: results, onsuccess: null, onerror: null }
@@ -554,6 +558,68 @@ describe('IndexedDB snapshot CRUD', () => {
     expect(snap.description).toBe('Initial snapshot')
     expect(snap.timestamp).toBeTruthy()
     expect(snap.documentData).toBe(JSON.stringify(doc))
+  })
+
+  test('restore a nested raster version after live edits and complete pixel eviction', async () => {
+    const previous = useEditorStore.getState()
+    const doc = createTestDocument({ id: 'version-raster' })
+    const key = crypto.randomUUID()
+    const image = new ImageData(new Uint8ClampedArray([255, 0, 0, 255]), 1, 1)
+    storeRasterData(key, image)
+    const shared = {
+      visible: true,
+      locked: false,
+      opacity: 1,
+      blendMode: 'normal' as const,
+      transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
+      effects: [],
+    }
+    doc.artboards[0]!.layers = [
+      {
+        ...shared,
+        id: 'group',
+        name: 'Group',
+        type: 'group',
+        children: [{ ...shared, id: 'ink', name: 'Ink', type: 'raster', width: 1, height: 1, imageChunkId: key }],
+      },
+    ]
+    try {
+      useEditorStore.setState({ document: doc, history: [], historyIndex: -1, selection: { layerIds: [] } })
+      const red = await useEditorStore.getState().createVersionSnapshot('Red')
+      image.data.set([0, 0, 255, 255])
+      const blue = await createSnapshot(doc, 'Blue', 'main')
+      expect(diffSnapshots(red, blue).pixelsChanged).toBe(true)
+      expect(() => mergeSnapshots(red, red, blue)).toThrow('Raster versions differ')
+      const legacy = makeSnapshot(doc, 'Legacy')
+      await expect(readVersionArtwork(legacy, doc.id)).rejects.toThrow('did not save raster pixels')
+      await expect(readVersionArtwork(red, 'another')).rejects.toThrow('another drawing')
+      await expect(readVersionArtwork({ ...red, artworkChecksum: red.artworkChecksum! ^ 1 }, doc.id)).rejects.toThrow(
+        'damaged',
+      )
+      expect(getRasterData(key)!.data).toEqual(new Uint8ClampedArray([0, 0, 255, 255]))
+      deleteRasterData(key)
+      await useEditorStore.getState().revertToSnapshot(red.id)
+      expect(getRasterData(key)!.data).toEqual(new Uint8ClampedArray([255, 0, 0, 255]))
+      expect(useEditorStore.getState().document).toEqual(doc)
+      expect(useEditorStore.getState().isDirty).toBe(true)
+      await useEditorStore.getState().revertToSnapshot(blue.id)
+      expect(getRasterData(key)!.data).toEqual(new Uint8ClampedArray([0, 0, 255, 255]))
+      await deleteSnapshot(red.id)
+      await expect(readVersionArtwork(red, doc.id)).rejects.toThrow('missing')
+      deleteRasterData(key)
+      await expect(createSnapshot(doc, 'Incomplete', 'main')).rejects.toThrow('Missing raster')
+      expect((await listBranches(doc.id))[0]!.headSnapshotId).toBe(blue.id)
+    } finally {
+      useEditorStore.setState(previous)
+      deleteRasterData(key)
+    }
+  })
+
+  test('legacy vector versions retain editable content', async () => {
+    const doc = createTestDocument()
+    doc.artboards[0]!.layers.push(createVectorLayer('ink', 'Lettering'))
+    const bytes = await readVersionArtwork(makeSnapshot(doc, 'Legacy'), doc.id)
+    expect(parseDocument(bytes).document).toEqual(doc)
   })
 
   test('listSnapshots returns snapshots for a document', async () => {

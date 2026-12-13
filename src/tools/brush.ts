@@ -60,6 +60,10 @@ function createDabCanvas(size: number, hardness: number, color: string, opacity:
   const dim = Math.max(1, Math.ceil(size))
   const canvas = new OffscreenCanvas(dim, dim)
   const ctx = canvas.getContext('2d')!
+  if (dim === 2) {
+    ctx.putImageData(createBrushDab(size, hardness, color, opacity), 0, 0)
+    return canvas
+  }
   const center = dim / 2
   const rgb = parseColor(color)
 
@@ -126,22 +130,30 @@ export function createBrushDab(
   const r = parseColor(color)
   const pixels = new Uint8ClampedArray(dim * dim * 4)
 
+  function coverage(dx: number, dy: number) {
+    const u = dx * cos + dy * sin
+    const v = (dy * cos - dx * sin) / Math.max(0.01, roundness)
+    const dist = Math.sqrt(u * u + v * v) / (size / 2)
+    if (dist > 1) return 0
+    if (dist <= hardness) return 1
+    const fade = 1 - (dist - hardness) / (1 - hardness)
+    return fade * fade * fade
+  }
+
   for (let y = 0; y < dim; y++) {
     for (let x = 0; x < dim; x++) {
-      const dx = x + 0.5 - center
-      const dy = y + 0.5 - center
-      const u = dx * cos + dy * sin
-      const v = (dy * cos - dx * sin) / Math.max(0.01, roundness)
-      const dist = Math.sqrt(u * u + v * v) / (size / 2)
-      if (dist > 1) continue
-
-      let alpha: number
-      if (hardness >= 1) {
-        alpha = 1
+      let alpha = 0
+      if (dim === 2) {
+        // A fine tip can fall entirely between the four pixel centres during a taper.
+        for (let sy = 0; sy < 8; sy++) {
+          for (let sx = 0; sx < 8; sx++) {
+            alpha += coverage(x + (sx + 0.5) / 8 - center, y + (sy + 0.5) / 8 - center) / 64
+          }
+        }
       } else {
-        const fade = dist <= hardness ? 1 : 1 - (dist - hardness) / (1 - hardness)
-        alpha = fade * fade * fade // cubic falloff
+        alpha = coverage(x + 0.5 - center, y + 0.5 - center)
       }
+      if (!alpha) continue
       alpha *= opacity
 
       const idx = (y * dim + x) * 4

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { getRasterCanvas } from '@/store/raster-data'
+import { copyLayers, duplicateSelection, cutLayers, pasteLayers, deleteSelection } from '@/tools/clipboard'
 import { getRasterData, storeRasterData, deleteRasterData } from '@/store/raster-data'
 import { getSnapshot, storeSnapshot } from '@/store/raster-undo'
 import { useEditorStore } from '@/store/editor.store'
@@ -160,4 +162,80 @@ test('a canceled gesture cannot restore old pixels into another file sharing chu
   cancelBrushStroke()
   expect(getRasterData(id)!.data).toEqual(original)
   deleteRasterData(id)
+})
+
+test('replacing a redo branch frees first-stroke pixels and its canvas, keeping live and redo pixels', () => {
+  const initial = beginStroke()!
+  paintStroke([{ x: 9, y: 9 }])
+  endStroke()
+  state().undo()
+  expect(getRasterData(initial)).toBeDefined()
+  state().redo()
+  expect(getRasterData(initial)).toBeDefined()
+  state().undo()
+  const second = beginStroke()!
+  paintStroke([{ x: 11, y: 10 }])
+  endStroke()
+  expect(getRasterData(initial)).toBeUndefined()
+  expect(getRasterCanvas(initial)).toBeUndefined()
+  expect(getRasterData(second)).toBeDefined()
+  state().newDocument()
+  expect(getRasterData(second)).toBeUndefined()
+})
+
+test('a pending first brush mark cannot be deleted or duplicated into undo history', async () => {
+  state().setActiveTool('brush')
+  const preview = beginStroke()!
+  paintStroke([{ x: 9, y: 9 }])
+  expect(copyLayers()).toBe(false)
+  duplicateSelection()
+  cutLayers()
+  await pasteLayers()
+  deleteSelection()
+  cancelBrushStroke()
+  state().undo()
+  expect(state().history).toHaveLength(0)
+  expect(state().document.artboards[0]!.layers).toHaveLength(0)
+  expect(getRasterData(preview)).toBeUndefined()
+  expect(decodeDocument(encodeDocument(state().document))).toEqual(state().document)
+})
+
+test('an asynchronous layer edit commits a pending first mark before generating inverse patches', () => {
+  const board = state().document.artboards[0]!
+  const preview = beginStroke()!
+  paintStroke([{ x: 9, y: 9 }])
+  state().deleteSelectedLayers(board.id, 'Delete')
+  cancelBrushStroke()
+  state().undo()
+  expect(getRasterData(preview)).toBeDefined()
+  expect(decodeDocument(encodeDocument(state().document))).toEqual(state().document)
+  state().undo()
+  expect(state().document.artboards[0]!.layers).toHaveLength(0)
+  state().redo()
+  state().redo()
+  expect(state().document.artboards[0]!.layers).toHaveLength(0)
+  state().addArtboard('next', 12, 12)
+  expect(getRasterData(preview)).toBeDefined()
+  state().undo()
+  state().undo()
+  expect(getRasterData(preview)).toBeDefined()
+})
+
+test('retiring a shared reference retains the surviving layer across undo, branch and eviction', () => {
+  const id = beginStroke()!
+  paintStroke([{ x: 4, y: 6 }])
+  endStroke()
+  const board = state().document.artboards[0]!
+  const original = board.layers[0]!
+  const pixels = getRasterData(id)
+  expect(pixels).toBeDefined()
+  state().addLayer(board.id, { ...original, id: 'also-here' })
+  state().selectLayer(original.id)
+  state().deleteSelectedLayers(board.id, 'Delete')
+  state().undo()
+  state().selectLayer('also-here')
+  state().deleteSelectedLayers(board.id, 'Delete')
+  for (let i = 0; i < 205; i++) state().setDocumentUnit(i % 2 ? 'px' : 'pt')
+  expect(getRasterData(id)).toBe(pixels)
+  expect(decodeDocument(encodeDocument(state().document))).toEqual(state().document)
 })

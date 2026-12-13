@@ -1,3 +1,4 @@
+import { openContentAwareScale } from '@/ui/content-aware-scale'
 import { useLabel } from '@/i18n'
 import { editSource } from '@/ui/source-editor'
 import { chooseLinkedImage, refreshLinkedImages } from '@/layers/linked-image'
@@ -449,7 +450,15 @@ function buildMenus(): MenuDef[] {
         action: () => {
           const name = prompt('Version name:')
           if (name && name.trim()) {
-            store().createVersionSnapshot(name.trim())
+            store()
+              .createVersionSnapshot(name.trim())
+              .then(
+                () => {
+                  window.dispatchEvent(new Event('crossdraw:version-saved'))
+                  addToast('Version saved.', 'success')
+                },
+                (error) => addToast(`Could not save version. ${String(error)}`, 'error'),
+              )
           }
         },
       },
@@ -1017,11 +1026,19 @@ function buildMenus(): MenuDef[] {
       },
       { label: '', divider: true },
       {
-        label: 'Edit mesh…',
+        label: 'Content-aware scale…',
         disabled: () => sourceLayer()?.type !== 'raster' || !!sourceLayer()?.locked,
+        action: openContentAwareScale,
+      },
+      {
+        label: 'Edit mesh…',
+        disabled: () => {
+          const layer = sourceLayer()
+          return (layer?.type !== 'raster' && layer?.type !== 'smart-object') || layer.locked
+        },
         action: () => {
           const layer = sourceLayer()
-          if (layer?.type === 'raster') editSource(layer)
+          if (layer?.type === 'raster' || layer?.type === 'smart-object') editSource(layer, true)
         },
       },
       {

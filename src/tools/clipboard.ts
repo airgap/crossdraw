@@ -5,6 +5,10 @@ import type { Artboard, Layer, GroupLayer } from '@/types'
 import { pasteWebTextStyle } from '@/tools/web-text-paste'
 import { activeInkLayer, selectedInkMark } from '@/tools/ink'
 import { isInkMark } from '@/tools/ink-geometry'
+import { isBrushDrawing } from '@/tools/brush'
+import { isEraserDrawing } from '@/tools/eraser'
+import { isSmudgeDrawing } from '@/tools/smudge'
+import { isMixerDrawing } from '@/tools/mixer-brush'
 import { isPencilDrawing } from '@/tools/pencil'
 
 let clipboardLayers: Layer[] = []
@@ -17,10 +21,14 @@ function pencilGroup(board: Artboard) {
   if (store.activeTool === 'pencil') return activeInkLayer(board, store.selection)
 }
 
+function drawing() {
+  return isBrushDrawing() || isPencilDrawing() || isEraserDrawing() || isMixerDrawing() || isSmudgeDrawing()
+}
+
 export function copyLayers() {
   const store = useEditorStore.getState()
   const board = getActiveArtboard()
-  if (!board || !store.selection.layerIds.length || isPencilDrawing()) return false
+  if (!board || !store.selection.layerIds.length || drawing()) return false
   const group = pencilGroup(board)
   const mark = group && selectedInkMark(group, store.selection)
   if (group && !mark) return false
@@ -51,6 +59,7 @@ function insertStroke(board: Artboard, group: GroupLayer, mark: Layer, operation
 }
 
 export async function pasteLayers() {
+  if (drawing()) return
   if (!clipboardLayers.length) {
     await pasteWebTextStyle()
     return
@@ -58,7 +67,7 @@ export async function pasteLayers() {
 
   const store = useEditorStore.getState()
   const board = getActiveArtboard()
-  if (!board || store.readOnlyMode || isPencilDrawing()) return
+  if (!board || store.readOnlyMode) return
   const group = clipboardStroke && pencilGroup(board)
   if (group) {
     if (group.locked || !group.visible || group.autoLayout) return
@@ -83,7 +92,7 @@ export async function pasteLayers() {
 export function duplicateSelection() {
   const store = useEditorStore.getState()
   const board = getActiveArtboard()
-  if (!board || store.readOnlyMode || isPencilDrawing()) return
+  if (!board || store.readOnlyMode || drawing()) return
   const group = pencilGroup(board)
   if (!group) return store.duplicateLayer(board.id, store.selection.layerIds)
   const mark = selectedInkMark(group, store.selection)
@@ -95,7 +104,7 @@ export function duplicateSelection() {
 export function deleteSelection(operation: 'Delete' | 'Cut' = 'Delete') {
   const store = useEditorStore.getState()
   const board = getActiveArtboard()
-  if (!board || store.readOnlyMode || isPencilDrawing() || !store.selection.layerIds.length) return
+  if (!board || store.readOnlyMode || drawing() || !store.selection.layerIds.length) return
   const group = pencilGroup(board)
   if (group) {
     // Key repeat after deleting a stroke must never remove the containing ink layer.

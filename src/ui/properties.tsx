@@ -685,6 +685,7 @@ export function PropertiesPanel() {
                 <div style={rowStyle}>
                   <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>LH</span>
                   <input
+                    aria-label="Line height"
                     type="number"
                     min="0.5"
                     max="4"
@@ -697,6 +698,7 @@ export function PropertiesPanel() {
                   />
                   <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 30 }}>LS</span>
                   <input
+                    aria-label="Letter spacing"
                     type="number"
                     min="-5"
                     max="20"
@@ -755,7 +757,10 @@ export function PropertiesPanel() {
                       value={selectedLayer.pathReference ?? ''}
                       style={{ maxWidth: '60%' }}
                       onChange={(e) =>
-                        updateLayer(artboard.id, selectedLayer.id, { pathReference: e.target.value || null })
+                        updateLayer(artboard.id, selectedLayer.id, {
+                          pathReference: e.target.value || null,
+                          pathIndex: 0,
+                        })
                       }
                     >
                       <option value="">None</option>
@@ -769,6 +774,26 @@ export function PropertiesPanel() {
                     </select>
                   </label>
                 )}
+                {selectedLayer.pathReference &&
+                  artboard.layers.map((guide) =>
+                    guide.type === 'vector' && guide.id === selectedLayer.pathReference && guide.paths.length > 1 ? (
+                      <label key={guide.id} style={rowStyle}>
+                        Subpath
+                        <select
+                          value={selectedLayer.pathIndex ?? 0}
+                          onChange={(e) =>
+                            updateLayer(artboard.id, selectedLayer.id, { pathIndex: Number(e.target.value) })
+                          }
+                        >
+                          {guide.paths.map((path, i) => (
+                            <option key={path.id} value={i}>
+                              Path {i + 1}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null,
+                  )}
                 {selectedLayer.pathReference && (
                   <label style={rowStyle}>
                     Start
@@ -1223,6 +1248,7 @@ function VariableAxesSection({ artboardId, layer }: { artboardId: string; layer:
 /** Common OpenType feature tags with human-readable labels. */
 const OPENTYPE_FEATURES: { tag: string; label: string }[] = [
   { tag: 'liga', label: 'Standard Ligatures' },
+  { tag: 'salt', label: 'Stylistic Alternates' },
   { tag: 'dlig', label: 'Discretionary Ligatures' },
   { tag: 'smcp', label: 'Small Caps' },
   { tag: 'c2sc', label: 'Caps to Small Caps' },
@@ -1324,6 +1350,7 @@ function OpenTypeFeaturesSection({ artboardId, layer }: { artboardId: string; la
                     ...toggleStyle,
                     background: isOn ? 'var(--accent)' : '#444',
                   }}
+                  aria-pressed={isOn}
                   onClick={() => toggleFeature(tag)}
                   title={`${tag} - ${label}`}
                 >

@@ -1,4 +1,7 @@
 import { v4 as uuid } from 'uuid'
+import { encodeDocument, parseDocument } from '@/io/file-format'
+import { checksum } from '@/io/checksum'
+import { getRasterData, rasterReferences } from '@/store/raster-data'
 import type { DesignDocument, Artboard, Layer, GroupLayer } from '@/types'
 
 // ── Interfaces ──
@@ -8,7 +11,9 @@ export interface VersionSnapshot {
   name: string
   description: string
   timestamp: string // ISO 8601
-  documentData: string // JSON-serialized DesignDocument
+  documentData: string // layer metadata for diffing
+  artworkChecksum?: number
+  pixelChecksums?: Record<string, number>
   parentId?: string
   branchName: string
 }
@@ -31,6 +36,7 @@ export interface VersionDiff {
   addedLayers: { layer: Layer; artboardId: string }[]
   removedLayers: { layer: Layer; artboardId: string }[]
   modifiedLayers: LayerDiff[]
+  pixelsChanged?: boolean
   addedArtboards: Artboard[]
   removedArtboards: Artboard[]
 }
@@ -47,7 +53,8 @@ export interface MergeConflict {
 // ── IndexedDB wrapper ──
 
 const DB_NAME = 'crossdraw-versions'
-const DB_VERSION = 1
+const DB_VERSION = 2
+const ARTWORK_STORE = 'artwork'
 const SNAPSHOTS_STORE = 'snapshots'
 const BRANCHES_STORE = 'branches'
 
@@ -56,8 +63,14 @@ function openDB(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION)
     request.onerror = () => reject(request.error)
     request.onsuccess = () => resolve(request.result)
+    request.onblocked = () => {
+      request.onsuccess = () => request.result.close()
+      reject(new Error('Close other Crossdraw tabs to update version storage.'))
+    }
     request.onupgradeneeded = () => {
       const db = request.result
+      // Keep binary art separate so listing version names never reads all pixel buffers.
+      if (!db.objectStoreNames.contains(ARTWORK_STORE)) db.createObjectStore(ARTWORK_STORE, { keyPath: 'key' })
       if (!db.objectStoreNames.contains(SNAPSHOTS_STORE)) {
         const store = db.createObjectStore(SNAPSHOTS_STORE, { keyPath: 'id' })
         store.createIndex('docId', 'docId', { unique: false })
@@ -89,47 +102,46 @@ export async function createSnapshot(
   description = '',
   parentId?: string,
 ): Promise<VersionSnapshot> {
+  const bytes = encodeDocument(doc)
+  parseDocument(bytes)
   const snapshot: VersionSnapshot = {
     id: uuid(),
     name,
     description,
     timestamp: new Date().toISOString(),
     documentData: JSON.stringify(doc),
+    artworkChecksum: checksum(new Uint8Array(bytes)),
+    pixelChecksums: versionPixels(doc),
     parentId,
     branchName,
   }
 
   const db = await openDB()
-  const tx = db.transaction([SNAPSHOTS_STORE, BRANCHES_STORE], 'readwrite')
-
-  const stored: StoredSnapshot = { ...snapshot, docId: doc.id }
-  tx.objectStore(SNAPSHOTS_STORE).put(stored)
-
-  // Update branch head
-  const branchKey = `${doc.id}:${branchName}`
-  const branch: StoredBranch = {
-    key: branchKey,
-    docId: doc.id,
-    name: branchName,
-    headSnapshotId: snapshot.id,
-    createdAt: new Date().toISOString(),
-  }
-  // Only update createdAt if this is a new branch
-  const existingReq = tx.objectStore(BRANCHES_STORE).get(branchKey)
-  existingReq.onsuccess = () => {
-    const existing = existingReq.result as StoredBranch | undefined
-    if (existing) {
-      branch.createdAt = existing.createdAt
+  try {
+    const tx = db.transaction([SNAPSHOTS_STORE, ARTWORK_STORE, BRANCHES_STORE], 'readwrite', { durability: 'strict' })
+    const stored: StoredSnapshot = { ...snapshot, docId: doc.id }
+    tx.objectStore(ARTWORK_STORE).put({ key: snapshot.id, bytes })
+    tx.objectStore(SNAPSHOTS_STORE).put(stored)
+    const key = `${doc.id}:${branchName}`
+    const branches = tx.objectStore(BRANCHES_STORE)
+    const existing = branches.get(key)
+    existing.onsuccess = () => {
+      const branch: StoredBranch = {
+        key,
+        docId: doc.id,
+        name: branchName,
+        headSnapshotId: snapshot.id,
+        createdAt: existing.result?.createdAt ?? snapshot.timestamp,
+      }
+      branches.put(branch)
     }
-    tx.objectStore(BRANCHES_STORE).put(branch)
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally {
+    db.close()
   }
-
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
-  })
-
-  db.close()
   return snapshot
 }
 
@@ -162,17 +174,55 @@ export async function getSnapshot(id: string): Promise<VersionSnapshot | undefin
   return result
 }
 
+export function versionPixels(doc: DesignDocument) {
+  const hashes: Record<string, number> = Object.create(null)
+  for (const id of rasterReferences(doc)) {
+    const pixels = getRasterData(id)
+    if (!pixels) throw new Error(`Missing pixels in “${id}”`)
+    hashes[id] = checksum(pixels.data)
+  }
+  return hashes
+}
+
+export async function readVersionArtwork(snapshot: VersionSnapshot, documentId: string) {
+  let bytes: ArrayBuffer
+  if (snapshot.artworkChecksum === undefined) {
+    const doc = JSON.parse(snapshot.documentData) as DesignDocument
+    // Legacy snapshots never captured pixels. Reusing today's chunks would misrepresent the saved version.
+    if (rasterReferences(doc).size)
+      throw new Error('This older version did not save raster pixels. The drawing is unchanged.')
+    bytes = encodeDocument(doc)
+  } else {
+    const db = await openDB()
+    try {
+      const request = db.transaction(ARTWORK_STORE).objectStore(ARTWORK_STORE).get(snapshot.id)
+      bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result?.bytes)
+        request.onerror = () => reject(request.error)
+      })
+    } finally {
+      db.close()
+    }
+    if (!(bytes instanceof ArrayBuffer) || checksum(new Uint8Array(bytes)) !== snapshot.artworkChecksum)
+      throw new Error('The saved artwork is missing or damaged. The drawing is unchanged.')
+  }
+  if (parseDocument(bytes).document.id !== documentId) throw new Error('This version belongs to another drawing.')
+  return bytes
+}
+
 export async function deleteSnapshot(id: string): Promise<void> {
   const db = await openDB()
-  const tx = db.transaction(SNAPSHOTS_STORE, 'readwrite')
-  tx.objectStore(SNAPSHOTS_STORE).delete(id)
-
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
-  })
-
-  db.close()
+  try {
+    const tx = db.transaction([SNAPSHOTS_STORE, ARTWORK_STORE], 'readwrite')
+    tx.objectStore(SNAPSHOTS_STORE).delete(id)
+    tx.objectStore(ARTWORK_STORE).delete(id)
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally {
+    db.close()
+  }
 }
 
 // ── Branch CRUD ──
@@ -261,7 +311,15 @@ export function diffSnapshots(snapshotA: VersionSnapshot, snapshotB: VersionSnap
   const docA = JSON.parse(snapshotA.documentData) as DesignDocument
   const docB = JSON.parse(snapshotB.documentData) as DesignDocument
 
-  return diffDocuments(docA, docB)
+  const diff = diffDocuments(docA, docB)
+  if (snapshotA.pixelChecksums && snapshotB.pixelChecksums) {
+    const before = snapshotA.pixelChecksums,
+      after = snapshotB.pixelChecksums
+    diff.pixelsChanged =
+      Object.keys(before).length !== Object.keys(after).length ||
+      Object.entries(before).some(([id, sum]) => after[id] !== sum)
+  }
+  return diff
 }
 
 export function diffDocuments(docA: DesignDocument, docB: DesignDocument): VersionDiff {
@@ -326,6 +384,17 @@ export function mergeSnapshots(
   const theirsDoc = JSON.parse(theirs.documentData) as DesignDocument
   const oursDoc = JSON.parse(ours.documentData) as DesignDocument
 
+  // The structural merger cannot resolve edits to shared pixel buffers.
+  for (const [snapshot, doc] of [
+    [base, baseDoc],
+    [theirs, theirsDoc],
+    [ours, oursDoc],
+  ] as const) {
+    for (const [id, hash] of Object.entries(versionPixels(doc))) {
+      if (hash !== snapshot.pixelChecksums?.[id])
+        throw new Error('Raster versions differ. Restore each version separately before combining artwork.')
+    }
+  }
   return mergeDocuments(baseDoc, theirsDoc, oursDoc)
 }
 

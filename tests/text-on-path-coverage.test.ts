@@ -324,3 +324,12 @@ describe('layoutTextOnPath', () => {
     }
   })
 })
+
+test('repeated points do not create an undefined tangent at the start', () => {
+  const points = [
+    { x: 4, y: 6 },
+    { x: 4, y: 6 },
+    { x: 4, y: 36 },
+  ]
+  expect(getPointOnPolyline(points, 0)).toEqual({ x: 4, y: 6, angle: Math.PI / 2 })
+})

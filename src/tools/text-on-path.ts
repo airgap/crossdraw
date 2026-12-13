@@ -36,6 +36,7 @@ export function getPointOnPolyline(
     const dy = p1.y - p0.y
     const segLen = Math.sqrt(dx * dx + dy * dy)
 
+    if (segLen === 0) continue
     if (accumulated + segLen >= distance) {
       const t = (distance - accumulated) / segLen
       const angle = Math.atan2(dy, dx)

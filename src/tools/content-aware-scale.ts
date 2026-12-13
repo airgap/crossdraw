@@ -242,7 +242,7 @@ function transposeMask(mask: Uint8Array, width: number, height: number): Uint8Ar
 
 // ── Protect mask energy boost ──
 
-const PROTECT_ENERGY_BOOST = 1e5
+const PROTECT_ENERGY_BOOST = Infinity
 
 function applyProtectMask(energy: Float32Array, mask: Uint8Array, width: number, height: number): void {
   for (let i = 0; i < width * height; i++) {
@@ -318,6 +318,8 @@ function resizeWidth(
       const energy = computeEnergyMap(imgDataLike)
       if (currentMask) applyProtectMask(energy, currentMask, w, h)
       const seam = findMinSeam(energy, w, h)
+      if (currentMask && seam.some((x, y) => currentMask![y * w + x]))
+        throw new Error('Cannot shrink without removing protected pixels.')
       const result = removeVerticalSeam(data, w, h, seam)
       data = result.data
       if (currentMask) {
@@ -371,6 +373,9 @@ export function performContentAwareScale(
   const origH = imageData.height
 
   // Validate
+  if (!Number.isInteger(targetWidth) || !Number.isInteger(targetHeight))
+    throw new Error('Expected whole pixel dimensions')
+  if (protectMask && protectMask.length !== origW * origH) throw new Error('Protection mask size mismatch')
   if (targetWidth < 1 || targetHeight < 1) {
     throw new Error('Target dimensions must be at least 1x1')
   }
