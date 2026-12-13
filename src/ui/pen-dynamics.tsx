@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core'
+import { writeFileCopy } from '@/io/write-artwork'
+import { addToast } from '@/ui/toast'
 import { useLabel } from '@/i18n'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useEditorStore } from '@/store/editor.store'
@@ -11,7 +14,7 @@ import {
   setPressureMapping,
   type PressureMapping,
 } from '@/tools/pressure'
-import { readPenTrace, startPenTrace, stopPenTrace } from '@/tools/pen-trace'
+import { readPenTrace, startPenTrace, stopPenTrace, usePenTraceStatus } from '@/tools/pen-trace'
 import { dynamicsProfile, usePaintOptions } from './paint-options'
 
 const button: React.CSSProperties = {
@@ -27,8 +30,19 @@ function TraceControls() {
   const tr = useLabel()
   const [trace, setTrace] = useState(readPenTrace)
 
-  function download() {
+  const status = usePenTraceStatus()
+  useLayoutEffect(() => setTrace(readPenTrace()), [status])
+
+  async function download() {
     const blob = new Blob([JSON.stringify(readPenTrace())], { type: 'application/json' })
+    if (Capacitor.getPlatform() === 'android') {
+      try {
+        await writeFileCopy(await blob.arrayBuffer(), 'pen-trace.json', '.json')
+      } catch (error) {
+        addToast(tr('Could not save the pen trace.') + ' ' + String(error), 'error')
+      }
+      return
+    }
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
     link.download = 'pen-trace.json'
@@ -48,18 +62,31 @@ function TraceControls() {
         {trace.samples.length} {tr('samples')} · {trace.frames.length} {tr('frames')} · p95{' '}
         {trace.p95ArrivalToAnimationFrameMs?.toFixed(2) ?? '—'} ms
       </p>
+      {status.android && (
+        <p>
+          {tr('Android pen samples')} {status.android.penSamples} · {tr('Hover')} {status.android.hoverSamples} ·{' '}
+          {tr('Barrel')} {status.android.primaryButtonSamples}/{status.android.secondaryButtonSamples} · {tr('Eraser')}{' '}
+          {status.android.eraserSamples}
+        </p>
+      )}
       <button
         type="button"
         style={button}
-        onClick={() => {
-          if (trace.recording) stopPenTrace()
-          else startPenTrace()
-          setTrace(readPenTrace())
-        }}
+        disabled={status.pending}
+        onClick={status.recording ? stopPenTrace : startPenTrace}
       >
-        {tr(trace.recording ? 'Stop recording' : 'Record new trace')}
+        {tr(status.recording ? 'Stop recording' : 'Record new trace')}
       </button>{' '}
-      <button type="button" style={button} disabled={trace.recording || !trace.samples.length} onClick={download}>
+      <button
+        type="button"
+        style={button}
+        disabled={
+          status.pending ||
+          status.recording ||
+          !(trace.samples.length || status.android?.penSamples || status.android?.touchContacts)
+        }
+        onClick={download}
+      >
         {tr('Save trace')}
       </button>
     </details>

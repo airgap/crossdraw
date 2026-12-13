@@ -16,7 +16,7 @@ export async function writeArtwork(buffer: ArrayBuffer, suggestedName: string) {
 export async function writeFileCopy(
   buffer: ArrayBuffer,
   suggestedName: string,
-  extension: '.crow' | '.psd' | '.pdf' | '.png',
+  extension: '.crow' | '.psd' | '.pdf' | '.png' | '.json',
 ) {
   const bytes = new Uint8Array(buffer)
   if (Capacitor.getPlatform() === 'android') {
