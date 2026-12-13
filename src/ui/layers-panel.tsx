@@ -66,8 +66,7 @@ export function LayersPanel() {
   const [typeFilter, setTypeFilter] = useState<string | ''>('')
   const dragRef = useRef<DragState | null>(null)
 
-  const artboard = getActiveArtboard()
-  if (!artboard) return null
+  const artboard = useEditorStore(() => getActiveArtboard())
 
   const handleDragStart = useCallback((layerId: string, index: number, e: React.DragEvent) => {
     dragRef.current = { layerId, sourceIndex: index }
@@ -141,6 +140,7 @@ export function LayersPanel() {
     })
   }, [])
 
+  if (!artboard) return null
   const filteredLayers = artboard.layers.filter((layer) => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase()

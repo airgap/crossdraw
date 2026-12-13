@@ -213,6 +213,29 @@ describe('Editor Store - Layer Operations', () => {
     expect(getState().document.artboards[0]!.layers[0]!.name).toBe('Silent Update')
   })
 
+  test('layer controls edit only the selected child, with individual undo and redo', () => {
+    const { artboardId, childIds } = addTestGroupWithChildren()
+    const id = childIds[0]!
+    function children() {
+      return (getState().document.artboards[0]!.layers[0] as GroupLayer).children
+    }
+    const initial = children()
+    const target = () => children().find((l) => l.id === id)!
+    getState().setLayerVisibility(artboardId, id, false)
+    getState().setLayerOpacity(artboardId, id, 0.25)
+    getState().setLayerBlendMode(artboardId, id, 'multiply')
+    getState().setLayerLocked(artboardId, id, true)
+    expect(target()).toMatchObject({ visible: false, opacity: 0.25, blendMode: 'multiply', locked: true })
+    expect(children().find((l) => l.id !== id)).toEqual(initial.find((l) => l.id !== id))
+    const edited = children()
+    getState().undo()
+    expect(target()).toMatchObject({ visible: false, opacity: 0.25, blendMode: 'multiply', locked: false })
+    for (let i = 0; i < 3; i++) getState().undo()
+    expect(children()).toEqual(initial)
+    for (let i = 0; i < 4; i++) getState().redo()
+    expect(children()).toEqual(edited)
+  })
+
   test('setLayerVisibility toggles visibility', () => {
     const { artboardId, layerId } = addTestVectorLayer()
     getState().setLayerVisibility(artboardId, layerId, false)

@@ -1259,7 +1259,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       mutateDocument(visible ? 'Show layer' : 'Hide layer', (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (!artboard) return
-        const layer = artboard.layers.find((l) => l.id === layerId)
+        const layer = findLayerDeep(artboard.layers, layerId)
         if (layer) layer.visible = visible
       })
     },
@@ -1268,7 +1268,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       mutateDocument(locked ? 'Lock layer' : 'Unlock layer', (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (!artboard) return
-        const layer = artboard.layers.find((l) => l.id === layerId)
+        const layer = findLayerDeep(artboard.layers, layerId)
         if (layer) layer.locked = locked
       })
     },
@@ -1277,7 +1277,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       mutateDocument('Set layer opacity', (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (!artboard) return
-        const layer = artboard.layers.find((l) => l.id === layerId)
+        const layer = findLayerDeep(artboard.layers, layerId)
         if (layer) layer.opacity = opacity
       })
     },
@@ -1286,7 +1286,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       mutateDocument('Set blend mode', (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (!artboard) return
-        const layer = artboard.layers.find((l) => l.id === layerId)
+        const layer = findLayerDeep(artboard.layers, layerId)
         if (layer) layer.blendMode = mode
       })
     },
