@@ -1778,6 +1778,26 @@ export function Viewport() {
     return () => window.removeEventListener('paste', handlePaste)
   }, [])
 
+  useEffect(() => {
+    function nativeHover(event: Event) {
+      if (penContact.current !== null) return
+      const { x, y, exit, erase } = event as Event & { x: number; y: number; exit: boolean; erase: boolean }
+      const clientX = x * window.innerWidth
+      const clientY = y * window.innerHeight
+      const overCanvas = !exit && window.document.elementFromPoint(clientX, clientY) === canvasRef.current
+      hoverPen(
+        new PointerEvent(overCanvas ? 'pointermove' : 'pointerleave', {
+          pointerType: 'pen',
+          clientX,
+          clientY,
+          button: erase ? 5 : -1,
+        }),
+      )
+    }
+    window.addEventListener('crossdrawPenHover', nativeHover)
+    return () => window.removeEventListener('crossdrawPenHover', nativeHover)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Touch handler attachment — wire pointer events into existing mouse logic
   useEffect(() => {
     const canvas = canvasRef.current
