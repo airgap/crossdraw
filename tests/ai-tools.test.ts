@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'bun:test'
+import { afterAll, describe, it, expect, beforeEach } from 'bun:test'
 
 // ── Mock localStorage ──
 
@@ -44,6 +44,9 @@ if (typeof globalThis.ImageData === 'undefined') {
 // ── Imports ──
 
 import { getAIConfig, setAIConfig, isAIConfigured, type AIBackendConfig } from '@/ai/ai-config'
+
+const initialBackend = getAIConfig()
+afterAll(() => setAIConfig(initialBackend))
 
 import {
   prepareMaskPNG,

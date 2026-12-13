@@ -2117,22 +2117,13 @@ describe('import-image additional coverage', () => {
   })
 
   test('newDocumentFromClipboard returns false when no clipboard image', async () => {
-    // Mock navigator.clipboard.read to return empty
-    const origClipboard = (globalThis as any).navigator?.clipboard
-    ;(globalThis as any).navigator = {
-      ...(globalThis as any).navigator,
-      clipboard: {
-        read: async () => [],
-      },
-    }
-
-    const { newDocumentFromClipboard } = await import('@/tools/import-image')
-    const result = await newDocumentFromClipboard()
-    expect(result).toBe(false)
-
-    // Restore
-    if (origClipboard) {
-      ;(globalThis as any).navigator.clipboard = origClipboard
+    const originalNavigator = globalThis.navigator
+    try {
+      ;(globalThis as any).navigator = { ...originalNavigator, clipboard: { read: async () => [] } }
+      const { newDocumentFromClipboard } = await import('@/tools/import-image')
+      expect(await newDocumentFromClipboard()).toBe(false)
+    } finally {
+      ;(globalThis as any).navigator = originalNavigator
     }
   })
 })

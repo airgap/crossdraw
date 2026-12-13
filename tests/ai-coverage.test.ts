@@ -99,7 +99,9 @@ import type { RasterLayer } from '@/types'
 const initialFill = getGenerativeFillSettings()
 const initialExpand = getGenerativeExpandSettings()
 const initialRemove = getRemoveToolSettings()
+const initialBackend = getBackendConfig()
 afterAll(() => {
+  setBackendConfig(initialBackend)
   setGenerativeFillSettings(initialFill)
   setGenerativeExpandSettings(initialExpand)
   setRemoveToolSettings(initialRemove)

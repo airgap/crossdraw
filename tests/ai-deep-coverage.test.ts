@@ -79,14 +79,19 @@ if (typeof globalThis.ImageData === 'undefined') {
 
 const origFetch = globalThis.fetch
 
+import { getRemoveToolSettings, setRemoveToolSettings as restoreRemoveSettings } from '@/ai/remove-tool'
+const initialRemove = getRemoveToolSettings()
+const initialBackend = getBackendConfig()
 afterAll(() => {
+  setBackendConfig(initialBackend)
+  restoreRemoveSettings(initialRemove)
   globalThis.fetch = origFetch
 })
 
 // ── Imports ──
 
 import { setAIConfig as setServiceConfig, getAIConfig as getServiceConfig } from '@/ai/ai-service'
-import { setAIConfig as setBackendConfig } from '@/ai/ai-config'
+import { getAIConfig as getBackendConfig, setAIConfig as setBackendConfig } from '@/ai/ai-config'
 import { storeRasterData, getRasterData } from '@/store/raster-data'
 import { setSelectionMask } from '@/tools/raster-selection'
 import { useEditorStore } from '@/store/editor.store'

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'bun:test'
+import { afterAll, describe, it, expect } from 'bun:test'
 
 // ── Mock localStorage ──
 
@@ -55,7 +55,10 @@ import { getStylePreset, getAvailableStyles } from '@/ai/text-to-vector'
 
 import { blendImages } from '@/ai/ml-denoise'
 
-import { setAIConfig } from '@/ai/ai-config'
+import { getAIConfig, setAIConfig } from '@/ai/ai-config'
+
+const initialBackend = getAIConfig()
+afterAll(() => setAIConfig(initialBackend))
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Neural Filters
