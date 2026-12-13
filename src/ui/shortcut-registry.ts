@@ -633,20 +633,20 @@ export function initShortcuts() {
   const handler = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || window.document?.querySelector?.('dialog[open], [aria-modal="true"]'))
       return
-    // Don't intercept when typing in inputs
     const target = e.target as HTMLElement
-    if (
-      target.tagName === 'INPUT' ||
-      target.tagName === 'TEXTAREA' ||
+    const input = target.tagName === 'INPUT'
+    const control =
       target.tagName === 'SELECT' ||
-      target.isContentEditable
-    )
-      return
+      (input && ['checkbox', 'radio', 'range', 'color'].includes((target as HTMLInputElement).type))
+    // Preserve native typing history and unmodified navigation on focused controls.
+    if (target.isContentEditable || target.tagName === 'TEXTAREA' || (input && !control)) return
+    if (control && !e.ctrlKey && !e.metaKey) return
 
     // Don't intercept when editing text on the canvas
     if (getTextEditState().active) return
 
     for (const binding of bindings) {
+      if (control && !['edit.undo', 'edit.redo', 'edit.redoAlternate'].includes(binding.id)) continue
       if (matchesCombo(e, binding.key)) {
         // Don't suppress the browser's native `paste` event for Paste (Ctrl/Cmd+V).
         // Image import (PNG/JPEG/GIF/WebP) relies on the `paste` event, which a

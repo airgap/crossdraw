@@ -1,3 +1,5 @@
+import { editableSmartObject } from '@/layers/linked-sources'
+import { translateLabel, useLabel } from '@/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { getActiveArtboard, useEditorStore } from '@/store/editor.store'
@@ -21,14 +23,14 @@ export function editSource(layer: Editable, mesh = layer.type === 'raster') {
   try {
     const source = layer.type === 'smart-object' ? smartObjectSource(layer) : null
     if (layer.type === 'smart-object' && !source)
-      throw new Error('The embedded source has no pixels. Relink the image first.')
+      throw new Error(translateLabel('The embedded source has no pixels. Relink the image first.'))
     const width = layer.type === 'raster' ? layer.width : layer.cachedWidth
     const height = layer.type === 'raster' ? layer.height : layer.cachedHeight
     if (mesh && !beginMeshWarp({ x: 0, y: 0, width, height }, source ?? undefined))
-      throw new Error('Select an unlocked, visible image.')
+      throw new Error(translateLabel('Select an unlocked, visible image.'))
     const pixels = mesh ? meshPreview() : source!
     const dialog = document.createElement('dialog')
-    dialog.setAttribute('aria-label', mesh ? 'Edit mesh' : 'Edit embedded pixels')
+    dialog.setAttribute('aria-label', mesh ? translateLabel('Edit mesh') : translateLabel('Edit embedded pixels'))
     dialog.style.cssText =
       'background:var(--bg-surface);color:var(--text-primary);border:1px solid var(--border-color);border-radius:12px;max-width:92vw'
     document.body.append(dialog)
@@ -58,6 +60,7 @@ function Editor({
   initial: ImageData
   close: () => void
 }) {
+  const tr = useLabel()
   const canvas = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{ row: number; col: number } | null>(null)
   const [color, setColor] = useState('#1065d1')
@@ -153,9 +156,16 @@ function Editor({
   function apply() {
     const board = getActiveArtboard()
     const store = useEditorStore.getState()
-    if (!board?.layers.includes(layer) || store.readOnlyMode) return setError('Source changed. Reopen the editor.')
+    if (
+      !board ||
+      store.readOnlyMode ||
+      (layer.type === 'smart-object' && !mesh
+        ? editableSmartObject(board.layers, layer.id) !== layer
+        : !board.layers.includes(layer))
+    )
+      return setError(tr('Source changed. Reopen the editor.'))
     if (mesh) {
-      if (!commitMeshWarp()) return setError('Cannot apply this mesh.')
+      if (!commitMeshWarp()) return setError(tr('Cannot apply this mesh.'))
     } else if (layer.type === 'smart-object') {
       const content = canvas.current!.getContext('2d')!.getImageData(0, 0, initial.width, initial.height)
       const next = updateSmartObject(layer, imageDataToBase64(content), initial.width, initial.height)
@@ -171,11 +181,11 @@ function Editor({
   return (
     <div style={{ display: 'grid', gap: 12 }}>
       <strong>
-        {mesh ? 'Edit mesh' : 'Edit embedded pixels'} · {initial.width} × {initial.height}
+        {mesh ? tr('Edit mesh') : tr('Edit embedded pixels')} · {initial.width} × {initial.height}
       </strong>
       {mesh ? (
         <div>
-          <span>Drag a handle to warp. Reset handles to </span>
+          <span>{tr('Drag a handle to warp. Reset handles to')} </span>
           {(['mesh', 'perspective', 'arch'] as const).map((type) => (
             <button
               key={type}
@@ -184,20 +194,20 @@ function Editor({
                 preview()
               }}
             >
-              {type === 'arch' ? 'Arch envelope' : type === 'perspective' ? 'Perspective' : 'Mesh'}
+              {type === 'arch' ? tr('Arch envelope') : type === 'perspective' ? tr('Perspective') : tr('Mesh')}
             </button>
           ))}
         </div>
       ) : (
         <div>
           <input
-            aria-label="Source brush color"
+            aria-label={tr('Source brush color')}
             type="color"
             value={color}
             onChange={(e) => setColor(e.target.value)}
           />
           <input
-            aria-label="Source brush size"
+            aria-label={tr('Source brush size')}
             type="range"
             min="1"
             max="100"
@@ -207,7 +217,7 @@ function Editor({
           {size} px
           {layer.type === 'smart-object' &&
             layer.sourceType === 'linked' &&
-            ' · Applying embeds an independent copy and removes the link.'}
+            ' · ' + tr('Applying embeds an independent copy and removes the link.')}
         </div>
       )}
       <canvas
@@ -228,9 +238,9 @@ function Editor({
       />
       {error && <span role="alert">{error}</span>}
       <div style={{ display: 'flex', gap: 12, justifyContent: 'end' }}>
-        <button onClick={close}>Cancel</button>
+        <button onClick={close}>{tr('Cancel')}</button>
         <button disabled={!!error} onClick={apply}>
-          Apply
+          {tr('Apply')}
         </button>
       </div>
     </div>

@@ -1,3 +1,5 @@
+import { toneChannels } from '@/effects/color-balance'
+import { useLabel } from '@/i18n'
 import { ComicControls } from '@/ui/comic-controls'
 import { AdjustmentControls, ExtraStyles, StyleControls } from '@/ui/style-controls'
 import { PatternControls } from '@/ui/pattern-controls'
@@ -2161,44 +2163,51 @@ function ColorBalanceControls({
   params: ColorBalanceParams
   onChange: (p: ColorBalanceParams) => void
 }) {
+  const tr = useLabel()
+  const [range, setRange] = useState<'shadows' | 'midtones' | 'highlights'>('midtones')
+  const channels = toneChannels(params[range])
   return (
     <>
-      <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Shadows</span>
+      <label style={rowStyle}>
         <input
-          type="range"
-          min="-100"
-          max="100"
-          style={{ flex: 1 }}
-          value={params.shadows}
-          onChange={(e) => onChange({ ...params, shadows: Number(e.target.value) })}
+          type="checkbox"
+          checked={!!params.preserveLuminosity}
+          onChange={(e) => onChange({ ...params, preserveLuminosity: e.currentTarget.checked })}
         />
-        <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{params.shadows}</span>
-      </div>
-      <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Mids</span>
-        <input
-          type="range"
-          min="-100"
-          max="100"
-          style={{ flex: 1 }}
-          value={params.midtones}
-          onChange={(e) => onChange({ ...params, midtones: Number(e.target.value) })}
-        />
-        <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{params.midtones}</span>
-      </div>
-      <div style={rowStyle}>
-        <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Highs</span>
-        <input
-          type="range"
-          min="-100"
-          max="100"
-          style={{ flex: 1 }}
-          value={params.highlights}
-          onChange={(e) => onChange({ ...params, highlights: Number(e.target.value) })}
-        />
-        <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{params.highlights}</span>
-      </div>
+        {tr('Preserve luminosity')}
+      </label>
+      <label style={rowStyle}>
+        {tr('Tone range')}
+        <select
+          style={{ ...inputStyle, width: 'auto', flex: 1 }}
+          value={range}
+          onChange={(e) => setRange(e.currentTarget.value as typeof range)}
+        >
+          <option value="shadows">{tr('Shadows')}</option>
+          <option value="midtones">{tr('Midtones')}</option>
+          <option value="highlights">{tr('Highlights')}</option>
+        </select>
+      </label>
+      {['Red', 'Green', 'Blue'].map((name, i) => (
+        <label key={name} style={rowStyle}>
+          {tr(name)}
+          <input
+            type="range"
+            aria-label={tr(name)}
+            min="-100"
+            max="100"
+            step="0.5"
+            style={{ flex: 1, minWidth: 0 }}
+            value={channels[i]}
+            onChange={(e) => {
+              const next: [number, number, number] = [...channels]
+              next[i] = e.currentTarget.valueAsNumber
+              onChange({ ...params, [range]: next })
+            }}
+          />
+          <span style={{ width: 32, textAlign: 'right' }}>{channels[i]}</span>
+        </label>
+      ))}
     </>
   )
 }
@@ -3004,47 +3013,7 @@ function FilterLayerSection({
         </>
       )}
 
-      {/* Adjustment: Color Balance */}
-      {fp.kind === 'color-balance' && (
-        <>
-          <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Shadows</span>
-            <input
-              type="range"
-              min="-100"
-              max="100"
-              style={{ flex: 1 }}
-              value={fp.shadows ?? 0}
-              onChange={(e) => updateFP({ shadows: Number(e.target.value) })}
-            />
-            <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fp.shadows ?? 0}</span>
-          </div>
-          <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Mids</span>
-            <input
-              type="range"
-              min="-100"
-              max="100"
-              style={{ flex: 1 }}
-              value={fp.midtones ?? 0}
-              onChange={(e) => updateFP({ midtones: Number(e.target.value) })}
-            />
-            <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fp.midtones ?? 0}</span>
-          </div>
-          <div style={rowStyle}>
-            <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 48 }}>Highs</span>
-            <input
-              type="range"
-              min="-100"
-              max="100"
-              style={{ flex: 1 }}
-              value={fp.highlights ?? 0}
-              onChange={(e) => updateFP({ highlights: Number(e.target.value) })}
-            />
-            <span style={{ fontSize: 10, color: '#aaa', width: 28, textAlign: 'right' }}>{fp.highlights ?? 0}</span>
-          </div>
-        </>
-      )}
+      {fp.kind === 'color-balance' && <ColorBalanceControls params={fp} onChange={updateFP} />}
     </div>
   )
 }
@@ -3251,10 +3220,6 @@ const EFFECT_LABELS: Record<string, string> = {
   spherize: 'Spherize',
 }
 
-function effectLabel(kind: string): string {
-  return EFFECT_LABELS[kind] ?? kind
-}
-
 function EffectsSection({
   artboardId,
   layer,
@@ -3268,6 +3233,7 @@ function EffectsSection({
   removeEffect: (a: string, l: string, eId: string) => void
   updateEffect: (a: string, l: string, eId: string, u: Partial<Effect>) => void
 }) {
+  const tr = useLabel()
   function handleAddBlur() {
     const effect: Effect = {
       id: uuid(),
@@ -3401,7 +3367,7 @@ function EffectsSection({
                 checked={effect.enabled}
                 onChange={(e) => updateEffect(artboardId, layer.id, effect.id, { enabled: e.target.checked })}
               />
-              {effectLabel(effect.params.kind)}
+              {tr(EFFECT_LABELS[effect.params.kind] ?? effect.params.kind)}
             </label>
             <button
               style={{ ...btnStyle, fontSize: 9, padding: '1px 4px' }}
@@ -3946,6 +3912,16 @@ function EffectsSection({
                   <option value="channel-mixer">Channel Mixer</option>
                 </select>
               </div>
+              {effect.params.kind === 'color-adjust' && effect.params.adjustType === 'channel-mixer' && (
+                <AdjustmentControls
+                  params={effect.params}
+                  change={(patch) =>
+                    updateEffect(artboardId, layer.id, effect.id, {
+                      params: { ...effect.params, ...patch } as ColorAdjustEffectParams,
+                    })
+                  }
+                />
+              )}
               {(effect.params as ColorAdjustEffectParams).adjustType === 'posterize' && (
                 <div style={rowStyle}>
                   <span style={{ fontSize: 10, color: 'var(--text-secondary)', width: 36 }}>Levels</span>

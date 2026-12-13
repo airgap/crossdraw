@@ -1202,9 +1202,21 @@ describe('psd-import: error handling', () => {
     await expect(importPSD(buf)).rejects.toThrow('Unsupported PSD version')
   })
 
-  test('rejects non-RGB color mode', async () => {
+  test('rejects unsupported indexed color', async () => {
+    const buf = buildMinimalPSD({ colorMode: 2 })
+    await expect(importPSD(buf)).rejects.toThrow('Unsupported PSD color mode 2')
+  })
+
+  test('requires approval before dropping extra grayscale channels', async () => {
     const buf = buildMinimalPSD({ colorMode: 1 })
-    await expect(importPSD(buf)).rejects.toThrow('Only RGB color mode')
+    await expect(
+      importPSD(buf, (warnings) => {
+        expect(warnings).toContain(
+          'The first extra merged channel is treated as transparency. Any remaining channels are omitted.',
+        )
+        return false
+      }),
+    ).rejects.toThrow('PSD import cancelled')
   })
 
   test('rejects unsupported bit depth', async () => {

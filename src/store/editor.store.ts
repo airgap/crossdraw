@@ -1,4 +1,3 @@
-import { clearLinkedImages } from '@/layers/linked-image'
 import { cancelPaintFill, isFilling } from '@/tools/paint-fill'
 import { selectPaintArea } from '@/tools/paint-region'
 import { createSmartObject, rasterizeToRasterLayer, updateSmartObject, imageDataToBase64 } from '@/layers/smart-object'
@@ -3919,7 +3918,6 @@ useEditorStore.subscribe((next, previous) => {
 
 // Cancel before replacing pixels, since two files can share chunk IDs.
 function cancelDocumentInteractions() {
-  clearLinkedImages()
   useEditorStore.getState().stopAnimationPlayback()
   if (isFilling()) cancelPaintFill()
   selectPaintArea('', 0, 0, [])

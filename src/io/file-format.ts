@@ -1,3 +1,4 @@
+import { handles as linkedSources } from '@/layers/linked-sources'
 import { pack, unpack } from 'msgpackr'
 import type { DesignDocument } from '@/types'
 import { collectRasterChunks, restoreRasterChunks, rasterReferences, type RasterChunks } from '@/store/raster-data'
@@ -58,6 +59,7 @@ export const beforeDocumentReplacement = new Set<() => void>()
 export function prepareDocumentReplacement() {
   // Outgoing drafts need their pixels before the store releases the previous history.
   for (const before of beforeDocumentReplacement) before()
+  linkedSources.clear()
 }
 
 /**

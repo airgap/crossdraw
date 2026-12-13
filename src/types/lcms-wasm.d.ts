@@ -1,4 +1,6 @@
 declare module 'lcms-wasm' {
+  export const TYPE_GRAY_8: number
+  export const TYPE_Lab_8: number
   export const TYPE_RGBA_8: number
   export const TYPE_CMYK_8: number
   export const INTENT_RELATIVE_COLORIMETRIC: number
@@ -9,6 +11,7 @@ declare module 'lcms-wasm' {
     _cmsOpenProfileFromMem(data: number, bytes: number): number
     cmsCloseProfile(profile: number): void
     cmsCreate_sRGBProfile(): number
+    cmsCreateLab4Profile(): number
     cmsGetColorSpaceASCII(profile: number): string | null
     cmsCreateTransform(
       input: number,

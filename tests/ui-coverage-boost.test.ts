@@ -193,6 +193,7 @@ afterAll(() => {
 
 // ── Import modules after stubs ──────────────────────────────────
 
+import { useEditorStore } from '@/store/editor.store'
 import { openCanvasContextMenu } from '@/ui/context-menu'
 import { getScrollThumbPosition } from '@/ui/scrollbars'
 import { calcMinimapViewport } from '@/ui/minimap'
@@ -952,6 +953,31 @@ describe('shortcut-registry boost', () => {
       initShortcuts()
       // Should not have accumulated extra listeners
       expect(keydownListeners.length).toBeLessThanOrEqual(count1 + 1)
+    })
+
+    test('modified history shortcuts reach the drawing from controls without taking native typing history', () => {
+      initShortcuts()
+      const state = useEditorStore.getState
+      state().newDocument({ width: 32, height: 32 })
+      state().addArtboard('Second', 50, 60)
+      const boards = state().document.artboards
+      const press = (type: string, key: string, shift = false) => {
+        const event = Object.assign(makeKeyEvent(key, { ctrl: true, shift }), {
+          target: { tagName: type === 'select' ? 'SELECT' : 'INPUT', type },
+        })
+        for (const listener of keydownListeners) listener(event)
+      }
+      press('text', 'z')
+      press('number', 'z')
+      expect(state().document.artboards).toEqual(boards)
+      press('checkbox', 'z')
+      expect(state().document.artboards).toEqual(boards.slice(0, 1))
+      press('range', 'z', true)
+      expect(state().document.artboards).toEqual(boards)
+      press('select', 'z')
+      expect(state().document.artboards).toEqual(boards.slice(0, 1))
+      press('radio', 'y')
+      expect(state().document.artboards).toEqual(boards)
     })
 
     test('keydown handler ignores events targeting INPUT elements', () => {

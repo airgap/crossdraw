@@ -483,11 +483,14 @@ export interface HueSatParams {
   saturation: number
   lightness: number
 }
+export type BalanceShift = number | [number, number, number]
+
 export interface ColorBalanceParams {
   kind?: 'color-balance'
-  shadows: number
-  midtones: number
-  highlights: number
+  shadows: BalanceShift
+  midtones: BalanceShift
+  highlights: BalanceShift
+  preserveLuminosity?: boolean
 }
 
 export type FilterParams =
@@ -1024,6 +1027,8 @@ export interface ColorAdjustEffectParams {
   levels?: number
   thresholdValue?: number
   vibranceAmount?: number
+  inputCurves?: Partial<Record<'red' | 'green' | 'blue', [number, number][]>>
+  outputCurves?: Partial<Record<'red' | 'green' | 'blue', [number, number][]>>
   channelMatrix?: {
     rr: number
     rg: number
@@ -1271,6 +1276,7 @@ export interface SelectiveColorChannelParams {
 }
 
 export interface SelectiveColorEffectParams {
+  method?: 'absolute' | 'relative'
   kind: 'selective-color'
   reds: SelectiveColorChannelParams
   yellows: SelectiveColorChannelParams

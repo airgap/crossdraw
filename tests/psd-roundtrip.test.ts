@@ -295,6 +295,36 @@ describe('editable PSD adjustments', () => {
         filterParams: { kind: 'color-adjust', adjustType: 'posterize', levels: 300 },
       },
       {
+        ...base('Mixer input curve'),
+        type: 'filter',
+        filterParams: {
+          kind: 'color-adjust',
+          adjustType: 'channel-mixer',
+          inputCurves: {
+            red: [
+              [0, 0],
+              [100, 170],
+              [255, 255],
+            ],
+          },
+        },
+      },
+      {
+        ...base('Mixer output curve'),
+        type: 'filter',
+        filterParams: {
+          kind: 'color-adjust',
+          adjustType: 'channel-mixer',
+          outputCurves: {
+            blue: [
+              [0, 0],
+              [100, 170],
+              [255, 255],
+            ],
+          },
+        },
+      },
+      {
         ...base('Fractional mixer'),
         type: 'filter',
         filterParams: {

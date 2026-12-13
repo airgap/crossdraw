@@ -10,6 +10,7 @@ import type {
   Path,
   ColorAdjustEffectParams,
 } from '@/types'
+import { convertFromPrint, convertGrayOrLab, workingProfile } from '@/io/rgb-profile'
 import { parseICCProfile } from '@/io/icc-profile'
 import { storeRasterData } from '@/store/raster-data'
 
@@ -353,6 +354,21 @@ function readAdjustment(r: PSDReader, key: string, end: number, warnings: Set<st
     }
     warnings.add('Hue/Saturation uses master HSL controls. Color rendering may differ.')
     return { type: 'adjustment', adjustmentType: 'hue-sat', params: { hue, saturation, lightness } }
+  } else if (key === 'blnc') {
+    r.end(19, end)
+    const triplet = (): [number, number, number] => [r.i16(), r.i16(), r.i16()]
+    const shadows = triplet(),
+      midtones = triplet(),
+      highlights = triplet()
+    const preserve = r.u8()
+    if (size !== 19 && (size !== 20 || r.u8() !== 0)) return
+    if (preserve > 1 || [...shadows, ...midtones, ...highlights].some((v) => Math.abs(v) > 100)) return
+    warnings.add('Color Balance tonal weighting and luminosity may differ from Photoshop.')
+    return {
+      type: 'adjustment',
+      adjustmentType: 'color-balance',
+      params: { shadows, midtones, highlights, preserveLuminosity: preserve === 1 },
+    }
   } else if (key === 'mixr') {
     r.end(4, end)
     if (r.u16() !== 1 || r.u16() !== 0) return
@@ -470,6 +486,7 @@ function readRecord(
   const channelCount = r.u16()
   if (channelCount > 56) throw new Error('Invalid PSD layer channel count')
   const channels = Array.from({ length: channelCount }, () => ({ id: r.i16(), length: r.size(isPSB) }))
+  if (new Set(channels.map((c) => c.id)).size !== channelCount) throw new Error('Duplicate PSD channel ID')
   if (r.ascii(4) !== '8BIM') throw new Error('Invalid PSD layer signature')
   let blendKey = r.ascii(4)
   const opacity = r.u8() / 255
@@ -565,6 +582,7 @@ async function readLayerBlock(
   end: number,
   isPSB: boolean,
   depth: number,
+  colorChannels: number,
   warnings: Set<string>,
   width: number,
   height: number,
@@ -574,17 +592,21 @@ async function readLayerBlock(
     readRecord(r, end, isPSB, warnings, i, width, height),
   )
   let decoded = 0
+  let rgbaBytes = 0
   for (const layer of layers) {
     for (const channel of layer.channels) {
       const chanEnd = r.end(channel.length, end)
-      if (channel.id < -2 || channel.id > 2) {
+      if (channel.id < -2 || channel.id >= colorChannels) {
         warnings.add('Additional color or mask channels are omitted.')
       } else {
         const bounds = channel.id === -2 ? layer.mask : layer
         if (!bounds) throw new Error('Missing PSD mask rectangle')
         if (bounds.width && bounds.height) {
           decoded += (bounds.width * bounds.height * depth) / 8
-          if (decoded > 512 * 1024 * 1024) throw new Error('PSD layers exceed 512 MiB of image data')
+          // Grayscale layers and masks can expand fourfold when staged as RGBA for review.
+          if (channel.id === 0 || channel.id === -2) rgbaBytes += bounds.width * bounds.height * 4
+          if (Math.max(decoded, rgbaBytes) > 512 * 1024 * 1024)
+            throw new Error('PSD layers exceed 512 MiB of image data')
           if (channel.length < 2) throw new Error('Incomplete PSD channel')
           channel.data = await readPixels(r, chanEnd, bounds.width, bounds.height, depth, isPSB)
           if (r.offset !== chanEnd) throw new Error('Invalid PSD channel length')
@@ -648,13 +670,16 @@ export async function importPSD(
   const width = r.u32()
   const depth = r.u16()
   const colorMode = r.u16()
-  if (colorMode !== 3) throw new Error(`Only RGB color mode is supported (got mode ${colorMode})`)
+  const space =
+    colorMode === 1 ? 'GRAY' : colorMode === 3 ? 'RGB' : colorMode === 4 ? 'CMYK' : colorMode === 9 ? 'Lab' : undefined
+  if (!space) throw new Error(`Unsupported PSD color mode ${colorMode}`)
+  const colorChannels = space === 'GRAY' ? 1 : space === 'CMYK' ? 4 : 3
   if (depth !== 8 && depth !== 16) throw new Error(`Only 8-bit and 16-bit channels are supported (got ${depth})`)
   if (depth === 16) warnings.add('16-bit channels are reduced to 8 bits.')
-  if (!width || !height || width * height > 128 * 1024 * 1024 || numChannels < 3 || numChannels > 56)
+  if (!width || !height || width * height > 128 * 1024 * 1024 || numChannels < colorChannels || numChannels > 56)
     throw new Error('Invalid or oversized PSD document')
   r.skip(r.u32())
-  let iccProfile: ICCProfile | undefined
+  let embedded: Uint8Array | undefined
   let dpi: number | undefined
   const resourcesEnd = r.end(r.u32())
   while (r.offset < resourcesEnd) {
@@ -672,17 +697,35 @@ export async function importPSD(
       if (horizontal !== vertical)
         warnings.add('Different horizontal and vertical resolutions are converted to one print resolution.')
     } else if (id === 1039) {
-      if (iccProfile) throw new Error('Conflicting PSD color profiles')
-      iccProfile = psdRGBProfile(r.bytes(len))
-      warnings.add(`Embedded profile “${iccProfile.name}” is preserved. Preview assumes sRGB and may differ.`)
+      if (embedded) throw new Error('Conflicting PSD color profiles')
+      if (len > 16 * 1024 * 1024) throw new Error('PSD ICC profile exceeds 16 MiB')
+      embedded = r.bytes(len)
     } else r.skip(len)
     r.skip(len % 2)
+  }
+  let iccProfile: ICCProfile | undefined
+  if (space === 'RGB') {
+    if (embedded) {
+      iccProfile = psdRGBProfile(embedded)
+      warnings.add(`Embedded profile “${iccProfile.name}” is preserved. Preview assumes sRGB and may differ.`)
+    }
+  } else {
+    if (space === 'CMYK' && !embedded) throw new Error('A CMYK PSD requires an embedded CMYK printer profile.')
+    if (embedded && new TextDecoder().decode(embedded.subarray(16, 20)).trim() !== space)
+      throw new Error(`Expected a ${space} ICC profile in PSD`)
+    iccProfile = workingProfile({ colorspace: 'srgb' })
+    warnings.add(
+      space === 'GRAY' && !embedded
+        ? 'Untagged grayscale values are copied into all three sRGB channels.'
+        : `${space} layers convert individually to sRGB. Blending and adjustments can change appearance.`,
+    )
   }
   const maskEnd = r.end(r.size(isPSB))
   let records: PSDLayerInfo[] = []
   if (maskEnd > r.offset) {
     const infoEnd = r.end(r.size(isPSB), maskEnd)
-    if (infoEnd > r.offset) records = await readLayerBlock(r, infoEnd, isPSB, depth, warnings, width, height)
+    if (infoEnd > r.offset)
+      records = await readLayerBlock(r, infoEnd, isPSB, depth, colorChannels, warnings, width, height)
     r.offset = infoEnd
     if (maskEnd - r.offset >= 4) r.offset = r.end(r.u32(), maskEnd)
     // 16-bit files can place the entire layer table in a global tagged block.
@@ -693,7 +736,16 @@ export async function importPSD(
       const len = r.size(isPSB && largeKeys.has(key))
       const end = r.end(len, maskEnd)
       if (key === 'Layr' || key === 'Lr16')
-        records = await readLayerBlock(r, end, isPSB, key === 'Lr16' ? 16 : depth, warnings, width, height)
+        records = await readLayerBlock(
+          r,
+          end,
+          isPSB,
+          key === 'Lr16' ? 16 : depth,
+          colorChannels,
+          warnings,
+          width,
+          height,
+        )
       r.offset = end + ((4 - (len % 4)) % 4)
     }
     r.offset = maskEnd
@@ -701,8 +753,10 @@ export async function importPSD(
   if (!records.length && r.remaining()) {
     const planes = await readPixels(r, r.length, width, height * numChannels, depth, isPSB)
     const length = width * height * (depth / 8)
-    const channels = Array.from({ length: Math.min(numChannels, 4) }, (_, i) => ({
-      id: i === 3 ? -1 : i,
+    if (numChannels > colorChannels)
+      warnings.add('The first extra merged channel is treated as transparency. Any remaining channels are omitted.')
+    const channels = Array.from({ length: Math.min(numChannels, colorChannels + 1) }, (_, i) => ({
+      id: i === colorChannels ? -1 : i,
       length,
       data: planes.subarray(i * length, (i + 1) * length),
     }))
@@ -763,17 +817,35 @@ export async function importPSD(
         continue
       }
       const planes = new Map(record.channels.map((c) => [c.id, c.data]))
-      const red = planes.get(0),
-        green = planes.get(1),
-        blue = planes.get(2),
-        alpha = planes.get(-1)
-      if (!red || !green || !blue) throw new Error(`Missing RGB channels in “${record.name}”`)
-      const rgba = new Uint8ClampedArray(record.width * record.height * 4)
-      for (let i = 0, p = 0; i < rgba.length; i += 4, p += depth / 8) {
-        rgba[i] = red[p]!
-        rgba[i + 1] = green[p]!
-        rgba[i + 2] = blue[p]!
-        rgba[i + 3] = alpha ? alpha[p]! : 255
+      const alpha = planes.get(-1)
+      const colors = Array.from({ length: colorChannels }, (_, id) => {
+        const plane = planes.get(id)
+        if (!plane) throw new Error(`Missing ${space} channels in “${record.name}”`)
+        return plane
+      })
+      const count = record.width * record.height
+      let rgba: Uint8ClampedArray<ArrayBuffer>
+      if (space === 'RGB' || (space === 'GRAY' && !embedded)) {
+        const [red, green = red, blue = red] = colors
+        rgba = new Uint8ClampedArray(count * 4)
+        for (let i = 0, p = 0; i < rgba.length; i += 4, p += depth / 8) {
+          rgba[i] = red![p]!
+          rgba[i + 1] = green![p]!
+          rgba[i + 2] = blue![p]!
+          rgba[i + 3] = alpha ? alpha[p]! : 255
+        }
+      } else {
+        const samples = new Uint8ClampedArray(count * colorChannels)
+        // Photoshop stores inverse ink coverage. K is the fourth ink and alpha is independent.
+        for (let i = 0, p = 0; i < samples.length; p += depth / 8) {
+          for (const plane of colors) samples[i++] = space === 'CMYK' ? 255 - plane[p]! : plane[p]!
+        }
+        const converted =
+          space === 'CMYK'
+            ? await convertFromPrint(samples, embedded!)
+            : await convertGrayOrLab(samples, space, embedded)
+        rgba = new Uint8ClampedArray(converted.buffer)
+        if (alpha) for (let i = 3, p = 0; i < rgba.length; i += 4, p += depth / 8) rgba[i] = alpha[p]!
       }
       layer = { ...common, ...raster(record, rgba, pending) }
     }
@@ -820,7 +892,7 @@ export async function importPSD(
   }
   if (stack.length !== 1) throw new Error('Unbalanced PSD group')
   const layers = stack[0]!
-  if (review && !layers.length) throw new Error('No readable layers or merged image in PSD')
+  if ((review || space !== 'RGB') && !layers.length) throw new Error('No readable layers or merged image in PSD')
   if (review && !review([...warnings])) throw new DOMException('PSD import cancelled', 'AbortError')
   for (const [id, image] of pending) storeRasterData(id, image)
   const now = new Date().toISOString()

@@ -1,3 +1,4 @@
+import { toneChannels } from '@/effects/color-balance'
 import { workingProfile } from '@/io/rgb-profile'
 import { BLEND_MODE_MAP, psdRGBProfile } from '@/io/psd-import'
 import { renderArtboardCanvas } from '@/io/raster-export'
@@ -214,6 +215,16 @@ function adjustmentBlock(layer: AdjustmentLayer | FilterLayer, warnings: Set<str
     w.u32(1)
     w.u16(0)
     w.append(copy)
+  } else if (p.kind === 'color-balance') {
+    key = 'blnc'
+    warnings.add('Color Balance tonal weighting and luminosity may differ from Photoshop.')
+    for (const tone of [p.shadows, p.midtones, p.highlights]) {
+      const channels = toneChannels(tone)
+      if (!Array.isArray(channels) || channels.length !== 3) throw invalid()
+      for (const value of channels) integer(value, -100, 100)
+    }
+    if (p.preserveLuminosity !== undefined && typeof p.preserveLuminosity !== 'boolean') throw invalid()
+    w.u8(p.preserveLuminosity ? 1 : 0)
   } else if (p.kind === 'hue-sat') {
     key = 'hue2'
     warnings.add('Hue/Saturation color rendering may differ in Photoshop.')
@@ -240,6 +251,7 @@ function adjustmentBlock(layer: AdjustmentLayer | FilterLayer, warnings: Set<str
     warnings.add('Threshold uses BT.709 luminance and may differ across applications.')
     integer(p.thresholdValue ?? 128, 1, 255)
   } else if (p.kind === 'color-adjust' && p.adjustType === 'channel-mixer') {
+    if (p.inputCurves || p.outputCurves) throw invalid()
     key = 'mixr'
     w.u16(1)
     w.u16(0)

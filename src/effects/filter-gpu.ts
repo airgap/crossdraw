@@ -1,3 +1,4 @@
+import { toneChannels } from './color-balance'
 /**
  * GPU-accelerated adjustment filters via WebGL2.
  *
@@ -118,9 +119,10 @@ precision highp float;
 in vec2 v_uv;
 out vec4 fragColor;
 uniform sampler2D u_tex;
-uniform float u_shadows;     // -100..100
-uniform float u_midtones;
-uniform float u_highlights;
+uniform vec3 u_shadows;     // -100..100
+uniform vec3 u_midtones;
+uniform vec3 u_highlights;
+uniform bool u_preserveLuminosity;
 
 void main() {
   vec4 c = texture(u_tex, v_uv);
@@ -128,13 +130,16 @@ void main() {
   float shadowW = max(0.0, 1.0 - lum * 3.0);
   float highlightW = max(0.0, lum * 3.0 - 2.0);
   float midW = 1.0 - shadowW - highlightW;
-  float shift = (u_shadows * shadowW + u_midtones * midW + u_highlights * highlightW) / 255.0;
-  fragColor = vec4(
-    clamp(c.r + shift, 0.0, 1.0),
-    clamp(c.g - shift * 0.5, 0.0, 1.0),
-    clamp(c.b - shift * 0.5, 0.0, 1.0),
-    c.a
-  );
+  vec3 shift = (u_shadows * shadowW + u_midtones * midW + u_highlights * highlightW) / 255.0;
+  vec3 rgb = c.rgb + shift;
+  if (u_preserveLuminosity) {
+    vec3 chroma = rgb - dot(rgb, vec3(0.299, 0.587, 0.114));
+    float low = -min(chroma.r, min(chroma.g, chroma.b));
+    float high = max(chroma.r, max(chroma.g, chroma.b));
+    float scale = min(low > lum ? lum / low : 1.0, high > 1.0 - lum ? (1.0 - lum) / high : 1.0);
+    rgb = lum + chroma * scale;
+  }
+  fragColor = vec4(clamp(rgb, 0.0, 1.0), c.a);
 }
 `
 
@@ -311,9 +316,10 @@ export class FilterGPU {
     const gl = this.gl
     const prog = this.programs.get('color-balance')!
     gl.useProgram(prog)
-    gl.uniform1f(gl.getUniformLocation(prog, 'u_shadows'), params.shadows)
-    gl.uniform1f(gl.getUniformLocation(prog, 'u_midtones'), params.midtones)
-    gl.uniform1f(gl.getUniformLocation(prog, 'u_highlights'), params.highlights)
+    gl.uniform3fv(gl.getUniformLocation(prog, 'u_shadows'), toneChannels(params.shadows))
+    gl.uniform3fv(gl.getUniformLocation(prog, 'u_midtones'), toneChannels(params.midtones))
+    gl.uniform3fv(gl.getUniformLocation(prog, 'u_highlights'), toneChannels(params.highlights))
+    gl.uniform1i(gl.getUniformLocation(prog, 'u_preserveLuminosity'), params.preserveLuminosity ? 1 : 0)
     this.draw('color-balance')
     return this.canvas
   }

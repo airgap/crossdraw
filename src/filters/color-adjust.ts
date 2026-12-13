@@ -1,3 +1,6 @@
+import type { ColorAdjustEffectParams } from '@/types'
+import { buildCurveLUT } from '@/effects/adjustments'
+
 /**
  * Colour adjustment filters for raster layers.
  *
@@ -156,7 +159,7 @@ export function applyVibrance(imageData: ImageData, params: VibranceParams): Ima
 
 // ── Channel Mixer ─────────────────────────────────────────────
 
-export interface ChannelMixerParams {
+export interface ChannelMixerParams extends Pick<ColorAdjustEffectParams, 'inputCurves' | 'outputCurves'> {
   /** Output red = rr*R + rg*G + rb*B */
   rr: number
   rg: number
@@ -185,14 +188,22 @@ export function applyChannelMixer(imageData: ImageData, params: ChannelMixerPara
   const out = createImageData(w, h)
   const dst = out.data
 
+  const channels = ['red', 'green', 'blue'] as const
+  const [inR, inG, inB] = channels.map((key) => params.inputCurves?.[key] && buildCurveLUT(params.inputCurves[key]))
+  const [outR, outG, outB] = channels.map(
+    (key) => params.outputCurves?.[key] && buildCurveLUT(params.outputCurves[key]),
+  )
   for (let i = 0; i < src.length; i += 4) {
-    const r = src[i]!
-    const g = src[i + 1]!
-    const b = src[i + 2]!
+    const r = inR ? inR[src[i]!]! : src[i]!
+    const g = inG ? inG[src[i + 1]!]! : src[i + 1]!
+    const b = inB ? inB[src[i + 2]!]! : src[i + 2]!
 
-    dst[i] = clamp255(rr * r + rg * g + rb * b)
-    dst[i + 1] = clamp255(gr * r + gg * g + gb * b)
-    dst[i + 2] = clamp255(br * r + bg * g + bb * b)
+    const red = clamp255(rr * r + rg * g + rb * b)
+    const green = clamp255(gr * r + gg * g + gb * b)
+    const blue = clamp255(br * r + bg * g + bb * b)
+    dst[i] = outR ? outR[red]! : red
+    dst[i + 1] = outG ? outG[green]! : green
+    dst[i + 2] = outB ? outB[blue]! : blue
     dst[i + 3] = src[i + 3]!
   }
 

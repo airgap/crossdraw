@@ -1,3 +1,4 @@
+import { applyColorBalance } from './color-balance'
 import { applyEffects } from '@/effects/render-effects'
 import { getFilterGPU } from '@/effects/filter-gpu'
 import { computeRangeMask, applyRangeMask } from '@/effects/range-masks'
@@ -147,17 +148,7 @@ export function applyFilterLayerToCanvas(
         break
       }
       case 'color-balance': {
-        const p = params as ColorBalanceParams
-        for (let i = 0; i < d.length; i += 4) {
-          const lum = (d[i]! * 0.299 + d[i + 1]! * 0.587 + d[i + 2]! * 0.114) / 255
-          const shadowW = Math.max(0, 1 - lum * 3)
-          const highlightW = Math.max(0, lum * 3 - 2)
-          const midW = 1 - shadowW - highlightW
-          const shift = p.shadows * shadowW + p.midtones * midW + p.highlights * highlightW
-          d[i] = Math.max(0, Math.min(255, d[i]! + shift))
-          d[i + 1] = Math.max(0, Math.min(255, d[i + 1]! - shift * 0.5))
-          d[i + 2] = Math.max(0, Math.min(255, d[i + 2]! - shift * 0.5))
-        }
+        applyColorBalance(d, params as ColorBalanceParams)
         break
       }
     }

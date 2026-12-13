@@ -23,6 +23,7 @@ export interface CMYKAdjustment {
 }
 
 export interface SelectiveColorParams {
+  method?: 'relative' | 'absolute'
   reds: CMYKAdjustment
   yellows: CMYKAdjustment
   greens: CMYKAdjustment
@@ -153,13 +154,14 @@ export function applySelectiveColor(imageData: ImageData, params: SelectiveColor
       kAdj += params.neutrals.black * neutralWeight
     }
 
-    // --- Convert CMYK adjustments to RGB ---
-    // CMYK adjustments map to RGB as follows:
-    // Cyan affects R (negative = more cyan = less red)
-    // Magenta affects G (negative = more magenta = less green)
-    // Yellow affects B (negative = more yellow = less blue)
-    // Black affects all channels equally (positive = darker)
-    const scale = 1 / 100 // adjustments are -100 to 100
+    const scale = 1 / 100
+    if (params.method === 'absolute') {
+      dst[i] = clamp255((r - (cAdj + kAdj) * scale) * 255)
+      dst[i + 1] = clamp255((g - (mAdj + kAdj) * scale) * 255)
+      dst[i + 2] = clamp255((b - (yAdj + kAdj) * scale) * 255)
+      dst[i + 3] = src[i + 3]!
+      continue
+    }
 
     let outR = r - cAdj * scale * r
     let outG = g - mAdj * scale * g

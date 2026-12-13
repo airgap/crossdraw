@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { writeFileCopy } from '@/io/write-artwork'
@@ -14,6 +15,7 @@ const button: React.CSSProperties = {
 }
 
 export function CelTimeline() {
+  const tr = useLabel()
   const board = useEditorStore(() => getActiveArtboard())
   const playing = useEditorStore((s) => s.animationPlaying)
   const playback = useEditorStore((s) => s.animationCurrentFrame)
@@ -26,7 +28,7 @@ export function CelTimeline() {
   if (!tl)
     return (
       <button style={button} type="button" onClick={() => editor.initTimeline(id)}>
-        Start frame animation
+        {tr('Start frame animation')}
       </button>
     )
   const index = tl.currentFrame
@@ -41,7 +43,7 @@ export function CelTimeline() {
       await writeFileCopy(bytes, board!.name + '.png', '.png')
     } catch (error) {
       if (!(error instanceof Error && error.name === 'AbortError'))
-        addToast('Animated PNG export failed. ' + String(error), 'error')
+        addToast(tr('Animated PNG export failed.') + ' ' + String(error), 'error')
     } finally {
       setSaving(false)
     }
@@ -49,19 +51,21 @@ export function CelTimeline() {
 
   return (
     <section
-      aria-label="Animation cels"
+      aria-label={tr('Animation cels')}
       style={{ padding: 6, display: 'grid', gap: 5, fontSize: 11, overflow: 'auto', flexShrink: 0, maxHeight: '70%' }}
     >
       <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
         <strong style={{ flex: 1 }}>
-          Cel {active + 1} / {tl.frames.length}
+          {tr('Cel {current} / {total}')
+            .replace('{current}', String(active + 1))
+            .replace('{total}', String(tl.frames.length))}
         </strong>
         <button
           type="button"
           style={button}
           onClick={() => (playing ? editor.stopAnimationPlayback() : editor.playAnimation(id))}
         >
-          {playing ? 'Stop cels' : 'Play cels'}
+          {tr(playing ? 'Stop cels' : 'Play cels')}
         </button>
       </div>
       <fieldset
@@ -73,7 +77,7 @@ export function CelTimeline() {
             <button
               key={cel.id}
               type="button"
-              aria-label={'Frame ' + (n + 1)}
+              aria-label={tr('Frame {number}').replace('{number}', String(n + 1))}
               aria-pressed={n === active}
               style={{
                 ...button,
@@ -89,23 +93,23 @@ export function CelTimeline() {
         </div>
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
           <button type="button" style={button} onClick={() => editor.addAnimationFrame(id, index)}>
-            Blank
+            {tr('Blank')}
           </button>
           <button
             type="button"
             style={button}
-            title="Share this drawing with the next frame"
+            title={tr('Share this drawing with the next frame')}
             onClick={() => editor.holdAnimationFrame(id, index)}
           >
-            Hold
+            {tr('Hold')}
           </button>
           <button
             type="button"
             style={button}
-            title="Copy this drawing into an independent cel"
+            title={tr('Copy this drawing into an independent cel')}
             onClick={() => editor.duplicateAnimationFrame(id, index)}
           >
-            Duplicate cel
+            {tr('Duplicate cel')}
           </button>
           <button
             type="button"
@@ -113,12 +117,12 @@ export function CelTimeline() {
             disabled={tl.frames.length === 1}
             onClick={() => editor.deleteAnimationFrame(id, index)}
           >
-            Delete cel
+            {tr('Delete cel')}
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           <label>
-            FPS{' '}
+            {tr('FPS')}{' '}
             <input
               type="number"
               style={{ ...button, width: 42 }}
@@ -131,7 +135,7 @@ export function CelTimeline() {
             />
           </label>
           <label>
-            Duration (ms){' '}
+            {tr('Duration (ms)')}{' '}
             <input
               type="number"
               style={{ ...button, width: 60 }}
@@ -152,13 +156,14 @@ export function CelTimeline() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <label>
             <input type="checkbox" checked={tl.loop} onChange={(e) => editor.setAnimationLoop(id, e.target.checked)} />{' '}
-            Loop
+            {tr('Loop')}
           </label>
           <label>
-            <input type="checkbox" checked={!!tl.onionSkin} onChange={() => editor.toggleOnionSkin(id)} /> Onion skin
+            <input type="checkbox" checked={!!tl.onionSkin} onChange={() => editor.toggleOnionSkin(id)} />{' '}
+            {tr('Onion skin')}
           </label>
           <button type="button" style={button} onClick={save}>
-            {saving ? 'Exporting…' : 'Export animated PNG'}
+            {tr(saving ? 'Exporting…' : 'Export animated PNG')}
           </button>
         </div>
       </fieldset>

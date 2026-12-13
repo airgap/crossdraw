@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test'
 import { importPSD } from '@/io/psd-import'
+import { getRasterData } from '@/store/raster-data'
 
 // Helper to build a minimal valid PSD buffer
 function buildPSD(opts?: {
@@ -146,11 +147,20 @@ function buildPSD(opts?: {
       }
 
       const tagSize = layer.tag ? 12 + layer.tag.bytes.length + (layer.tag.bytes.length % 2) : 0
-      const extraDataLen = 4 + 4 + nameTotal + sectionDividerSize + tagSize
+      const maskSize = layer.channels?.some((c) => c.id === -2) ? 20 : 0
+      const extraDataLen = 4 + maskSize + 4 + nameTotal + sectionDividerSize + tagSize
       lU32BE(extraDataLen)
 
-      // Layer mask data length = 0
-      lU32BE(0)
+      lU32BE(maskSize)
+      if (maskSize) {
+        lI32BE(layer.top)
+        lI32BE(layer.left)
+        lI32BE(layer.bottom)
+        lI32BE(layer.right)
+        lU8(255)
+        lU8(0)
+        lU16BE(0)
+      }
       // Blending ranges length = 0
       lU32BE(0)
 
@@ -229,9 +239,37 @@ describe('importPSD', () => {
     await expect(importPSD(buf)).rejects.toThrow('Not a PSD file')
   })
 
-  it('should reject non-RGB color mode', async () => {
+  it('should reject grayscale with no layers or merged image', async () => {
     const buf = buildPSD({ colorMode: 1 }) // 1 = Grayscale
-    await expect(importPSD(buf)).rejects.toThrow('Only RGB color mode is supported')
+    await expect(importPSD(buf)).rejects.toThrow('No readable layers or merged image in PSD')
+  })
+
+  it('decodes a grayscale layer, alpha and mask by channel ID independent of order', async () => {
+    const buf = buildPSD({
+      colorMode: 1,
+      numChannels: 2,
+      layers: [
+        {
+          name: 'Shading',
+          top: 2,
+          left: 1,
+          bottom: 3,
+          right: 3,
+          channels: [
+            { id: -2, data: Uint8Array.of(100, 254) },
+            { id: -1, data: Uint8Array.of(5, 187) },
+            { id: 0, data: Uint8Array.of(78, 201) },
+          ],
+        },
+      ],
+    })
+    const doc = await importPSD(buf)
+    const layer = doc.artboards[0]!.layers[0]!
+    if (layer.type !== 'raster' || layer.mask?.type !== 'raster') throw Error('Expected a masked pixel layer')
+    expect(layer.transform).toMatchObject({ x: 1, y: 2 })
+    expect(layer.mask.transform).toMatchObject({ x: 1, y: 2 })
+    expect([...getRasterData(layer.imageChunkId)!.data]).toEqual([78, 78, 78, 5, 201, 201, 201, 187])
+    expect([...getRasterData(layer.mask.imageChunkId)!.data]).toEqual([100, 100, 100, 255, 254, 254, 254, 255])
   })
 
   it('should reject unsupported bit depths', async () => {

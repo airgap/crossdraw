@@ -1,7 +1,8 @@
 import { openContentAwareScale } from '@/ui/content-aware-scale'
 import { useLabel, translateLabel } from '@/i18n'
 import { editSource } from '@/ui/source-editor'
-import { chooseLinkedImage, refreshLinkedImages } from '@/layers/linked-image'
+import { editableSmartObject } from '@/layers/linked-sources'
+import { chooseLinkedImage, refreshLinkedImages, placeImage } from '@/layers/linked-image'
 import { choosePattern } from '@/ui/pattern-controls'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
@@ -177,6 +178,11 @@ function buildMenus(): MenuDef[] {
   const store = () => useEditorStore.getState()
 
   const sourceLayer = () => getActiveArtboard()?.layers.find((l) => l.id === store().selection.layerIds[0])
+  const selectedSmartObject = () => {
+    const id = store().selection.layerIds[0]
+    const board = getActiveArtboard()
+    if (board && id) return editableSmartObject(board.layers, id)
+  }
   const fileMenu: MenuDef = {
     label: 'File',
     items: [
@@ -1057,6 +1063,16 @@ function buildMenus(): MenuDef[] {
         label: 'Smart Objects',
         submenu: [
           {
+            label: 'Place embedded image…',
+            action: () => placeImage(false),
+            disabled: () => !getActiveArtboard() || store().readOnlyMode,
+          },
+          {
+            label: 'Place linked image…',
+            action: () => placeImage(true),
+            disabled: () => !getActiveArtboard() || store().readOnlyMode,
+          },
+          {
             label: 'Convert to Smart Object',
             action: async () => {
               const board = getActiveArtboard()
@@ -1098,18 +1114,18 @@ function buildMenus(): MenuDef[] {
           {
             label: 'Edit Contents',
             action: () => {
-              const layer = sourceLayer()
-              if (layer?.type === 'smart-object') editSource(layer)
+              const layer = selectedSmartObject()
+              if (layer) editSource(layer)
             },
-            disabled: () => sourceLayer()?.type !== 'smart-object' || !!sourceLayer()?.locked,
+            disabled: () => !selectedSmartObject(),
           },
           {
             label: 'Link or refresh image…',
             action: () => {
-              const layer = sourceLayer()
-              if (layer?.type === 'smart-object') return chooseLinkedImage(layer)
+              const layer = selectedSmartObject()
+              if (layer) return chooseLinkedImage(layer)
             },
-            disabled: () => sourceLayer()?.type !== 'smart-object' || !!sourceLayer()?.locked,
+            disabled: () => !selectedSmartObject(),
           },
           {
             label: 'Rasterize',
@@ -2266,6 +2282,7 @@ export function MenuBar() {
   const [menuVersion, setMenuVersion] = useState(0)
   const menus = useRef(buildMenus())
   useEffect(() => {
+    void refreshLinkedImages()
     window.addEventListener('focus', refreshLinkedImages)
     return () => window.removeEventListener('focus', refreshLinkedImages)
   }, [])

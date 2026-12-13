@@ -80,20 +80,26 @@ export function workingProfile(
 let engine: ReturnType<typeof import('lcms-wasm').instantiate> | undefined
 
 export function convertForPrint(image: ImageData, source: Uint8Array, printer: Uint8Array, proof = false) {
-  return transformPrintPixels(image.data, printer, source, proof)
+  return transformPixels(image.data, 'CMYK', printer, source, proof)
 }
 
 export function convertFromPrint(inks: Uint8ClampedArray, printer: Uint8Array) {
-  return transformPrintPixels(inks, printer, null, true)
+  return transformPixels(inks, 'CMYK', printer, null, true)
 }
 
-async function transformPrintPixels(
+export function convertGrayOrLab(pixels: Uint8ClampedArray, space: 'GRAY' | 'Lab', profile: Uint8Array | undefined) {
+  return transformPixels(pixels, space, profile, null, true)
+}
+
+async function transformPixels(
   pixels: Uint8ClampedArray,
-  printer: Uint8Array,
+  space: 'GRAY' | 'Lab' | 'CMYK',
+  profile: Uint8Array | undefined,
   source: Uint8Array | null,
   displayRGB: boolean,
 ) {
-  const { instantiate, TYPE_RGBA_8, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC } = await import('lcms-wasm')
+  const { instantiate, TYPE_RGBA_8, TYPE_CMYK_8, TYPE_GRAY_8, TYPE_Lab_8, INTENT_RELATIVE_COLORIMETRIC } =
+    await import('lcms-wasm')
   if (!engine) {
     const url = (await import('lcms-wasm/dist/lcms.wasm?url')).default
     engine = instantiate(typeof window === 'undefined' ? undefined : { locateFile: () => url })
@@ -101,13 +107,15 @@ async function transformPrintPixels(
   const cms = await engine
   const profiles: number[] = []
   const transforms: number[] = []
-  const bytes = Math.min(1024 * 1024, pixels.byteLength)
-  // Both layouts use four bytes per pixel. The binding's JS wrapper counts the
-  // input alpha channel again when computing the size of the CMYK output.
+  const stride = space === 'GRAY' ? 1 : space === 'Lab' ? 3 : 4
+  const pixelCount = pixels.byteLength / stride
+  if (!Number.isInteger(pixelCount) || !pixelCount) throw new Error('Incomplete ICC pixel data')
+  const bytes = Math.min(1024 * 1024, pixelCount * 4)
+  // The output always needs four bytes per pixel, including single-channel grayscale input.
   const input = cms._malloc(2 * bytes)
   if (!input) throw new Error('Insufficient memory for print conversion')
   const output = input + bytes
-  function open(data: Uint8Array, expected: 'RGB' | 'CMYK') {
+  function open(data: Uint8Array, expected: 'RGB' | 'CMYK' | 'GRAY' | 'Lab') {
     if (
       data.length < 132 ||
       data.length > 16 * 1024 * 1024 ||
@@ -130,10 +138,19 @@ async function transformPrintPixels(
     }
   }
   try {
-    const cmyk = open(printer, 'CMYK')
+    // Untagged Photoshop Lab is D50. Printer inks require the original separation profile.
+    const format = space === 'GRAY' ? TYPE_GRAY_8 : space === 'Lab' ? TYPE_Lab_8 : TYPE_CMYK_8
+    let device: number
+    if (profile) device = open(profile, space)
+    else {
+      if (space !== 'Lab') throw new Error('Missing ICC profile')
+      device = cms.cmsCreateLab4Profile()
+      if (!device) throw new Error('Cannot create a D50 Lab profile')
+      profiles.push(device)
+    }
     if (source) {
       const rgb = open(source, 'RGB')
-      const print = cms.cmsCreateTransform(rgb, TYPE_RGBA_8, cmyk, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC, 0)
+      const print = cms.cmsCreateTransform(rgb, TYPE_RGBA_8, device, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC, 0)
       if (!print) throw new Error('The printer profile does not support RGB to CMYK conversion')
       transforms.push(print)
     }
@@ -141,21 +158,22 @@ async function transformPrintPixels(
       const display = cms.cmsCreate_sRGBProfile()
       if (!display) throw new Error('Cannot create the sRGB proof profile')
       profiles.push(display)
-      const preview = cms.cmsCreateTransform(cmyk, TYPE_CMYK_8, display, TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, 0)
-      if (!preview) throw new Error('The printer profile does not support CMYK to sRGB conversion')
+      const preview = cms.cmsCreateTransform(device, format, display, TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, 0)
+      if (!preview) throw new Error(`The profile does not support ${space} to sRGB conversion`)
       transforms.push(preview)
     }
-    const result = new Uint8Array(pixels.byteLength)
+    const result = new Uint8Array(pixelCount * 4)
     for (let start = 0; start < result.length; start += bytes) {
-      const chunk = pixels.subarray(start, start + bytes)
+      const count = Math.min(bytes, result.length - start) / 4
+      const chunk = pixels.subarray((start / 4) * stride, (start / 4 + count) * stride)
       cms.HEAPU8.set(chunk, input)
       let from = input,
         to = output
       for (const transform of transforms) {
-        cms._cmsDoTransform(transform, from, to, chunk.length / 4)
+        cms._cmsDoTransform(transform, from, to, count)
         ;[from, to] = [to, from]
       }
-      result.set(cms.HEAPU8.subarray(from, from + chunk.length), start)
+      result.set(cms.HEAPU8.subarray(from, from + count * 4), start)
     }
     if (displayRGB) for (let i = 3; i < result.length; i += 4) result[i] = 255
     return result

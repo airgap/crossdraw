@@ -1,3 +1,4 @@
+import { linkedSources, restoreLinkedSources } from '@/layers/linked-sources'
 import { v4 as uuid } from 'uuid'
 import { translateLabel } from '@/i18n'
 import { getRasterData } from '@/store/raster-data'
@@ -28,7 +29,7 @@ export type DraftInfo = {
   documentId?: string
   memoryOnly?: boolean
 }
-type Revision = { bytes: ArrayBuffer; info: DraftInfo }
+type Revision = { bytes: ArrayBuffer; info: DraftInfo; sources?: ReturnType<typeof linkedSources> }
 
 // Save Copy retains the document ID for versions, but each open needs its own recovery history.
 const draftKeys = new WeakMap<DesignDocument, string>()
@@ -106,13 +107,25 @@ export async function listDrafts(): Promise<DraftInfo[]> {
   return available.sort((a, b) => b.time - a.time)
 }
 
-async function checkpoint(info: DraftInfo, bytes: ArrayBuffer) {
+async function checkpoint(info: DraftInfo, bytes: ArrayBuffer, sources?: ReturnType<typeof linkedSources>) {
   const db = await openDB()
   try {
     await new Promise<void>((resolve, reject) => {
       // An interrupted write must leave the previous draft and its index together.
       const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' })
       const store = tx.objectStore(STORE)
+      // A browser may support opening a file but decline to persist its handle.
+      const key = ['sources', info.id]
+      const priorSources = store.get(key)
+      if (sources?.size) {
+        try {
+          store.put(sources, key)
+        } catch (error) {
+          if (!(error instanceof DOMException && error.name === 'DataCloneError')) throw error
+          store.delete(key)
+          addToast(translateLabel('Relink the source after reopening this draft.'), 'warning')
+        }
+      } else store.delete(key)
       const prior = store.get(['draft', info.id])
       const metadata = store.get(['info', info.id])
       let failure: unknown
@@ -120,7 +133,7 @@ async function checkpoint(info: DraftInfo, bytes: ArrayBuffer) {
         const old = metadata.result as DraftInfo | undefined
         if (old) {
           info.previousTime = old.previousTime
-          const previous: Revision = { bytes: prior.result, info: old }
+          const previous: Revision = { bytes: prior.result, info: old, sources: priorSources.result }
           try {
             checkRevision(previous)
             const existing = new Uint8Array(previous.bytes)
@@ -165,27 +178,30 @@ async function previousRevision(id: string) {
   const previous = await read<Revision | undefined>((store) => store.get(['previous', id]))
   if (!previous || previous.info.id !== id) throw new Error('No earlier revision available')
   checkRevision(previous)
-  return previous.bytes
+  return previous
 }
 
 export async function restoreLastDocument(id?: string, previous = false): Promise<boolean> {
   const last = id ?? (await read<string | ArrayBuffer | undefined>((store) => store.get(LAST)))
   if (last === undefined) return false
   let bytes: ArrayBuffer
+  let sources: ReturnType<typeof linkedSources> | undefined
   const pending = typeof last === 'string' && !previous && unsaved.get(last)
   if (pending) {
     checkRevision(pending)
+    sources = pending.sources
     bytes = pending.bytes
   } else if (typeof last !== 'string') {
     bytes = last
   } else if (previous) {
-    bytes = await previousRevision(last)
+    ;({ bytes, sources } = await previousRevision(last))
   } else {
     const db = await openDB()
     try {
       const store = db.transaction(STORE).objectStore(STORE)
       const current = store.get(['draft', last])
       const metadata = store.get(['info', last])
+      const links = store.get(['sources', last])
       await new Promise<void>((resolve, reject) => {
         store.transaction.oncomplete = () => resolve()
         store.transaction.onabort = () => reject(store.transaction.error)
@@ -195,12 +211,13 @@ export async function restoreLastDocument(id?: string, previous = false): Promis
         const info = metadata.result as DraftInfo | undefined
         if (!info || info.id !== last) throw new Error('Missing recovery metadata')
         checkRevision({ bytes, info })
+        sources = links.result
       } catch (error) {
         addToast(
           `${translateLabel('Latest draft unavailable. Trying the previous revision.')} ${String(error)}`,
           'warning',
         )
-        bytes = await previousRevision(last)
+        ;({ bytes, sources } = await previousRevision(last))
       }
     } finally {
       db.close()
@@ -208,6 +225,7 @@ export async function restoreLastDocument(id?: string, previous = false): Promis
   }
   const doc = decodeDocument(bytes)
   if (typeof last === 'string') draftKeys.set(doc, last)
+  if (sources) restoreLinkedSources(sources)
   useEditorStore.setState({
     document: doc,
     history: [],
@@ -274,14 +292,15 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
       } catch (error) {
         addToast(`${translateLabel('Draft preview unavailable.')} ${String(error)}`, 'warning')
       }
+      const sources = linkedSources(doc)
       writes = writes
         .then(async () => {
           try {
-            await checkpoint(info, bytes)
+            await checkpoint(info, bytes, sources)
             unsaved.delete(info.id)
           } catch (error) {
             // The live store may already own a different drawing when a quota error arrives.
-            unsaved.set(info.id, { info, bytes })
+            unsaved.set(info.id, { info, bytes, sources })
             throw error
           }
         })
@@ -329,15 +348,23 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     if (!timer) timer = setTimeout(flush, CHECKPOINT_MS)
   })
 
+  // Regranting the same image from a different file does not change document bytes or history.
+  function onRelink() {
+    pending = useEditorStore.getState().document
+    revision++
+    flush()
+  }
   function onVisibility() {
     if (document.hidden) flush()
   }
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('crossdraw:source-relinked', onRelink)
   window.addEventListener('pagehide', flush)
   return () => {
     beforeDocumentReplacement.delete(beforeSwitch)
     unsubscribe()
     document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('crossdraw:source-relinked', onRelink)
     window.removeEventListener('pagehide', flush)
     flush()
   }

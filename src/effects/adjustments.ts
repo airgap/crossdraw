@@ -1,3 +1,4 @@
+import { applyColorBalance } from './color-balance'
 import { getFilterGPU } from '@/effects/filter-gpu'
 import type { AdjustmentLayer, LevelsParams, CurvesParams, HueSatParams, ColorBalanceParams } from '@/types'
 
@@ -124,24 +125,6 @@ function applyHueSat(data: Uint8ClampedArray, p: HueSatParams) {
     data[i] = r
     data[i + 1] = g
     data[i + 2] = b
-  }
-}
-
-function applyColorBalance(data: Uint8ClampedArray, p: ColorBalanceParams) {
-  // Simple color balance: shift RGB based on shadow/mid/highlight regions
-  for (let i = 0; i < data.length; i += 4) {
-    const lum = (data[i]! * 0.299 + data[i + 1]! * 0.587 + data[i + 2]! * 0.114) / 255
-
-    // Weight: shadows (dark), midtones (mid), highlights (bright)
-    const shadowW = Math.max(0, 1 - lum * 3)
-    const highlightW = Math.max(0, lum * 3 - 2)
-    const midW = 1 - shadowW - highlightW
-
-    const shift = p.shadows * shadowW + p.midtones * midW + p.highlights * highlightW
-
-    data[i] = Math.max(0, Math.min(255, data[i]! + shift))
-    data[i + 1] = Math.max(0, Math.min(255, data[i + 1]! - shift * 0.5))
-    data[i + 2] = Math.max(0, Math.min(255, data[i + 2]! - shift * 0.5))
   }
 }
 

@@ -1,3 +1,4 @@
+import { useLabel } from '@/i18n'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { downloadBlob } from '@/io/raster-export'
@@ -46,6 +47,7 @@ function savePrintSettings(settings: PrintSettings) {
 // ── Component ──
 
 export function PrintDialog() {
+  const tr = useLabel()
   const [visible, setVisible] = useState(false)
   const [settings, setSettings] = useState<PrintSettings>(() => loadPrintSettings())
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -144,11 +146,21 @@ export function PrintDialog() {
   return (
     <div style={overlayStyle} onClick={close}>
       <FocusTrap onEscape={close}>
-        <div style={modalStyle} onClick={(e) => e.stopPropagation()}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr('Print / Print-Ready Export')}
+          style={modalStyle}
+          onKeyDown={(e) => {
+            // The canvas pan shortcut would otherwise cancel Space on dialog buttons.
+            if (e.key === ' ') e.stopPropagation()
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
           {/* Header */}
           <div style={headerStyle}>
-            <span style={{ fontSize: 16, fontWeight: 600 }}>Print / Print-Ready Export</span>
-            <button style={closeButtonStyle} onClick={close}>
+            <span style={{ fontSize: 16, fontWeight: 600 }}>{tr('Print / Print-Ready Export')}</span>
+            <button aria-label={tr('Close')} style={closeButtonStyle} onClick={close}>
               &#x2715;
             </button>
           </div>
@@ -158,15 +170,16 @@ export function PrintDialog() {
             <div style={leftPanelStyle}>
               {/* DPI */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Resolution (DPI)</label>
+                <label style={labelStyle}>{tr('Resolution (DPI)')}</label>
                 <select
+                  aria-label={tr('Resolution (DPI)')}
                   value={settings.dpi}
                   onChange={(e) => update({ dpi: Number(e.target.value) })}
                   style={selectStyle}
                 >
                   {DPI_OPTIONS.map((d) => (
                     <option key={d} value={d}>
-                      {d} DPI
+                      {d} {tr('DPI')}
                     </option>
                   ))}
                 </select>
@@ -174,15 +187,16 @@ export function PrintDialog() {
 
               {/* Paper Size */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Paper Size</label>
+                <label style={labelStyle}>{tr('Paper Size')}</label>
                 <select
+                  aria-label={tr('Paper Size')}
                   value={settings.paperSize}
                   onChange={(e) => update({ paperSize: e.target.value as PrintSettings['paperSize'] })}
                   style={selectStyle}
                 >
                   {PAPER_SIZES.map((ps) => (
                     <option key={ps.value} value={ps.value}>
-                      {ps.label}
+                      {tr(ps.label)}
                     </option>
                   ))}
                 </select>
@@ -191,24 +205,26 @@ export function PrintDialog() {
               {/* Custom dimensions */}
               {settings.paperSize === 'custom' && (
                 <div style={sectionStyle}>
-                  <label style={labelStyle}>Custom Size (mm)</label>
+                  <label style={labelStyle}>{tr('Custom Size (mm)')}</label>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <input
                       type="number"
+                      aria-label={tr('Width')}
                       value={settings.customWidth ?? 210}
                       onChange={(e) => update({ customWidth: Number(e.target.value) || 210 })}
                       style={{ ...inputStyle, width: 80 }}
                       min={10}
-                      placeholder="Width"
+                      placeholder={tr('Width')}
                     />
                     <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>x</span>
                     <input
                       type="number"
+                      aria-label={tr('Height')}
                       value={settings.customHeight ?? 297}
                       onChange={(e) => update({ customHeight: Number(e.target.value) || 297 })}
                       style={{ ...inputStyle, width: 80 }}
                       min={10}
-                      placeholder="Height"
+                      placeholder={tr('Height')}
                     />
                   </div>
                 </div>
@@ -216,22 +232,24 @@ export function PrintDialog() {
 
               {/* Color Mode */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Color Mode</label>
+                <label style={labelStyle}>{tr('Color Mode')}</label>
                 <select
+                  aria-label={tr('Color Mode')}
                   value={settings.colorMode}
                   onChange={(e) => update({ colorMode: e.target.value as 'rgb' | 'cmyk' })}
                   style={selectStyle}
                 >
-                  <option value="rgb">RGB</option>
-                  <option value="cmyk">CMYK (simulated)</option>
+                  <option value="rgb">{tr('RGB')}</option>
+                  <option value="cmyk">{tr('CMYK (simulated)')}</option>
                 </select>
               </div>
 
               {/* Bleed */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Bleed (mm)</label>
+                <label style={labelStyle}>{tr('Bleed (mm)')}</label>
                 <input
                   type="number"
+                  aria-label={tr('Bleed (mm)')}
                   value={settings.bleed}
                   onChange={(e) => update({ bleed: Math.max(0, Number(e.target.value)) })}
                   style={{ ...inputStyle, width: 80 }}
@@ -243,20 +261,20 @@ export function PrintDialog() {
 
               {/* Print Marks */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Print Marks</label>
+                <label style={labelStyle}>{tr('Print Marks')}</label>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <ToggleRow
-                    label="Crop Marks"
+                    label={tr('Crop Marks')}
                     checked={settings.cropMarks}
                     onChange={(v) => update({ cropMarks: v })}
                   />
                   <ToggleRow
-                    label="Registration Marks"
+                    label={tr('Registration Marks')}
                     checked={settings.registrationMarks}
                     onChange={(v) => update({ registrationMarks: v })}
                   />
                   <ToggleRow
-                    label="Color Bars"
+                    label={tr('Color Bars')}
                     checked={settings.colorBars}
                     onChange={(v) => update({ colorBars: v })}
                   />
@@ -265,12 +283,13 @@ export function PrintDialog() {
 
               {/* Margins */}
               <div style={sectionStyle}>
-                <label style={labelStyle}>Margins (mm)</label>
+                <label style={labelStyle}>{tr('Margins (mm)')}</label>
                 <div style={marginsGridStyle}>
                   <div style={marginFieldStyle}>
-                    <span style={marginLabelStyle}>Top</span>
+                    <span style={marginLabelStyle}>{tr('Top')}</span>
                     <input
                       type="number"
+                      aria-label={tr('Top')}
                       value={settings.margins.top}
                       onChange={(e) => updateMargin('top', Math.max(0, Number(e.target.value)))}
                       style={{ ...inputStyle, width: 60 }}
@@ -279,9 +298,10 @@ export function PrintDialog() {
                     />
                   </div>
                   <div style={marginFieldStyle}>
-                    <span style={marginLabelStyle}>Right</span>
+                    <span style={marginLabelStyle}>{tr('Right')}</span>
                     <input
                       type="number"
+                      aria-label={tr('Right')}
                       value={settings.margins.right}
                       onChange={(e) => updateMargin('right', Math.max(0, Number(e.target.value)))}
                       style={{ ...inputStyle, width: 60 }}
@@ -290,9 +310,10 @@ export function PrintDialog() {
                     />
                   </div>
                   <div style={marginFieldStyle}>
-                    <span style={marginLabelStyle}>Bottom</span>
+                    <span style={marginLabelStyle}>{tr('Bottom')}</span>
                     <input
                       type="number"
+                      aria-label={tr('Bottom')}
                       value={settings.margins.bottom}
                       onChange={(e) => updateMargin('bottom', Math.max(0, Number(e.target.value)))}
                       style={{ ...inputStyle, width: 60 }}
@@ -301,9 +322,10 @@ export function PrintDialog() {
                     />
                   </div>
                   <div style={marginFieldStyle}>
-                    <span style={marginLabelStyle}>Left</span>
+                    <span style={marginLabelStyle}>{tr('Left')}</span>
                     <input
                       type="number"
+                      aria-label={tr('Left')}
                       value={settings.margins.left}
                       onChange={(e) => updateMargin('left', Math.max(0, Number(e.target.value)))}
                       style={{ ...inputStyle, width: 60 }}
@@ -321,7 +343,7 @@ export function PrintDialog() {
                 {previewUrl ? (
                   <img
                     src={previewUrl}
-                    alt="Print preview"
+                    alt={tr('Print preview')}
                     style={{
                       maxWidth: '100%',
                       maxHeight: '100%',
@@ -330,32 +352,32 @@ export function PrintDialog() {
                     }}
                   />
                 ) : (
-                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>Generating preview...</div>
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>{tr('Generating preview...')}</div>
                 )}
               </div>
 
               {/* Info */}
               <div style={infoStyle}>
                 <div style={infoRowStyle}>
-                  <span>Paper:</span>
+                  <span>{tr('Paper:')}</span>
                   <span>
                     {paperDims.width} x {paperDims.height} mm
                   </span>
                 </div>
                 <div style={infoRowStyle}>
-                  <span>Output:</span>
+                  <span>{tr('Output:')}</span>
                   <span>
                     {canvasDims.trimWidth} x {canvasDims.trimHeight} px
                   </span>
                 </div>
                 <div style={infoRowStyle}>
-                  <span>With bleed:</span>
+                  <span>{tr('With bleed:')}</span>
                   <span>
                     {canvasDims.totalWidth} x {canvasDims.totalHeight} px
                   </span>
                 </div>
                 <div style={infoRowStyle}>
-                  <span>Color:</span>
+                  <span>{tr('Color:')}</span>
                   <span>{settings.colorMode.toUpperCase()}</span>
                 </div>
               </div>
@@ -365,10 +387,10 @@ export function PrintDialog() {
           {/* Footer */}
           <div style={footerStyle}>
             <button style={cancelButtonStyle} onClick={close}>
-              Cancel
+              {tr('Cancel')}
             </button>
             <button style={primaryButtonStyle} onClick={handleExport} disabled={exporting}>
-              {exporting ? 'Exporting...' : 'Export Print-Ready'}
+              {tr(exporting ? 'Exporting...' : 'Export Print-Ready')}
             </button>
           </div>
         </div>
@@ -383,22 +405,25 @@ function ToggleRow({ label, checked, onChange }: { label: string; checked: boole
   return (
     <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
       <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
-      <div
-        onClick={(e) => {
-          e.preventDefault()
-          onChange(!checked)
-        }}
+      <button
+        type="button"
+        role="switch"
+        aria-label={label}
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
         style={{
+          padding: 0,
+          border: 0,
+          cursor: 'pointer',
           width: 34,
           height: 18,
           borderRadius: 9,
           background: checked ? 'var(--accent)' : 'var(--bg-hover)',
           position: 'relative',
-          cursor: 'pointer',
           transition: 'background 0.15s',
         }}
       >
-        <div
+        <span
           style={{
             width: 14,
             height: 14,
@@ -410,7 +435,7 @@ function ToggleRow({ label, checked, onChange }: { label: string; checked: boole
             transition: 'left 0.15s',
           }}
         />
-      </div>
+      </button>
     </label>
   )
 }

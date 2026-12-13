@@ -471,7 +471,11 @@ function applyColorAdjustEffect(source: OffscreenCanvas, params: ColorAdjustEffe
       break
     case 'channel-mixer': {
       const m = params.channelMatrix ?? { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 }
-      result = applyChannelMixer(imageData, m)
+      result = applyChannelMixer(imageData, {
+        ...m,
+        inputCurves: params.inputCurves,
+        outputCurves: params.outputCurves,
+      })
       break
     }
     default:
@@ -703,17 +707,7 @@ function applyLUTEffect(source: OffscreenCanvas, params: LUTEffectParams): Offsc
 function applySelectiveColorEffect(source: OffscreenCanvas, params: SelectiveColorEffectParams): OffscreenCanvas {
   if (source.width === 0 || source.height === 0) return source
   const imageData = getPixels(source)
-  const result = applySelectiveColor(imageData, {
-    reds: params.reds,
-    yellows: params.yellows,
-    greens: params.greens,
-    cyans: params.cyans,
-    blues: params.blues,
-    magentas: params.magentas,
-    whites: params.whites,
-    neutrals: params.neutrals,
-    blacks: params.blacks,
-  })
+  const result = applySelectiveColor(imageData, params)
   return putPixels(source, result)
 }
 
