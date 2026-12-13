@@ -69,25 +69,48 @@ export function syncCanvasToImageData(id: string) {
   store.set(id, data)
 }
 
-/** Collect all raster chunks referenced by a document (for serialization). */
+type PixelLayer = {
+  type: string
+  imageChunkId?: string
+  patternImageId?: string
+  mask?: PixelLayer
+  children?: PixelLayer[]
+  slotDefaultContent?: PixelLayer[]
+  slotContent?: Record<string, PixelLayer[]>
+}
+
 export function collectRasterChunks(doc: {
-  artboards: { layers: { type: string; imageChunkId?: string }[] }[]
+  artboards: { layers: PixelLayer[] }[]
+  symbols?: { layers: PixelLayer[] }[]
+  assets?: { patterns: { imageChunkId: string }[] }
 }): Record<string, { width: number; height: number; data: Uint8Array }> {
-  const chunks: Record<string, { width: number; height: number; data: Uint8Array }> = {}
-  for (const artboard of doc.artboards) {
-    for (const layer of artboard.layers) {
-      if (layer.type === 'raster' && layer.imageChunkId) {
-        const imgData = store.get(layer.imageChunkId)
-        if (imgData) {
-          chunks[layer.imageChunkId] = {
-            width: imgData.width,
-            height: imgData.height,
-            data: new Uint8Array(imgData.data.buffer),
-          }
-        }
-      }
+  const chunks: Record<string, { width: number; height: number; data: Uint8Array }> = Object.create(null)
+
+  function collect(id: string) {
+    if (chunks[id]) return
+    const image = store.get(id)
+    if (!image) throw new Error(`Missing raster data for "${id}"`)
+    const { width, height, data } = image
+    chunks[id] = { width, height, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) }
+  }
+
+  function visit(layer: PixelLayer) {
+    if (layer.type === 'raster') {
+      if (!layer.imageChunkId) throw new Error('Raster layer has no pixel reference')
+      collect(layer.imageChunkId)
+    }
+    if (layer.type === 'fill' && layer.patternImageId) collect(layer.patternImageId)
+    if (layer.mask) visit(layer.mask)
+    layer.children?.forEach(visit)
+    layer.slotDefaultContent?.forEach(visit)
+    if (layer.slotContent) {
+      for (const content of Object.values(layer.slotContent)) content.forEach(visit)
     }
   }
+
+  for (const board of doc.artboards) board.layers.forEach(visit)
+  doc.symbols?.forEach((symbol) => symbol.layers.forEach(visit))
+  doc.assets?.patterns.forEach((pattern) => collect(pattern.imageChunkId))
   return chunks
 }
 

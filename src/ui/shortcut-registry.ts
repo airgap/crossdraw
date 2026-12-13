@@ -218,6 +218,14 @@ function buildDefaultBindings(): ShortcutBinding[] {
       action: () => store().redo(),
     },
     {
+      id: 'edit.redoAlternate',
+      label: 'Redo (alternate)',
+      category: 'edit',
+      defaultKey: 'ctrl+y',
+      key: 'ctrl+y',
+      action: () => store().redo(),
+    },
+    {
       id: 'edit.selectAll',
       label: 'Select All',
       category: 'edit',

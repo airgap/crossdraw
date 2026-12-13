@@ -72,10 +72,24 @@ import { renderPerspectiveGrid, hitTestVanishingPoint } from '@/render/perspecti
 import { renderSnapLines } from '@/tools/snap'
 import { openCanvasContextMenu } from '@/ui/context-menu'
 import { attachTouchHandler, detachTouchHandler } from '@/tools/touch-handler'
-import { paintStroke, beginStroke, endStroke, getBrushSettings, getSecondaryColor } from '@/tools/brush'
+import {
+  isBrushDrawing,
+  cancelBrushStroke,
+  paintStroke,
+  beginStroke,
+  endStroke,
+  getBrushSettings,
+  getSecondaryColor,
+} from '@/tools/brush'
 import { notifyPressure } from '@/tools/pressure'
 import { beginLineDrag, updateLineDrag, endLineDrag, isLineDragging } from '@/tools/line'
-import { beginPencilStroke, updatePencilStroke, endPencilStroke, isPencilDrawing } from '@/tools/pencil'
+import {
+  beginPencilStroke,
+  updatePencilStroke,
+  endPencilStroke,
+  cancelPencilStroke,
+  isPencilDrawing,
+} from '@/tools/pencil'
 import { beginEraserStroke, paintEraser, endEraserStroke, getEraserSettings } from '@/tools/eraser'
 import { beginPixelStroke, paintPixelStroke, endPixelStroke, getPixelDrawSettings } from '@/tools/pixel-draw'
 import { beginPixelLine, commitPixelLine, getPixelLineStart } from '@/tools/pixel-line'
@@ -309,7 +323,6 @@ export function Viewport() {
   const marquee = useRef<{ startX: number; startY: number; endX: number; endY: number } | null>(null)
   const spaceHeld = useRef(false)
   const measureLine = useRef<{ startX: number; startY: number; endX: number; endY: number } | null>(null)
-  const brushPoints = useRef<Array<{ x: number; y: number }>>([])
   const brushPressure = useRef(1)
   const brushRafId = useRef(0)
   const eraserPoints = useRef<Array<{ x: number; y: number }>>([])
@@ -1476,6 +1489,10 @@ export function Viewport() {
           render()
         }
       }
+      if (e.key === 'Escape' && (isPencilDrawing() || isBrushDrawing())) {
+        e.preventDefault()
+        cancelDrawing()
+      }
       // Crop: Enter to commit, Escape to cancel
       if (activeTool === 'crop' && isCropAdjusting()) {
         if (e.key === 'Enter') {
@@ -1625,7 +1642,11 @@ export function Viewport() {
         } as unknown as React.MouseEvent
         handleMouseMoveRef.current(synth)
       },
-      onPointerUp(_pressure, _pointerType) {
+      onPointerUp(_pressure, _pointerType, cancelled) {
+        if (cancelled && (isPencilDrawing() || isBrushDrawing())) {
+          cancelDrawing()
+          return
+        }
         handleMouseUpRef.current()
       },
       onContextMenu(x, y) {
@@ -2011,8 +2032,8 @@ export function Viewport() {
       const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
       const artboard = getActiveArtboard()!
       if (artboard && beginStroke()) {
-        brushPoints.current = [{ x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }]
-        // brushPressure is already set by handlePointerDown / touch handler
+        paintStroke([{ x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }], undefined, brushPressure.current)
+        render()
         isDragging.current = true
       }
       return
@@ -2653,24 +2674,16 @@ export function Viewport() {
       return
     }
 
-    // Brush tool drag — accumulate points, paint on rAF
-    if (activeTool === 'brush' && isDragging.current) {
-      const docPoint = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
+    if (activeTool === 'brush' && isDragging.current && isBrushDrawing()) {
+      const point = screenToDocument({ x: e.clientX, y: e.clientY }, viewport, rect)
       const artboard = getActiveArtboard()!
-      if (artboard) {
-        const pt = { x: docPoint.x - artboard.x, y: docPoint.y - artboard.y }
-        brushPoints.current.push(pt)
-        // brushPressure is already set by handlePointerMove / touch handler
-        if (!brushRafId.current) {
-          brushRafId.current = requestAnimationFrame(() => {
-            brushRafId.current = 0
-            const len = brushPoints.current.length
-            if (len >= 2) {
-              paintStroke(brushPoints.current.slice(-2), undefined, brushPressure.current)
-              render()
-            }
-          })
-        }
+      // Throttle redraws only. Pointer-up can arrive before the next frame.
+      paintStroke([{ x: point.x - artboard.x, y: point.y - artboard.y }], undefined, brushPressure.current)
+      if (!brushRafId.current) {
+        brushRafId.current = requestAnimationFrame(() => {
+          brushRafId.current = 0
+          render()
+        })
       }
       return
     }
@@ -3076,7 +3089,6 @@ export function Viewport() {
     // Finish brush stroke — sync canvas to ImageData for serialization
     if (activeTool === 'brush' && isDragging.current) {
       endStroke()
-      brushPoints.current = []
       isDragging.current = false
       render()
       return
@@ -3481,6 +3493,25 @@ export function Viewport() {
   function handlePointerLeave(_e: React.PointerEvent) {
     handleMouseLeave()
   }
+  function cancelDrawing() {
+    if (!isPencilDrawing() && !isBrushDrawing()) return
+    cancelPencilStroke()
+    cancelBrushStroke()
+    isDragging.current = false
+    render()
+  }
+
+  // A pointer released outside the window may never deliver pointer-up.
+  useEffect(() => {
+    function finishDrawing() {
+      if (!isPencilDrawing() && !isBrushDrawing()) return
+      endPencilStroke()
+      endStroke()
+      isDragging.current = false
+    }
+    window.addEventListener('blur', finishDrawing)
+    return () => window.removeEventListener('blur', finishDrawing)
+  }, [])
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
@@ -3501,6 +3532,7 @@ export function Viewport() {
         onPointerMove={touchMode ? undefined : handlePointerMove}
         onPointerUp={touchMode ? undefined : handlePointerUp}
         onPointerLeave={touchMode ? undefined : handlePointerLeave}
+        onPointerCancel={touchMode ? undefined : cancelDrawing}
         onDoubleClick={touchMode ? undefined : handleDoubleClick}
         onContextMenu={
           touchMode

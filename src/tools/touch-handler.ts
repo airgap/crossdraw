@@ -37,7 +37,8 @@ export interface TouchHandlerCallbacks {
     pointerType: string,
   ) => void
   onPointerMove: (x: number, y: number, shiftKey: boolean, pressure: number, pointerType: string) => void
-  onPointerUp: (pressure: number, pointerType: string) => void
+  /** `cancelled` is true when the system aborted the pointer or a pinch took over, not a deliberate release. */
+  onPointerUp: (pressure: number, pointerType: string, cancelled: boolean) => void
   onContextMenu: (x: number, y: number) => void
   onDoubleTap: (x: number, y: number) => void
   getCanvasRect: () => DOMRect
@@ -217,7 +218,7 @@ function onPointerDown(e: PointerEvent) {
     isPinching = true
 
     // Send a pointer-up to cancel any in-progress single-finger tool operation
-    currentCallbacks.onPointerUp(1, 'touch')
+    currentCallbacks.onPointerUp(1, 'touch', true)
 
     const pts = Array.from(activeTouches.values())
     const a = pts[0]!
@@ -308,7 +309,7 @@ function onPointerUp(e: PointerEvent) {
     // Only forward pointer-up if we weren't pinching — pinch already sent
     // a synthetic pointer-up when it started
     if (!isPinching) {
-      currentCallbacks.onPointerUp(tp.pressure, tp.pointerType)
+      currentCallbacks.onPointerUp(tp.pressure, tp.pointerType, e.type === 'pointercancel')
 
       // Double-tap detection
       const now = Date.now()

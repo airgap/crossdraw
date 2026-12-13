@@ -56,12 +56,11 @@ describe('raster-data additional coverage', () => {
     expect(Object.keys(chunks)).toHaveLength(0)
   })
 
-  test('collectRasterChunks ignores raster layers without stored data', () => {
+  test('collectRasterChunks rejects raster layers without stored data', () => {
     const doc = {
       artboards: [{ layers: [{ type: 'raster', imageChunkId: 'missing-chunk' }] }],
     }
-    const chunks = collectRasterChunks(doc)
-    expect(Object.keys(chunks)).toHaveLength(0)
+    expect(() => collectRasterChunks(doc)).toThrow('Missing raster data for "missing-chunk"')
   })
 
   test('collectRasterChunks collects from multiple artboards', () => {

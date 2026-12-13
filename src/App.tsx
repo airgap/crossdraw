@@ -12,12 +12,12 @@ import { SplashScreen } from '@/ui/splash-screen'
 import { LoginPage } from '@/ui/login-page'
 import { isAuthenticated } from '@/auth/auth'
 import { NewDocumentModal } from '@/ui/new-document-modal'
-import { restoreLastDocument, setupSessionPersist } from '@/io/session-persist'
+import { restoreLastDocument, setupSessionPersist, type RecoveryStatus } from '@/io/session-persist'
 import { handleCallback as handleAuthCallback } from '@/auth/auth'
 import { useEditorStore } from '@/store/editor.store'
 import { usePanelLayoutStore } from '@/ui/panels/panel-layout-store'
 import { ShareDialog } from '@/ui/share-dialog'
-import { ToastContainer } from '@/ui/toast'
+import { ToastContainer, addToast } from '@/ui/toast'
 import { Onboarding } from '@/ui/onboarding'
 import { AboutModal } from '@/ui/about-modal'
 import { CanvasTabBar } from '@/ui/canvas-tab-bar'
@@ -43,6 +43,7 @@ type BootState = 'loading' | 'login' | 'splash' | 'editor'
 export function App() {
   const hash = useHashRoute()
   const [boot, setBoot] = useState<BootState>(hash === '#/download' ? 'editor' : 'loading')
+  const [recovery, setRecovery] = useState<RecoveryStatus>('')
   const [showNewDoc, setShowNewDoc] = useState(false)
   const [showShareDialog, setShowShareDialog] = useState(false)
 
@@ -56,16 +57,22 @@ export function App() {
   useEffect(() => {
     if (hash === '#/download') return
     let cancelled = false
-    restoreLastDocument().then((restored) => {
-      if (cancelled) return
-      if (restored) {
+    restoreLastDocument()
+      .then((restored) => {
+        if (cancelled) return
+        if (restored) {
+          setBoot('editor')
+        } else if (isAuthenticated()) {
+          setBoot('splash')
+        } else {
+          setBoot('login')
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return
         setBoot('editor')
-      } else if (isAuthenticated()) {
-        setBoot('splash')
-      } else {
-        setBoot('login')
-      }
-    })
+        addToast(`Could not restore the local draft. ${String(error)}`, 'error')
+      })
     return () => {
       cancelled = true
     }
@@ -73,8 +80,8 @@ export function App() {
 
   // Start auto-persisting once we're in the editor
   useEffect(() => {
-    if (boot === 'editor') setupSessionPersist()
-  }, [boot])
+    if (boot === 'editor' && hash !== '#/download') return setupSessionPersist(setRecovery)
+  }, [boot, hash])
 
   // Transition from splash to editor when a document gets loaded (e.g. via Open/drop)
   useEffect(() => {
@@ -299,7 +306,7 @@ export function App() {
           <Viewport />
         </PanelShell>
       </div>
-      <StatusBar />
+      <StatusBar recovery={recovery} />
       <CanvasContextMenu />
       <Suspense fallback={null}>
         <ExportModal />

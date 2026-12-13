@@ -1,19 +1,30 @@
 import { v4 as uuid } from 'uuid'
-import type { Segment, VectorLayer } from '@/types'
+import type { Segment, SelectionState, VectorLayer } from '@/types'
 import { useEditorStore } from '@/store/editor.store'
 
 interface PencilState {
   active: boolean
   artboardId: string
-  layerId: string | null
+  preview: { layerId: string; selectionBefore: SelectionState } | null
   points: Array<{ x: number; y: number }>
 }
 
 const state: PencilState = {
   active: false,
   artboardId: '',
-  layerId: null,
+  preview: null,
   points: [],
+}
+
+function discardPreview(preview: NonNullable<PencilState['preview']>) {
+  useEditorStore.getState().removeLayerSilent(state.artboardId, preview.layerId)
+  useEditorStore.setState({ selection: preview.selectionBefore })
+}
+
+function resetState() {
+  state.active = false
+  state.preview = null
+  state.points = []
 }
 
 /** Simplify a polyline using Ramer-Douglas-Peucker algorithm */
@@ -57,9 +68,11 @@ function pointToLineDistance(
 }
 
 export function beginPencilStroke(docX: number, docY: number, artboardId: string) {
+  if (state.active) cancelPencilStroke()
+  if (useEditorStore.getState().readOnlyMode) return
   state.active = true
   state.artboardId = artboardId
-  state.layerId = null
+  state.preview = null
   state.points = [{ x: docX, y: docY }]
 }
 
@@ -79,7 +92,7 @@ export function updatePencilStroke(docX: number, docY: number) {
     return i === 0 ? { type: 'move' as const, x: lx, y: ly } : { type: 'line' as const, x: lx, y: ly }
   })
 
-  if (!state.layerId) {
+  if (!state.preview) {
     const layer: VectorLayer = {
       id: uuid(),
       name: `Pencil ${artboard.layers.length + 1}`,
@@ -102,11 +115,13 @@ export function updatePencilStroke(docX: number, docY: number) {
         miterLimit: 10,
       },
     }
-    store.addLayer(state.artboardId, layer)
-    state.layerId = layer.id
+    // Preview is inserted silently; the single undo entry is recorded on endPencilStroke
+    // so redo replays the completed curve rather than this first partial path.
+    state.preview = { layerId: layer.id, selectionBefore: store.selection }
+    store.addLayerSilent(state.artboardId, layer)
     store.selectLayer(layer.id)
   } else {
-    store.updateLayerSilent(state.artboardId, state.layerId, {
+    store.updateLayerSilent(state.artboardId, state.preview.layerId, {
       paths: [{ id: uuid(), segments, closed: false }],
     } as Partial<VectorLayer>)
   }
@@ -114,21 +129,32 @@ export function updatePencilStroke(docX: number, docY: number) {
 
 export function endPencilStroke() {
   if (!state.active) return
-
-  // Simplify path and convert to smooth curves
-  const store = useEditorStore.getState()
-  const artboard = store.document.artboards.find((a) => a.id === state.artboardId)
-  if (artboard && state.layerId && state.points.length > 2) {
-    const simplified = simplify(state.points, 2)
-    const segments: Segment[] = fitCurves(simplified, artboard)
-    store.updateLayerSilent(state.artboardId, state.layerId, {
-      paths: [{ id: uuid(), segments, closed: false }],
-    } as Partial<VectorLayer>)
+  const { preview, artboardId, points } = state
+  if (!preview) {
+    resetState()
+    return
   }
 
-  state.active = false
-  state.layerId = null
-  state.points = []
+  const artboard = useEditorStore.getState().document.artboards.find((a) => a.id === artboardId)
+  const previewLayer = artboard?.layers.find((l) => l.id === preview.layerId)
+  if (!artboard || previewLayer?.type !== 'vector') return resetState()
+  const paths =
+    points.length > 2
+      ? [{ id: uuid(), segments: fitCurves(simplify(points, 2), artboard), closed: false }]
+      : previewLayer.paths
+  // Rewind to the pre-stroke document so the history entry's patches contain the final curve
+  discardPreview(preview)
+  // Recovery subscribers skip snapshots while drawing, so the stroke must be inactive
+  // before addLayer notifies them or the committed path would never be checkpointed.
+  resetState()
+  useEditorStore.getState().addLayer(artboardId, { ...previewLayer, paths }, preview.selectionBefore)
+}
+
+/** Abort the in-progress stroke without creating history, restoring the prior selection. */
+export function cancelPencilStroke() {
+  if (!state.active) return
+  if (state.preview) discardPreview(state.preview)
+  resetState()
 }
 
 /** Convert simplified points to smooth cubic bezier curves */

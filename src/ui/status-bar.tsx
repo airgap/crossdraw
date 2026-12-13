@@ -1,3 +1,5 @@
+import { listDrafts, restoreLastDocument, type DraftInfo, type RecoveryStatus } from '@/io/session-persist'
+import { addToast } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -15,7 +17,77 @@ const statusBtnStyle: React.CSSProperties = {
 
 const ZOOM_PRESETS = [25, 50, 75, 100, 150, 200, 400, 800, 1600, 3200, 6400]
 
-export function StatusBar() {
+function Drafts({ status }: { status: RecoveryStatus }) {
+  const [drafts, setDrafts] = useState<DraftInfo[]>([])
+  const dialog = useRef<HTMLDialogElement>(null)
+  const connected = useEditorStore((s) => !!s.collabProvider || s.readOnlyMode)
+  const current = useEditorStore((s) => s.document.id)
+
+  async function show() {
+    try {
+      setDrafts(await listDrafts())
+      dialog.current!.showModal()
+    } catch (error) {
+      addToast(`Could not list drafts. ${String(error)}`, 'error')
+    }
+  }
+
+  async function open(id: string) {
+    try {
+      await restoreLastDocument(id)
+      dialog.current!.close()
+    } catch (error) {
+      dialog.current!.close()
+      addToast(`Could not open draft. ${String(error)}`, 'error')
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        style={{ ...statusBtnStyle, color: status === 'Draft failed' ? 'var(--warning)' : 'inherit' }}
+        title="Local recovery drafts"
+        onClick={show}
+      >
+        {status || 'Drafts'}
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Local recovery drafts"
+        style={{
+          background: 'var(--bg-surface)',
+          color: 'var(--text-primary)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: 8,
+          maxWidth: '90vw',
+        }}
+      >
+        <h2>Local recovery drafts</h2>
+        <p>Drafts stay on this device. Save a .crow file to keep a separate copy.</p>
+        {connected && <p>Leave the shared document before opening a local draft.</p>}
+        {drafts.length === 0 && <p>No drafts yet.</p>}
+        {drafts.map((draft) => (
+          <button
+            key={draft.id}
+            type="button"
+            style={{ display: 'block', width: '100%', padding: 12, textAlign: 'left' }}
+            disabled={connected || draft.id === current || (status !== '' && status !== 'Draft saved')}
+            onClick={() => open(draft.id)}
+          >
+            {draft.title} · {new Date(draft.time).toLocaleString()}
+            {draft.id === current && ' (current)'}
+          </button>
+        ))}
+        <form method="dialog">
+          <button style={{ marginTop: 12 }}>Close</button>
+        </form>
+      </dialog>
+    </>
+  )
+}
+
+export function StatusBar({ recovery }: { recovery?: RecoveryStatus }) {
   const viewport = useEditorStore((s) => s.viewport)
   const selection = useEditorStore((s) => s.selection)
   const document = useEditorStore((s) => s.document)
@@ -110,6 +182,7 @@ export function StatusBar() {
       }}
     >
       {touchMode && <TouchUndoRedo />}
+      {recovery !== undefined && <Drafts status={recovery} />}
       {!portrait && (
         <span
           style={{

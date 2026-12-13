@@ -4,6 +4,7 @@ import { applyAdjustment } from '@/effects/adjustments'
 import { applyFilterLayerToCanvas } from '@/effects/filter-layer'
 import { createCanvasGradient, renderBoxGradient } from '@/render/gradient'
 import { renderMeshGradient } from '@/render/mesh-gradient'
+import { renderVariableStroke } from '@/render/variable-stroke'
 import { needsPathRendering, getPathText, ensurePathTextReady } from '@/fonts/glyph-paths'
 import { encodeGIF } from '@/io/gif-encoder'
 import { encodeTIFF } from '@/io/tiff-encoder'
@@ -264,7 +265,11 @@ function renderVectorLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Vector
       ctx.lineJoin = layer.stroke.linejoin
       ctx.globalAlpha = layer.opacity * layer.stroke.opacity
       if (layer.stroke.dasharray) ctx.setLineDash(layer.stroke.dasharray)
-      ctx.stroke(path2d)
+      if (layer.stroke.widthProfile && layer.stroke.widthProfile.length > 0) {
+        renderVariableStroke(ctx, path, layer.stroke, path2d)
+      } else {
+        ctx.stroke(path2d)
+      }
       ctx.setLineDash([])
     }
   }

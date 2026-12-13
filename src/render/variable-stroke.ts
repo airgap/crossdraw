@@ -48,9 +48,9 @@ export const WIDTH_PRESET_LABELS: Record<string, string> = {
   pressure: 'Pressure',
 }
 
-// ─── Point type used internally ──────────────────────────────
+// ─── Point type ──────────────────────────────────────────────
 
-interface Point {
+export interface Point {
   x: number
   y: number
 }
@@ -269,6 +269,55 @@ function cumulativeArcLengths(points: Point[]): number[] {
   return lengths
 }
 
+/** Uniform width samples along the whole path, in addition to flattened vertices and profile stops. */
+const PROFILE_SAMPLES = 64
+
+/**
+ * Insert samples at every profile stop and at a uniform arc-length spacing.
+ * Without this a straight segment contributes only its endpoints, so interior
+ * stops are skipped (a tapered single line collapses to zero width).
+ * Zero-length steps are dropped because they would produce undefined normals.
+ */
+function resampleForProfile(
+  points: Point[],
+  arcLengths: number[],
+  totalLength: number,
+  profile: [number, number][],
+): { points: Point[]; arcLengths: number[] } {
+  const targets: number[] = []
+  for (let k = 1; k < PROFILE_SAMPLES; k++) targets.push((k / PROFILE_SAMPLES) * totalLength)
+  for (const [pos] of profile) {
+    if (pos > 0 && pos < 1) targets.push(pos * totalLength)
+  }
+  targets.sort((a, b) => a - b)
+
+  const outPoints: Point[] = []
+  const outLengths: number[] = []
+  const push = (p: Point, len: number) => {
+    if (outLengths.length > 0 && len - outLengths[outLengths.length - 1]! <= 1e-9) return
+    outPoints.push(p)
+    outLengths.push(len)
+  }
+
+  let ti = 0
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i]!
+    const b = points[i + 1]!
+    const la = arcLengths[i]!
+    const lb = arcLengths[i + 1]!
+    push(a, la)
+    while (ti < targets.length && targets[ti]! <= la) ti++
+    while (ti < targets.length && targets[ti]! < lb) {
+      const f = (targets[ti]! - la) / (lb - la)
+      push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }, targets[ti]!)
+      ti++
+    }
+  }
+  push(points[points.length - 1]!, arcLengths[arcLengths.length - 1]!)
+
+  return { points: outPoints, arcLengths: outLengths }
+}
+
 /**
  * Interpolate the width multiplier at a given position (0-1) along the path
  * using the widthProfile control points.
@@ -353,39 +402,30 @@ function computeNormals(points: Point[]): Point[] {
 // ─── Main render function ────────────────────────────────────
 
 /**
- * Render a variable-width stroke for a vector path.
+ * Build the filled outline of a variable-width stroke in path-local coordinates:
+ * the left offset curve forward followed by the right offset curve backward,
+ * to be filled as a single closed polygon (nonzero rule).
  *
- * If the stroke has no widthProfile (or it's empty), falls back to a normal ctx.stroke().
- * Otherwise, builds offset curves and fills the area between them.
+ * Shared by the canvas preview and the SVG/PNG exporters so all outputs use
+ * identical geometry. Returns null when the stroke has no width profile or the
+ * path has no length; callers then draw an ordinary stroke.
  */
-export function renderVariableStroke(ctx: CanvasRenderingContext2D, path: Path, stroke: Stroke, path2d: Path2D): void {
-  // Fall back to normal stroke if no variable width
-  if (!stroke.widthProfile || stroke.widthProfile.length === 0) {
-    ctx.lineWidth = stroke.width
-    ctx.stroke(path2d)
-    return
-  }
+export function buildVariableStrokeOutline(path: Path, stroke: Stroke): Point[] | null {
+  if (!stroke.widthProfile || stroke.widthProfile.length === 0) return null
 
   const profile = stroke.widthProfile
   const baseWidth = stroke.width
 
   // 1. Flatten the path to a polyline
-  const points = flattenPath(path)
-  if (points.length < 2) {
-    // Not enough points to form a stroke
-    ctx.lineWidth = stroke.width
-    ctx.stroke(path2d)
-    return
-  }
+  const flat = flattenPath(path)
+  if (flat.length < 2) return null
 
   // 2. Compute cumulative arc lengths
-  const arcLengths = cumulativeArcLengths(points)
-  const totalLength = arcLengths[arcLengths.length - 1]!
-  if (totalLength === 0) {
-    ctx.lineWidth = stroke.width
-    ctx.stroke(path2d)
-    return
-  }
+  const flatLengths = cumulativeArcLengths(flat)
+  const totalLength = flatLengths[flatLengths.length - 1]!
+  if (totalLength === 0) return null
+
+  const { points, arcLengths } = resampleForProfile(flat, flatLengths, totalLength, profile)
 
   // 3. Compute normals at each point
   const normals = computeNormals(points)
@@ -412,22 +452,37 @@ export function renderVariableStroke(ctx: CanvasRenderingContext2D, path: Path, 
     }
   }
 
-  // 5. Build a closed path: left curve forward, then right curve backward
+  // 5. Closed outline: left curve forward, then right curve backward
+  return leftCurve.concat(rightCurve.reverse())
+}
+
+/**
+ * Render a variable-width stroke for a vector path.
+ *
+ * If the stroke has no widthProfile (or it's empty), falls back to a normal ctx.stroke().
+ * Otherwise, fills the outline from buildVariableStrokeOutline with the current strokeStyle.
+ */
+export function renderVariableStroke(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  path: Path,
+  stroke: Stroke,
+  path2d: Path2D,
+): void {
+  const outline = buildVariableStrokeOutline(path, stroke)
+  if (!outline) {
+    ctx.lineWidth = stroke.width
+    ctx.stroke(path2d)
+    return
+  }
+
   ctx.beginPath()
-  ctx.moveTo(leftCurve[0]!.x, leftCurve[0]!.y)
-
-  for (let i = 1; i < leftCurve.length; i++) {
-    ctx.lineTo(leftCurve[i]!.x, leftCurve[i]!.y)
+  ctx.moveTo(outline[0]!.x, outline[0]!.y)
+  for (let i = 1; i < outline.length; i++) {
+    ctx.lineTo(outline[i]!.x, outline[i]!.y)
   }
-
-  // Connect to the end of the right curve and trace it backwards
-  for (let i = rightCurve.length - 1; i >= 0; i--) {
-    ctx.lineTo(rightCurve[i]!.x, rightCurve[i]!.y)
-  }
-
   ctx.closePath()
 
-  // 6. Fill the stroke shape using the stroke color
+  // Fill the stroke shape using the stroke color
   ctx.fillStyle = ctx.strokeStyle
   ctx.fill()
 }

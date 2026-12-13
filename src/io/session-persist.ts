@@ -1,114 +1,148 @@
-/**
- * Persist/restore the last open document to IndexedDB so it survives page reload.
- * Uses the binary .crow format for compact, lossless round-tripping.
- */
 import { useEditorStore } from '@/store/editor.store'
 import { encodeDocument, decodeDocument } from '@/io/file-format'
 import { loadDocumentFonts } from '@/fonts/loader'
+import { isBrushDrawing } from '@/tools/brush'
+import { isPencilDrawing } from '@/tools/pencil'
+import { addToast } from '@/ui/toast'
+import type { DesignDocument } from '@/types'
 
-const DB_NAME = 'crossdraw'
-const DB_VERSION = 1
-const STORE_NAME = 'session'
-const KEY = 'last-document'
+const STORE = 'session'
+const LAST = 'last-document'
+const CHECKPOINT_MS = 2000
 
-/** Debounce timer handle */
-let saveTimer: ReturnType<typeof setTimeout> | null = null
-const DEBOUNCE_MS = 2000
+export type DraftInfo = { id: string; title: string; time: number }
+export type RecoveryStatus = 'Pending' | 'Saving draft' | 'Draft saved' | 'Draft failed' | ''
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION)
-    req.onupgradeneeded = () => {
-      const db = req.result
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME)
-      }
-    }
+    const req = indexedDB.open('crossdraw', 1)
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE)
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
 }
 
-/** Save the current document to IndexedDB. */
-async function persistDocument(): Promise<void> {
+async function read<T>(request: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await openDB()
   try {
-    const doc = useEditorStore.getState().document
-    const buffer = encodeDocument(doc)
-    const db = await openDB()
-    const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).put(buffer, KEY)
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-    })
-    db.close()
-  } catch {
-    // Non-critical — silently fail
-  }
-}
-
-/** Try to restore the last document from IndexedDB. Returns true if restored. */
-export async function restoreLastDocument(): Promise<boolean> {
-  try {
-    const db = await openDB()
-    const tx = db.transaction(STORE_NAME, 'readonly')
-    const req = tx.objectStore(STORE_NAME).get(KEY)
-    const result = await new Promise<ArrayBuffer | undefined>((resolve, reject) => {
-      req.onsuccess = () => resolve(req.result as ArrayBuffer | undefined)
+    return await new Promise<T>((resolve, reject) => {
+      const req = request(db.transaction(STORE).objectStore(STORE))
+      req.onsuccess = () => resolve(req.result)
       req.onerror = () => reject(req.error)
     })
+  } finally {
     db.close()
-
-    if (!result || !(result instanceof ArrayBuffer) || result.byteLength < 16) return false
-
-    const doc = decodeDocument(result)
-    useEditorStore.setState({
-      document: doc,
-      history: [],
-      historyIndex: -1,
-      selection: { layerIds: [] },
-      isDirty: false,
-      filePath: null,
-    })
-    loadDocumentFonts(doc)
-    return true
-  } catch {
-    return false
   }
 }
 
-/** Clear the persisted document (e.g. when user explicitly creates new). */
-export async function clearPersistedDocument(): Promise<void> {
+export async function listDrafts(): Promise<DraftInfo[]> {
+  const range = IDBKeyRange.bound(['info'], ['info', []])
+  const drafts = await read<DraftInfo[]>((store) => store.getAll(range))
+  return drafts.sort((a, b) => b.time - a.time)
+}
+
+async function checkpoint(info: DraftInfo, bytes: ArrayBuffer) {
+  const db = await openDB()
   try {
-    const db = await openDB()
-    const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).delete(KEY)
     await new Promise<void>((resolve, reject) => {
+      // An interrupted write must leave the previous draft and its index together.
+      const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' })
+      const store = tx.objectStore(STORE)
+      store.put(bytes, ['draft', info.id])
+      store.put(info, ['info', info.id])
+      store.put(info.id, LAST)
       tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
     })
+  } finally {
     db.close()
-  } catch {
-    // Non-critical
   }
 }
 
-/** Debounced save — call on every document change. */
-function schedulePersist() {
-  if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => {
-    persistDocument()
-    saveTimer = null
-  }, DEBOUNCE_MS)
+export async function restoreLastDocument(id?: string): Promise<boolean> {
+  // Older installations keep the .crow bytes directly under LAST.
+  const last = id ?? (await read<string | ArrayBuffer | undefined>((store) => store.get(LAST)))
+  if (last === undefined) return false
+  const bytes = typeof last === 'string' ? await read<ArrayBuffer>((store) => store.get(['draft', last])) : last
+  if (!(bytes instanceof ArrayBuffer)) throw new Error('Missing recovery data')
+  const doc = decodeDocument(bytes)
+  useEditorStore.setState({
+    document: doc,
+    history: [],
+    historyIndex: -1,
+    selection: { layerIds: [] },
+    isDirty: true,
+    filePath: null,
+    cloudFileId: null,
+    activeTabId: 'overview',
+    tabViewports: {},
+  })
+  loadDocumentFonts(doc)
+  return true
 }
 
-/** Subscribe to store changes and auto-persist. Call once on app boot. */
-export function setupSessionPersist() {
-  let prevDoc = useEditorStore.getState().document
-  useEditorStore.subscribe((state) => {
-    if (state.document !== prevDoc) {
-      prevDoc = state.document
-      schedulePersist()
+export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let pending: DesignDocument | undefined
+  let writes = Promise.resolve()
+  let revision = 0
+
+  function flush() {
+    clearTimeout(timer)
+    timer = undefined
+    if (!pending) return writes
+    const doc = pending
+    pending = undefined
+    const version = revision
+    report('Saving draft')
+    const info = { id: doc.id, title: doc.metadata.title, time: Date.now() }
+    function failed(error: unknown) {
+      if (version === revision) {
+        pending = doc
+        report('Draft failed')
+      }
+      addToast(`Could not save draft "${info.title}". ${String(error)}`, 'error')
     }
+    // Pixel buffers live outside the immutable document and can change before an await.
+    try {
+      const bytes = encodeDocument(doc)
+      writes = writes
+        .then(() => checkpoint(info, bytes))
+        .then(() => {
+          if (version === revision) report('Draft saved')
+        }, failed)
+    } catch (error) {
+      failed(error)
+    }
+    return writes
+  }
+
+  const unsubscribe = useEditorStore.subscribe((state, prev) => {
+    if (state.document.id !== prev.document.id) {
+      flush()
+      revision++
+      pending = undefined
+      report('')
+    }
+    if (state.document === prev.document && state.history === prev.history && state.historyIndex === prev.historyIndex)
+      return
+    if (isPencilDrawing() || isBrushDrawing()) return
+    pending = state.document
+    revision++
+    report('Pending')
+    // Continuous painting must not postpone the next checkpoint indefinitely.
+    if (!timer) timer = setTimeout(flush, CHECKPOINT_MS)
   })
+
+  function onVisibility() {
+    if (document.hidden) flush()
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('pagehide', flush)
+  return () => {
+    unsubscribe()
+    document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('pagehide', flush)
+    flush()
+  }
 }

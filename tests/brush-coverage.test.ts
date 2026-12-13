@@ -27,7 +27,15 @@ if (typeof globalThis.ImageData === 'undefined') {
   }
 }
 
-import { createBrushDab, getBrushSettings, setBrushSettings, beginStroke, paintStroke, endStroke } from '@/tools/brush'
+import {
+  createBrushDab,
+  getBrushSettings,
+  setBrushSettings,
+  beginStroke,
+  paintStroke,
+  endStroke,
+  isBrushDrawing,
+} from '@/tools/brush'
 import { useEditorStore } from '@/store/editor.store'
 import { getRasterData, storeRasterData } from '@/store/raster-data'
 
@@ -354,6 +362,8 @@ describe('beginStroke — preStrokeSnapshot null branch', () => {
     // causing preStrokeSnapshot = null (line 188-189)
     const chunkId = beginStroke()
     expect(chunkId).toBe(missingChunkId)
+    expect(() => paintStroke([{ x: 1, y: 1 }])).toThrow(missingChunkId)
+    expect(isBrushDrawing()).toBe(false)
 
     // endStroke should not crash when preStrokeSnapshot is null
     endStroke()
@@ -561,5 +571,41 @@ describe('stampDab — edge cases via paintStroke', () => {
     paintStroke([{ x: -5, y: -5 }])
 
     endStroke()
+  })
+})
+
+describe('raster stroke history', () => {
+  beforeEach(() => {
+    useEditorStore.getState().newDocument({ width: 32, height: 32 })
+  })
+
+  test('one undo removes the first stroke and its new layer, redo restores the same pixels', () => {
+    const state = useEditorStore.getState
+    const id = beginStroke()!
+    paintStroke([{ x: 10, y: 10 }], { size: 6, opacity: 1, flow: 1 })
+    endStroke()
+    const pixels = getRasterData(id)!.data.slice()
+    expect(pixels.some((value) => value !== 0)).toBe(true)
+    const beforeUndo = state().document
+    const selection = state().selection
+    expect(state().history).toHaveLength(1)
+    state().undo()
+    expect(state().document.artboards[0]!.layers).toHaveLength(0)
+    expect(state().selection.layerIds).toEqual([])
+    state().redo()
+    expect(state().document).toEqual(beforeUndo)
+    expect(state().selection).toEqual(selection)
+    expect(getRasterData(id)!.data).toEqual(pixels)
+  })
+
+  test('a canceled brush gesture leaves no pixels, layer or history', () => {
+    const state = useEditorStore.getState
+    const id = beginStroke()!
+    paintStroke([{ x: 10, y: 10 }])
+    state().undo()
+    endStroke()
+    expect(state().document.artboards[0]!.layers).toHaveLength(0)
+    expect(state().history).toHaveLength(0)
+    expect(getRasterData(id)).toBeUndefined()
   })
 })

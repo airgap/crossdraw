@@ -2,6 +2,9 @@ import { useEditorStore } from '@/store/editor.store'
 import { encodeDocument, decodeDocument } from '@/io/file-format'
 import { exportArtboardToSVG, downloadSVG } from '@/io/svg-export'
 import { exportArtboardToBlob, downloadBlob } from '@/io/raster-export'
+import { isBrushDrawing, endStroke } from '@/tools/brush'
+import { isPencilDrawing, endPencilStroke } from '@/tools/pencil'
+import { addToast } from '@/ui/toast'
 import { openFileAsDocument } from '@/io/open-file'
 
 /**
@@ -94,6 +97,8 @@ export function setupElectronBridge() {
   // Save request from main process (Ctrl+S)
   api.onRequestSave(async (filePath: string) => {
     try {
+      endStroke()
+      endPencilStroke()
       const doc = store().document
       const buffer = encodeDocument(doc)
       await api.fileSave(filePath, buffer)
@@ -106,13 +111,13 @@ export function setupElectronBridge() {
 
   // Auto-save tick (every 60s)
   api.onAutosaveTick(async () => {
-    if (!store().isDirty) return
+    if (!store().isDirty || isPencilDrawing() || isBrushDrawing()) return
     try {
       const doc = store().document
       const buffer = encodeDocument(doc)
       await api.autosaveWrite(buffer)
-    } catch {
-      // Silently fail autosave — non-critical
+    } catch (error) {
+      addToast(`Could not write desktop recovery file. ${String(error)}`, 'error')
     }
   })
 

@@ -1,5 +1,6 @@
 import { segmentsToSVGPath } from '@/math/path'
 import { getRasterCanvas } from '@/store/raster-data'
+import { buildVariableStrokeOutline, type Point } from '@/render/variable-stroke'
 import type { DesignDocument, VectorLayer, TextLayer, RasterLayer, GroupLayer, Layer, Gradient } from '@/types'
 
 export function exportArtboardToSVG(doc: DesignDocument, artboardId?: string): string {
@@ -204,7 +205,9 @@ function renderVectorLayerSVG(lines: string[], layer: VectorLayer, baseIndent: s
       attrs.push('fill="none"')
     }
 
-    if (layer.stroke) {
+    const outline = layer.stroke ? buildVariableStrokeOutline(path, layer.stroke) : null
+
+    if (layer.stroke && !outline) {
       attrs.push(`stroke="${escapeXml(layer.stroke.color)}"`)
       attrs.push(`stroke-width="${layer.stroke.width}"`)
       if (layer.stroke.opacity < 1) attrs.push(`stroke-opacity="${layer.stroke.opacity}"`)
@@ -217,11 +220,25 @@ function renderVectorLayerSVG(lines: string[], layer: VectorLayer, baseIndent: s
 
     const indent = hasGroup ? baseIndent + '  ' : baseIndent
     lines.push(`${indent}<path ${attrs.join(' ')} />`)
+
+    if (layer.stroke && outline) {
+      // Same polygon the canvas preview fills; SVG strokes cannot vary in width.
+      const strokeAttrs = [`d="${outlineToSVGPath(outline)}"`, `fill="${escapeXml(layer.stroke.color)}"`]
+      if (layer.stroke.opacity < 1) strokeAttrs.push(`fill-opacity="${layer.stroke.opacity}"`)
+      lines.push(`${indent}<path ${strokeAttrs.join(' ')} />`)
+    }
   }
 
   if (hasGroup) {
     lines.push(`${baseIndent}</g>`)
   }
+}
+
+function outlineToSVGPath(outline: Point[]): string {
+  const fmt = (v: number) => String(Math.round(v * 1000) / 1000)
+  const parts = outline.map((p, i) => `${i === 0 ? 'M' : 'L'}${fmt(p.x)} ${fmt(p.y)}`)
+  parts.push('Z')
+  return parts.join(' ')
 }
 
 function renderRasterLayerSVG(lines: string[], layer: RasterLayer) {

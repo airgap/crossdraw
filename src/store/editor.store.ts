@@ -46,6 +46,9 @@ import { encodeDocument } from '@/io/file-format'
 import { isElectron } from '@/io/electron-bridge'
 import { getRasterData, updateRasterCache } from '@/store/raster-data'
 import { endTextEdit, getTextEditState } from '@/tools/text-edit'
+import { cancelBrushStroke, endStroke, isBrushDrawing } from '@/tools/brush'
+import { cancelPencilStroke, endPencilStroke, isPencilDrawing } from '@/tools/pencil'
+import { addToast } from '@/ui/toast'
 import { storeSnapshot, getSnapshot, deleteSnapshots } from '@/store/raster-undo'
 import { applyGaussianNoise, applyUniformNoise, applyFilmGrain } from '@/filters/noise'
 import { applyAutoLayout, computeLayerBounds } from '@/layout/auto-layout'
@@ -92,6 +95,9 @@ export interface HistoryEntry {
   /** Reference IDs into the external raster-undo store */
   rasterBeforeId?: number
   rasterAfterId?: number
+  /** Selection to restore on undo/redo; absent entries leave selection untouched. */
+  selectionBefore?: SelectionState
+  selectionAfter?: SelectionState
 }
 
 export interface EditorState {
@@ -243,7 +249,15 @@ export interface EditorActions {
   setArtboardBackground: (id: string, color: string) => void
 
   // Layer
-  addLayer: (artboardId: string, layer: Layer) => void
+  /**
+   * Add a layer with an undo entry. When `selectionBefore` is given, the new layer is
+   * selected and undo/redo restore `selectionBefore` / the new layer's selection.
+   */
+  addLayer: (artboardId: string, layer: Layer, selectionBefore?: SelectionState) => void
+  /** Insert without creating an undo entry — for in-progress previews that commit via addLayer. */
+  addLayerSilent: (artboardId: string, layer: Layer) => void
+  /** Remove a top-level layer without creating an undo entry — for discarding previews. */
+  removeLayerSilent: (artboardId: string, layerId: string) => void
   importLayersToArtboard: (artboardId: string, layers: Layer[]) => void
   deleteLayer: (artboardId: string, layerId: string) => void
   updateLayer: (artboardId: string, layerId: string, updates: Partial<Layer>) => void
@@ -710,7 +724,11 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
   /**
    * Apply a mutation to `document` via Immer, record patches for undo/redo.
    */
-  function mutateDocument(description: string, recipe: (draft: DesignDocument) => void) {
+  function mutateDocument(
+    description: string,
+    recipe: (draft: DesignDocument) => void,
+    selection?: { before: SelectionState; after: SelectionState },
+  ) {
     const state = get()
 
     // Read-only mode blocks all mutations
@@ -721,7 +739,11 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Truncate any future history (if we undid and then made a new change)
     const history = state.history.slice(0, state.historyIndex + 1)
-    history.push({ description, patches, inversePatches })
+    history.push(
+      selection
+        ? { description, patches, inversePatches, selectionBefore: selection.before, selectionAfter: selection.after }
+        : { description, patches, inversePatches },
+    )
 
     // Cap history length
     const overflow = history.length - MAX_HISTORY
@@ -733,6 +755,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       history: trimmedHistory,
       historyIndex: newIndex,
       isDirty: true,
+      ...(selection ? { selection: selection.after } : {}),
     })
 
     // Broadcast to collaborators if in a collab session
@@ -894,6 +917,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Document
     newDocument(opts) {
+      cancelPencilStroke()
+      cancelBrushStroke()
       set({
         document: createDefaultDocument(opts),
         history: [],
@@ -962,11 +987,31 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     // Layer
-    addLayer(artboardId, layer) {
-      mutateDocument(`Add layer "${layer.name}"`, (draft) => {
+    addLayer(artboardId, layer, selectionBefore) {
+      mutateDocument(
+        `Add layer "${layer.name}"`,
+        (draft) => {
+          const artboard = findArtboard(draft, artboardId)
+          if (artboard) artboard.layers.push(layer)
+        },
+        selectionBefore ? { before: selectionBefore, after: { layerIds: [layer.id] } } : undefined,
+      )
+    },
+
+    addLayerSilent(artboardId, layer) {
+      const doc = produce(get().document, (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (artboard) artboard.layers.push(layer)
       })
+      set({ document: doc })
+    },
+
+    removeLayerSilent(artboardId, layerId) {
+      const doc = produce(get().document, (draft) => {
+        const artboard = findArtboard(draft, artboardId)
+        if (artboard) artboard.layers = artboard.layers.filter((l) => l.id !== layerId)
+      })
+      set({ document: doc })
     },
 
     importLayersToArtboard(artboardId, layers) {
@@ -1673,6 +1718,10 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       if (tool !== 'text' && tool !== 'frame-text' && getTextEditState().active) {
         endTextEdit()
       }
+      if (tool !== 'brush') endStroke()
+      if (tool !== 'pencil' && isPencilDrawing()) {
+        endPencilStroke()
+      }
       set({ activeTool: tool, activeSnapLines: null })
     },
 
@@ -1724,6 +1773,12 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Undo/redo
     undo() {
+      if (isBrushDrawing()) return cancelBrushStroke()
+      // The in-progress stroke is not in history yet, so undo retracts just that stroke
+      if (isPencilDrawing()) {
+        cancelPencilStroke()
+        return
+      }
       const { history, historyIndex, document } = get()
       if (historyIndex < 0) return
       const entry = history[historyIndex]!
@@ -1740,10 +1795,14 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         document: nextDoc,
         historyIndex: historyIndex - 1,
         isDirty: true,
+        ...(entry.selectionBefore ? { selection: entry.selectionBefore } : {}),
       })
     },
 
     redo() {
+      cancelBrushStroke()
+      // Redo patches address layer indices of the pre-stroke document, which the preview shifts
+      cancelPencilStroke()
       const { history, historyIndex, document } = get()
       if (historyIndex >= history.length - 1) return
       const entry = history[historyIndex + 1]!
@@ -1759,6 +1818,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         document: nextDoc,
         historyIndex: historyIndex + 1,
         isDirty: true,
+        ...(entry.selectionAfter ? { selection: entry.selectionAfter } : {}),
       })
     },
 
@@ -1822,6 +1882,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     async save() {
+      endStroke()
+      endPencilStroke()
       const state = get()
       const doc = state.document
 
@@ -1875,11 +1937,14 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
           // User cancelled the picker — not an error
           if (err instanceof Error && err.name === 'AbortError') return
           console.error('Failed to save:', err)
+          addToast(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error')
         }
       }
     },
 
     async saveAs() {
+      endStroke()
+      endPencilStroke()
       const state = get()
       const doc = state.document
 
@@ -1927,6 +1992,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') return
           console.error('Failed to save:', err)
+          addToast(`Failed to save: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error')
         }
       }
     },

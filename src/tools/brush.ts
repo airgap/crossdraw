@@ -1,7 +1,13 @@
 import { v4 as uuid } from 'uuid'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
-import { storeRasterData, getRasterData, getRasterCanvasCtx, syncCanvasToImageData } from '@/store/raster-data'
-import type { RasterLayer, BrushSettings } from '@/types'
+import {
+  deleteRasterData,
+  storeRasterData,
+  getRasterData,
+  getRasterCanvasCtx,
+  syncCanvasToImageData,
+} from '@/store/raster-data'
+import type { RasterLayer, BrushSettings, SelectionState } from '@/types'
 import { applyPressure } from '@/tools/pressure'
 
 const hasOffscreenCanvas = typeof OffscreenCanvas !== 'undefined'
@@ -145,6 +151,12 @@ function parseColor(hex: string): { r: number; g: number; b: number } {
 
 // Track current stroke state
 let activeChunkId: string | null = null
+let newLayer: { boardId: string; layer: RasterLayer; selection: SelectionState } | null = null
+
+export function isBrushDrawing() {
+  return activeChunkId !== null
+}
+
 /** Snapshot of ImageData before the stroke started, for undo */
 let preStrokeSnapshot: ImageData | null = null
 /** Last point stamped — prevents double-stamping at segment boundaries */
@@ -159,7 +171,9 @@ let strokeStarted = false
  * Call at stroke start.
  */
 export function beginStroke(): string | null {
+  if (isBrushDrawing()) cancelBrushStroke()
   const store = useEditorStore.getState()
+  if (store.readOnlyMode) return null
   const artboard = getActiveArtboard()
   if (!artboard) return null
 
@@ -190,17 +204,16 @@ export function beginStroke(): string | null {
       width: w,
       height: h,
     }
-    store.addLayer(artboard.id, rasterLayer)
+    activeChunkId = chunkId
+    newLayer = { boardId: artboard.id, layer: rasterLayer, selection: store.selection }
+    store.addLayerSilent(artboard.id, rasterLayer)
     store.selectLayer(rasterLayer.id)
-  }
-
-  activeChunkId = rasterLayer.imageChunkId
-  // Snapshot raster data before painting for undo
-  const existing = getRasterData(activeChunkId)
-  if (existing) {
-    preStrokeSnapshot = new ImageData(new Uint8ClampedArray(existing.data), existing.width, existing.height)
   } else {
-    preStrokeSnapshot = null
+    if (rasterLayer.locked || !rasterLayer.visible) return null
+    const existing = getRasterData(rasterLayer.imageChunkId)
+    if (existing)
+      preStrokeSnapshot = new ImageData(new Uint8ClampedArray(existing.data), existing.width, existing.height)
+    activeChunkId = rasterLayer.imageChunkId
   }
   strokeStarted = false
   distRemainder = 0
@@ -219,12 +232,17 @@ export function paintStroke(points: Array<{ x: number; y: number }>, brush?: Par
     const layerExists = artboard?.layers.some(
       (l) => l.type === 'raster' && (l as RasterLayer).imageChunkId === activeChunkId,
     )
-    if (!layerExists) activeChunkId = null
+    if (!layerExists) cancelBrushStroke()
   }
   if (!activeChunkId) {
     if (!beginStroke()) return
   }
 
+  if (!newLayer && !preStrokeSnapshot) {
+    const id = activeChunkId
+    resetStroke()
+    throw new Error(`Missing raster data for "${id}"`)
+  }
   const raw = { ...currentBrush, ...brush }
   const b = applyPressure(raw, pressure)
 
@@ -324,22 +342,43 @@ function stampDab(target: ImageData, dab: ImageData, dabSize: number, ox: number
   }
 }
 
-/**
- * Finalize the stroke — sync the OffscreenCanvas back to ImageData for serialization.
- */
-export function endStroke() {
-  if (activeChunkId) {
-    syncCanvasToImageData(activeChunkId)
-    // Push undo entry — only the dirty region will be stored
-    if (preStrokeSnapshot) {
-      const afterData = getRasterData(activeChunkId)
-      if (afterData) {
-        useEditorStore.getState().pushRasterHistory('Brush stroke', activeChunkId, preStrokeSnapshot, afterData)
-      }
-    }
-    preStrokeSnapshot = null
-    activeChunkId = null
-  }
+function resetStroke() {
+  activeChunkId = null
+  newLayer = null
+  preStrokeSnapshot = null
   strokeStarted = false
   distRemainder = 0
+}
+
+export function cancelBrushStroke() {
+  if (!activeChunkId) return
+  if (newLayer) {
+    const { boardId, layer, selection } = newLayer
+    useEditorStore.getState().removeLayerSilent(boardId, layer.id)
+    useEditorStore.setState({ selection })
+    deleteRasterData(activeChunkId)
+  } else if (preStrokeSnapshot) {
+    storeRasterData(activeChunkId, preStrokeSnapshot)
+    useEditorStore.setState((state) => ({ document: { ...state.document } }))
+  }
+  resetStroke()
+}
+
+export function endStroke() {
+  if (!activeChunkId) return
+  if (!strokeStarted) return cancelBrushStroke()
+  const store = useEditorStore.getState()
+  const id = activeChunkId
+  syncCanvasToImageData(id)
+  if (newLayer) {
+    // The first stroke owns its layer. Redo reattaches the same pixel buffer.
+    const { boardId, layer, selection } = newLayer
+    store.removeLayerSilent(boardId, layer.id)
+    resetStroke()
+    store.addLayer(boardId, layer, selection)
+  } else {
+    const before = preStrokeSnapshot!
+    resetStroke()
+    store.pushRasterHistory('Brush stroke', id, before, getRasterData(id)!)
+  }
 }
