@@ -101,6 +101,7 @@ export async function createSnapshot(
   branchName: string,
   description = '',
   parentId?: string,
+  mergeFrom?: VersionBranch,
 ): Promise<VersionSnapshot> {
   const bytes = encodeDocument(doc)
   parseDocument(bytes)
@@ -119,13 +120,26 @@ export async function createSnapshot(
   const db = await openDB()
   try {
     const tx = db.transaction([SNAPSHOTS_STORE, ARTWORK_STORE, BRANCHES_STORE], 'readwrite', { durability: 'strict' })
-    const stored: StoredSnapshot = { ...snapshot, docId: doc.id }
     tx.objectStore(ARTWORK_STORE).put({ key: snapshot.id, bytes })
-    tx.objectStore(SNAPSHOTS_STORE).put(stored)
     const key = `${doc.id}:${branchName}`
     const branches = tx.objectStore(BRANCHES_STORE)
+    // Check both heads in the write transaction so a second tab cannot lose a newer version.
+    const source = mergeFrom && branches.get(`${doc.id}:${mergeFrom.name}`)
     const existing = branches.get(key)
+    let failure: Error | undefined
     existing.onsuccess = () => {
+      if (
+        mergeFrom &&
+        (source!.result?.headSnapshotId !== mergeFrom.headSnapshotId || existing.result?.headSnapshotId !== parentId)
+      ) {
+        failure = new Error('A branch changed. Review the latest versions before merging.')
+        tx.abort()
+        return
+      }
+      // A branch's first save must retain its fork point, even before it has named versions.
+      snapshot.parentId ??= existing.result?.headSnapshotId
+      const stored: StoredSnapshot = { ...snapshot, docId: doc.id }
+      tx.objectStore(SNAPSHOTS_STORE).put(stored)
       const branch: StoredBranch = {
         key,
         docId: doc.id,
@@ -137,7 +151,7 @@ export async function createSnapshot(
     }
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve()
-      tx.onabort = () => reject(tx.error)
+      tx.onabort = () => reject(failure ?? tx.error)
     })
   } finally {
     db.close()
@@ -379,10 +393,14 @@ export function mergeSnapshots(
   base: VersionSnapshot,
   theirs: VersionSnapshot,
   ours: VersionSnapshot,
+  resolutions?: MergeConflict[],
 ): { merged: DesignDocument; conflicts: MergeConflict[] } {
   const baseDoc = JSON.parse(base.documentData) as DesignDocument
   const theirsDoc = JSON.parse(theirs.documentData) as DesignDocument
   const oursDoc = JSON.parse(ours.documentData) as DesignDocument
+
+  if (baseDoc.id !== oursDoc.id || theirsDoc.id !== oursDoc.id)
+    throw new Error('Cannot merge versions from different drawings.')
 
   // The structural merger cannot resolve edits to shared pixel buffers.
   for (const [snapshot, doc] of [
@@ -395,7 +413,18 @@ export function mergeSnapshots(
         throw new Error('Raster versions differ. Restore each version separately before combining artwork.')
     }
   }
-  return mergeDocuments(baseDoc, theirsDoc, oursDoc)
+  const result = mergeDocuments(baseDoc, theirsDoc, oursDoc)
+  if (!resolutions) return result
+  if (resolutions.length !== result.conflicts.length)
+    throw new Error('Merge conflicts changed. Review the merge again.')
+  for (const [index, conflict] of result.conflicts.entries()) {
+    const { resolution, ...reviewed } = resolutions[index]!
+    if (!resolution || JSON.stringify(reviewed) !== JSON.stringify(conflict))
+      throw new Error('Merge conflicts changed. Review the merge again.')
+    if (resolution === 'theirs')
+      applyLayerToMerged(result.merged, conflict.layerId, conflict.theirsValue, conflict.artboardId)
+  }
+  return { merged: result.merged, conflicts: [] }
 }
 
 export function mergeDocuments(

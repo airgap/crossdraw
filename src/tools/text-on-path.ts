@@ -1,4 +1,14 @@
-import type { Segment } from '@/types'
+import type { GroupLayer, Layer, Segment, VectorLayer } from '@/types'
+
+export function* textGuides(
+  layers: Layer[],
+  parents: GroupLayer[] = [],
+): Generator<{ guide: VectorLayer; parents: GroupLayer[] }> {
+  for (const layer of layers) {
+    if (layer.type === 'vector' && layer.paths.length) yield { guide: layer, parents }
+    if (layer.type === 'group') yield* textGuides(layer.children, [...parents, layer])
+  }
+}
 
 /**
  * Text-on-path support.

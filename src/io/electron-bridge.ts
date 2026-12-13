@@ -1,14 +1,15 @@
+import { persistDesktopRecovery } from '@/io/session-persist'
 import { endSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
 import { endMixerStroke, isMixerDrawing } from '@/tools/mixer-brush'
 import { endEraserStroke, isEraserDrawing } from '@/tools/eraser'
 import { useEditorStore } from '@/store/editor.store'
-import { encodeDocument, decodeDocument } from '@/io/file-format'
+import { encodeDocument } from '@/io/file-format'
 import { exportArtboardToSVG, downloadSVG } from '@/io/svg-export'
 import { exportArtboardToBlob, downloadBlob } from '@/io/raster-export'
 import { isBrushDrawing, endStroke } from '@/tools/brush'
 import { isPencilDrawing, endPencilStroke } from '@/tools/pencil'
 import { addToast } from '@/ui/toast'
-import { openFileAsDocument } from '@/io/open-file'
+import { openDesignBuffer, openFileAsDocument } from '@/io/open-file'
 
 /**
  * Returns true if running inside Electron (preload script loaded).
@@ -69,15 +70,7 @@ export function setupElectronBridge() {
       const ext = filePath.split('.').pop()?.toLowerCase()
 
       if (ext === 'crow') {
-        const doc = decodeDocument(data)
-        useEditorStore.setState({
-          document: doc,
-          history: [],
-          historyIndex: -1,
-          selection: { layerIds: [] },
-          isDirty: false,
-          filePath: filePath || null,
-        })
+        openDesignBuffer(data, filePath || null)
       } else {
         const name = filePath.split(/[/\\]/).pop() || 'file'
         const mimeMap: Record<string, string> = {
@@ -138,7 +131,7 @@ export function setupElectronBridge() {
   })
 
   // Check for recovery file on startup
-  checkRecovery()
+  return checkRecovery()
 }
 
 async function checkRecovery() {
@@ -150,14 +143,14 @@ async function checkRecovery() {
     if (result.exists && result.data) {
       const recover = confirm('A recovery file was found from a previous session. Would you like to restore it?')
       if (recover) {
-        const doc = decodeDocument(result.data)
-        useEditorStore.setState({
-          document: doc,
-          history: [],
-          historyIndex: -1,
-          selection: { layerIds: [] },
-          isDirty: true,
-        })
+        const doc = openDesignBuffer(result.data, null, true)
+        try {
+          await persistDesktopRecovery(doc, result.data)
+          await api.autosaveClear()
+        } catch (error) {
+          addToast(`The desktop recovery file is still needed. Save a separate copy. ${String(error)}`, 'error')
+        }
+        return true
       }
       await api.autosaveClear()
     }
@@ -181,15 +174,7 @@ export async function electronOpen() {
     const ext = filePath.split('.').pop()?.toLowerCase()
 
     if (ext === 'crow') {
-      const doc = decodeDocument(result.data)
-      useEditorStore.setState({
-        document: doc,
-        history: [],
-        historyIndex: -1,
-        selection: { layerIds: [] },
-        isDirty: false,
-        filePath: filePath || null,
-      })
+      openDesignBuffer(result.data, filePath || null)
     } else {
       // PNG, JPEG, SVG, etc. — route through openFileAsDocument
       const name = filePath.split(/[/\\]/).pop() || 'file'

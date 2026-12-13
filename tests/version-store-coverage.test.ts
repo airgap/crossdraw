@@ -1,6 +1,8 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
 import { storeRasterData, deleteRasterData, getRasterData } from '@/store/raster-data'
 import { useEditorStore } from '@/store/editor.store'
+import { beginStroke, paintStroke, endStroke, cancelBrushStroke, isBrushDrawing } from '@/tools/brush'
+import { mergeBranch } from '@/versioning/merge-branch'
 import { parseDocument } from '@/io/file-format'
 import {
   diffDocuments,
@@ -612,6 +614,135 @@ describe('IndexedDB snapshot CRUD', () => {
     } finally {
       useEditorStore.setState(previous)
       deleteRasterData(key)
+    }
+  })
+
+  test('merging after a first brush mark preserves its pixels and undo until a target version captures it', async () => {
+    const before = useEditorStore.getState()
+    const state = useEditorStore.getState
+    try {
+      state().newDocument({ title: 'Ink merge', width: 16, height: 16 })
+      const doc = state().document
+      const base = await createSnapshot(doc, 'Clean', 'main')
+      const incoming = structuredClone(doc)
+      incoming.artboards[0]!.layers.push(createVectorLayer('incoming', 'Lettering'))
+      await createBranch(doc.id, 'illustration', base.id)
+      const lettering = await createSnapshot(incoming, 'Lettering', 'illustration')
+      incoming.artboards[0]!.layers[0]!.opacity = 0.5
+      const revised = await createSnapshot(incoming, 'Revised lettering', 'illustration')
+      const branches = await listBranches(doc.id)
+      expect((await getSnapshot(lettering.id))!.parentId).toBe(base.id)
+      expect((await getSnapshot(revised.id))!.parentId).toBe(lettering.id)
+      const source = branches.find((b) => b.name === 'illustration')!
+      const target = branches.find((b) => b.name === 'main')!
+      const key = beginStroke()!
+      paintStroke([{ x: 4, y: 4 }], { size: 4, color: '#f02060' })
+      await expect(mergeBranch(source, target)).rejects.toThrow('Finish editing')
+      expect(isBrushDrawing()).toBe(true)
+      endStroke()
+      const ink = getRasterData(key)!.data.slice()
+      expect(ink.some((byte) => byte > 0)).toBe(true)
+      const history = state().history
+      await expect(mergeBranch(source, target)).rejects.toThrow('Save the current drawing')
+      expect(state().history).toBe(history)
+      expect(getRasterData(key)!.data).toEqual(ink)
+      state().undo()
+      expect(state().document.artboards[0]!.layers).toHaveLength(0)
+      state().redo()
+      expect(getRasterData(key)!.data).toEqual(ink)
+      expect(await listSnapshots(doc.id)).toHaveLength(3)
+
+      const captured = await state().createVersionSnapshot('Paint', 'main', base.id)
+      const latest = (await listBranches(doc.id)).find((b) => b.name === 'main')!
+      expect(latest.headSnapshotId).toBe(captured.id)
+      expect(await mergeBranch(source, latest)).toEqual([])
+      expect(state().document.artboards[0]!.layers.map((l) => l.type)).toEqual(['raster', 'vector'])
+      expect(state().document.artboards[0]!.layers[1]!.opacity).toBe(0.5)
+      expect(getRasterData(key)!.data).toEqual(ink)
+      const head = (await listBranches(doc.id)).find((b) => b.name === 'main')!
+      const merged = (await getSnapshot(head.headSnapshotId))!
+      expect(merged.parentId).toBe(captured.id)
+      expect(parseDocument(await readVersionArtwork(merged, doc.id)).chunks[key]!.data).toEqual(new Uint8Array(ink))
+    } finally {
+      cancelBrushStroke()
+      useEditorStore.setState(before)
+    }
+  })
+
+  test('missing lineage cannot turn a target-only mark into an incoming deletion', async () => {
+    const before = useEditorStore.getState()
+    const doc = createTestDocument({ id: 'broken-history' })
+    try {
+      await createSnapshot(doc, 'Independent', 'source')
+      doc.artboards[0]!.layers.push(createVectorLayer('mine', 'My artwork'))
+      await createSnapshot(doc, 'Mine', 'main')
+      useEditorStore.setState({ document: doc, history: [], historyIndex: -1 })
+      const heads = await listBranches(doc.id)
+      const source = heads.find((b) => b.name === 'source')!
+      const target = heads.find((b) => b.name === 'main')!
+      await expect(mergeBranch(source, target)).rejects.toThrow('no shared saved version')
+      expect(useEditorStore.getState().document).toBe(doc)
+      expect(await listBranches(doc.id)).toEqual(heads)
+    } finally {
+      useEditorStore.setState(before)
+    }
+  })
+
+  test('an edit during the branch read cancels the merge without changing history or either branch', async () => {
+    const before = useEditorStore.getState()
+    try {
+      before.newDocument({ title: 'Late edits', width: 16, height: 16 })
+      const state = useEditorStore.getState
+      const id = state().document.id
+      const original = await state().createVersionSnapshot('Start')
+      const source = await createBranch(id, 'second', original.id)
+      const heads = await listBranches(id)
+      const target = heads.find((b) => b.name === 'main')!
+      const pending = mergeBranch(source, target)
+      state().setDocumentUnit('pt')
+      const edited = state()
+      await expect(pending).rejects.toThrow('drawing changed')
+      expect(state().document).toBe(edited.document)
+      expect(state().history).toBe(edited.history)
+      expect(await listBranches(id)).toEqual(heads)
+      expect(await listSnapshots(id)).toHaveLength(1)
+    } finally {
+      useEditorStore.setState(before)
+    }
+  })
+
+  test('applying a conflict choice cannot discard later edits or reuse a stale conflict', async () => {
+    const before = useEditorStore.getState()
+    const doc = createTestDocument({ id: 'conflicted-drawing' })
+    doc.artboards[0]!.layers.push(createVectorLayer('line', 'Lettering'))
+    const state = useEditorStore.getState
+    try {
+      const initial = await createSnapshot(doc, 'Initial', 'main')
+      const incoming = structuredClone(doc)
+      incoming.artboards[0]!.layers[0]!.opacity = 0.3
+      await createSnapshot(incoming, 'Light', 'second', '', initial.id)
+      doc.artboards[0]!.layers[0]!.opacity = 0.7
+      await createSnapshot(doc, 'Dark', 'main', '', initial.id)
+      useEditorStore.setState({ document: doc, history: [], historyIndex: -1, selection: { layerIds: [] } })
+      const heads = await listBranches(doc.id)
+      const source = heads.find((b) => b.name === 'second')!
+      const target = heads.find((b) => b.name === 'main')!
+      const conflicts = await mergeBranch(source, target)
+      expect(conflicts).toHaveLength(1)
+      conflicts[0]!.resolution = 'theirs'
+      state().addArtboard('An unsaved page', 4, 5)
+      await expect(mergeBranch(source, target, conflicts)).rejects.toThrow('Save the current drawing')
+      expect(state().document.artboards).toHaveLength(2)
+      expect(await listBranches(doc.id)).toEqual(heads)
+      state().undo()
+      const stale = structuredClone(conflicts)
+      stale[0]!.theirsValue.opacity = 0.5
+      await expect(mergeBranch(source, target, stale)).rejects.toThrow('conflicts changed')
+      expect(state().document.artboards[0]!.layers[0]!.opacity).toBe(0.7)
+      expect(await mergeBranch(source, target, conflicts)).toEqual([])
+      expect(state().document.artboards[0]!.layers[0]!.opacity).toBe(0.3)
+    } finally {
+      useEditorStore.setState(before)
     }
   })
 

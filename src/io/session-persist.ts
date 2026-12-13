@@ -1,3 +1,4 @@
+import { v4 as uuid } from 'uuid'
 import { translateLabel } from '@/i18n'
 import { getRasterData } from '@/store/raster-data'
 import { beforeSmudgeStroke, isSmudgeDrawing } from '@/tools/smudge'
@@ -24,14 +25,43 @@ export type DraftInfo = {
   journal?: string[]
   checksum?: number
   previousTime?: number
+  documentId?: string
+  memoryOnly?: boolean
 }
 type Revision = { bytes: ArrayBuffer; info: DraftInfo }
+
+// Save Copy retains the document ID for versions, but each open needs its own recovery history.
+const draftKeys = new WeakMap<DesignDocument, string>()
+const unsaved = new Map<string, Revision>()
+
+export function startFileDraft(doc: DesignDocument) {
+  draftKeys.set(doc, uuid())
+}
+
+export function draftKey(doc: DesignDocument) {
+  return draftKeys.get(doc) ?? doc.id
+}
+
+export function hasUnsavedDrafts() {
+  return unsaved.size > 0
+}
+
+export async function persistDesktopRecovery(doc: DesignDocument, bytes: ArrayBuffer) {
+  const info: DraftInfo = {
+    id: draftKey(doc),
+    documentId: doc.id,
+    title: doc.metadata.title,
+    time: Date.now(),
+    checksum: checksum(new Uint8Array(bytes)),
+  }
+  await checkpoint(info, bytes)
+}
 
 function checkRevision({ bytes, info }: Revision) {
   if (!(bytes instanceof ArrayBuffer)) throw new Error('Missing recovery data')
   if (info.checksum !== undefined && info.checksum !== checksum(new Uint8Array(bytes)))
     throw new Error('Draft checksum mismatch')
-  if (parseDocument(bytes).document.id !== info.id) throw new Error('Draft identity mismatch')
+  if (parseDocument(bytes).document.id !== (info.documentId ?? info.id)) throw new Error('Draft identity mismatch')
 }
 
 export function viewportThumbnail() {
@@ -71,7 +101,9 @@ async function read<T>(request: (store: IDBObjectStore) => IDBRequest<T>): Promi
 export async function listDrafts(): Promise<DraftInfo[]> {
   const range = IDBKeyRange.bound(['info'], ['info', []])
   const drafts = await read<DraftInfo[]>((store) => store.getAll(range))
-  return drafts.sort((a, b) => b.time - a.time)
+  const available = drafts.filter(({ id }) => !unsaved.has(id))
+  for (const { info } of unsaved.values()) available.push({ ...info, memoryOnly: true })
+  return available.sort((a, b) => b.time - a.time)
 }
 
 async function checkpoint(info: DraftInfo, bytes: ArrayBuffer) {
@@ -140,7 +172,11 @@ export async function restoreLastDocument(id?: string, previous = false): Promis
   const last = id ?? (await read<string | ArrayBuffer | undefined>((store) => store.get(LAST)))
   if (last === undefined) return false
   let bytes: ArrayBuffer
-  if (typeof last !== 'string') {
+  const pending = typeof last === 'string' && !previous && unsaved.get(last)
+  if (pending) {
+    checkRevision(pending)
+    bytes = pending.bytes
+  } else if (typeof last !== 'string') {
     bytes = last
   } else if (previous) {
     bytes = await previousRevision(last)
@@ -171,6 +207,7 @@ export async function restoreLastDocument(id?: string, previous = false): Promis
     }
   }
   const doc = decodeDocument(bytes)
+  if (typeof last === 'string') draftKeys.set(doc, last)
   useEditorStore.setState({
     document: doc,
     history: [],
@@ -201,7 +238,13 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     pending = undefined
     const version = revision
     report('Saving draft')
-    const info: DraftInfo = { id: doc.id, title: doc.metadata.title, time: Date.now(), journal: journal.slice() }
+    const info: DraftInfo = {
+      id: draftKey(doc),
+      documentId: doc.id,
+      title: doc.metadata.title,
+      time: Date.now(),
+      journal: journal.slice(),
+    }
     function failed(error: unknown) {
       if (version === revision) {
         pending = doc
@@ -232,7 +275,16 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
         addToast(`${translateLabel('Draft preview unavailable.')} ${String(error)}`, 'warning')
       }
       writes = writes
-        .then(() => checkpoint(info, bytes))
+        .then(async () => {
+          try {
+            await checkpoint(info, bytes)
+            unsaved.delete(info.id)
+          } catch (error) {
+            // The live store may already own a different drawing when a quota error arrives.
+            unsaved.set(info.id, { info, bytes })
+            throw error
+          }
+        })
         .then(() => {
           if (version === revision) report('Draft saved')
         }, failed)
@@ -242,9 +294,18 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
     return writes
   }
 
-  beforeDocumentReplacement.add(flush)
+  function beforeSwitch() {
+    flush()
+    if (pending) throw new Error('Could not capture the outgoing drawing. Save a copy before switching.')
+  }
+
+  beforeDocumentReplacement.add(beforeSwitch)
   const unsubscribe = useEditorStore.subscribe((state, prev) => {
-    if (state.document.id !== prev.document.id) {
+    if (state.document.id === prev.document.id && !draftKeys.has(state.document)) {
+      const key = draftKeys.get(prev.document)
+      if (key) draftKeys.set(state.document, key)
+    }
+    if (draftKey(state.document) !== draftKey(prev.document)) {
       flush()
       revision++
       pending = undefined
@@ -274,7 +335,7 @@ export function setupSessionPersist(report: (status: RecoveryStatus) => void) {
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pagehide', flush)
   return () => {
-    beforeDocumentReplacement.delete(flush)
+    beforeDocumentReplacement.delete(beforeSwitch)
     unsubscribe()
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('pagehide', flush)

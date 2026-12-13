@@ -1,3 +1,4 @@
+import { hasUnsavedDrafts } from '@/io/session-persist'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
@@ -7,7 +8,7 @@ import { useEditorStore } from '@/store/editor.store'
 import { EmbedApp, isEmbedMode } from '@/embed/embed-app'
 
 // Initialize Electron IPC if running inside Electron
-setupElectronBridge()
+const desktopRecovery = isEmbedMode() ? undefined : setupElectronBridge()
 
 // Start cloud preference syncing (auto-activates when logged in)
 import '@/cloud/preference-sync'
@@ -16,7 +17,7 @@ import '@/cloud/preference-sync'
 // host owns iframe lifecycle so the unload prompt would be noise.
 if (!isEmbedMode()) {
   window.addEventListener('beforeunload', (e) => {
-    if (useEditorStore.getState().isDirty) {
+    if (useEditorStore.getState().isDirty || hasUnsavedDrafts()) {
       e.preventDefault()
       e.returnValue = ''
     }
@@ -68,6 +69,6 @@ const embedMode = isEmbedMode()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary>{embedMode ? <EmbedApp /> : <App />}</ErrorBoundary>
+    <ErrorBoundary>{embedMode ? <EmbedApp /> : <App desktopRecovery={desktopRecovery} />}</ErrorBoundary>
   </StrictMode>,
 )

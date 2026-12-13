@@ -41,7 +41,7 @@ function useHashRoute() {
 
 type BootState = 'loading' | 'login' | 'splash' | 'editor'
 
-export function App() {
+export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | undefined> }) {
   const hash = useHashRoute()
   const [boot, setBoot] = useState<BootState>(hash === '#/download' ? 'editor' : 'loading')
   const [recovery, setRecovery] = useState<RecoveryStatus>('')
@@ -58,7 +58,9 @@ export function App() {
   useEffect(() => {
     if (hash === '#/download') return
     let cancelled = false
-    restoreLastDocument()
+    // A recovery accepted on desktop takes precedence over the last browser draft.
+    Promise.resolve(desktopRecovery)
+      .then((accepted) => accepted || (!cancelled && restoreLastDocument()))
       .then((restored) => {
         if (cancelled) return
         if (restored) {

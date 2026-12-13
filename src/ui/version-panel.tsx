@@ -2,16 +2,15 @@ import { useLanguage, useLabel, translateLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
 import { addToast } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
+import { mergeBranch } from '@/versioning/merge-branch'
 import {
   listSnapshots,
   listBranches,
-  createSnapshot,
   createBranch,
   deleteSnapshot,
   getSnapshot,
   diffSnapshots,
   versionPixels,
-  mergeSnapshots,
   type VersionSnapshot,
   type VersionBranch,
   type VersionDiff,
@@ -39,6 +38,10 @@ export function VersionPanel() {
   const [mergeConflicts, setMergeConflicts] = useState<MergeConflict[]>([])
   const [confirmRevert, setConfirmRevert] = useState<string | null>(null)
 
+  useEffect(() => {
+    setMergeConflicts([])
+  }, [document.id, activeBranch, mergeBranchName])
+
   const refreshData = useCallback(async () => {
     const docId = document.id
     const [snaps, brs] = await Promise.all([listSnapshots(docId), listBranches(docId)])
@@ -58,10 +61,7 @@ export function VersionPanel() {
     const name = snapshotName.trim()
     if (!name) return
 
-    const branchSnapshots = snapshots.filter((s) => s.branchName === activeBranch)
-    const parentId = branchSnapshots.length > 0 ? branchSnapshots[branchSnapshots.length - 1]!.id : undefined
-
-    await useEditorStore.getState().createVersionSnapshot(name, activeBranch, parentId)
+    await useEditorStore.getState().createVersionSnapshot(name, activeBranch)
     setSnapshotName('')
     await refreshData()
   }
@@ -70,14 +70,8 @@ export function VersionPanel() {
     const name = newBranchName.trim()
     if (!name) return
 
-    // Find latest snapshot on current branch to use as starting point
-    const branchSnapshots = snapshots.filter((s) => s.branchName === activeBranch)
-    let fromSnapshotId: string
-
-    if (branchSnapshots.length > 0) {
-      fromSnapshotId = branchSnapshots[branchSnapshots.length - 1]!.id
-    } else {
-      // Create an initial snapshot first
+    let fromSnapshotId = branches.find((b) => b.name === activeBranch)?.headSnapshotId
+    if (!fromSnapshotId) {
       const snap = await useEditorStore.getState().createVersionSnapshot('Branch point', activeBranch)
       fromSnapshotId = snap.id
     }
@@ -126,95 +120,25 @@ export function VersionPanel() {
     setDiff(null)
   }
 
-  const handleMerge = async () => {
+  const handleMerge = async (resolutions?: MergeConflict[]) => {
     if (!mergeBranchName || mergeBranchName === activeBranch) return
-
-    // Find the head snapshots for both branches
-    const sourceBranch = branches.find((b) => b.name === mergeBranchName)
-    const targetBranch = branches.find((b) => b.name === activeBranch)
-
-    if (!sourceBranch || !targetBranch) return
-
-    const sourceSnapshot = await getSnapshot(sourceBranch.headSnapshotId)
-    const targetSnapshot = await getSnapshot(targetBranch.headSnapshotId)
-
-    if (!sourceSnapshot || !targetSnapshot) return
-
-    // Find common ancestor (use the source's parent if available, otherwise target is base)
-    const baseSnapshot = sourceSnapshot.parentId ? await getSnapshot(sourceSnapshot.parentId) : targetSnapshot
-
-    if (!baseSnapshot) return
-
-    const result = mergeSnapshots(baseSnapshot, sourceSnapshot, targetSnapshot)
-
-    if (result.conflicts.length > 0) {
-      setMergeConflicts(result.conflicts)
-    } else {
-      // Apply merge result
-      useEditorStore.setState({
-        document: result.merged,
-        history: [],
-        historyIndex: -1,
-        selection: { layerIds: [] },
-        isDirty: true,
-      })
-
-      // Create a merge snapshot
-      await createSnapshot(result.merged, `Merge ${mergeBranchName} into ${activeBranch}`, activeBranch)
-      setShowMerge(false)
-      setMergeBranchName('')
+    const source = branches.find((b) => b.name === mergeBranchName)
+    const target = branches.find((b) => b.name === activeBranch)
+    if (!source || !target) return
+    try {
+      const conflicts = await mergeBranch(source, target, resolutions)
+      setMergeConflicts(conflicts)
+      if (!conflicts.length) {
+        setShowMerge(false)
+        setMergeBranchName('')
+      }
+    } finally {
       await refreshData()
     }
   }
 
   const handleResolveConflict = (index: number, resolution: 'ours' | 'theirs') => {
     setMergeConflicts((prev) => prev.map((c, i) => (i === index ? { ...c, resolution } : c)))
-  }
-
-  const handleApplyResolutions = async () => {
-    if (mergeConflicts.some((c) => !c.resolution)) return
-
-    // Re-run merge and apply resolutions
-    const sourceBranch = branches.find((b) => b.name === mergeBranchName)
-    const targetBranch = branches.find((b) => b.name === activeBranch)
-    if (!sourceBranch || !targetBranch) return
-
-    const sourceSnapshot = await getSnapshot(sourceBranch.headSnapshotId)
-    const targetSnapshot = await getSnapshot(targetBranch.headSnapshotId)
-    if (!sourceSnapshot || !targetSnapshot) return
-
-    const baseSnapshot = sourceSnapshot.parentId ? await getSnapshot(sourceSnapshot.parentId) : targetSnapshot
-    if (!baseSnapshot) return
-
-    const result = mergeSnapshots(baseSnapshot, sourceSnapshot, targetSnapshot)
-
-    // Apply conflict resolutions
-    for (const conflict of mergeConflicts) {
-      if (!conflict.resolution) continue
-      const resolvedLayer = conflict.resolution === 'ours' ? conflict.oursValue : conflict.theirsValue
-
-      for (const artboard of result.merged.artboards) {
-        const idx = artboard.layers.findIndex((l) => l.id === conflict.layerId)
-        if (idx >= 0) {
-          artboard.layers[idx] = JSON.parse(JSON.stringify(resolvedLayer))
-          break
-        }
-      }
-    }
-
-    useEditorStore.setState({
-      document: result.merged,
-      history: [],
-      historyIndex: -1,
-      selection: { layerIds: [] },
-      isDirty: true,
-    })
-
-    await createSnapshot(result.merged, `Merge ${mergeBranchName} into ${activeBranch} (resolved)`, activeBranch)
-    setMergeConflicts([])
-    setShowMerge(false)
-    setMergeBranchName('')
-    await refreshData()
   }
 
   const branchSnapshots = snapshots.filter((s) => s.branchName === activeBranch)
@@ -472,7 +396,7 @@ export function VersionPanel() {
             </div>
           ))}
           <button
-            onClick={() => handleApplyResolutions().catch(versionError)}
+            onClick={() => handleMerge(mergeConflicts).catch(versionError)}
             disabled={mergeConflicts.some((c) => !c.resolution)}
             style={{
               width: '100%',

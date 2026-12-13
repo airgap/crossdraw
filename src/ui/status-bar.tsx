@@ -1,5 +1,5 @@
 import { toolLabel } from './toolbar'
-import { listDrafts, restoreLastDocument, type DraftInfo, type RecoveryStatus } from '@/io/session-persist'
+import { draftKey, listDrafts, restoreLastDocument, type DraftInfo, type RecoveryStatus } from '@/io/session-persist'
 import { useLanguage, useMessages, useLabel } from '@/i18n'
 import { DocumentUnits } from './document-units'
 import { addToast } from '@/ui/toast'
@@ -33,7 +33,7 @@ function Drafts({ status }: { status: RecoveryStatus }) {
   const [drafts, setDrafts] = useState<DraftInfo[]>([])
   const dialog = useRef<HTMLDialogElement>(null)
   const connected = useEditorStore((s) => !!s.collabProvider || s.readOnlyMode)
-  const current = useEditorStore((s) => s.document.id)
+  const current = draftKey(useEditorStore.getState().document)
 
   async function show() {
     try {
@@ -84,12 +84,15 @@ function Drafts({ status }: { status: RecoveryStatus }) {
             <button
               type="button"
               style={{ display: 'block', width: '100%', padding: 12, textAlign: 'left' }}
-              disabled={connected || draft.id === current || (status !== '' && status !== 'Draft saved')}
+              disabled={
+                connected || draft.id === current || (!draft.memoryOnly && status !== '' && status !== 'Draft saved')
+              }
               onClick={() => open(draft.id)}
             >
               {draft.thumbnail && (
                 <img src={draft.thumbnail} alt="" style={{ verticalAlign: 'middle', marginRight: 8 }} />
               )}
+              {draft.memoryOnly && t.memoryOnly + ' · '}
               {draft.title} · {new Date(draft.time).toLocaleString(locale)}
               {draft.id === current && ' (' + t.current + ')'}
             </button>

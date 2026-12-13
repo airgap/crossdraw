@@ -80,7 +80,7 @@ test('panel resizing reflows lettering and preserves the gutter, dot tile and ca
   expect(tiff.type).toBe('image/tiff')
   const buffer = await tiff.arrayBuffer()
   expect([...new Uint8Array(buffer, 0, 4)]).toEqual([73, 73, 42, 0])
-  const { imageData, iccProfile } = readTIFF(buffer)
+  const { imageData, iccProfile } = await readTIFF(buffer)
   expect(imageData.data).toEqual(data)
   expect(iccProfile!.name).toBe('sRGB IEC61966-2.1')
   const pdf = await exportArtboardToPDF(doc, undefined, { dpi: 300 })
@@ -138,4 +138,91 @@ test('text follows a linked vector and moves with its start offset', () => {
   drawHorizontalText(ctx as unknown as CanvasRenderingContext2D, letter, null, guide)
   expect(ctx.getImageData(0, 0, 50, 30).data.every((v) => v === 0)).toBe(true)
   expect(ctx.getImageData(50, 0, 50, 30).data.some((v) => v > 0)).toBe(true)
+})
+
+test('linked type inherits its guide’s group chain exactly once through edits, undo and reopen', async () => {
+  const state = useEditorStore.getState
+  state().newDocument({ width: 400, height: 300, backgroundColor: 'transparent' })
+  const board = () => state().document.artboards[0]!
+  const source = createComicFrame(board(), 'balloon', 96)
+  const origin = { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 }
+  const guide: VectorLayer = {
+    ...(source.children[0] as VectorLayer),
+    visible: false,
+    transform: { ...origin, x: 5, y: 20 },
+    paths: [
+      {
+        id: 'rail',
+        closed: false,
+        segments: [
+          { type: 'move', x: 0, y: 0 },
+          { type: 'line', x: 100, y: 0 },
+        ],
+      },
+    ],
+  }
+  const label: TextLayer = {
+    ...source.children.find((item) => item.type === 'text')!,
+    transform: origin,
+    textMode: 'point',
+    text: 'Ink',
+    fontSize: 16,
+    textAlign: 'left',
+  }
+  const outer: GroupLayer = {
+    ...source,
+    id: 'outer',
+    transform: { ...origin, x: 260, y: 30, rotation: 90 },
+    children: [
+      { ...source, id: 'inner', transform: { ...origin, x: 20, y: 40, scaleX: 2, skewX: 15 }, children: [guide] },
+    ],
+  }
+  const captions: GroupLayer = { ...source, id: 'captions', transform: { ...origin, x: 33, y: 100 }, children: [label] }
+  state().addLayer(board().id, outer)
+  state().addLayer(board().id, captions)
+  const read = async (art = board(), scale = 1) => {
+    const canvas = await renderArtboardCanvas(art, scale)
+    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data
+  }
+  const plain = await read()
+  state().updateLayer(board().id, label.id, { pathReference: guide.id })
+  const attached = await read()
+  const bounds = (data: Uint8ClampedArray, scale = 1): [number, number, number, number] => {
+    const x: number[] = [],
+      y: number[] = []
+    for (let i = 0; i < data.length / 4; i++)
+      if (data[i * 4 + 3]) {
+        x.push(i % (400 * scale))
+        y.push(Math.floor(i / (400 * scale)))
+      }
+    expect(x.length).toBeGreaterThan(0)
+    return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]
+  }
+  const [left, top, right, bottom] = bounds(attached)
+  expect(left).toBeGreaterThanOrEqual(198)
+  expect(right).toBeLessThanOrEqual(218)
+  expect(top).toBeGreaterThan(60)
+  expect(bottom).toBeLessThan(150)
+  state().undo()
+  expect(await read()).toEqual(plain)
+  state().redo()
+  expect(await read()).toEqual(attached)
+  state().updateLayer(board().id, outer.id, { transform: { ...outer.transform, x: 300 } })
+  const moved = await read()
+  expect(bounds(moved)).toEqual([left + 40, top, right + 40, bottom])
+  const reopened = decodeDocument(encodeDocument(state().document)).artboards[0]!
+  expect(await read(reopened)).toEqual(moved)
+  const inner = outer.children[0] as GroupLayer
+  const together: GroupLayer = {
+    ...outer,
+    transform: { ...outer.transform, x: 300 },
+    children: [{ ...inner, children: [guide, { ...label, pathReference: guide.id }] }],
+  }
+  expect(await read({ ...reopened, layers: [together] })).toEqual(moved)
+  state().deleteLayer(board().id, outer.id)
+  expect(await read()).toEqual(plain)
+  state().undo()
+  expect(await read()).toEqual(moved)
+  const double = bounds(await read(reopened, 2), 2)
+  for (const [i, coord] of bounds(moved).entries()) expect(Math.abs(coord * 2 - double[i]!)).toBeLessThanOrEqual(3)
 })

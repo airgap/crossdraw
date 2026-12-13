@@ -1,3 +1,4 @@
+import { startFileDraft } from '@/io/session-persist'
 import { v4 as uuid } from 'uuid'
 import { useEditorStore } from '@/store/editor.store'
 import { storeRasterData } from '@/store/raster-data'
@@ -42,7 +43,7 @@ export async function openFileAsDocument(file: File): Promise<void> {
 
   try {
     if (name.endsWith('.crow')) {
-      await openDesignFile(file)
+      openDesignBuffer(await file.arrayBuffer(), null)
     } else if (name.endsWith('.psd')) {
       await openPSDAsDocument(file)
     } else if (name.endsWith('.pdf') || file.type === 'application/pdf') {
@@ -86,7 +87,7 @@ export async function openFileAsDocument(file: File): Promise<void> {
       loadDocumentFonts(doc)
     } else if (/\.tiff?$/.test(name) || file.type === 'image/tiff') {
       const { readTIFF } = await import('@/io/tiff-import')
-      const { imageData, iccProfile, dpi } = readTIFF(await file.arrayBuffer())
+      const { imageData, iccProfile, dpi } = await readTIFF(await file.arrayBuffer())
       openPixels(file, imageData, iccProfile, dpi)
     } else if (name.endsWith('.svg') || file.type === 'image/svg+xml') {
       await openSVGAsDocument(file)
@@ -107,24 +108,22 @@ export async function openFileAsDocument(file: File): Promise<void> {
   }
 }
 
-async function openDesignFile(file: File): Promise<void> {
-  const buffer = await file.arrayBuffer()
+export function openDesignBuffer(buffer: ArrayBuffer, filePath: string | null, recovered = false) {
   const doc = decodeDocument(buffer)
-  const current = useEditorStore.getState()
-  // Keep the unsaved original accessible when opening an older Save Copy.
-  if (current.isDirty && doc.id === current.document.id) doc.id = uuid()
+  startFileDraft(doc)
   useEditorStore.setState({
     document: doc,
     history: [],
     historyIndex: -1,
     selection: { layerIds: [] },
-    isDirty: false,
-    filePath: null,
+    isDirty: recovered,
+    filePath,
     cloudFileId: null,
     activeTabId: 'overview',
     tabViewports: {},
   })
   loadDocumentFonts(doc)
+  return doc
 }
 
 async function openPSDAsDocument(file: File): Promise<void> {

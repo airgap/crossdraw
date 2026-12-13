@@ -53,7 +53,7 @@ export function renderArtboardPixels(artboard: Artboard, scale = 1) {
   compositeLayers(
     ctx,
     artboard.layers,
-    (target, layer) => renderLayer(target, layer, artboard),
+    renderLayer,
     scale === 1 ? [] : [{ x: 0, y: 0, scaleX: scale, scaleY: scale, rotation: 0 }],
   )
   return canvas
@@ -142,7 +142,7 @@ function blendToComposite(mode: string): GlobalCompositeOperation {
   return mode === 'normal' ? 'source-over' : (mode as GlobalCompositeOperation)
 }
 
-function renderLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer, artboard: Artboard) {
+function renderLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer, guide?: VectorLayer) {
   if (!layer.visible) return
 
   ctx.save()
@@ -165,7 +165,7 @@ function renderLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer, artbo
       }
       break
     case 'text':
-      renderTextLayer(ctx, layer, artboard)
+      renderTextLayer(ctx, layer, guide)
       break
   }
 
@@ -285,13 +285,8 @@ function renderRasterLayer(
   ctx.restore()
 }
 
-function renderTextLayer(ctx: OffscreenCanvasRenderingContext2D, layer: TextLayer, artboard: Artboard) {
+function renderTextLayer(ctx: OffscreenCanvasRenderingContext2D, layer: TextLayer, guide?: VectorLayer) {
   ctx.save()
-  const guide = layer.pathReference
-    ? artboard.layers.find(
-        (candidate): candidate is VectorLayer => candidate.type === 'vector' && candidate.id === layer.pathReference,
-      )
-    : undefined
   if (!guide) {
     const t = layer.transform
     ctx.translate(t.x, t.y)

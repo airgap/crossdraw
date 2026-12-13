@@ -71,6 +71,7 @@ import { GradientEditor, createDefaultGradient } from '@/ui/gradient-editor'
 import { PerspectivePanel } from '@/ui/perspective-panel'
 import { applyBackgroundRemovalFilter } from '@/filters/apply-background-removal'
 import type { BackgroundRemovalParams } from '@/filters/background-removal'
+import { textGuides } from '@/tools/text-on-path'
 import { generateRectangle } from '@/tools/shapes'
 import { WIDTH_PRESETS, WIDTH_PRESET_LABELS, matchWidthPreset } from '@/render/variable-stroke'
 import {
@@ -283,6 +284,12 @@ export function PropertiesPanel() {
   const selectedLayer =
     artboard && selection.layerIds.length > 0 ? findLayerDeep(artboard.layers, selection.layerIds[0]!) : undefined
 
+  const guides =
+    selectedLayer?.type === 'text' && selectedLayer.textMode !== 'area' ? [...textGuides(artboard!.layers)] : []
+  const activeGuide =
+    selectedLayer?.type === 'text'
+      ? guides.find(({ guide }) => guide.id === selectedLayer.pathReference)?.guide
+      : undefined
   const bounds =
     selectedLayer && artboard && ['vector', 'group', 'raster'].includes(selectedLayer.type)
       ? getLayerBBox(selectedLayer, artboard)
@@ -764,36 +771,31 @@ export function PropertiesPanel() {
                       }
                     >
                       <option value="">None</option>
-                      {artboard.layers
-                        .filter((l) => l.type === 'vector')
-                        .map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}
-                          </option>
-                        ))}
+                      {guides.map(({ guide, parents }) => (
+                        <option key={guide.id} value={guide.id}>
+                          {[...parents, guide].map((layer) => layer.name).join(' / ')}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 )}
-                {selectedLayer.pathReference &&
-                  artboard.layers.map((guide) =>
-                    guide.type === 'vector' && guide.id === selectedLayer.pathReference && guide.paths.length > 1 ? (
-                      <label key={guide.id} style={rowStyle}>
-                        Subpath
-                        <select
-                          value={selectedLayer.pathIndex ?? 0}
-                          onChange={(e) =>
-                            updateLayer(artboard.id, selectedLayer.id, { pathIndex: Number(e.target.value) })
-                          }
-                        >
-                          {guide.paths.map((path, i) => (
-                            <option key={path.id} value={i}>
-                              Path {i + 1}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : null,
-                  )}
+                {activeGuide && activeGuide.paths.length > 1 && (
+                  <label style={rowStyle}>
+                    Subpath
+                    <select
+                      value={selectedLayer.pathIndex ?? 0}
+                      onChange={(e) =>
+                        updateLayer(artboard.id, selectedLayer.id, { pathIndex: Number(e.target.value) })
+                      }
+                    >
+                      {activeGuide.paths.map((path, i) => (
+                        <option key={path.id} value={i}>
+                          Path {i + 1}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {selectedLayer.pathReference && (
                   <label style={rowStyle}>
                     Start

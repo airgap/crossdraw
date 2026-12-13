@@ -7,7 +7,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 import { getWorkspacePresets, saveWorkspacePreset, loadWorkspacePreset, resetWorkspace } from '@/ui/workspace-presets'
 import { isElectron, electronOpen } from '@/io/electron-bridge'
-import { openFile, openFileAsDocument } from '@/io/open-file'
+import { openDesignBuffer, openFile, openFileAsDocument } from '@/io/open-file'
 import { deleteSelection, duplicateSelection, copyLayers, pasteLayers, cutLayers } from '@/tools/clipboard'
 import { copyStyle, pasteStyle } from '@/tools/style-clipboard'
 import { bringToFront, bringForward, sendBackward, sendToBack, flipHorizontal, flipVertical } from '@/tools/layer-ops'
@@ -22,7 +22,7 @@ import { isAIEnabled } from '@/ui/panels/panel-registry'
 import type { TextLayer } from '@/types'
 import { addToast } from '@/ui/toast'
 import { getRecentFiles, clearRecentFiles } from '@/io/recent-files'
-import { decodeDocument } from '@/io/file-format'
+import { prepareDocumentReplacement } from '@/io/file-format'
 import { resetOnboarding } from '@/ui/onboarding'
 
 // ── Lazy imports — loaded on-demand when menu items are clicked ──
@@ -123,15 +123,7 @@ async function openRecentFilePath(path: string) {
       const ext = path.split('.').pop()?.toLowerCase()
 
       if (ext === 'crow') {
-        const doc = decodeDocument(data)
-        useEditorStore.setState({
-          document: doc,
-          history: [],
-          historyIndex: -1,
-          selection: { layerIds: [] },
-          isDirty: false,
-          filePath: path,
-        })
+        openDesignBuffer(data, path)
       } else {
         const name = path.split(/[/\\]/).pop() || 'file'
         const mimeMap: Record<string, string> = {
@@ -274,13 +266,17 @@ function buildMenus(): MenuDef[] {
               const doc = await importSketch(buffer)
               const title = file.name.replace(/\.[^.]+$/, '') || 'Sketch Import'
               doc.metadata.title = title
+              prepareDocumentReplacement()
               useEditorStore.setState({
                 document: doc,
                 history: [],
                 historyIndex: -1,
                 selection: { layerIds: [] },
-                isDirty: false,
+                isDirty: true,
                 filePath: null,
+                cloudFileId: null,
+                activeTabId: 'overview',
+                tabViewports: {},
               })
             } catch (err) {
               console.error('Sketch import failed:', err)
@@ -303,13 +299,17 @@ function buildMenus(): MenuDef[] {
               return
             }
             doc.metadata.title = 'Figma Import'
+            prepareDocumentReplacement()
             useEditorStore.setState({
               document: doc,
               history: [],
               historyIndex: -1,
               selection: { layerIds: [] },
-              isDirty: false,
+              isDirty: true,
               filePath: null,
+              cloudFileId: null,
+              activeTabId: 'overview',
+              tabViewports: {},
             })
           } catch (err) {
             console.error('Figma paste failed:', err)

@@ -10,6 +10,7 @@
   "writeFingerError": "Could not save finger drawing preference.",
   "listError": "Could not list drafts.",
   "openError": "Could not open draft.",
+  "memoryOnly": "Unsaved • keep open and save a copy",
   "draftTitle": "Local recovery drafts",
   "draftHint": "Drafts stay on this device. Save a .crow file to keep a separate copy.",
   "draftConnected": "Leave the shared document before opening a local draft.",

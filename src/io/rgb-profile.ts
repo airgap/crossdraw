@@ -79,7 +79,20 @@ export function workingProfile(
 
 let engine: ReturnType<typeof import('lcms-wasm').instantiate> | undefined
 
-export async function convertForPrint(image: ImageData, source: Uint8Array, printer: Uint8Array, proof = false) {
+export function convertForPrint(image: ImageData, source: Uint8Array, printer: Uint8Array, proof = false) {
+  return transformPrintPixels(image.data, printer, source, proof)
+}
+
+export function convertFromPrint(inks: Uint8ClampedArray, printer: Uint8Array) {
+  return transformPrintPixels(inks, printer, null, true)
+}
+
+async function transformPrintPixels(
+  pixels: Uint8ClampedArray,
+  printer: Uint8Array,
+  source: Uint8Array | null,
+  displayRGB: boolean,
+) {
   const { instantiate, TYPE_RGBA_8, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC } = await import('lcms-wasm')
   if (!engine) {
     const url = (await import('lcms-wasm/dist/lcms.wasm?url')).default
@@ -88,7 +101,7 @@ export async function convertForPrint(image: ImageData, source: Uint8Array, prin
   const cms = await engine
   const profiles: number[] = []
   const transforms: number[] = []
-  const bytes = Math.min(1024 * 1024, image.data.byteLength)
+  const bytes = Math.min(1024 * 1024, pixels.byteLength)
   // Both layouts use four bytes per pixel. The binding's JS wrapper counts the
   // input alpha channel again when computing the size of the CMYK output.
   const input = cms._malloc(2 * bytes)
@@ -117,29 +130,34 @@ export async function convertForPrint(image: ImageData, source: Uint8Array, prin
     }
   }
   try {
-    const rgb = open(source, 'RGB')
     const cmyk = open(printer, 'CMYK')
-    const print = cms.cmsCreateTransform(rgb, TYPE_RGBA_8, cmyk, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC, 0)
-    if (!print) throw new Error('The printer profile does not support RGB to CMYK conversion')
-    transforms.push(print)
-    if (proof) {
+    if (source) {
+      const rgb = open(source, 'RGB')
+      const print = cms.cmsCreateTransform(rgb, TYPE_RGBA_8, cmyk, TYPE_CMYK_8, INTENT_RELATIVE_COLORIMETRIC, 0)
+      if (!print) throw new Error('The printer profile does not support RGB to CMYK conversion')
+      transforms.push(print)
+    }
+    if (displayRGB) {
       const display = cms.cmsCreate_sRGBProfile()
       if (!display) throw new Error('Cannot create the sRGB proof profile')
       profiles.push(display)
       const preview = cms.cmsCreateTransform(cmyk, TYPE_CMYK_8, display, TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, 0)
-      if (!preview) throw new Error('The printer profile does not support soft proofing')
+      if (!preview) throw new Error('The printer profile does not support CMYK to sRGB conversion')
       transforms.push(preview)
     }
-    const result = new Uint8Array(image.data.byteLength)
+    const result = new Uint8Array(pixels.byteLength)
     for (let start = 0; start < result.length; start += bytes) {
-      const chunk = image.data.subarray(start, start + bytes)
+      const chunk = pixels.subarray(start, start + bytes)
       cms.HEAPU8.set(chunk, input)
-      cms._cmsDoTransform(print, input, output, chunk.length / 4)
-      if (proof) cms._cmsDoTransform(transforms[1]!, output, input, chunk.length / 4)
-      const pos = proof ? input : output
-      result.set(cms.HEAPU8.subarray(pos, pos + chunk.length), start)
+      let from = input,
+        to = output
+      for (const transform of transforms) {
+        cms._cmsDoTransform(transform, from, to, chunk.length / 4)
+        ;[from, to] = [to, from]
+      }
+      result.set(cms.HEAPU8.subarray(from, from + chunk.length), start)
     }
-    if (proof) for (let i = 3; i < result.length; i += 4) result[i] = 255
+    if (displayRGB) for (let i = 3; i < result.length; i += 4) result[i] = 255
     return result
   } finally {
     transforms.forEach((t) => cms.cmsDeleteTransform(t))

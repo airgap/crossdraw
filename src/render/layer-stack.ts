@@ -4,10 +4,11 @@ import { applyFilterLayerToCanvas } from '@/effects/filter-layer'
 import { segmentsToPath2D } from '@/math/path'
 import { compositeImageData, isCustomBlendMode } from '@/render/blend-modes'
 import { acquireCanvas, releaseCanvas } from '@/render/canvas-pool'
-import type { Layer, Transform } from '@/types'
+import { textGuides } from '@/tools/text-on-path'
+import type { Layer, Transform, VectorLayer } from '@/types'
 
 type Context = OffscreenCanvasRenderingContext2D
-type Paint = (ctx: Context, layer: Layer) => void
+type Paint = (ctx: Context, layer: Layer, guide?: VectorLayer) => void
 
 function buffer(ctx: Context) {
   const { width, height } = ctx.canvas
@@ -98,7 +99,13 @@ function composite(ctx: Context, result: Context, layer: Layer) {
 }
 
 /** Coordinates stay in the artboard's pixel space so even deeply nested adjustments see the correct backdrop. */
-export function compositeLayers(ctx: Context, layers: Layer[], paint: Paint, ancestors: Transform[] = []) {
+export function compositeLayers(
+  ctx: Context,
+  layers: Layer[],
+  paint: Paint,
+  ancestors: Transform[] = [],
+  root = { layers, ancestors },
+) {
   const { width, height } = ctx.canvas
   for (let i = 0; i < layers.length; ) {
     const layer = layers[i++]!
@@ -116,6 +123,7 @@ export function compositeLayers(ctx: Context, layers: Layer[], paint: Paint, anc
       ? masked || layer.opacity !== 1
       : styled || layer.type === 'group' || clipped || masked || isCustomBlendMode(layer.blendMode)
     const target = isolate ? buffer(ctx) : ctx
+    let placement = ancestors
     if (isolate && modifiesBackdrop) target.drawImage(ctx.canvas, 0, 0)
     if (layer.type === 'adjustment') {
       const image = target.getImageData(0, 0, width, height)
@@ -124,18 +132,34 @@ export function compositeLayers(ctx: Context, layers: Layer[], paint: Paint, anc
     } else if (layer.type === 'filter') {
       applyFilterLayerToCanvas(target, layer, width, height)
     } else if (layer.type === 'group') {
-      compositeLayers(target, layer.children, paint, [...ancestors, layer.transform])
+      compositeLayers(target, layer.children, paint, [...ancestors, layer.transform], root)
     } else {
+      let guide: VectorLayer | undefined
+      if (layer.type === 'text' && layer.pathReference) {
+        for (const candidate of textGuides(root.layers)) {
+          if (candidate.guide.id !== layer.pathReference) continue
+          if (candidate.guide.paths[layer.pathIndex ?? 0]) {
+            // The guide owns placement. Keep export scale and the text's own compositing order.
+            placement = [...root.ancestors, ...candidate.parents.map((group) => group.transform)]
+            guide = candidate.guide
+          }
+          break
+        }
+      }
       target.save()
-      transform(target, ancestors)
-      paint(target, isolate ? { ...layer, opacity: 1, blendMode: 'normal', mask: undefined, effects: [] } : layer)
+      transform(target, placement)
+      paint(
+        target,
+        isolate ? { ...layer, opacity: 1, blendMode: 'normal', mask: undefined, effects: [] } : layer,
+        guide,
+      )
       target.restore()
     }
     if (!isolate) continue
     if (styled) {
       // Effects use the composited silhouette, before sibling clipping and the layer's own mask.
       target.save()
-      transform(target, ancestors)
+      transform(target, placement)
       const matrix = target.getTransform()
       target.restore()
       const scale = Math.hypot(matrix.a, matrix.b)
@@ -175,7 +199,7 @@ export function compositeLayers(ctx: Context, layers: Layer[], paint: Paint, anc
           for (let p = 3; p < pixels.length; p += 4) pixels[p] = 255
           target.putImageData(image, 0, 0)
           for (let j = clipStart; j < i; j++) {
-            compositeLayers(target, [{ ...layers[j]!, clipToBelow: false }], paint, ancestors)
+            compositeLayers(target, [{ ...layers[j]!, clipToBelow: false }], paint, ancestors, root)
           }
           pixels.set(target.getImageData(0, 0, width, height).data)
           for (let p = 3; p < pixels.length; p += 4) pixels[p] = base[p]!

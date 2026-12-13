@@ -3830,7 +3830,7 @@ export function Viewport() {
 
 // ─── Layer rendering ──────────────────────────────────────────
 
-function renderLayer(ctx: CanvasRenderingContext2D, layer: Layer) {
+function renderLayer(ctx: CanvasRenderingContext2D, layer: Layer, guide?: VectorLayer) {
   if (!layer.visible) return
 
   // Apply animation overrides as temporary layer changes (non-mutating)
@@ -3882,7 +3882,7 @@ function renderLayer(ctx: CanvasRenderingContext2D, layer: Layer) {
         renderGroupLayer(offCtx as unknown as CanvasRenderingContext2D, effectiveLayer)
         break
       case 'text':
-        renderTextLayer(offCtx as unknown as CanvasRenderingContext2D, effectiveLayer)
+        renderTextLayer(offCtx as unknown as CanvasRenderingContext2D, effectiveLayer, guide)
         break
       case 'symbol-instance':
         renderSymbolInstanceLayer(offCtx as unknown as CanvasRenderingContext2D, effectiveLayer)
@@ -3921,7 +3921,7 @@ function renderLayer(ctx: CanvasRenderingContext2D, layer: Layer) {
         renderGroupLayer(ctx, effectiveLayer)
         break
       case 'text':
-        renderTextLayer(ctx, effectiveLayer)
+        renderTextLayer(ctx, effectiveLayer, guide)
         break
       case 'symbol-instance':
         renderSymbolInstanceLayer(ctx, effectiveLayer)
@@ -4015,16 +4015,15 @@ function isCJKChar(ch: string): boolean {
   )
 }
 
-function renderTextLayer(ctx: CanvasRenderingContext2D, layer: TextLayer) {
+function renderTextLayer(ctx: CanvasRenderingContext2D, layer: TextLayer, guide?: VectorLayer) {
   ctx.save()
-  const guide = layer.pathReference
-    ? useEditorStore
-        .getState()
-        .document.artboards.flatMap((a) => a.layers)
-        .find(
-          (candidate): candidate is VectorLayer => candidate.type === 'vector' && candidate.id === layer.pathReference,
-        )
-    : undefined
+  if (!guide && layer.pathReference)
+    guide = useEditorStore
+      .getState()
+      .document.artboards.flatMap((a) => a.layers)
+      .find(
+        (candidate): candidate is VectorLayer => candidate.type === 'vector' && candidate.id === layer.pathReference,
+      )
   if (!guide) applyTransform(ctx, layer.transform)
 
   const style = layer.fontStyle === 'italic' ? 'italic ' : ''
@@ -4411,8 +4410,8 @@ function renderRasterLayer(ctx: CanvasRenderingContext2D, layer: RasterLayer) {
   ctx.restore()
 }
 
-function paintStackLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer) {
-  renderLayerWithEffects(ctx as unknown as CanvasRenderingContext2D, layer, ctx.canvas.width, ctx.canvas.height)
+function paintStackLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Layer, guide?: VectorLayer) {
+  renderLayerWithEffects(ctx as unknown as CanvasRenderingContext2D, layer, ctx.canvas.width, ctx.canvas.height, guide)
 }
 
 function renderGroupLayer(ctx: CanvasRenderingContext2D, group: GroupLayer) {
@@ -4451,6 +4450,7 @@ function renderLayerWithEffects(
   layer: Layer,
   artboardWidth: number,
   artboardHeight: number,
+  guide?: VectorLayer,
 ) {
   if (!layer.visible) return
   if (layer.type === 'adjustment') return // handled separately
@@ -4572,7 +4572,7 @@ function renderLayerWithEffects(
     }
     releaseCanvas(temp)
   } else {
-    renderLayer(ctx, layer)
+    renderLayer(ctx, layer, guide)
   }
 }
 

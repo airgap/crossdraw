@@ -1,4 +1,6 @@
 import { describe, it, expect, afterAll } from 'bun:test'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { listDrafts, restoreLastDocument } from '@/io/session-persist'
 import { isElectron, electronOpen, electronSaveAs, setupElectronBridge } from '@/io/electron-bridge'
 import { useEditorStore } from '@/store/editor.store'
 
@@ -589,13 +591,24 @@ describe('setupElectronBridge', () => {
       },
     }
 
-    setupElectronBridge()
-
-    // Wait for the async checkRecovery to complete
-    await new Promise((resolve) => setTimeout(resolve, 50))
-
-    expect(useEditorStore.getState().document.id).toBe('recovery-doc')
-    expect(autosaveClearCalled).toBe(true)
+    const { indexedDB, IDBKeyRange: savedKeyRange } = globalThis
+    Object.assign(globalThis, { indexedDB: new IDBFactory(), IDBKeyRange })
+    try {
+      expect(await setupElectronBridge()).toBe(true)
+      expect(useEditorStore.getState().document.id).toBe('recovery-doc')
+      expect(autosaveClearCalled).toBe(true)
+      const drafts = await listDrafts()
+      expect(drafts).toHaveLength(1)
+      expect(drafts[0]!.id).not.toBe('recovery-doc')
+      useEditorStore.getState().newDocument()
+      expect(await restoreLastDocument()).toBe(true)
+      expect(useEditorStore.getState().document.id).toBe('recovery-doc')
+    } finally {
+      if (indexedDB === undefined) Reflect.deleteProperty(globalThis, 'indexedDB')
+      else Object.assign(globalThis, { indexedDB })
+      if (savedKeyRange === undefined) Reflect.deleteProperty(globalThis, 'IDBKeyRange')
+      else Object.assign(globalThis, { IDBKeyRange: savedKeyRange })
+    }
     ;(globalThis as any).confirm = () => false
     globalThis.window = saved
   })

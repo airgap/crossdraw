@@ -48,7 +48,7 @@ test('ICC assignment survives PNG and TIFF for each RGB working space', async ()
     const embedded = extractICCFromPNG(new Uint8Array(await png.arrayBuffer()))!
     expect(embedded.data).toEqual(profile.data)
     expect(embedded.name).toEqual(profile.name)
-    const tif = readTIFF(encodeTIFF(sample, profile.data).buffer as ArrayBuffer)
+    const tif = await readTIFF(encodeTIFF(sample, profile.data).buffer as ArrayBuffer)
     expect(tif.iccProfile!.data).toEqual(profile.data)
     expect(tif.imageData.data).toEqual(sample.data)
   }
@@ -206,7 +206,9 @@ test('working profile survives save and reopen without expanding into a JSON byt
   expect(reexported.data).toBeInstanceOf(Uint8Array)
   expect(reexported.data).toEqual(profile.data)
   const sample = new ImageData(1, 1)
-  expect(readTIFF(encodeTIFF(sample, reexported.data).buffer as ArrayBuffer).iccProfile!.data).toEqual(profile.data)
+  expect((await readTIFF(encodeTIFF(sample, reexported.data).buffer as ArrayBuffer)).iccProfile!.data).toEqual(
+    profile.data,
+  )
   await expect(convertForPrint(sample, profile.data, profile.data)).rejects.toThrow('CMYK')
 })
 

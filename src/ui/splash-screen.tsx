@@ -1,10 +1,9 @@
 import { useLabel } from '@/i18n'
 import { useState, useEffect, useCallback } from 'react'
-import { openFile, openFileAsDocument } from '@/io/open-file'
+import { openDesignBuffer, openFile, openFileAsDocument } from '@/io/open-file'
 import { NewDocumentModal } from '@/ui/new-document-modal'
 import { useEditorStore } from '@/store/editor.store'
 import { getRecentFiles, clearRecentFiles, type RecentFileEntry } from '@/io/recent-files'
-import { decodeDocument } from '@/io/file-format'
 import { newDocumentFromClipboardBlob } from '@/tools/import-image'
 
 // ── Relative time formatter ──
@@ -46,15 +45,7 @@ async function openRecentByPath(entry: RecentFileEntry) {
       const ext = entry.path.split('.').pop()?.toLowerCase()
 
       if (ext === 'crow') {
-        const doc = decodeDocument(data)
-        useEditorStore.setState({
-          document: doc,
-          history: [],
-          historyIndex: -1,
-          selection: { layerIds: [] },
-          isDirty: false,
-          filePath: entry.path,
-        })
+        openDesignBuffer(data, entry.path)
       } else {
         // For images / SVGs, wrap in a File and reuse generic open
         const name = entry.path.split(/[/\\]/).pop() || 'file'

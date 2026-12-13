@@ -10,6 +10,7 @@
   "writeFingerError": "No se pudo guardar la preferencia de dibujo con el dedo.",
   "listError": "No se pudo obtener la lista de borradores.",
   "openError": "No se pudo abrir el borrador.",
+  "memoryOnly": "Sin guardar • mantén la aplicación abierta y guarda una copia",
   "draftTitle": "Borradores locales de recuperación",
   "draftHint": "Los borradores se quedan en este dispositivo. Guarda un archivo .crow para conservar una copia aparte.",
   "draftConnected": "Sal del documento compartido antes de abrir un borrador local.",
