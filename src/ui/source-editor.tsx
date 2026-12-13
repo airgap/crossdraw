@@ -1,3 +1,4 @@
+import { workingProfile } from '@/io/rgb-profile'
 import { editableSmartObject } from '@/layers/linked-sources'
 import { translateLabel, useLabel } from '@/i18n'
 import { useEffect, useRef, useState } from 'react'
@@ -19,6 +20,8 @@ import { addToast } from '@/ui/toast'
 type Editable = SmartObjectLayer | RasterLayer
 
 export type ProjectFrame = HTMLIFrameElement & {
+  sourceCommand?: (action: 'undo' | 'redo' | 'save' | 'zoom-in' | 'zoom-out' | 'zoom-fit') => void
+  targetProfile: Uint8Array
   sourceProject: string
   sourceLinked: boolean
   applyProject: (buffer: ArrayBuffer, pixels: ImageData) => void
@@ -36,6 +39,8 @@ function editProject(layer: SmartObjectLayer, project: string) {
   const frame = document.createElement('iframe') as ProjectFrame
   frame.style.cssText = 'border:0;width:100%;height:100%;display:block'
   frame.title = title
+  const parent = useEditorStore.getState().document.metadata
+  frame.targetProfile = workingProfile(parent).data
   frame.sourceProject = project
   frame.sourceLinked = layer.sourceType === 'linked'
   frame.cancelProject = () => dialog.close()
@@ -47,7 +52,14 @@ function editProject(layer: SmartObjectLayer, project: string) {
   frame.applyProject = (buffer, pixels) => {
     const board = getActiveArtboard()
     const state = useEditorStore.getState()
-    if (!dialog.open || !board || state.readOnlyMode || editableSmartObject(board.layers, layer.id) !== layer)
+    if (
+      !dialog.open ||
+      !board ||
+      state.readOnlyMode ||
+      state.document.metadata.colorspace !== parent.colorspace ||
+      state.document.metadata.iccProfile !== parent.iccProfile ||
+      editableSmartObject(board.layers, layer.id) !== layer
+    )
       throw new Error(translateLabel('The drawing changed while editing the source.'))
     const next = updateSmartObject(layer, imageDataToBase64(pixels), pixels.width, pixels.height)
     state.updateLayer(board.id, layer.id, {

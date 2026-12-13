@@ -118,7 +118,7 @@ function open(
 
 // Reuse one transform while the source profile is assigned. The display buffer is
 // disposable, while document pixels and color picks stay in working RGB.
-export async function displayTransform(profile: Uint8Array) {
+export async function displayTransform(profile: Uint8Array, destination?: Uint8Array) {
   const { TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, cmsFLAGS_COPY_ALPHA } = await import('lcms-wasm')
   const cms = await colorEngine()
   const profiles: number[] = []
@@ -128,9 +128,9 @@ export async function displayTransform(profile: Uint8Array) {
   let transform: number
   try {
     const rgb = open(cms, profiles, profile, 'RGB')
-    const display = cms.cmsCreate_sRGBProfile()
+    const display = destination ? open(cms, profiles, destination, 'RGB') : cms.cmsCreate_sRGBProfile()
     if (!display) throw new Error('Cannot create the sRGB preview profile')
-    profiles.push(display)
+    if (!destination) profiles.push(display)
     transform = cms.cmsCreateTransform(
       rgb,
       TYPE_RGBA_8,
@@ -159,6 +159,17 @@ export async function displayTransform(profile: Uint8Array) {
       cms.cmsDeleteTransform(transform)
       cms._free(buffer)
     },
+  }
+}
+
+// Smart objects keep the editable project in its own profile. Only composite pixels belong to the parent space.
+export async function convertPreview(image: ImageData, source: Uint8Array, destination: Uint8Array) {
+  if (source.length === destination.length && source.every((v, i) => v === destination[i])) return
+  const transform = await displayTransform(source, destination)
+  try {
+    transform.apply(image.data)
+  } finally {
+    transform.close()
   }
 }
 

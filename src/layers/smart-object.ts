@@ -292,18 +292,25 @@ export function rasterizeToRasterLayer(smartObj: SmartObjectLayer): RasterLayer 
  * Encode ImageData to a base64 data string (raw RGBA bytes encoded as base64).
  */
 export function imageDataToBase64(imageData: ImageData): string {
-  return encodeSource(imageData.data)
+  return encodeBytes(imageData.data)
 }
 
+const maxEncodedSource = 128 * 1024 * 1024
+
 export function decodeSource(value: string) {
-  if (value.length > 128 * 1024 * 1024) throw Error('Oversized embedded source')
+  if (value.length > maxEncodedSource) throw Error('Oversized embedded source')
   const binary = atob(value)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
   return bytes
 }
 
-export function encodeSource(bytes: Uint8ClampedArray | Uint8Array) {
+export function encodeSource(bytes: Uint8Array) {
+  if (Math.ceil(bytes.byteLength / 3) * 4 > maxEncodedSource) throw Error('Oversized embedded source')
+  return encodeBytes(bytes)
+}
+
+function encodeBytes(bytes: Uint8ClampedArray | Uint8Array) {
   const parts: string[] = []
   for (let i = 0; i < bytes.length; i += 24576) parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))))
   return parts.join('')

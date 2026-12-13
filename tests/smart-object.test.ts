@@ -561,3 +561,7 @@ test('embedded project bytes survive base64 chunk boundaries, empty tails and hi
   }
   expect(() => decodeSource('%%%')).toThrow()
 })
+
+test('oversized layered sources fail before committing unreadable base64', () => {
+  expect(() => encodeSource(new Uint8Array(96 * 1024 * 1024 + 1))).toThrow('Oversized embedded source')
+})

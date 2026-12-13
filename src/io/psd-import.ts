@@ -919,17 +919,22 @@ async function readPSD(
         const bytes = linked.get(info.placedLayer.id)
         if (bytes) {
           const { importPlaced } = await import('./psd-smart')
-          const source = await importPlaced(info.placedLayer, bytes, budget, (buf, pixels) =>
-            readPSD(
-              buf,
-              review
-                ? (messages) => {
-                    for (const message of messages) warnings.add(message)
-                    return true
-                  }
-                : undefined,
-              pixels,
-            ),
+          const source = await importPlaced(
+            info.placedLayer,
+            bytes,
+            budget,
+            iccProfile?.data ?? workingProfile({ colorspace: 'srgb' }).data,
+            (buf, pixels) =>
+              readPSD(
+                buf,
+                review
+                  ? (messages) => {
+                      for (const message of messages) warnings.add(message)
+                      return true
+                    }
+                  : undefined,
+                pixels,
+              ),
           )
           if (source) {
             editable = { ...common, ...source }

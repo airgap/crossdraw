@@ -323,3 +323,45 @@ test('embedded PSD projects keep their own raster chunks during export, cancella
     deleteRasterData(imageChunkId)
   }
 })
+
+test('a Display P3 source keeps original pixels while its smart preview uses the parent profile', async () => {
+  const pixel = new ImageData(Uint8ClampedArray.of(203, 97, 83, 255), 1, 1)
+  const inside = drawing({
+    ...common,
+    type: 'raster',
+    name: 'Swatch',
+    id: 'plate',
+    imageChunkId: 'plate-rgb',
+    width: 1,
+    height: 1,
+  })
+  inside.metadata.colorspace = 'p3'
+  const project = Buffer.from(encodeDocument(inside, () => pixel)).toString('base64')
+  const cache = new ImageData(128, 64)
+  const offset = (8 * 128 + 4) * 4
+  for (const colorspace of ['srgb', 'p3'] as const) {
+    // Relative colorimetric reference from ImageCms.
+    const expected = colorspace === 'srgb' ? [218, 89, 77, 255] : [...pixel.data]
+    cache.data.set(expected, offset)
+    const doc = drawing({
+      ...common,
+      type: 'smart-object',
+      sourceType: 'embedded',
+      cachedWidth: 128,
+      cachedHeight: 64,
+      name: 'Swatches',
+      id: 'placed',
+      embeddedData: { format: 'psd', project, data: imageDataToBase64(cache), originalWidth: 128, originalHeight: 64 },
+    })
+    doc.metadata.colorspace = colorspace
+    const copy = await importPSD(await exportArtboardToPSD(doc))
+    const placed = copy.artboards[0]!.layers[0]!
+    if (placed.type !== 'smart-object' || !placed.embeddedData?.project) throw Error('Lost embedded project')
+    expect([...smartObjectSource(placed)!.data.slice(offset, offset + 4)]).toEqual(expected)
+    const nested = parseDocument(Uint8Array.from(Buffer.from(placed.embeddedData.project, 'base64')).buffer)
+    const layer = nested.document.artboards[0]!.layers[0]!
+    if (layer.type !== 'raster') throw Error('Lost source plate')
+    expect(nested.document.metadata.iccProfile?.name).toBe('Display P3')
+    expect([...nested.chunks[layer.imageChunkId]!.data]).toEqual([...pixel.data])
+  }
+})

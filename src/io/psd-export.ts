@@ -374,7 +374,12 @@ async function checkLayers(
   adjustments: Map<Layer, ReturnType<typeof adjustmentBlock>>,
   vectorMasks: Map<Layer, Uint8Array>,
   board: Artboard,
-  context: { native: Map<Layer, ReturnType<typeof encodeTag>[]>; files: LinkedFile[]; textIndex: number },
+  context: {
+    native: Map<Layer, ReturnType<typeof encodeTag>[]>
+    files: LinkedFile[]
+    textIndex: number
+    profile: ReturnType<typeof workingProfile>
+  },
   embedded: boolean,
   parents: GroupLayer[] = [],
 ) {
@@ -432,7 +437,7 @@ async function checkLayers(
       const { exportPlaced } = await import('./psd-smart')
       const x = parents.reduce((n, g) => n + g.transform.x, t.x)
       const y = parents.reduce((n, g) => n + g.transform.y, t.y)
-      const placedLayer = await exportPlaced(layer, x, y, files, (project) =>
+      const placedLayer = await exportPlaced(layer, x, y, files, context.profile, (project) =>
         writePSD(
           project,
           undefined,
@@ -567,10 +572,18 @@ async function writePSD(
   const vectorMasks = new Map<Layer, Uint8Array>()
   const native = new Map<Layer, ReturnType<typeof encodeTag>[]>()
   const files: LinkedFile[] = []
-  await checkLayers(layers, warnings, adjustments, vectorMasks, board, { native, files, textIndex: 0 }, embedded)
+  const profile = workingProfile(doc.metadata)
+  await checkLayers(
+    layers,
+    warnings,
+    adjustments,
+    vectorMasks,
+    board,
+    { native, files, textIndex: 0, profile },
+    embedded,
+  )
   const layout = writeLayoutResources(board, warnings)
-  const profile = workingProfile(doc.metadata).data
-  psdRGBProfile(profile)
+  psdRGBProfile(profile.data)
   if (
     doc.metadata.dpi !== undefined &&
     (!Number.isFinite(doc.metadata.dpi) ||
@@ -605,9 +618,9 @@ async function writePSD(
   w.ascii('8BIM')
   w.u16(1039)
   w.u16(0)
-  w.u32(profile.length)
-  w.append(profile)
-  if (profile.length % 2) w.u8(0)
+  w.u32(profile.data.length)
+  w.append(profile.data)
+  if (profile.data.length % 2) w.u8(0)
   for (const { id, bytes } of layout) {
     w.ascii('8BIM')
     w.u16(id)

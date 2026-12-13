@@ -1,3 +1,5 @@
+import { convertPreview, workingProfile } from '@/io/rgb-profile'
+import { extractICCFromPNG, embedPNGProfile } from '@/io/icc-profile'
 import JpegEmbedder from 'pdf-lib/es/core/embedders/JpegEmbedder'
 import { PNG } from 'pdf-lib/es/utils/png'
 import type { LinkedFile, PlacedLayer } from 'ag-psd'
@@ -52,15 +54,20 @@ export async function exportPlaced(
   x: number,
   y: number,
   files: LinkedFile[],
+  profile: ReturnType<typeof workingProfile>,
   write: (doc: DesignDocument) => Promise<ArrayBuffer>,
 ) {
   const source = smartObjectSource(layer)
   if (!source) throw Error('Missing smart object pixels')
   const { width, height } = source
   const project = layer.embeddedData!.project
-  const data = project
-    ? await exportProject(project, write)
-    : decodeSource(imageDataToBase64PNG(source, width, height).split(',')[1]!)
+  let data: Uint8Array
+  if (project) data = await exportProject(project, write)
+  else {
+    const bytes = decodeSource(imageDataToBase64PNG(source, width, height).split(',')[1]!)
+    const png = await embedPNGProfile(new Blob([bytes]), profile)
+    data = new Uint8Array(await png.arrayBuffer())
+  }
   if (data.length > 64 * 1024 * 1024) throw Error('Oversized embedded PSD source')
   const id = crypto.randomUUID()
   // Keep only the embedded copy. A local file path must never be written into the exchanged document.
@@ -82,6 +89,7 @@ export async function importPlaced(
   placed: PlacedLayer,
   data: Uint8Array,
   budget: { bytes: number },
+  parent: Uint8Array,
   read: (buf: ArrayBuffer, pending: Map<string, ImageData>) => Promise<DesignDocument>,
 ) {
   const { transform: t, warp } = placed
@@ -127,6 +135,7 @@ export async function importPlaced(
   if (!width || !height || width * height > 16 * 1024 * 1024 || budget.bytes < 0)
     throw Error('Oversized PSD smart object')
   let pixels: ImageData, project: string | undefined
+  let source = workingProfile({ colorspace: 'srgb' }).data
   if (jpeg) {
     const bitmap = await createImageBitmap(new Blob([data.slice()], { type: 'image/jpeg' }), {
       imageOrientation: 'none',
@@ -141,6 +150,7 @@ export async function importPlaced(
       bitmap.close()
     }
   } else if (png) {
+    source = extractICCFromPNG(data)?.data ?? source
     const image = PNG.load(data.slice())
     const bytes = new Uint8ClampedArray(width * height * 4)
     for (let i = 0, j = 0; i < bytes.length; i += 4, j += 3) {
@@ -153,6 +163,7 @@ export async function importPlaced(
   } else {
     const pending = new Map<string, ImageData>()
     const nested = await read(data.slice().buffer, pending)
+    source = workingProfile(nested.metadata).data
     const encoded = encodeDocument(nested, (id) => pending.get(id))
     budget.bytes -= encoded.byteLength
     if (budget.bytes < 0) throw Error('Oversized nested PSD layers')
@@ -165,6 +176,7 @@ export async function importPlaced(
       for (const id of pending.keys()) deleteRasterData(id)
     }
   }
+  await convertPreview(pixels, source, parent)
   const embeddedData: SmartObjectLayer['embeddedData'] = {
     format: project ? 'psd' : 'png',
     data: imageDataToBase64(pixels),

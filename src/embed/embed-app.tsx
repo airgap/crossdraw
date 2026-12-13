@@ -1,3 +1,5 @@
+import { getTextEditState } from '@/tools/text-edit'
+import { convertPreview, workingProfile } from '@/io/rgb-profile'
 import { decodeSource } from '@/layers/smart-object'
 import type { ProjectFrame } from '@/ui/source-editor'
 import { loadDocumentFonts } from '@/fonts/loader'
@@ -423,12 +425,11 @@ export function EmbedApp() {
         if (doc.artboards.length !== 1 || board.isInfinite)
           throw new Error(tr('The source must contain one finite artboard.'))
         const canvas = await renderArtboardCanvas(board)
+        const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+        await convertPreview(pixels, workingProfile(doc.metadata).data, source.targetProfile)
         if (useEditorStore.getState().document !== doc)
           throw new Error(tr('The drawing changed while editing the source.'))
-        source.applyProject(
-          encodeDocument(doc),
-          canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height),
-        )
+        source.applyProject(encodeDocument(doc), pixels)
         return
       }
       if (mode !== 'attachment') return sendProject()
@@ -455,7 +456,26 @@ export function EmbedApp() {
       }
     }
     window.addEventListener('keydown', handleSave, true)
-    return () => window.removeEventListener('keydown', handleSave, true)
+    if (source && ready) {
+      source.sourceCommand = (action) => {
+        if (document.querySelector('dialog[open], [aria-modal="true"]')) return
+        const state = useEditorStore.getState()
+        if (action === 'save') return void onDone()
+        if (action === 'undo' || action === 'redo') {
+          if (getTextEditState().active || document.activeElement?.matches('input,textarea,[contenteditable=true]'))
+            return
+          return state[action]()
+        }
+        if (action === 'zoom-fit') {
+          const rect = document.querySelector('#canvas')!.getBoundingClientRect()
+          state.zoomToFit(rect.width, rect.height)
+        } else state.setZoom(state.viewport.zoom * (action === 'zoom-in' ? 1.25 : 0.8))
+      }
+    }
+    return () => {
+      if (source) delete source.sourceCommand
+      window.removeEventListener('keydown', handleSave, true)
+    }
   })
 
   if (!ready) {

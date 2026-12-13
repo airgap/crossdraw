@@ -1,3 +1,4 @@
+import { workingProfile, convertPreview } from '@/io/rgb-profile'
 import { v4 as uuid } from 'uuid'
 import { translateLabel as tr } from '@/i18n'
 import { handles, smartLayers, editableSmartObject } from './linked-sources'
@@ -12,6 +13,16 @@ const refreshing = new Set<string>()
 const declined = new WeakMap<FileSystemFileHandle, string>()
 
 async function sourceImage(file: File) {
+  const parent = useEditorStore.getState().document.metadata
+  const source = await readSource(file)
+  await convertPreview(source.pixels, source.profile, workingProfile(parent).data)
+  const current = useEditorStore.getState().document.metadata
+  if (current.iccProfile !== parent.iccProfile || current.colorspace !== parent.colorspace)
+    throw new Error(tr('The drawing changed while placing the image.'))
+  return source
+}
+
+async function readSource(file: File) {
   const name = file.name.toLowerCase()
   if (name.endsWith('.psd') || name.endsWith('.svg')) {
     const { encodeDocument } = await import('@/io/file-format')
@@ -41,7 +52,12 @@ async function sourceImage(file: File) {
       if (!board.layers.length) throw new Error(tr('The source contains no editable layers.'))
       const canvas = await renderArtboardCanvas(board)
       const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
-      return { pixels, format, project: encodeSource(new Uint8Array(encodeDocument(converted))) }
+      return {
+        pixels,
+        format,
+        profile: workingProfile(converted.metadata).data,
+        project: encodeSource(new Uint8Array(encodeDocument(converted))),
+      }
     } finally {
       for (const id of rasterReferences(converted)) deleteRasterData(id)
     }
@@ -50,6 +66,26 @@ async function sourceImage(file: File) {
 }
 
 async function renderedImage(file: File) {
+  const profile = workingProfile({ colorspace: 'srgb' }).data
+  if (file.type === 'image/png' || /\.png$/i.test(file.name)) {
+    const { extractICCFromPNG } = await import('@/io/icc-profile')
+    const tagged = extractICCFromPNG(new Uint8Array(await file.arrayBuffer()))
+    if (tagged?.data) {
+      const bitmap = await createImageBitmap(file, { colorSpaceConversion: 'none' })
+      try {
+        const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
+        ctx.drawImage(bitmap, 0, 0)
+        return {
+          pixels: ctx.getImageData(0, 0, bitmap.width, bitmap.height),
+          format: 'png' as const,
+          project: undefined,
+          profile: tagged.data,
+        }
+      } finally {
+        bitmap.close()
+      }
+    }
+  }
   const url = URL.createObjectURL(file)
   try {
     const image = new Image()
@@ -58,7 +94,12 @@ async function renderedImage(file: File) {
     const canvas = new OffscreenCanvas(image.naturalWidth, image.naturalHeight)
     const ctx = canvas.getContext('2d')!
     ctx.drawImage(image, 0, 0)
-    return { pixels: ctx.getImageData(0, 0, canvas.width, canvas.height), format: 'png' as const, project: undefined }
+    return {
+      pixels: ctx.getImageData(0, 0, canvas.width, canvas.height),
+      format: 'png' as const,
+      project: undefined,
+      profile,
+    }
   } finally {
     URL.revokeObjectURL(url)
   }
