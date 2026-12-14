@@ -60,7 +60,11 @@ The standalone text library shapes supplied fonts and edits grapheme selections.
 cargo run --manifest-path native/text/Cargo.toml --locked --example shape -- 'Hello' /path/to/font.ttf
 ```
 
-The standalone color tool reads 8-bit PNG and TIFF with embedded profiles. Use an RGB monitor profile for display and a bidirectional CMYK printer profile for proofing. The output must be a new file. Sample the converted copy to inspect its channel values. The editor windows still assume sRGB. A soft proof cannot verify paper or ink behavior.
+The optional engine feature `color` and the WASM preview support explicit ICC conversion. `import_profiled` converts an RGB PNG or RGB/CMYK classic TIFF into a new sRGB paint layer at the origin. The image must fit the page. Imports allow at most 16 MiB per file and 8 MiB of paint across the project. Alpha is preserved. The source profile remains in the original file. Choose the destination profile again when exporting.
+
+`export_profiled` converts the current composite on white paper into tagged RGB PNG, RGB TIFF or CMYK TIFF. The output contains the exact destination ICC bytes. `soft_proof` returns an sRGB preview through a CMYK printer profile. `proof_sample` reports the original and preview RGBA values. Full-frame profile conversions are limited to 8,388,608 pixels. Ordinary PNG and TIFF exports keep their original behavior.
+
+The standalone color tool reads 8-bit PNG and classic TIFF with embedded profiles. Use an RGB monitor profile for display and a bidirectional CMYK printer profile for proofing. The output must be a new file. Sample the converted copy to inspect its channel values. The editor windows still assume sRGB. A soft proof cannot verify paper or ink behavior.
 
 ```sh
 cargo run --manifest-path native/color/Cargo.toml --locked -- convert source.png display-p3 copy.png

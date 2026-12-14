@@ -1,5 +1,7 @@
 //! The same document, input and preview pixels back each native host.
 mod checked;
+#[cfg(feature = "color")]
+pub mod color;
 mod construct;
 mod crow;
 mod effects;

@@ -13,6 +13,13 @@ const ink = new Ink(original)
 assert.equal(ink.width, 1024)
 assert.equal(ink.height, 768)
 const pixels = ink.pixels()
+assert.throws(() => ink.import_profiled(ink.png()), /color metadata/)
+assert.throws(() => ink.export_profiled(new Uint8Array(), 'jpeg'), /png or tiff/)
+assert.throws(() => ink.soft_proof(new Uint8Array()))
+for (const x of [-1, 2 ** 32, 0.5, undefined, null, '0']) {
+  assert.throws(() => ink.proof_sample(new Uint8Array(), x, 0), /pixel coordinate/)
+}
+assert.deepEqual(ink.pixels(), pixels)
 assert.equal(pixels.length, 1024 * 768 * 4)
 assert.ok(ink.undo())
 assert.notDeepEqual(ink.pixels(), pixels)

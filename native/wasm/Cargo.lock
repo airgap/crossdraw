@@ -93,11 +93,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdraw-color"
+version = "0.1.0"
+dependencies = [
+ "moxcms",
+ "png",
+ "tiff",
+]
+
+[[package]]
 name = "crossdraw-engine"
 version = "0.1.0"
 dependencies = [
  "base64",
  "crc32fast",
+ "crossdraw-color",
  "crossdraw-text",
  "flate2",
  "image",

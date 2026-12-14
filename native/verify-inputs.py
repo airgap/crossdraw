@@ -80,12 +80,15 @@ for host, triples in targets.items():
         pins["crossdraw-engine"] = native / "engine"
     if "crossdraw-engine" in pins:
         pins["crossdraw-text"] = native / "text"
+    if host in ("engine", "wasm"):
+        pins["crossdraw-color"] = native / "color"
     if host == "linux":
         pins["gravitas-ui"] = gravity / "shell/ui"
         pins["gravitas-xdg"] = gravity / "shell/xdg"
+    features = ["--features", "color"] if host == "engine" else []
     for target in triples:
         result = check_output(
-            [cargo, "metadata", "--frozen", "--format-version=1", "--filter-platform", target],
+            [cargo, "metadata", "--frozen", "--format-version=1", "--filter-platform", target, *features],
             cwd=root,
         )
         inventory = []

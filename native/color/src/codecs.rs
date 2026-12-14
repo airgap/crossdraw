@@ -6,6 +6,13 @@ use tiff::{
     tags::{ExtraSamples, Tag, Type, ValueBuffer},
 };
 
+const PNG_COLOR: &str =
+    "Expected one PNG ICC profile before the image data and no other color metadata";
+const TIFF_META: &str = "TIFF metadata is truncated, duplicated or conflicts with the ICC profile";
+// TransferFunction, WhitePoint, PrimaryChromaticities, YCbCrCoefficients, ReferenceBlackWhite
+// and the Exif IFD (ColorSpace) can each redefine what the ICC profile describes.
+const TIFF_COLOR_TAGS: [u16; 6] = [301, 318, 319, 529, 532, 34665];
+
 const PNG_CICP: &str = "PNG cICP conflicts with the ICC profile";
 const EXIF_MALFORMED: &str = "Malformed PNG eXIf";
 const INK_SET: u16 = 332;
@@ -89,6 +96,8 @@ fn check_exif(exif: &[u8]) -> Result<(), String> {
 fn check_png_metadata(bytes: &[u8]) -> Result<(), String> {
     let mut at = 8;
     let mut seen_exif = false;
+    let mut profile = false;
+    let mut data_started = false;
     loop {
         let header = bytes.get(at..at + 8).ok_or("Truncated PNG")?;
         let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -97,7 +106,10 @@ fn check_png_metadata(bytes: &[u8]) -> Result<(), String> {
             .and_then(|rest| rest.get(..len))
             .ok_or("Truncated PNG")?;
         match &header[4..] {
-            b"IEND" => return Ok(()),
+            b"IEND" if profile => return Ok(()),
+            b"iCCP" if !profile && !data_started => profile = true,
+            b"IDAT" => data_started = true,
+            b"IEND" | b"iCCP" | b"sRGB" | b"cHRM" | b"gAMA" => return Err(PNG_COLOR.into()),
             b"cICP" => return Err(PNG_CICP.into()),
             b"eXIf" => {
                 if seen_exif {
@@ -110,6 +122,41 @@ fn check_png_metadata(bytes: &[u8]) -> Result<(), String> {
         }
         at += 12 + len;
     }
+}
+
+// The TIFF decoder collapses duplicate tags into one value before exposing the IFD.
+// Other readers can select the opposite entry and interpret the same bytes differently.
+fn check_tiff_metadata(bytes: &[u8]) -> Result<(), String> {
+    let little = match bytes.get(..4) {
+        Some(b"II*\0") => true,
+        Some(b"MM\0*") => false,
+        _ => return Err("Expected a tagged PNG or classic TIFF".into()),
+    };
+    let word = |b: &[u8]| {
+        let bytes = [b[0], b[1]];
+        if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        }
+    };
+    let offset = bytes.get(4..8).ok_or(TIFF_META)?.try_into().unwrap();
+    let ifd = if little {
+        u32::from_le_bytes(offset)
+    } else {
+        u32::from_be_bytes(offset)
+    };
+    let directory = bytes.get(ifd as usize..).ok_or(TIFF_META)?;
+    let count = usize::from(word(directory.get(..2).ok_or(TIFF_META)?));
+    let entries = directory.get(2..2 + count * 12).ok_or(TIFF_META)?;
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries.chunks_exact(12) {
+        let tag = word(entry);
+        if !seen.insert(tag) || TIFF_COLOR_TAGS.contains(&tag) {
+            return Err(TIFF_META.into());
+        }
+    }
+    Ok(())
 }
 
 // The ICC tag uses TIFF type UNDEFINED. A bare byte slice writes type BYTE,
@@ -170,17 +217,22 @@ impl Image {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode_within(bytes, u32::MAX, u32::MAX)
+    }
+
+    pub fn decode_within(bytes: &[u8], width: u32, height: u32) -> Result<Self, String> {
         if bytes.len() > MAX_FILE {
             return Err("Input exceeds 64 MiB".into());
         }
         match bytes {
-            [137, 80, 78, 71, ..] => Self::decode_png(bytes),
-            [73, 73, ..] | [77, 77, ..] => Self::decode_tiff(bytes),
+            [137, 80, 78, 71, ..] => Self::decode_png(bytes, width, height),
+            [73, 73, ..] | [77, 77, ..] => Self::decode_tiff(bytes, width, height),
             _ => Err("Expected a tagged PNG or TIFF".into()),
         }
     }
 
-    fn decode_png(bytes: &[u8]) -> Result<Self, String> {
+    fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Self, String> {
+        check_png_metadata(bytes)?;
         let mut options = png::DecodeOptions::default();
         options.set_ignore_checksums(false);
         options.set_ignore_text_chunk(true);
@@ -189,6 +241,9 @@ impl Image {
         let mut reader = decoder.read_info().map_err(message)?;
         let info = reader.info();
         let (w, h) = (info.width, info.height);
+        if w > width || h > height {
+            return Err("The image does not fit on this page".into());
+        }
         let count = pixel_count(w, h)?;
         if info.animation_control.is_some()
             || info.bit_depth != png::BitDepth::Eight
@@ -200,7 +255,6 @@ impl Image {
                 "Expected one 8-bit RGB or RGBA image with an unambiguous ICC profile".into(),
             );
         }
-        check_png_metadata(bytes)?;
         let profile = Profile::from_icc(
             info.icc_profile
                 .as_deref()
@@ -216,7 +270,8 @@ impl Image {
         Self::from_channels(w, h, profile, alpha, pixels)
     }
 
-    fn decode_tiff(bytes: &[u8]) -> Result<Self, String> {
+    fn decode_tiff(bytes: &[u8], width: u32, height: u32) -> Result<Self, String> {
+        check_tiff_metadata(bytes)?;
         let mut limits = Limits::default();
         limits.decoding_buffer_size = MAX_PIXELS * 5;
         limits.ifd_value_size = MAX_ICC;
@@ -225,7 +280,14 @@ impl Image {
             .map_err(message)?
             .with_limits(limits);
         let (w, h) = decoder.dimensions().map_err(message)?;
+        if w > width || h > height {
+            return Err("The image does not fit on this page".into());
+        }
         pixel_count(w, h)?;
+        if matches!(decoder.find_tag_unsigned::<u16>(Tag::FillOrder).map_err(message)?, Some(n) if n != 1)
+        {
+            return Err("TIFF requires high-order bits first".into());
+        }
         if decoder.more_images()
             || matches!(decoder.find_tag_unsigned::<u16>(Tag::Orientation).map_err(message)?, Some(n) if n != 1)
             || matches!(decoder.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).map_err(message)?, Some(n) if n != 1)
@@ -368,6 +430,24 @@ mod tests {
     fn passes_metadata(bytes: &[u8]) {
         let decoded = Image::decode(bytes).unwrap();
         assert_eq!(decoded.pixels(), &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn ambiguous_color_metadata_is_rejected_before_conversion() {
+        assert_eq!(
+            error(&png_fixture(Some((b"gAMA", &45455u32.to_be_bytes())), None)),
+            PNG_COLOR
+        );
+        assert_eq!(error(&png_fixture(None, Some((b"sRGB", &[0])))), PNG_COLOR);
+        assert_eq!(
+            error(&png_fixture(None, Some((b"iCCP", b"late")))),
+            PNG_COLOR
+        );
+        assert_eq!(error(&cmyk_tiff(301, 1u16)), TIFF_META);
+        assert_eq!(
+            error(&cmyk_tiff(266, 2u16)),
+            "TIFF requires high-order bits first"
+        );
     }
 
     #[test]

@@ -767,3 +767,38 @@ impl LetteringCopy {
         self.0.export()
     }
 }
+
+#[wasm_bindgen]
+impl Ink {
+    pub fn import_profiled(&mut self, bytes: &[u8]) -> Result<usize, String> {
+        self.0.import_profiled(bytes)
+    }
+
+    pub fn export_profiled(&self, icc: &[u8], format: &str) -> Result<Vec<u8>, String> {
+        use crossdraw_engine::color::{Container, Profile};
+        let container = match format {
+            "png" => Container::Png,
+            "tiff" => Container::Tiff,
+            _ => return Err("Choose png or tiff".into()),
+        };
+        self.0.export_profiled(&Profile::from_icc(icc)?, container)
+    }
+
+    pub fn soft_proof(&self, printer: &[u8]) -> Result<Vec<u8>, String> {
+        self.0
+            .soft_proof(&crossdraw_engine::color::Profile::from_icc(printer)?)
+    }
+
+    pub fn proof_sample(
+        &self,
+        printer: &[u8],
+        x: &JsValue,
+        y: &JsValue,
+    ) -> Result<Vec<u8>, String> {
+        let (x, y) = (pixel_coordinate(x)?, pixel_coordinate(y)?);
+        Ok(self
+            .0
+            .proof_sample(&crossdraw_engine::color::Profile::from_icc(printer)?, x, y)?
+            .concat())
+    }
+}

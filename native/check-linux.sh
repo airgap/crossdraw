@@ -14,6 +14,8 @@ for crate in engine color text gpu windows android; do
     )
 done
 cargo test --manifest-path engine/Cargo.toml --frozen --example import_copies
+cargo clippy --manifest-path engine/Cargo.toml --frozen --all-targets --features color -- -D warnings
+cargo test --manifest-path engine/Cargo.toml --frozen --features color --test color
 ./linux/linux-cargo clippy --frozen --all-targets -- -D warnings
 ./linux/linux-cargo test --frozen
 cargo clippy --manifest-path windows/Cargo.toml --target x86_64-pc-windows-msvc --all-targets --frozen -- -D warnings

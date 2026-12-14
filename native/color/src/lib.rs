@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 pub const MAX_ICC: usize = 8 * 1024 * 1024;
 pub const MAX_FILE: usize = 64 * 1024 * 1024;
-const MAX_PIXELS: usize = 8 * 1024 * 1024;
+pub const MAX_PIXELS: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Model {
@@ -197,6 +197,10 @@ impl Image {
     pub fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
+    pub fn into_pixels(self) -> Vec<u8> {
+        self.pixels
+    }
+
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
