@@ -1,4 +1,4 @@
-use crossdraw_engine::{Blend, Drawing, PaintOptions, Recovery};
+use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 #[cfg(windows)]
@@ -130,6 +130,7 @@ pub enum Format {
     TransparentPng,
     Jpeg,
     Gif,
+    AnimatedGif,
     Webp,
     Tiff,
     Pdf,
@@ -205,10 +206,53 @@ impl Editor {
             return Ok(());
         }
         let i = self.drawing.new_raster()?;
+        self.select_paint(i);
+        Ok(())
+    }
+
+    pub fn paste(&mut self, png: &[u8]) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let i = self.drawing.paste_png(png)?;
+        self.select_paint(i);
+        Ok(())
+    }
+
+    fn select_paint(&mut self, i: usize) {
         self.point = None;
         self.selected_id = self.drawing.layer_id(i).map(str::to_owned);
         self.dirty = true;
         self.tool = Tool::Paint;
+    }
+
+    pub fn adjustment(&mut self, effect: Option<Adjustment>) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let Some(i) = self.selected_layer() else {
+            return Ok(());
+        };
+        let before = self.drawing.revision();
+        match effect {
+            Some(effect) => self.drawing.add_adjustment(i, effect)?,
+            None => self.drawing.clear_adjustments(i)?,
+        }
+        self.dirty |= self.drawing.revision() != before;
+        Ok(())
+    }
+
+    pub fn capture(&mut self, duration_ms: Option<u32>) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let before = self.drawing.revision();
+        if let Some(duration) = duration_ms {
+            self.drawing.capture_frame(duration)?;
+        } else {
+            self.drawing.clear_frames()?;
+        }
+        self.dirty |= self.drawing.revision() != before;
         Ok(())
     }
 
@@ -319,6 +363,10 @@ impl Editor {
         let blend = self.drawing.layer_blend(index).unwrap();
         if self.drawing.is_raster(index) || opacity != 1. || blend != Blend::Normal {
             label.push_str(&format!(" · {blend:?} {:.0}%", opacity * 100.));
+        }
+        let effects = self.drawing.adjustment_count(index);
+        if effects > 0 {
+            label.push_str(&format!(" · Effects {effects}"));
         }
         label
     }
@@ -529,6 +577,7 @@ impl Editor {
             Format::TransparentPng => self.drawing.transparent_png()?,
             Format::Jpeg => self.drawing.jpeg()?,
             Format::Gif => self.drawing.gif()?,
+            Format::AnimatedGif => self.drawing.animated_gif()?,
             Format::Webp => self.drawing.webp()?,
             Format::Tiff => self.drawing.tiff()?,
             Format::Pdf => self.drawing.pdf()?,
@@ -627,6 +676,144 @@ mod tests {
     }
     fn editor() -> Editor {
         Editor::new(Drawing::new(64, 32).unwrap())
+    }
+
+    #[test]
+    fn png_paste_and_adjustments_preserve_source_and_recover_edits() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let mut source = Drawing::new(2, 1)?;
+        source.set_brush(0x123456, 12.)?;
+        source.begin(0., 0., 1.);
+        assert!(source.end());
+        let png = source.transparent_png()?;
+        assert!(s.edit(|e| e.paste(&png[..png.len() / 2])).is_err());
+        assert!(!s.editor.dirty);
+        s.edit(|e| e.paste(&png))?;
+        assert_eq!(s.editor.paint_target(), Some(0));
+        assert_eq!(s.editor.tool, Tool::Paint);
+        let base = s.editor.drawing.pixels().to_vec();
+        assert_eq!(&base[..8], source.pixels());
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.layer_count(), 0);
+        s.editor.history(true);
+        assert_eq!(s.editor.drawing.pixels(), base);
+        s.save_copy(&dir.0.join("placed.crow"))?;
+        s.edit(|e| e.adjustment(Some(Adjustment::Invert)))?;
+        assert!(s.editor.dirty);
+        assert_eq!(s.editor.drawing.adjustment_count(0), 1);
+        let edited = s.editor.drawing.pixels().to_vec();
+        assert_ne!(edited, base);
+        assert_eq!(s.recovery.restore()?.unwrap().pixels(), edited);
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.pixels(), base);
+        s.editor.history(true);
+        assert_eq!(s.editor.drawing.pixels(), edited);
+        s.edit(|e| e.adjustment(None))?;
+        for effect in [
+            Adjustment::Desaturate,
+            Adjustment::Threshold { value: 128. },
+            Adjustment::Posterize { levels: 4 },
+            Adjustment::BrightnessContrast {
+                brightness: 10.,
+                contrast: -10.,
+            },
+        ] {
+            s.edit(|e| e.adjustment(Some(effect)))?;
+        }
+        let full = s.editor.drawing.pixels().to_vec();
+        let rev = s.editor.drawing.revision();
+        assert!(s.edit(|e| e.adjustment(Some(Adjustment::Invert))).is_err());
+        assert_eq!(s.editor.drawing.revision(), rev);
+        assert_eq!(s.editor.drawing.pixels(), full);
+        let copy = dir.0.join("adjusted.crow");
+        s.save_copy(&copy)?;
+        let reopened = Editor::read(&copy)?;
+        assert_eq!(reopened.drawing.adjustment_count(0), 4);
+        assert!(reopened.drawing.matches_project(&s.editor.drawing));
+        s.edit(|e| e.adjustment(None))?;
+        assert_eq!(s.editor.drawing.pixels(), base);
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.adjustment_count(0), 4);
+        assert_eq!(source.transparent_png()?, png);
+        Ok(())
+    }
+
+    #[test]
+    fn captured_frames_remain_separate_from_base_page_and_recover() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let gif = dir.0.join("motion.gif");
+        assert!(s.editor.write(&gif, Format::AnimatedGif).is_err());
+        assert!(!gif.exists());
+        s.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(24, 1024)]))?;
+        let ink = s.editor.drawing.pixels().to_vec();
+        s.edit(|e| e.capture(Some(100)))?;
+        s.edit(|e| e.layer(LayerAction::Toggle))?;
+        let paper = s.editor.drawing.pixels().to_vec();
+        assert_ne!(ink, paper);
+        s.edit(|e| e.capture(Some(250)))?;
+        let mut recovered = s.recovery.restore()?.unwrap();
+        assert_eq!(recovered.frame_pixels(0)?, ink);
+        assert_eq!(recovered.frame_pixels(1)?, paper);
+        assert!(recovered.undo());
+        assert_eq!(recovered.frame_count(), 1);
+        assert!(recovered.redo());
+        assert_eq!(recovered.frame_count(), 2);
+        s.editor.write(&gif, Format::AnimatedGif)?;
+        assert_eq!(std::fs::read(gif).unwrap(), recovered.animated_gif()?);
+        assert!(s.editor.dirty);
+        assert!(s.recovery.restore()?.is_some());
+        let project = dir.0.join("motion.crow");
+        s.save_copy(&project)?;
+        let reopened = Editor::read(&project)?;
+        assert_eq!(reopened.drawing.frame_count(), 2);
+        assert_eq!(reopened.drawing.frame_pixels(0)?, ink);
+        assert_eq!(reopened.drawing.pixels(), paper);
+        s.edit(|e| e.capture(None))?;
+        assert_eq!(s.editor.drawing.frame_count(), 0);
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.frame_count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_inputs_are_rejected_without_dropping_the_checkpoint() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        s.edit(Editor::new_raster)?;
+        s.edit(|e| e.capture(Some(100)))?;
+        for (name, magic) in [("oversize.crow", b"CROW"), ("oversize.psd", b"8BPS")] {
+            let path = dir.0.join(name);
+            let mut file = File::create_new(&path).unwrap();
+            file.write_all(magic).unwrap();
+            file.set_len(16 * 1024 * 1024 + 1).unwrap();
+            drop(file);
+            assert!(s.open(&path).unwrap_err().contains("16 MiB"));
+            assert!(s.editor.dirty);
+            assert!(s
+                .editor
+                .drawing
+                .matches_project(&s.recovery.restore()?.unwrap()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn contact_blocks_effects_capture_and_paste() -> Result<(), String> {
+        let mut e = editor();
+        e.new_raster()?;
+        let png = e.drawing.transparent_png()?;
+        e.pointer(3, true, false, &e.page(64, 64), &[sample(24, 1024)])?;
+        e.capture(Some(100))?;
+        e.adjustment(Some(Adjustment::Invert))?;
+        e.paste(&png)?;
+        assert!(e.in_contact());
+        assert_eq!(e.drawing.layer_count(), 1);
+        assert_eq!(e.drawing.frame_count(), 0);
+        assert_eq!(e.drawing.adjustment_count(0), 0);
+        e.finish()?;
+        Ok(())
     }
 
     #[test]

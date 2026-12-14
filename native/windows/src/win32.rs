@@ -1,21 +1,22 @@
 use crate::editor::{Editor, Format, LayerAction, Page, Sample, Session, Tool};
 use crate::transform::Transform;
-use crossdraw_engine::{Blend, Drawing};
+use crossdraw_engine::{Adjustment, Blend, Drawing};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::OsString,
-    io,
+    io::{self, Read},
     mem::size_of,
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     ptr::{null, null_mut},
+    time::Instant,
 };
 use windows_sys::{
     core::w,
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
         UI::{
             Controls::{Dialogs::*, WM_MOUSELEAVE},
             HiDpi::*,
@@ -61,8 +62,75 @@ const BLENDS: [(usize, Blend); 5] = [
     (44, Blend::Darken),
     (45, Blend::Lighten),
 ];
+const PLACE: usize = 46;
+const PASTE: usize = 47;
+const ANIMATED_GIF: usize = 108;
+const PLAY: usize = 310;
+const CLEAR_FRAMES: usize = 311;
+const CLEAR_EFFECTS: usize = 312;
+const TIMER: usize = 7;
+const CAPTURES: [(usize, u32, &str); 4] = [
+    (300, 100, "&Capture 100 ms\tCtrl+K"),
+    (301, 250, "Capture &250 ms"),
+    (302, 500, "Capture &500 ms"),
+    (303, 1000, "Capture &1 second"),
+];
+const EFFECTS: [(usize, Adjustment, &str); 12] = [
+    (400, Adjustment::Invert, "&Invert\tCtrl+I"),
+    (401, Adjustment::Desaturate, "&Desaturate"),
+    (402, Adjustment::Threshold { value: 64. }, "Threshold 64"),
+    (403, Adjustment::Threshold { value: 128. }, "&Threshold 128"),
+    (404, Adjustment::Threshold { value: 192. }, "Threshold 192"),
+    (
+        405,
+        Adjustment::Posterize { levels: 2 },
+        "Posterize 2 levels",
+    ),
+    (
+        406,
+        Adjustment::Posterize { levels: 4 },
+        "&Posterize 4 levels",
+    ),
+    (
+        407,
+        Adjustment::Posterize { levels: 8 },
+        "Posterize 8 levels",
+    ),
+    (
+        408,
+        Adjustment::BrightnessContrast {
+            brightness: 10.,
+            contrast: 0.,
+        },
+        "&Brightness +10",
+    ),
+    (
+        409,
+        Adjustment::BrightnessContrast {
+            brightness: -10.,
+            contrast: 0.,
+        },
+        "Brightness −10",
+    ),
+    (
+        410,
+        Adjustment::BrightnessContrast {
+            brightness: 0.,
+            contrast: 10.,
+        },
+        "&Contrast +10",
+    ),
+    (
+        411,
+        Adjustment::BrightnessContrast {
+            brightness: 0.,
+            contrast: -10.,
+        },
+        "Contrast −10",
+    ),
+];
 const PICK_LAYER: usize = 1000;
-const EXPORTS: [(usize, Format, &str, &str, &str); 9] = [
+const EXPORTS: [(usize, Format, &str, &str, &str); 10] = [
     (
         PNG,
         Format::Png,
@@ -90,6 +158,13 @@ const EXPORTS: [(usize, Format, &str, &str, &str); 9] = [
         "Export G&IF (white)…",
         "gif",
         "Export GIF",
+    ),
+    (
+        ANIMATED_GIF,
+        Format::AnimatedGif,
+        "Export &animated GIF…",
+        "gif",
+        "Export animated GIF",
     ),
     (104, Format::Webp, "Export &WebP…", "webp", "Export WebP"),
     (105, Format::Tiff, "Export &TIFF…", "tiff", "Export TIFF"),
@@ -141,7 +216,14 @@ const TRANSFORMS: [(usize, Transform, &str); 16] = [
     (215, Transform::Pressure(5), "Increase pressure by 5%"),
 ];
 
+struct Preview {
+    started: Instant,
+    index: usize,
+    pixels: Vec<u8>,
+}
+
 thread_local! {
+    static PREVIEW: RefCell<Option<Preview>> = const {RefCell::new(None)};
     static COLORS: Cell<[u32;16]> = const {Cell::new([0xffffff;16])};
     static HOVER: Cell<Option<(i32,i32)>> = const {Cell::new(None)};
     static PAINT_WARNED: Cell<bool> = const {Cell::new(false)};
@@ -242,6 +324,13 @@ pub fn run() -> Result<(), String> {
         {
             return Err(last_error());
         }
+        menu_text(edit, MF_STRING, PASTE, "&Paste PNG as layer\tCtrl+V")?;
+        menu_text(
+            file,
+            MF_STRING,
+            PLACE,
+            "Place PNG as &new layer…\tCtrl+Shift+O",
+        )?;
         for (id, _, label, _, _) in EXPORTS {
             menu_text(file, MF_STRING, id, label)?;
         }
@@ -274,6 +363,29 @@ pub fn run() -> Result<(), String> {
             }
             menu_text(transforms, MF_STRING, id, label)?;
         }
+        let adjustments = submenu(menu, "Ad&justments")?;
+        for (id, _, label) in EFFECTS {
+            menu_text(adjustments, MF_STRING, id, label)?;
+        }
+        menu_text(adjustments, MF_SEPARATOR, 0, "")?;
+        menu_text(
+            adjustments,
+            MF_STRING,
+            CLEAR_EFFECTS,
+            "&Remove all adjustments from layer",
+        )?;
+        let animation = submenu(menu, "&Animation")?;
+        menu_text(
+            animation,
+            MF_GRAYED,
+            0,
+            "Frames store visibility and opacity only",
+        )?;
+        for (id, _, label) in CAPTURES {
+            menu_text(animation, MF_STRING, id, label)?;
+        }
+        menu_text(animation, MF_STRING, PLAY, "&Play / stop\tSpace")?;
+        menu_text(animation, MF_STRING, CLEAR_FRAMES, "&Remove all frames")?;
         let dpi = GetDpiForSystem() as i32;
         let mut work = RECT::default();
         if dpi == 0
@@ -324,8 +436,13 @@ pub fn run() -> Result<(), String> {
 }
 
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
-    let save = action != OPEN;
+    let save = !matches!(action, OPEN | PLACE);
     let (filter, ext, title) = match action {
+        PLACE => (
+            "PNG image (*.png)\0*.png".to_owned(),
+            "png",
+            "Place PNG as layer",
+        ),
         OPEN => (
             "Drawings (*.crow, *.psd)\0*.crow;*.psd".to_owned(),
             "crow",
@@ -625,6 +742,14 @@ unsafe fn refresh(hwnd: HWND) {
     }) {
         layer.push_str(&label);
     }
+    let count = with_editor(|e| e.drawing.frame_count());
+    if count > 0 {
+        if let Some(index) = PREVIEW.with_borrow(|p| p.as_ref().map(|v| v.index)) {
+            layer = format!("Playback {}/{count} · Space to stop", index + 1);
+        } else {
+            layer.push_str(&format!(" · Frames {count}"));
+        }
+    }
     let title: Vec<u16> = format!(
         "{}Crossdraw{recovered} — {layer} — {tool}",
         if dirty { "* " } else { "" }
@@ -668,7 +793,97 @@ unsafe fn refresh(hwnd: HWND) {
     InvalidateRect(hwnd, null(), 0);
 }
 
+unsafe fn clipboard_png(hwnd: HWND) -> Result<Vec<u8>, String> {
+    let format = RegisterClipboardFormatW(w!("PNG"));
+    if format == 0 {
+        return Err(last_error());
+    }
+    // Clipboard managers can briefly own the lock immediately after a copy.
+    let mut retries = 4;
+    while OpenClipboard(hwnd) == 0 {
+        if GetLastError() != ERROR_ACCESS_DENIED {
+            return Err(last_error());
+        }
+        if retries == 0 {
+            return Err("Clipboard is busy. Try pasting again.".into());
+        }
+        retries -= 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // The owner may replace or free the memory as soon as CloseClipboard returns.
+    let result = (|| {
+        let handle = GetClipboardData(format);
+        if handle.is_null() {
+            return Err("Clipboard has no PNG. Copy a PNG or use File > Place PNG.".into());
+        }
+        let size = GlobalSize(handle);
+        if size == 0 {
+            return Err(last_error());
+        }
+        if size > 16 * 1024 * 1024 {
+            return Err("Clipboard PNG must be at most 16 MiB.".into());
+        }
+        let data = GlobalLock(handle);
+        if data.is_null() {
+            return Err(last_error());
+        }
+        let png = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+        SetLastError(ERROR_SUCCESS);
+        if GlobalUnlock(handle) == 0 && GetLastError() != ERROR_SUCCESS {
+            return Err(last_error());
+        }
+        Ok(png)
+    })();
+    if CloseClipboard() == 0 {
+        let close = last_error();
+        return Err(match result {
+            Err(read) => format!("{read} Closing the clipboard also failed. {close}"),
+            Ok(_) => close,
+        });
+    }
+    result
+}
+
+unsafe fn stop_preview(hwnd: HWND) -> bool {
+    if PREVIEW.take().is_none() {
+        return false;
+    }
+    KillTimer(hwnd, TIMER);
+    refresh(hwnd);
+    true
+}
+
+unsafe fn advance_preview(hwnd: HWND) -> Result<(), String> {
+    let changed = PREVIEW.with_borrow_mut(|state| {
+        let Some(preview) = state else {
+            return Ok(false);
+        };
+        with_editor(|e| {
+            let timeline = e.drawing.animation().ok_or("No animation")?;
+            let index = timeline.frame_at(preview.started.elapsed().as_secs_f64() * 1000.)?;
+            if index == preview.index {
+                return Ok(false);
+            }
+            preview.pixels = e.drawing.frame_pixels(index)?;
+            preview.index = index;
+            Ok::<_, String>(true)
+        })
+    })?;
+    if changed {
+        refresh(hwnd);
+    }
+    Ok(())
+}
+
 unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
+    if stop_preview(hwnd) && id == PLAY {
+        return Ok(());
+    }
+    if matches!(id,PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|300..=303|400..=411)
+        && with_editor(|e| e.in_contact())
+    {
+        return Ok(());
+    }
     // Opening a modal picker during contact would interrupt capture. The engine
     // snapshots other tool settings at the start of each stroke.
     if matches!(id, BRUSH | ERASER | PAINT | PIXEL_ERASE | FILL) {
@@ -692,6 +907,40 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 open_drawing(hwnd, &path)?;
             }
         }
+        PLACE | PASTE => {
+            let data = if id == PASTE {
+                clipboard_png(hwnd)?
+            } else {
+                let Some(path) = choose(hwnd, PLACE)? else {
+                    return Ok(());
+                };
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .and_then(|f| f.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+                    .map_err(|e| e.to_string())?;
+                bytes
+            };
+            edit(|e| e.paste(&data))?;
+        }
+        PLAY => {
+            if with_editor(|e| e.drawing.frame_count() == 0) {
+                return Ok(());
+            }
+            let pixels = with_editor(|e| e.drawing.frame_pixels(0))?;
+            if SetTimer(hwnd, TIMER, 16, None) == 0 {
+                return Err(last_error());
+            }
+            PREVIEW.set(Some(Preview {
+                started: Instant::now(),
+                index: 0,
+                pixels,
+            }));
+            hover(hwnd, None);
+        }
+        CLEAR_FRAMES => edit(|e| e.capture(None))?,
+        CLEAR_EFFECTS => edit(|e| e.adjustment(None))?,
+        300..=303 => edit(|e| e.capture(Some(CAPTURES[id - 300].1)))?,
+        400..=411 => edit(|e| e.adjustment(Some(EFFECTS[id - 400].1)))?,
         SAVE => {
             save_copy(hwnd)?;
         }
@@ -707,9 +956,13 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         _ if export.is_some() => {
             let format = export.unwrap().1;
             if format == Format::Psd
-                && with_editor(|e| (0..e.drawing.layer_count()).any(|i| !e.drawing.is_raster(i)))
+                && with_editor(|e| {
+                    e.drawing.frame_count() > 0
+                        || (0..e.drawing.layer_count())
+                            .any(|i| !e.drawing.is_raster(i) || e.drawing.adjustment_count(i) > 0)
+                })
             {
-                match MessageBoxW(hwnd,w!("Each vector stroke will become a pixel layer in the PSD. Save a .crow copy to retain editable paths. Continue?"),w!("Export layered PSD"),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2) {
+                match MessageBoxW(hwnd,w!("PSD exports pixel layers with adjustments applied. Animation frames and editable vector paths are omitted. Save a .crow copy to retain them. Continue?"),w!("Export layered PSD"),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2) {
                     IDYES=>{},
                     IDNO=>return Ok(()),
                     _=>return Err(last_error()),
@@ -875,7 +1128,7 @@ struct RgbaBitmap {
     masks: [u32; 3],
 }
 
-unsafe fn blit(dc: HDC, page: Page, drawing: &Drawing) -> i32 {
+unsafe fn blit(dc: HDC, page: Page, drawing: &Drawing, pixels: &[u8]) -> i32 {
     // Top-down bitfields let GDI read the engine's RGBA slice without converting each frame to BGRA.
     let bitmap = RgbaBitmap {
         header: BITMAPINFOHEADER {
@@ -905,7 +1158,7 @@ unsafe fn blit(dc: HDC, page: Page, drawing: &Drawing) -> i32 {
         0,
         bitmap.header.biWidth,
         -bitmap.header.biHeight,
-        drawing.pixels().as_ptr().cast(),
+        pixels.as_ptr().cast(),
         (&bitmap as *const RgbaBitmap).cast(),
         DIB_RGB_COLORS,
         SRCCOPY,
@@ -933,7 +1186,12 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
         (true, VK_P) if shift => Some(PNG),
         (true, VK_V) if shift => Some(SVG),
         (true, VK_S) => Some(SAVE),
+        (true, VK_O) if shift => Some(PLACE),
         (true, VK_O) => Some(OPEN),
+        (true, VK_V) => Some(PASTE),
+        (true, VK_I) => Some(400),
+        (true, VK_K) => Some(300),
+        (false, VK_SPACE) => Some(PLAY),
         (false, VK_LEFT) => Some(200),
         (false, VK_RIGHT) => Some(201),
         (false, VK_UP) => Some(202),
@@ -963,7 +1221,20 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let id = (w & 0xffff) as u32;
+    // A click on an animation frame must never paint the underlying page.
+    if matches!(msg, WM_LBUTTONDOWN | WM_POINTERDOWN) && stop_preview(hwnd) {
+        return 0;
+    }
+    if msg == WM_KILLFOCUS {
+        stop_preview(hwnd);
+    }
     match msg {
+        WM_TIMER if w == TIMER => {
+            if let Err(error) = advance_preview(hwnd) {
+                stop_preview(hwnd);
+                report(hwnd, &error);
+            }
+        }
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             // Ignore compatibility messages synthesized from pen or touch input.
             if GetMessageExtraInfo() as u32 & 0xffff_ff00 == 0xff51_5700 {
@@ -1096,6 +1367,39 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     MF_UNCHECKED
                 },
             );
+            let (ready, can_adjust, adjusted, frames) = with_editor(|e| {
+                let i = e.selected_layer();
+                (
+                    !e.in_contact(),
+                    i.is_some_and(|i| e.drawing.adjustment_count(i) < 4),
+                    i.is_some_and(|i| e.drawing.adjustment_count(i) > 0),
+                    e.drawing.frame_count() > 0,
+                )
+            });
+            let enable = |id: usize, allowed: bool| {
+                EnableMenuItem(
+                    w as HMENU,
+                    id as u32,
+                    if allowed && ready {
+                        MF_ENABLED
+                    } else {
+                        MF_GRAYED
+                    },
+                );
+            };
+            for (id, _, _) in EFFECTS {
+                enable(id, can_adjust);
+            }
+            for (id, _, _) in CAPTURES {
+                enable(id, true);
+            }
+            for id in [PLAY, CLEAR_FRAMES, ANIMATED_GIF] {
+                enable(id, frames);
+            }
+            enable(CLEAR_EFFECTS, adjusted);
+            enable(PLACE, true);
+            let png = RegisterClipboardFormatW(w!("PNG"));
+            enable(PASTE, png != 0 && IsClipboardFormatAvailable(png) != 0);
             let (undo, redo) = with_editor(|e| (e.drawing.can_undo(), e.drawing.can_redo()));
             for (cmd, enabled) in [(UNDO, undo), (REDO, redo)] {
                 EnableMenuItem(
@@ -1154,6 +1458,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 if RectVisible(dc, &bounds) == 0 {
                     1
                 } else {
+                    if let Some(rendered) = PREVIEW.with_borrow(|preview| {
+                        preview
+                            .as_ref()
+                            .map(|p| blit(dc, e.page(r.right, r.bottom), &e.drawing, &p.pixels))
+                    }) {
+                        return rendered;
+                    }
                     let indicator = e.selected_layer().zip(e.selected_point()).map(|(i, p)| {
                         let (x, y, _) = e.drawing.layer_point(i, p).unwrap();
                         (
@@ -1166,7 +1477,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     });
                     let diameter =
                         e.drawing.brush().1 * page.width as f32 / e.drawing.width() as f32;
-                    let rendered = blit(dc, page, &e.drawing);
+                    let rendered = blit(dc, page, &e.drawing, e.drawing.pixels());
                     if let Some((x, y)) = HOVER.with(Cell::get).filter(|&(x, y)| {
                         matches!(e.tool, Tool::Paint | Tool::PixelEraser)
                             && x >= bounds.left
@@ -1229,6 +1540,10 @@ mod tests {
             (VK_H, true, VISIBILITY),
             (VK_DELETE, false, DELETE_LAYER),
             (VK_N, true, NEW_RASTER),
+            (VK_I, true, 400),
+            (VK_K, true, 300),
+            (VK_SPACE, false, PLAY),
+            (VK_V, true, PASTE),
             (VK_P, false, PAINT),
             (VK_X, false, PIXEL_ERASE),
             (VK_F, false, FILL),
@@ -1245,6 +1560,8 @@ mod tests {
             assert_eq!(shortcut(WM_KEYDOWN, key, control, false, true), None);
         }
         assert_eq!(shortcut(WM_KEYDOWN, VK_DELETE, false, true, false), None);
+        assert_eq!(shortcut(WM_KEYDOWN, VK_O, true, true, false), Some(PLACE));
+        assert_eq!(shortcut(WM_KEYDOWN, VK_V, true, true, false), Some(SVG));
     }
 
     #[test]
