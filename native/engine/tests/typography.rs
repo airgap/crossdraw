@@ -92,8 +92,9 @@ fn build(height: i32, axis: Option<(i32, i32)>, notdef: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
         (*b"GSUB", gsub()),
-        (*b"cmap", words(&[0, 1, 3, 10, 0, 12, 12, 0, 0, 40, 0, 0, 0, 2,
-            0, 0x20, 0, 0x20, 0, 1, 0, 0x48, 0, 0x48, 0, 2])),
+        (*b"cmap", words(&[0, 1, 3, 10, 0, 12, 12, 0, 0, 64, 0, 0, 0, 4,
+            0, 0x20, 0, 0x20, 0, 1, 0, 0x48, 0, 0x48, 0, 2,
+            0, 0x2605, 0, 0x2605, 0, 2, 0, 0x4e2d, 0, 0x4e2d, 0, 2])),
         (*b"glyf", glyf),
         (*b"head", words(&[1, 0, 1, 0, 0, 0, 0x5f0f, 0x3cf5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 1000, 800, 0, 8, 2, 1, 0])),
@@ -583,4 +584,84 @@ fn characters_the_font_lacks_refuse_proof_instead_of_drawing_notdef() -> Result<
         refused(&text, &face, &face, "No supplied font covers the grapheme");
     }
     Ok(())
+}
+
+#[test]
+fn vertical_cells_rotate_latin_and_clip_aligned_columns() -> Result<(), String> {
+    let face = font(400, false);
+    let mut text = layer("HH\nH");
+    text["textOrientation"] = json!("vertical");
+    text["letterSpacing"] = json!(2);
+    let png = typeset(&text, &face, &face)?;
+    marks(
+        &png,
+        &[
+            (5, 4, false),
+            (8, 4, true),
+            (8, 12, true),
+            (8, 13, false),
+            (8, 15, true),
+            (8, 24, true),
+            (8, 25, false),
+            (23, 4, true),
+            (23, 17, false),
+        ],
+    )?;
+    text["textMode"] = json!("area");
+    text["textWidth"] = json!(15);
+    text["textHeight"] = json!(30);
+    text["textAlign"] = json!("right");
+    let clipped = typeset(&text, &face, &face)?;
+    marks(
+        &clipped,
+        &[
+            (8, 10, false),
+            (8, 11, true),
+            (8, 21, false),
+            (8, 23, true),
+            (8, 32, true),
+            (8, 33, false),
+            (23, 24, false),
+        ],
+    )?;
+    for align in ["center", "right"] {
+        text["textAlign"] = json!(align);
+        text.as_object_mut().unwrap().remove("textHeight");
+        let auto = typeset(&text, &face, &face)?;
+        marks(
+            &auto,
+            &[(8, 4, true), (8, 13, false), (8, 16, true), (23, 4, false)],
+        )?;
+        text["textHeight"] = Value::Null;
+        assert_eq!(typeset(&text, &face, &face)?, auto);
+        text["textHeight"] = json!(0);
+        marks(
+            &typeset(&text, &face, &face)?,
+            &[(8, 4, false), (8, 16, false)],
+        )?;
+    }
+    text["textOrientation"] = json!("sideways");
+    refused(&text, &face, &face, "textOrientation");
+    Ok(())
+}
+
+#[test]
+fn the_same_glyph_can_be_rotated_and_upright_in_one_column() -> Result<(), String> {
+    // Sharing one glyph ID forces the cache to distinguish its two orientations.
+    let face = font(400, false);
+    let mut text = layer("H中★");
+    text["textOrientation"] = json!("vertical");
+    let png = typeset(&text, &face, &face)?;
+    marks(
+        &png,
+        &[
+            (12, 7, false),
+            (8, 12, true),
+            (7, 15, false),
+            (12, 18, true),
+            (13, 20, true),
+            (12, 28, false),
+            (8, 30, true),
+        ],
+    )
 }

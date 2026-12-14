@@ -38,6 +38,12 @@ const KEYS: &[&str] = &[
     "openTypeFeatures",
 ];
 
+// The browser's vertical text renderer draws one scalar per cell, rotating
+// all but its East Asian ranges. This differs from OpenType vertical shaping.
+fn upright(c: char) -> bool {
+    matches!(c as u32,0x4e00..=0x9fff|0x3000..=0x30ff|0xff00..=0xffef|0xac00..=0xd7af)
+}
+
 struct Outline(PathBuilder);
 
 impl OutlineBuilder for Outline {
@@ -501,9 +507,11 @@ pub(super) fn trace_outlines(
     check_transform(layer)?;
     neutral(layer, "blendMode", |v| v.as_str() == Some("normal"))?;
     neutral(layer, "fontStyle", |v| v.as_str() == Some("normal"))?;
-    neutral(layer, "textOrientation", |v| {
-        v.as_str() == Some("horizontal")
-    })?;
+    let vertical = match string(layer, "textOrientation", Some("horizontal"))? {
+        "horizontal" => false,
+        "vertical" => true,
+        _ => return Err("Unsupported textOrientation".into()),
+    };
     neutral(layer, "opticalMarginAlignment", |v| {
         v.as_bool() == Some(false)
     })?;
@@ -513,6 +521,9 @@ pub(super) fn trace_outlines(
     let features = features(layer)?;
     let (bytes, axes) = typeface(layer, regular, bold, !features.is_empty())?;
 
+    if vertical && (!features.is_empty() || axes.iter().any(|(axis, _)| *axis != WGHT)) {
+        return Err("Vertical text only supports the weight axis and default features".into());
+    }
     let text = string(layer, "text", None)?;
     if text.len() > MAX_BYTES {
         return Err("Text exceeds 64 KiB".into());
@@ -539,7 +550,10 @@ pub(super) fn trace_outlines(
     let spaced = field(layer, "letterSpacing")
         .and_then(Value::as_f64)
         .is_some_and(|v| v != 0.0);
-    if let Some(c) = text.chars().find(|&c| spaced && c != '\n' && !plain(c)) {
+    if let Some(c) = text
+        .chars()
+        .find(|&c| !vertical && spaced && c != '\n' && !plain(c))
+    {
         return Err(format!(
             "letterSpacing is unsupported for U+{:04X}",
             c as u32
@@ -548,7 +562,12 @@ pub(super) fn trace_outlines(
     let word = number(layer, "wordSpacing", Some(0.0), -SPACING..=SPACING)?;
     let shift = number(layer, "baselineShift", Some(0.0), -LIMIT..=LIMIT)?;
     let text_width = number(layer, "textWidth", Some(0.0), 0.0..=LIMIT)?;
-    let text_height = number(layer, "textHeight", Some(0.0), 0.0..=LIMIT)?;
+    let text_height = number(
+        layer,
+        "textHeight",
+        Some(if vertical { 1000. } else { 0. }),
+        0.0..=LIMIT,
+    )?;
     let gap = number(layer, "columnGap", Some(16.0), -LIMIT..=LIMIT)?;
     // layoutText in text-layout.ts places every line, including the first line of each
     // paragraph, on the plain lineHeight grid and never reads paragraphSpacing. The value
@@ -562,7 +581,7 @@ pub(super) fn trace_outlines(
             .ok_or("Unsupported columns")? as usize,
     };
     let area = mode == "area" && text_width > 0.0;
-    let columns = if area { columns } else { 1 };
+    let columns = if area && !vertical { columns } else { 1 };
     let width = if area {
         (text_width - (columns - 1) as f32 * gap) / columns as f32
     } else {
@@ -608,7 +627,7 @@ pub(super) fn trace_outlines(
         offset += part.len() + 1;
     }
     let mut lines: Vec<(Range<usize>, bool)> = Vec::new();
-    if area {
+    if area && !vertical {
         let n = text.len();
         let mut own = vec![0f64; n];
         for g in shape(text, &fonts, &style)?
@@ -660,6 +679,9 @@ pub(super) fn trace_outlines(
         return Err("Text has too many lines".into());
     }
 
+    if area && vertical && text_height == 0. {
+        return Ok(());
+    }
     let clip = if area && text_height > 0.0 {
         Some(Rect::from_xywh(x, y, text_width, text_height).ok_or("Invalid text area")?)
     } else {
@@ -677,7 +699,7 @@ pub(super) fn trace_outlines(
     }
 
     let mut paths: Vec<Path> = Vec::new();
-    let mut outlines: HashMap<u16, Option<usize>> = HashMap::new();
+    let mut outlines: HashMap<(u16, bool), Option<usize>> = HashMap::new();
     let mut placed: Vec<(usize, f32, f32)> = Vec::new();
     type GlyphCell = (Vec<(u32, f32, f32)>, f32);
     let mut cells: HashMap<char, GlyphCell> = HashMap::new();
@@ -689,20 +711,22 @@ pub(super) fn trace_outlines(
         let mut glyphs = Vec::new();
         let (mut extra, mut gaps, mut natural) = (0f32, 0usize, 0f32);
         let mut prev: Option<usize> = None;
-        for line in shape(slice, &fonts, &style)? {
-            natural += line.advance;
-            if spaced {
-                continue;
-            }
-            for g in line.runs.iter().flat_map(|r| &r.glyphs) {
-                if let Some(p) = prev.filter(|&p| p != g.cluster) {
-                    if slice.as_bytes().get(p) == Some(&b' ') {
-                        extra += word;
-                        gaps += 1;
-                    }
+        if !vertical {
+            for line in shape(slice, &fonts, &style)? {
+                natural += line.advance;
+                if spaced {
+                    continue;
                 }
-                prev = Some(g.cluster);
-                glyphs.push((g.id, g.cluster, g.x + extra, g.y, gaps));
+                for g in line.runs.iter().flat_map(|r| &r.glyphs) {
+                    if let Some(p) = prev.filter(|&p| p != g.cluster) {
+                        if slice.as_bytes().get(p) == Some(&b' ') {
+                            extra += word;
+                            gaps += 1;
+                        }
+                    }
+                    prev = Some(g.cluster);
+                    glyphs.push((g.id, g.cluster, g.x + extra, g.y, gaps));
+                }
             }
         }
         let spaces = slice.bytes().filter(|&b| b == b' ').count();
@@ -715,8 +739,8 @@ pub(super) fn trace_outlines(
         } else {
             0.0
         };
-        if spaced {
-            let measure = |s: &str| -> Result<f32, String> {
+        if spaced || vertical {
+            let measure = |s: &str, cells: &mut HashMap<char, GlyphCell>| -> Result<f32, String> {
                 let mut it = s.chars();
                 let (Some(c), None) = (it.next(), it.next()) else {
                     return Ok(shape(s, &fonts, &style)?.iter().map(|l| l.advance).sum());
@@ -734,20 +758,62 @@ pub(super) fn trace_outlines(
                 cells.insert(c, cell);
                 Ok(advance)
             };
-            // Justification is already folded into the pen offsets, so gaps stay zero.
-            for (cluster, pen) in pens(slice, letter, word, justify, measure)? {
-                let cell = slice
-                    .get(cluster..)
-                    .and_then(|s| s.chars().next())
-                    .and_then(|c| cells.get(&c))
-                    .ok_or("Spaced character was not measured")?;
-                glyphs.extend(
-                    cell.0
-                        .iter()
-                        .map(|&(id, gx, gy)| (id, cluster, pen + gx, gy, 0)),
-                );
-                if glyph_count + glyphs.len() > MAX_GLYPHS {
-                    return Err("Text has too many glyphs".into());
+            if vertical {
+                let count = slice.chars().count() as f32;
+                let total = count * line_height + (count - 1.) * letter;
+                let align_factor = match align {
+                    "center" => 0.5,
+                    "right" => 1.,
+                    _ => 0.,
+                };
+                // Missing height clips at 1000px but aligns to the content, like renderVerticalText.
+                let start = if area && field(layer, "textHeight").is_some() {
+                    (text_height - total) * align_factor
+                } else {
+                    0.
+                };
+                let center = (index as f32 + 0.5) * size * 1.5;
+                for (row, (cluster, c)) in slice.char_indices().enumerate() {
+                    let top = start + row as f32 * (line_height + letter);
+                    measure(&slice[cluster..cluster + c.len_utf8()], &mut cells)?;
+                    let cell = &cells[&c];
+                    let advance = cell.1;
+                    for &(id, gx, gy) in &cell.0 {
+                        let (dx, dy) = if upright(c) {
+                            (
+                                center - advance * (0.5 + align_factor) + gx,
+                                top + ascent + gy,
+                            )
+                        } else {
+                            (
+                                center - (ascent - size / 2.) - gy,
+                                top + (line_height - advance) / 2. + gx,
+                            )
+                        };
+                        glyphs.push((id, cluster, dx, dy, 0));
+                    }
+                    if glyph_count + glyphs.len() > MAX_GLYPHS {
+                        return Err("Text has too many glyphs".into());
+                    }
+                }
+            } else {
+                // Justification is already folded into the pen offsets, so gaps stay zero.
+                for (cluster, pen) in
+                    pens(slice, letter, word, justify, |s| measure(s, &mut cells))?
+                {
+                    let cell = slice
+                        .get(cluster..)
+                        .and_then(|s| s.chars().next())
+                        .and_then(|c| cells.get(&c))
+                        .ok_or("Spaced character was not measured")?;
+                    glyphs.extend(
+                        cell.0
+                            .iter()
+                            .map(|&(id, gx, gy)| (id, cluster, pen + gx, gy, 0)),
+                    );
+                    if glyph_count + glyphs.len() > MAX_GLYPHS {
+                        return Err("Text has too many glyphs".into());
+                    }
                 }
             }
         }
@@ -762,21 +828,42 @@ pub(super) fn trace_outlines(
                 "right" => slack,
                 _ => 0.0,
             };
-        let baseline = y + top + ascent;
+        let (left, baseline) = if vertical {
+            (x, y)
+        } else {
+            (left, y + top + ascent)
+        };
         for (id, cluster, gx, gy, gaps) in glyphs {
             let id = u16::try_from(id).map_err(|_| "Glyph id out of range")?;
-            let entry = match outlines.get(&id) {
+            let rotated = vertical
+                && !upright(
+                    slice[cluster..]
+                        .chars()
+                        .next()
+                        .ok_or("Empty vertical cell")?,
+                );
+            let entry = match outlines.get(&(id, rotated)) {
                 Some(&entry) => entry,
                 None => {
                     let mut outline = Outline(PathBuilder::new());
                     let entry = match face.outline_glyph(GlyphId(id), &mut outline) {
-                        Some(_) => outline.0.finish().map(|path| {
-                            paths.push(path);
-                            paths.len() - 1
-                        }),
+                        Some(_) => {
+                            if let Some(mut path) = outline.0.finish() {
+                                if rotated {
+                                    // Glyph coordinates have an upward y axis before the page transform.
+                                    path = path
+                                        .transform(Transform::from_row(0., -1., 1., 0., 0., 0.))
+                                        .ok_or("Invalid rotated outline")?;
+                                }
+                                paths.push(path);
+                                Some(paths.len() - 1)
+                            } else {
+                                None
+                            }
+                        }
                         None => None,
                     };
-                    outlines.insert(id, entry);
+                    outlines.insert((id, rotated), entry);
                     entry
                 }
             };
