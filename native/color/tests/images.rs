@@ -8,6 +8,12 @@ fn working_spaces_survive_embedded_png_and_tiff_roundtrips() -> Result<(), Strin
         Profile::adobe_rgb()?,
     ] {
         let mut icc = profile.icc().to_vec();
+        let date: Vec<_> = icc[24..36]
+            .chunks_exact(2)
+            .map(|x| u16::from_be_bytes([x[0], x[1]]))
+            .collect();
+        assert_eq!(date, [2026, 12, 13, 0, 0, 0]);
+        icc[24..26].copy_from_slice(&2020_u16.to_be_bytes());
         // A private creator signature would vanish if decoded profiles were reserialized.
         icc[80..84].copy_from_slice(b"CROW");
         let image = Image::new(

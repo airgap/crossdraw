@@ -148,6 +148,14 @@ impl Profile {
         }
         let size = bytes.len() as u32;
         bytes[..4].copy_from_slice(&size.to_be_bytes());
+        // moxcms 0.8.1 always stamps the current time during encode. Built-ins share
+        // their definition date so identical working spaces compare byte-for-byte.
+        for (field, value) in bytes[24..36]
+            .chunks_exact_mut(2)
+            .zip([2026_u16, 12, 13, 0, 0, 0])
+        {
+            field.copy_from_slice(&value.to_be_bytes());
+        }
         // moxcms writes the measured white instead of ICC's fixed D50 header.
         // Strict PNG readers discard the entire profile on that discrepancy.
         for (field, value) in
