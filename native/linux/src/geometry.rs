@@ -427,6 +427,7 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
         return column((
             corners,
             row((
+                super::viewport::zoom_button(&editor, "Zoom"),
                 button(tr!("Copy area")).on_click(move || copy.copy_png()),
                 button(tr!("Clear area"))
                     .disabled(disabled())

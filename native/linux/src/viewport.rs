@@ -1,7 +1,10 @@
-use super::{Drawing, Editor, Input};
+use super::{Drawing, Editor, Input, transform::Mode};
 use gravitas_ui::{
+    element::{Element, IntoElement, Prop},
+    event::NamedKey,
     geometry::{Point, Rect, Size},
     reactive::{Signal, signal},
+    widgets::{button, row, text_field},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,6 +13,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -121,6 +125,10 @@ impl Viewport {
         Ok(Some(saved.layers))
     }
 
+    pub fn panning(&self) -> bool {
+        self.drag.get().is_some()
+    }
+
     pub fn finish(&self, cancel: bool) {
         let (_, prior) = self.drag.take().expect("active pan");
         if cancel {
@@ -176,6 +184,13 @@ impl Editor {
     }
 
     pub fn zoom(&self, factor: f32, position: Option<Point>) {
+        self.zoom_to(
+            (self.viewport.current.peek().zoom * factor).clamp(1., 16.),
+            position,
+        );
+    }
+
+    fn zoom_to(&self, zoom: f32, position: Option<Point>) {
         if self.busy.peek() || self.owner.get().is_some() {
             return;
         }
@@ -190,7 +205,6 @@ impl Editor {
         };
         let pos = position.unwrap_or(center);
         let old = self.viewport.current.peek().zoom;
-        let zoom = (old * factor).clamp(1., 16.);
         if zoom == old {
             return;
         }
@@ -210,7 +224,114 @@ impl Editor {
         self.remember_view();
     }
 
-    pub fn begin_pan(&self, pos: Point) -> bool {
+    pub fn toggle_hand(&self) {
+        if self.busy.peek() || self.owner.get().is_some() {
+            return;
+        }
+        self.tools
+            .update(|mode| (mode != &Some(Mode::Hand)).then_some(Mode::Hand));
+        self.focus_paper.set(true);
+    }
+
+    fn zoom_percent(&self, text: &str) {
+        if self.busy.peek() || self.owner.get().is_some() {
+            return;
+        }
+        let text = text.trim();
+        let value = text
+            .strip_suffix('%')
+            .unwrap_or(text)
+            .trim_end()
+            .replace(',', ".");
+        let Some(percent) = value.parse::<f32>().ok().filter(|n| {
+            (100.0..=1600.0).contains(n) && value.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        }) else {
+            self.notice(tr!("Enter a zoom between 100% and 1600%"));
+            return;
+        };
+        self.zoom_to(percent / 100., None);
+        self.notice(tr!("Zoom applied"));
+        self.focus_paper.set(true);
+    }
+
+    pub fn zoom_selection(&self) {
+        if self.busy.peek() || self.owner.get().is_some() {
+            return;
+        }
+        let size = self.viewport.size.get();
+        if size.w <= 16. || size.h <= 16. {
+            return;
+        }
+        let d = self.drawing.borrow();
+        let (w, h) = (d.width() as f32, d.height() as f32);
+        let [left, top, right, bottom] = match self.tools.peek() {
+            Some(Mode::Area) => match self.geometry.selection(&d) {
+                Ok([x, y, width, height]) => [x, y, x + width, y + height].map(|v| v as f32),
+                Err(err) => return self.notice(&err),
+            },
+            Some(Mode::Lasso) => {
+                let points = self.lasso.points.peek();
+                if points.len() < 3 {
+                    return self.notice(tr!("Add at least three lasso points"));
+                }
+                points
+                    .into_iter()
+                    .fold([w, h, 0., 0.], |[l, t, r, b], [x, y]| {
+                        [l.min(x), t.min(y), r.max(x), b.max(y)]
+                    })
+            }
+            _ => {
+                let Some(rect) = self.layers.index(&d).and_then(|i| d.layer_bounds(i)) else {
+                    return self.notice(tr!("Select a layer first"));
+                };
+                rect.map(|v| v as f32)
+            }
+        };
+        if left >= right || top >= bottom {
+            return self.notice(tr!("Selection has no visible bounds"));
+        }
+        let fit = |width: f32, height: f32| ((size.w - 16.) / width).min((size.h - 16.) / height);
+        let zoom = (fit(right - left, bottom - top) / fit(w, h)).clamp(1., 16.);
+        let view = View {
+            zoom,
+            x: (left + right) / (2. * w),
+            y: (top + bottom) / (2. * h),
+        };
+        self.viewport
+            .current
+            .set(if zoom == 1. { FIT } else { view });
+        self.sync_view();
+        self.remember_view();
+        self.focus_paper.set(true);
+    }
+
+    pub fn pan_key(&self, key: NamedKey) {
+        if self.busy.peek() || self.owner.get().is_some() || self.viewport.current.peek().zoom == 1.
+        {
+            return;
+        }
+        let (dx, dy) = match key {
+            NamedKey::Left => (-1., 0.),
+            NamedKey::Right => (1., 0.),
+            NamedKey::Up => (0., -1.),
+            NamedKey::Down => (0., 1.),
+            _ => return,
+        };
+        let r = self.paper.get();
+        if r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        let size = self.viewport.size.get();
+        self.viewport.current.update(|v| View {
+            x: ((size.w * (0.5 + dx * 0.1) - r.x) / r.w).clamp(0., 1.),
+            y: ((size.h * (0.5 + dy * 0.1) - r.y) / r.h).clamp(0., 1.),
+            ..*v
+        });
+        self.sync_view();
+        self.remember_view();
+    }
+
+    pub fn begin_pan(&self, source: Input, pos: Point) -> bool {
         if self.busy.peek()
             || self.owner.get().is_some()
             || self.viewport.current.peek().zoom <= 1.
@@ -219,30 +340,36 @@ impl Editor {
             return false;
         }
         let rect = self.paper.get();
-        let size = self.viewport.size.get();
-        let current = self.viewport.current.peek();
-        let origin = View {
-            zoom: current.zoom,
-            x: (size.w / 2. - rect.x) / rect.w,
-            y: (size.h / 2. - rect.y) / rect.h,
+        if rect.w <= 0. || rect.h <= 0. {
+            return false;
+        }
+        let anchor = Point {
+            x: (pos.x - rect.x) / rect.w,
+            y: (pos.y - rect.y) / rect.h,
         };
-        self.viewport.drag.set(Some((pos, origin)));
-        self.owner.set(Some(Input::Pan));
+        self.viewport
+            .drag
+            .set(Some((anchor, self.viewport.current.peek())));
+        self.owner.set(Some(source));
+        if matches!(source, Input::Pen(_) | Input::Eraser(_)) {
+            self.focus_paper.set(true);
+        }
         self.paint.hover.set(None);
         self.refresh();
         true
     }
 
     pub fn pan(&self, pos: Point) {
-        let (start, prior) = self.viewport.drag.get().expect("active pan");
+        let (anchor, prior) = self.viewport.drag.get().expect("active pan");
         let r = self.paper.get();
         if r.w <= 0. || r.h <= 0. {
             return;
         }
+        let size = self.viewport.size.get();
         self.viewport.current.set(View {
             zoom: prior.zoom,
-            x: (prior.x + (start.x - pos.x) / r.w).clamp(0., 1.),
-            y: (prior.y + (start.y - pos.y) / r.h).clamp(0., 1.),
+            x: (anchor.x + (size.w / 2. - pos.x) / r.w).clamp(0., 1.),
+            y: (anchor.y + (size.h / 2. - pos.y) / r.h).clamp(0., 1.),
         });
         self.sync_view();
     }
@@ -314,11 +441,68 @@ impl Editor {
     }
 }
 
+pub(super) fn zoom_button(editor: &Rc<Editor>, caption: &str) -> Element {
+    let e = editor.clone();
+    let state = editor.clone();
+    button(caption)
+        .disabled(Prop::compute(move || {
+            state.revision.get();
+            state.busy.get()
+                || state.owner.get().is_some()
+                || match state.tools.get() {
+                    Some(Mode::Lasso) => state.lasso.points.get().len() < 3,
+                    Some(Mode::Area) => false,
+                    _ => state.drawing.borrow().layer_count() == 0,
+                }
+        }))
+        .on_click(move || e.zoom_selection())
+        .into_element()
+        .tooltip(tr!(
+            "Fit the selected area, polygon or layer (Ctrl+Shift+0)"
+        ))
+}
+
+pub(super) fn controls(editor: Rc<Editor>) -> Element {
+    let value = signal(String::new());
+    let preset = |percent: &'static str| {
+        let e = editor.clone();
+        button(percent)
+            .disabled(editor.busy.clone())
+            .on_click(move || e.zoom_percent(percent))
+    };
+    let submit = editor.clone();
+    let apply = editor.clone();
+    row((
+        preset("100%"),
+        preset("200%"),
+        preset("400%"),
+        preset("800%"),
+        preset("1600%"),
+        text_field(value.clone())
+            .label(tr!("Zoom as a percentage of fit"))
+            .placeholder("100–1600%")
+            .on_submit(move |s| submit.zoom_percent(s))
+            .into_element()
+            .style(|s| s.size.width = taffy::Dimension::length(112.)),
+        button(tr!("Apply zoom"))
+            .disabled(editor.busy.clone())
+            .on_click(move || apply.zoom_percent(&value.peek())),
+        zoom_button(&editor, tr!("Zoom to selection")),
+    ))
+    .style(|s| {
+        super::toolbar_style(s);
+        s.flex_wrap = taffy::FlexWrap::Wrap;
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{FileAction, test_editor, view};
-    use gravitas_ui::{event::MouseButton, testing::Harness};
+    use gravitas_ui::{
+        event::{Key, Modifiers, MouseButton},
+        testing::Harness,
+    };
     use std::rc::Rc;
 
     fn harness(e: &Rc<Editor>) -> Harness {
@@ -335,6 +519,215 @@ mod tests {
             x: (p.x - r.x) / r.w,
             y: (p.y - r.y) / r.h,
         }
+    }
+
+    fn press(h: &mut Harness, name: &str) {
+        let r = h.find(name);
+        assert!(
+            r.x >= 0. && r.y >= 0. && r.x + r.w <= h.size().w && r.y + r.h <= h.size().h,
+            "{name}: {r:?}"
+        );
+        h.click(Point {
+            x: r.x + r.w / 2.,
+            y: r.y + r.h / 2.,
+        });
+        h.frame();
+    }
+
+    #[test]
+    fn hand_zoom_field_arrows_drag_cancel_and_resume_ink() {
+        let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+        let mut h = harness(&e);
+        h.frame();
+        h.type_text("h");
+        h.frame();
+        assert!(e.tools.peek() == Some(Mode::Hand));
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        let revision = e.drawing.borrow().revision();
+        let zoom_field = "Zoom as a percentage of fit";
+        press(&mut h, zoom_field);
+        h.type_text("h");
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        assert_eq!(h.focused_name().as_deref(), Some(zoom_field));
+        assert!(e.tools.peek() == Some(Mode::Hand));
+        assert!(e.viewport.current.peek() == FIT);
+        assert!(e.message.peek().contains("1600%"));
+        h.key(Key::Named(NamedKey::Backspace), Modifiers::default());
+        h.type_text("217,5%");
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        assert!((e.viewport.current.peek().zoom - 2.175).abs() < 0.0001);
+        press(&mut h, "400%");
+        assert_eq!(e.viewport.current.peek().zoom, 4.);
+        h.key(Key::Named(NamedKey::Right), Modifiers::default());
+        h.frame();
+        let before = e.viewport.current.peek();
+        assert!(before.x > 0.5);
+        let canvas = h.find("Drawing");
+        let at = Point {
+            x: canvas.x + canvas.w / 2.,
+            y: canvas.y + canvas.h / 2.,
+        };
+        let moved = Point {
+            x: at.x + 24.,
+            y: at.y - 18.,
+        };
+        h.pointer_move(at);
+        h.pointer_button(MouseButton::Left, true);
+        h.pointer_move(Point {
+            x: at.x,
+            y: canvas.y + canvas.h + 15.,
+        });
+        assert!(e.owner.get() == Some(Input::Pointer));
+        h.pointer_move(moved);
+        h.frame();
+        assert!(e.viewport.current.peek().x < before.x);
+        h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        h.pointer_button(MouseButton::Left, false);
+        h.frame();
+        assert!(e.viewport.current.peek() == before);
+        assert!(e.tools.peek() == Some(Mode::Hand));
+        h.pointer_move(at);
+        h.pointer_button(MouseButton::Left, true);
+        h.pointer_move(moved);
+        h.pointer_button(MouseButton::Left, false);
+        h.frame();
+        let after = e.viewport.current.peek();
+        assert!(after.x < before.x && after.y > before.y);
+        assert!(e.owner.get().is_none());
+        assert_eq!(e.drawing.borrow().revision(), revision);
+        assert!(!e.dirty.get());
+        press(&mut h, "100%");
+        assert!(e.viewport.current.peek() == FIT);
+        h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        h.frame();
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        assert!(e.tools.peek().is_none());
+        press(&mut h, "Drawing");
+        assert_eq!(e.drawing.borrow().layer_count(), 1);
+    }
+
+    #[test]
+    fn hand_pen_and_eraser_pan_off_center_without_drawing_or_losing_cancel_anchor() {
+        let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+        let mut h = harness(&e);
+        h.frame();
+        h.type_text("h");
+        h.frame();
+        for text in ["-100", "NaN", "99", "1600.1", "100%%", "5e2", "2.5,5", ""] {
+            e.zoom_percent(text);
+            assert!(e.viewport.current.peek() == FIT);
+        }
+        e.zoom_percent("225.5");
+        let original = View {
+            zoom: 2.255,
+            x: 0.,
+            y: 1.,
+        };
+        e.viewport.current.set(original);
+        h.frame();
+        for input in [Input::Pen(1), Input::Eraser(2)] {
+            e.sample(input, Point { x: 130., y: 100. }, 0.6, true);
+            e.sample(input, Point { x: -25., y: 120. }, 0.2, false);
+            assert!(e.owner.get() == Some(input));
+            e.sample(input, Point { x: 100., y: 120. }, 0.2, false);
+            assert!(e.viewport.current.peek() != original);
+            e.zoom_percent("800");
+            e.toggle_hand();
+            assert!(e.tools.peek() == Some(Mode::Hand));
+            assert_eq!(e.viewport.current.peek().zoom, original.zoom);
+            e.finish(input, true);
+            assert!(e.viewport.current.peek() == original);
+            assert!(e.owner.get().is_none());
+        }
+        assert_eq!(e.drawing.borrow().layer_count(), 0);
+        assert!(!e.dirty.get());
+    }
+
+    #[test]
+    fn zoom_to_selection_uses_current_rectangle_polygon_or_layer_without_changing_artwork() {
+        let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+        let mut h = harness(&e);
+        h.frame();
+        press(&mut h, "Drawing");
+        h.key(
+            Key::Char(')'),
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        h.frame();
+        assert!(e.viewport.current.peek().zoom > 1.);
+        e.add_paint();
+        let original = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+        let revision = e.drawing.borrow().revision();
+        let brush = e.drawing.borrow().brush();
+        let undo = e.drawing.borrow().undo_len();
+        e.geometry_mode(Mode::Area);
+        h.frame();
+        h.key(
+            Key::Char('!'),
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        h.frame();
+        assert_eq!(e.viewport.current.peek().zoom, 2.);
+        e.zoom(0., None);
+        press(&mut h, "Zoom");
+        let area = e.viewport.current.peek();
+        assert_eq!((area.zoom, area.x, area.y), (2., 0.5, 0.5));
+        assert!(e.tools.peek() == Some(Mode::Area));
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        e.start_lasso();
+        h.frame();
+        e.add_vertex(15., 17.);
+        e.add_vertex(23., 17.);
+        h.frame();
+        let disabled = |h: &mut Harness| {
+            h.access_tree()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Zoom"))
+                .expect("zoom button")
+                .1
+                .is_disabled()
+        };
+        assert!(disabled(&mut h));
+        e.zoom_selection();
+        assert!(e.viewport.current.peek() == area);
+        e.add_vertex(23., 21.);
+        h.frame();
+        assert!(!disabled(&mut h));
+        h.key(
+            Key::Char('0'),
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        h.frame();
+        let zoom = e.viewport.current.peek();
+        assert_eq!((zoom.zoom, zoom.x, zoom.y), (16., 19. / 128., 19. / 96.));
+        assert!(e.tools.peek() == Some(Mode::Lasso));
+        assert_eq!(e.lasso.points.peek(), [[15., 17.], [23., 17.], [23., 21.]]);
+        h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        h.frame();
+        e.zoom_selection();
+        assert!(e.viewport.current.peek() == FIT);
+        assert_eq!(e.drawing.borrow().undo_len(), undo);
+        assert_eq!(e.drawing.borrow().revision(), revision);
+        assert_eq!(e.drawing.borrow().brush(), brush);
+        assert!(e.drawing.borrow().matches_project(&original));
+        let reopened = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+        assert!(reopened.matches_project(&original));
     }
 
     #[test]

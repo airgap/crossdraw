@@ -47,7 +47,7 @@ const MIN_WINDOW: Size = Size { w: 624., h: 352. };
 
 #[derive(Clone, Copy, PartialEq)]
 enum Input {
-    Pan,
+    Middle,
     Pinch,
     Pointer,
     Pen(u32),
@@ -229,6 +229,14 @@ impl Editor {
         if self.busy.peek() || self.editing_copy() || pressure <= 0.0 {
             return;
         }
+        if self.tools.peek() == Some(transform::Mode::Hand) {
+            if start && self.viewport.contains(p) {
+                self.begin_pan(source, p);
+            } else if self.owner.get() == Some(source) {
+                self.pan(p);
+            }
+            return;
+        }
         if !self.viewport.contains(p) {
             self.finish(source, false);
             return;
@@ -359,7 +367,7 @@ impl Editor {
             return;
         }
         self.owner.set(None);
-        if matches!(source, Input::Pan | Input::Pinch) {
+        if source == Input::Pinch || self.viewport.panning() {
             if source == Input::Pinch {
                 self.viewport.finish_pinch(cancel);
             } else {
@@ -731,7 +739,7 @@ impl Widget for Paper {
                 button: MouseButton::Middle,
                 pressed: true,
             } => {
-                if self.0.begin_pan(pos) {
+                if self.0.begin_pan(Input::Middle, pos) {
                     cx.capture_pointer();
                     cx.request_focus();
                 }
@@ -741,15 +749,17 @@ impl Widget for Paper {
                 button: MouseButton::Middle,
                 pressed: false,
             } => {
-                if self.0.owner.get() == Some(Input::Pan) {
+                if self.0.owner.get() == Some(Input::Middle) {
                     self.0.pan(pos);
-                    self.0.finish(Input::Pan, false);
+                    self.0.finish(Input::Middle, false);
                 }
                 if self.0.owner.get().is_none() {
                     cx.release_pointer();
                 }
             }
-            Event::PointerMove { pos } if self.0.owner.get() == Some(Input::Pan) => self.0.pan(pos),
+            Event::PointerMove { pos } if self.0.owner.get() == Some(Input::Middle) => {
+                self.0.pan(pos)
+            }
             Event::PointerButton {
                 pos,
                 button: MouseButton::Left,
@@ -771,7 +781,7 @@ impl Widget for Paper {
                 pos,
                 button: MouseButton::Left,
                 pressed: false,
-            } if self.0.owner.get() != Some(Input::Pan) => {
+            } if self.0.owner.get() != Some(Input::Middle) => {
                 self.0.sample(Input::Pointer, pos, 0.5, false);
                 self.0.finish(Input::Pointer, false);
                 cx.release_pointer();
@@ -779,7 +789,7 @@ impl Widget for Paper {
             Event::PointerLeave => {
                 self.0.paint.hover.set(None);
                 self.0.finish(Input::Pointer, true);
-                self.0.finish(Input::Pan, true);
+                self.0.finish(Input::Middle, true);
                 self.0.finish(Input::Pinch, true);
                 cx.release_pointer();
             }
@@ -881,7 +891,11 @@ impl Widget for Shortcuts {
                 && !self.editor.busy.peek()
                 && matches!(
                     self.editor.tools.peek(),
-                    Some(transform::Mode::Frames(Some(_)) | transform::Mode::Workspace)
+                    Some(
+                        transform::Mode::Frames(Some(_))
+                            | transform::Mode::Workspace
+                            | transform::Mode::Hand
+                    )
                 )
             {
                 self.editor.tools.set(None);
@@ -918,6 +932,14 @@ impl Widget for Shortcuts {
         }
         if !m.ctrl {
             match e.key {
+                Key::Char('h' | 'H') if !m.shift && !e.repeat => self.editor.toggle_hand(),
+                Key::Named(
+                    key @ (NamedKey::Left | NamedKey::Right | NamedKey::Up | NamedKey::Down),
+                ) if focus == accesskit::Role::Canvas
+                    && self.editor.tools.peek() == Some(transform::Mode::Hand) =>
+                {
+                    self.editor.pan_key(key)
+                }
                 Key::Char('l' | 'L') if m.shift && !e.repeat => self.editor.start_lasso(),
                 Key::Named(NamedKey::Backspace)
                     if focus == accesskit::Role::Canvas
@@ -964,6 +986,9 @@ impl Widget for Shortcuts {
                 } else {
                     self.editor.paste_png();
                 }
+            }
+            Key::Char('0' | ')' | '1' | '!') if m.shift && focus != accesskit::Role::TextInput => {
+                self.editor.zoom_selection()
             }
             Key::Char(c @ ('=' | '+' | '-' | '0')) if focus != accesskit::Role::TextInput => {
                 self.editor.zoom(
@@ -1129,7 +1154,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
         let area = gravitas_ui::reactive::derived(move || {
             matches!(
                 tools.get(),
-                Some(transform::Mode::Area | transform::Mode::Lasso)
+                Some(transform::Mode::Area | transform::Mode::Lasso | transform::Mode::Hand)
             )
         });
         dynamic(move || {
@@ -1149,6 +1174,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
     let layers = editor.clone();
     let expanded = editor.layers.open.clone();
     let lettering = file_button(FileAction::OpenLettering);
+    let hand = editor.clone();
     let toolbar = row((
         button(Prop::compute(move || {
             if opening.get() == Some(Discard::Open) {
@@ -1259,6 +1285,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                     MenuItem::new(tr!("Edit lettering in copy…"), lettering),
                     MenuItem::new(tr!("Edit mask in copy…"), file_button(FileAction::OpenMask)),
                     MenuItem::new(tr!("Polygon lasso"), move || lasso.start_lasso()),
+                    MenuItem::new(tr!("Hand and zoom (H)"), move || hand.toggle_hand()),
                     MenuItem::new(tr!("Workspace"), move || docking.open_workspace()),
                 ],
             ),
@@ -1308,6 +1335,10 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
             message = format!("{}{}", active_frame.frame_status(), message);
         }
         let zoom = viewport.get().zoom;
+        if mode == Some(transform::Mode::Hand) {
+            let percent = zoom * 100.;
+            return translated!("{percent:.2}% · Drag or use arrow keys to pan · Esc returns to drawing · {message}", "{percent:.2}% · Arrastra o usa las flechas para desplazar · Esc vuelve al dibujo · {message}");
+        }
         if zoom > 1. {
             message = translated!("{zoom:.2}× · Middle drag pans · Ctrl+0 fits · {message}", "{zoom:.2}× · Arrastrar con botón central desplaza · Ctrl+0 ajusta · {message}");
         }

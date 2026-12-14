@@ -239,6 +239,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                 .on_click(shift)
                 .into_element()
                 .tooltip(tr!("Move the enclosed pixels by whole pixels")),
+            super::viewport::zoom_button(&editor, "Zoom"),
         ))
         .style(wrap),
     ))

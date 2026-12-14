@@ -96,6 +96,15 @@ macro_rules! translated {
 }
 
 macro_rules! es {
+    ("Hand and zoom (H)") => {"Mano y zoom (H)"};
+    ("Zoom to selection") => {"Zoom a selección"};
+    ("Zoom as a percentage of fit") => {"Zoom como porcentaje del ajuste"};
+    ("Apply zoom") => {"Aplicar zoom"};
+    ("Fit the selected area, polygon or layer (Ctrl+Shift+0)") => {"Ajustar al área, polígono o capa seleccionada (Ctrl+Mayús+0)"};
+    ("Enter a zoom between 100% and 1600%") => {"Introduce un zoom entre 100% y 1600%"};
+    ("Selection has no visible bounds") => {"La selección no tiene límites visibles"};
+    ("Add at least three lasso points") => {"Añade al menos tres puntos al lazo"};
+    ("Zoom applied") => {"Zoom aplicado"};
     ("Workspace") => {"Espacio de trabajo"};
     ("Workspace saved") => {"Diseño guardado"};
     ("Layers left") => {"Capas a la izq."};
