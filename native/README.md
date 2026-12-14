@@ -54,6 +54,18 @@ The [GPU compositor](gpu/README.md) runs independently of the host windows. The 
 
 These limits apply across the whole set. Use up to 16,777,216 canvas pixels, 8 MiB of raw paint, 1,024 layers and 32,768 stroke points. If combining changes exceeds a limit, undo the extra edit before saving. Animation, linked images, rich groups and text layers require a different workflow. Edit text in a copy to preserve a rich project.
 
+## Static comic proofs
+
+Use the optional engine feature `illustration` to render a single artboard in an uncompressed v3 project. The command takes a one-based page number, two local TrueType fonts for regular and bold sans-serif lettering and a new output path. It refuses to replace files.
+
+```sh
+cargo run --manifest-path native/engine/Cargo.toml --frozen --release --features illustration --example illustration -- book.crow 2 Regular.ttf Bold.ttf page-2.png
+```
+
+In WASM, `proof_artboard(file, index, regular, bold)` takes three byte arrays and a zero-based index. It returns an opaque, full-size PNG tagged with the project's sRGB or Display P3 profile. Compare nominal pixel values separately from monitor rendering. Use the same fonts for comparisons. Font metrics, shaping, wrapping and antialiasing can differ from a browser export.
+
+The renderer handles translated groups, panel masks made from vector paths, solid vector fills and strokes, embedded pattern tiles and horizontal sans-serif text. Use plain text without added letter spacing. Custom profiles, visible effects, non-normal blends, rotated layers and unsupported content can prevent proofing. An artboard is limited to 8,192 pixels per side and 8,388,608 pixels in total. Complex paths, many isolated groups or large text runs can exhaust the drawing budget. This read-only path leaves the project unchanged.
+
 ## Text and color tools
 
 Use [lettering.crow](fixtures/lettering.crow) to try text editing on a separate project copy. The engine and WebAssembly reader list unlocked text layers in uncompressed v3 files, including nested groups and multiple artboards. Select a layer by its board and layer IDs. Editing supports grapheme selection, replacement, Backspace, Undo and Redo. Export replaces only the selected string and payload length, then checks every decoded field and raster chunk against the expected edit. A fully undone copy retains the original bytes.

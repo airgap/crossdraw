@@ -8,6 +8,8 @@ mod effects;
 pub use effects::Adjustment;
 use effects::Effect;
 mod export;
+#[cfg(feature = "illustration")]
+pub mod illustration;
 mod images;
 mod layers;
 mod lettering;

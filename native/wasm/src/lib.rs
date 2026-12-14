@@ -797,6 +797,16 @@ fn rect(x: &JsValue, y: &JsValue, w: &JsValue, h: &JsValue) -> Result<[u32; 4], 
 }
 
 #[wasm_bindgen]
+pub fn proof_artboard(
+    file: &[u8],
+    index: &JsValue,
+    regular: &[u8],
+    bold: &[u8],
+) -> Result<Vec<u8>, String> {
+    crossdraw_engine::illustration::render(file, layer_index(index)?, regular, bold)
+}
+
+#[wasm_bindgen]
 pub struct LetteringCopy(crossdraw_engine::Lettering);
 
 #[wasm_bindgen]

@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-crossdraw-engine = { path = "../engine", features = ["color"] }
+crossdraw-engine = { path = "../engine", features = ["illustration"] }
 wasm-bindgen = "=0.2.129"
 time = { version = "=0.3.49", features = ["wasm-bindgen"] }
 uuid = { version = "1", features = ["js"] }

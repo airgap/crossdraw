@@ -148,6 +148,15 @@ impl Profile {
         }
         let size = bytes.len() as u32;
         bytes[..4].copy_from_slice(&size.to_be_bytes());
+        // moxcms writes the measured white instead of ICC's fixed D50 header.
+        // Strict PNG readers discard the entire profile on that discrepancy.
+        for (field, value) in
+            bytes[68..80]
+                .chunks_exact_mut(4)
+                .zip([0x0000f6d6_u32, 0x00010000, 0x0000d32d])
+        {
+            field.copy_from_slice(&value.to_be_bytes());
+        }
         bytes[84..100].fill(0);
         Self::from_icc(&bytes)
     }

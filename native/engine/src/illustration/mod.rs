@@ -1,0 +1,573 @@
+//! Read-only proof of one static comic artboard from a browser .crow file. It follows the
+//! browser artboard export for a bounded set of layers. Font metrics and antialiasing can differ.
+mod type_draw;
+
+use crate::checked::Chunk;
+use crossdraw_color::{Image, Profile};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use tiny_skia::{
+    Color, ColorU8, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, Paint, Path,
+    PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Stroke, Transform,
+};
+
+const UNSUPPORTED: &str =
+    "This proof supports translated vector, group, pattern fill and text layers only";
+const COMPLEX: &str = "Artboard exceeds the proof's layer, path or compositing limits";
+const TOO_LARGE: &str = "Artboard exceeds the proof's size limit";
+const MAX_SIDE: u64 = 8192;
+const MAX_LAYERS: usize = 4096;
+const MAX_SEGMENTS: usize = 262_144;
+// Full-canvas operations: isolated buffers, mask paths and pattern fills.
+const MAX_PASSES: usize = 64;
+// Each nested isolation keeps another full-size buffer alive.
+const MAX_DEPTH: usize = 4;
+const MAX_COORD: f64 = 65_536.;
+const MAX_STROKE: f64 = 1024.;
+
+const COMMON: &[&str] = &[
+    "id",
+    "name",
+    "visible",
+    "locked",
+    "opacity",
+    "blendMode",
+    "transform",
+    "type",
+    "effects",
+    "clipToBelow",
+    "comicRole",
+    "mask",
+    "maskType",
+];
+
+type Origin = (f32, f32);
+
+/// Opaque PNG of artboard `index` at its full size, tagged with the document's sRGB or Display
+/// P3 profile. Pixel values are the document's nominal RGB, as in the browser export.
+pub fn render(bytes: &[u8], index: usize, regular: &[u8], bold: &[u8]) -> Result<Vec<u8>, String> {
+    let project = crate::checked::read(crate::crow::payload(bytes)?)?;
+    let doc = &project.document;
+    if !doc["metadata"]["iccProfile"].is_null() {
+        return Err("Embedded working profiles are unsupported in comic proofs".into());
+    }
+    if regular.len().max(bold.len()) > 16 * 1024 * 1024 {
+        return Err("Use font files up to 16 MiB".into());
+    }
+    let profile = match doc["metadata"]["colorspace"].as_str() {
+        Some("srgb") => Profile::srgb()?,
+        Some("p3") => Profile::display_p3()?,
+        _ => return Err("Unsupported document color space".into()),
+    };
+    let board = doc["artboards"]
+        .as_array()
+        .and_then(|boards| boards.get(index))
+        .ok_or("Choose an existing artboard")?;
+    keys(
+        board,
+        &[
+            "id",
+            "name",
+            "x",
+            "y",
+            "width",
+            "height",
+            "backgroundColor",
+            "layers",
+        ],
+    )?;
+    let side = |k: &str| {
+        board[k]
+            .as_u64()
+            .filter(|v| (1..=MAX_SIDE).contains(v))
+            .map(|v| v as u32)
+            .ok_or(TOO_LARGE)
+    };
+    let (width, height) = (side("width")?, side("height")?);
+    if width as usize * height as usize > crossdraw_color::MAX_PIXELS {
+        return Err(TOO_LARGE.into());
+    }
+    let tiles = project
+        .chunks
+        .iter()
+        .map(|(id, chunk)| Ok((*id, tile(chunk)?)))
+        .collect::<Result<_, String>>()?;
+    let mut canvas = Pixmap::new(width, height).ok_or(TOO_LARGE)?;
+    let [r, g, b] = rgb(&board["backgroundColor"])?;
+    canvas.fill(Color::from_rgba8(r, g, b, 255));
+    let mut proof = Proof {
+        width,
+        height,
+        tiles,
+        regular,
+        bold,
+        layers: MAX_LAYERS,
+        segments: MAX_SEGMENTS,
+        passes: MAX_PASSES,
+        text_bytes: 256 * 1024,
+        vector_area: 256 * 1024 * 1024,
+    };
+    let layers = board["layers"].as_array().ok_or(UNSUPPORTED)?;
+    proof.stack(&mut canvas, layers, (0., 0.), 0)?;
+    // Source-over onto an opaque background leaves every pixel opaque, so premultiplied
+    // pixels already equal the straight alpha the encoder expects.
+    Image::new(width, height, canvas.take(), profile)?.png()
+}
+
+struct Proof<'a> {
+    width: u32,
+    height: u32,
+    tiles: BTreeMap<&'a str, Pixmap>,
+    regular: &'a [u8],
+    bold: &'a [u8],
+    layers: usize,
+    segments: usize,
+    passes: usize,
+    text_bytes: usize,
+    vector_area: usize,
+}
+
+impl Proof<'_> {
+    fn stack(
+        &mut self,
+        target: &mut Pixmap,
+        layers: &[Value],
+        origin: Origin,
+        depth: usize,
+    ) -> Result<(), String> {
+        for layer in layers {
+            spend(&mut self.layers, 1)?;
+            layer.as_object().ok_or(UNSUPPORTED)?;
+            // A clipping run changes how its base composites, even when parts are hidden.
+            if !matches!(layer["clipToBelow"], Value::Null | Value::Bool(false)) {
+                return Err("Clipping groups are not supported".into());
+            }
+            let visible = layer["visible"].as_bool().ok_or(UNSUPPORTED)?;
+            let opacity = unit(&layer["opacity"])?;
+            if !visible || opacity == 0. {
+                continue;
+            }
+            if layer["blendMode"] != "normal" || !empty(&layer["effects"]) {
+                return Err("Blend modes and layer effects are not supported".into());
+            }
+            // maskDefault grays the uncovered area; alpha masks composite the mask as a layer.
+            if !layer["maskDefault"].is_null()
+                || !(layer["maskType"].is_null() || layer["maskType"] == "vector")
+            {
+                return Err("Only vector clip masks are supported".into());
+            }
+            let mask = match &layer["mask"] {
+                Value::Null => None,
+                m => m["visible"].as_bool().ok_or(UNSUPPORTED)?.then_some(m),
+            };
+            let group = layer["type"] == "group";
+            if !group && mask.is_none() {
+                self.leaf(target, layer, origin, opacity)?;
+                continue;
+            }
+            // Like the browser, groups and masked layers render alone, then composite once with
+            // their opacity and mask. Painting children straight onto the target would differ
+            // where they overlap under partial opacity or anti-aliased mask edges.
+            if depth == MAX_DEPTH {
+                return Err(COMPLEX.into());
+            }
+            spend(&mut self.passes, 1)?;
+            let mut buffer = Pixmap::new(self.width, self.height).ok_or(TOO_LARGE)?;
+            let mut placement = origin;
+            if group {
+                fields(layer, &["children", "comicFrame"])?;
+                let (x, y) = offset(layer)?;
+                let inner = (origin.0 + x, origin.1 + y);
+                let children = layer["children"].as_array().ok_or(UNSUPPORTED)?;
+                self.stack(&mut buffer, children, inner, depth + 1)?;
+                // The browser places a comic frame's mask inside the frame's own transform.
+                match layer["comicFrame"] {
+                    Value::Null => {}
+                    Value::Object(_) => {
+                        keys(&layer["comicFrame"], &["width", "height", "gutter", "kind"])?;
+                        placement = inner;
+                    }
+                    _ => return Err(UNSUPPORTED.into()),
+                }
+            } else {
+                self.leaf(&mut buffer, layer, origin, 1.)?;
+            }
+            let clip = mask.map(|m| self.mask(m, placement)).transpose()?;
+            let paint = PixmapPaint {
+                opacity,
+                ..PixmapPaint::default()
+            };
+            target.draw_pixmap(
+                0,
+                0,
+                buffer.as_ref(),
+                &paint,
+                Transform::identity(),
+                clip.as_ref(),
+            );
+        }
+        Ok(())
+    }
+
+    fn leaf(
+        &mut self,
+        target: &mut Pixmap,
+        layer: &Value,
+        origin: Origin,
+        alpha: f32,
+    ) -> Result<(), String> {
+        match layer["type"].as_str() {
+            Some("vector") => self.vector(target, layer, origin, alpha),
+            Some("fill") => self.pattern(target, layer, origin, alpha),
+            Some("text") => {
+                // Text on a path takes its placement from the guide layer instead.
+                if !layer["pathReference"].is_null() {
+                    return Err("Text on a path is not supported".into());
+                }
+                let (x, y) = offset(layer)?;
+                let (x, y) = (origin.0 + x, origin.1 + y);
+                spend(&mut self.passes, 1)?;
+                spend(
+                    &mut self.text_bytes,
+                    layer["text"].as_str().ok_or(UNSUPPORTED)?.len(),
+                )?;
+                type_draw::paint(target, layer, x, y, alpha, self.regular, self.bold)?;
+                Ok(())
+            }
+            _ => Err(UNSUPPORTED.into()),
+        }
+    }
+
+    fn vector(
+        &mut self,
+        target: &mut Pixmap,
+        layer: &Value,
+        origin: Origin,
+        alpha: f32,
+    ) -> Result<(), String> {
+        fields(layer, &["paths", "fill", "stroke"])?;
+        let (x, y) = offset(layer)?;
+        let at = Transform::from_translate(origin.0 + x, origin.1 + y);
+        let fill = match &layer["fill"] {
+            Value::Null => None,
+            f => {
+                keys(f, &["type", "color", "opacity"])?;
+                if f["type"] != "solid" {
+                    return Err("Only solid vector fills are supported".into());
+                }
+                Some(solid(rgb(&f["color"])?, alpha * unit(&f["opacity"])?))
+            }
+        };
+        let stroke = match &layer["stroke"] {
+            Value::Null => None,
+            s => Some(stroke(s, alpha)?),
+        };
+        for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
+            let Some(path) = self.path(path)? else {
+                continue;
+            };
+            // Repeated full-page fills can exhaust the renderer with very few segments.
+            let pad = 2. + stroke.as_ref().map_or(0., |(_, style)| style.width);
+            let bounds = path.bounds();
+            let w = (bounds.width() + pad).ceil().min(self.width as f32) as usize;
+            let h = (bounds.height() + pad).ceil().min(self.height as f32) as usize;
+            spend(&mut self.vector_area, w * h)?;
+            if let Some(paint) = &fill {
+                target.fill_path(&path, paint, FillRule::Winding, at, None);
+            }
+            if let Some((paint, style)) = &stroke {
+                target.stroke_path(&path, paint, style, at, None);
+            }
+        }
+        Ok(())
+    }
+
+    fn pattern(
+        &mut self,
+        target: &mut Pixmap,
+        layer: &Value,
+        origin: Origin,
+        alpha: f32,
+    ) -> Result<(), String> {
+        fields(
+            layer,
+            &[
+                "fillType",
+                "patternImageId",
+                "patternScale",
+                "patternRotation",
+            ],
+        )?;
+        // Validated only: the browser export ignores a fill layer's own transform.
+        offset(layer)?;
+        let scale = match &layer["patternScale"] {
+            Value::Null => 1.,
+            s => s
+                .as_f64()
+                .filter(|s| (0.05..=64.).contains(s))
+                .ok_or(UNSUPPORTED)? as f32,
+        };
+        if !(layer["patternRotation"].is_null() || layer["patternRotation"].as_f64() == Some(0.)) {
+            return Err("Rotated patterns are not supported".into());
+        }
+        spend(&mut self.passes, 1)?;
+        let tile = match (layer["fillType"].as_str(), layer["patternImageId"].as_str()) {
+            (Some("pattern"), Some(id)) => self.tiles.get(id).ok_or("Missing pattern raster")?,
+            _ => return Err("Only pattern fill layers are supported".into()),
+        };
+        let paint = Paint {
+            shader: Pattern::new(
+                tile.as_ref(),
+                SpreadMode::Repeat,
+                FilterQuality::Bilinear,
+                alpha,
+                Transform::from_scale(scale, scale),
+            ),
+            ..Paint::default()
+        };
+        // Both the tiling and the canvas-sized rectangle start at the enclosing group origin.
+        let rect =
+            Rect::from_xywh(0., 0., self.width as f32, self.height as f32).ok_or(TOO_LARGE)?;
+        target.fill_rect(
+            rect,
+            &paint,
+            Transform::from_translate(origin.0, origin.1),
+            None,
+        );
+        Ok(())
+    }
+
+    fn mask(&mut self, mask: &Value, origin: Origin) -> Result<Mask, String> {
+        if mask["type"] != "vector" {
+            return Err("Only vector clip masks are supported".into());
+        }
+        fields(mask, &["paths", "fill", "stroke"])?;
+        // Only the mask's paths and transform matter: the browser clips to them and fills white.
+        let (x, y) = offset(mask)?;
+        let at = Transform::from_translate(origin.0 + x, origin.1 + y);
+        let paths = mask["paths"].as_array().ok_or(UNSUPPORTED)?;
+        spend(&mut self.passes, paths.len().max(1))?;
+        let paths = paths
+            .iter()
+            .map(|p| self.path(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut clip = Mask::new(self.width, self.height).ok_or(TOO_LARGE)?;
+        // Each path narrows the clip. An empty path clips everything away.
+        if paths.iter().all(Option::is_some) {
+            clip.data_mut().fill(255);
+            for path in paths.iter().flatten() {
+                clip.intersect_path(path, FillRule::Winding, true, at);
+            }
+        }
+        Ok(clip)
+    }
+
+    fn path(&mut self, path: &Value) -> Result<Option<Path>, String> {
+        keys(path, &["id", "segments", "closed", "fillRule"])?;
+        // The editor viewport honors fillRule but export always fills nonzero.
+        if !(path["fillRule"].is_null() || path["fillRule"] == "nonzero") {
+            return Err("Even-odd paths are not supported".into());
+        }
+        let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
+        spend(&mut self.segments, segments.len())?;
+        if !segments.first().is_some_and(|s| s["type"] == "move") {
+            return Err("Paths must start with a move".into());
+        }
+        let mut builder = PathBuilder::new();
+        for s in segments {
+            let at = |x: &str, y: &str| Ok::<_, String>((coord(&s[x])?, coord(&s[y])?));
+            match s["type"].as_str() {
+                Some("move") => {
+                    keys(s, &["type", "x", "y"])?;
+                    let (x, y) = at("x", "y")?;
+                    builder.move_to(x, y);
+                }
+                Some("line") => {
+                    keys(s, &["type", "x", "y"])?;
+                    let (x, y) = at("x", "y")?;
+                    builder.line_to(x, y);
+                }
+                Some("cubic") => {
+                    keys(s, &["type", "cp1x", "cp1y", "cp2x", "cp2y", "x", "y"])?;
+                    let (x1, y1) = at("cp1x", "cp1y")?;
+                    let (x2, y2) = at("cp2x", "cp2y")?;
+                    let (x, y) = at("x", "y")?;
+                    builder.cubic_to(x1, y1, x2, y2, x, y);
+                }
+                Some("close") => {
+                    keys(s, &["type"])?;
+                    builder.close();
+                }
+                _ => {
+                    return Err(
+                        "Only move, line, cubic and close path segments are supported".into(),
+                    )
+                }
+            }
+        }
+        // Either reading of `closed` gives the same outline only when it agrees with the segments.
+        let closed = segments.last().is_some_and(|s| s["type"] == "close");
+        if path["closed"].as_bool() != Some(closed) {
+            return Err(UNSUPPORTED.into());
+        }
+        Ok(builder.finish())
+    }
+}
+
+fn stroke(s: &Value, alpha: f32) -> Result<(Paint<'static>, Stroke), String> {
+    keys(
+        s,
+        &[
+            "color",
+            "opacity",
+            "width",
+            "position",
+            "linecap",
+            "linejoin",
+            "miterLimit",
+            "dasharray",
+            "widthProfile",
+        ],
+    )?;
+    // Export strokes every position centered, so only centered strokes keep their look.
+    if !(s["position"].is_null() || s["position"] == "center")
+        || !empty(&s["dasharray"])
+        || !empty(&s["widthProfile"])
+        || !(s["miterLimit"].is_null() || s["miterLimit"].is_number())
+    {
+        return Err("Only plain centered strokes are supported".into());
+    }
+    let width = s["width"]
+        .as_f64()
+        .filter(|w| *w > 0. && *w <= MAX_STROKE)
+        .ok_or(UNSUPPORTED)? as f32;
+    let line_cap = match s["linecap"].as_str() {
+        Some("butt") => LineCap::Butt,
+        Some("round") => LineCap::Round,
+        Some("square") => LineCap::Square,
+        _ => return Err(UNSUPPORTED.into()),
+    };
+    let line_join = match s["linejoin"].as_str() {
+        Some("miter") => LineJoin::Miter,
+        Some("round") => LineJoin::Round,
+        Some("bevel") => LineJoin::Bevel,
+        _ => return Err(UNSUPPORTED.into()),
+    };
+    let style = Stroke {
+        width,
+        // Export never sets the canvas miterLimit, so its default applies.
+        miter_limit: 10.,
+        line_cap,
+        line_join,
+        dash: None,
+    };
+    Ok((
+        solid(rgb(&s["color"])?, alpha * unit(&s["opacity"])?),
+        style,
+    ))
+}
+
+// Chunks hold straight RGBA, as the browser's ImageData.
+fn tile(chunk: &Chunk) -> Result<Pixmap, String> {
+    const INVALID: &str = "Invalid raster chunk";
+    let size = IntSize::from_wh(chunk.width, chunk.height).ok_or(INVALID)?;
+    let len = (chunk.width as usize)
+        .checked_mul(chunk.height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if len != Some(chunk.data.len()) {
+        return Err(INVALID.into());
+    }
+    let data = chunk
+        .data
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let c = ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    Pixmap::from_vec(data, size).ok_or_else(|| INVALID.into())
+}
+
+fn solid([r, g, b]: [u8; 3], alpha: f32) -> Paint<'static> {
+    let mut color = Color::from_rgba8(r, g, b, 255);
+    color.apply_opacity(alpha);
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint
+}
+
+// Translation only: scaled and rotated layers pivot around bounds the browser computes.
+fn offset(layer: &Value) -> Result<Origin, String> {
+    let t = &layer["transform"];
+    keys(
+        t,
+        &["x", "y", "scaleX", "scaleY", "rotation", "skewX", "skewY"],
+    )?;
+    let fixed = |k: &str, v: f64| t[k].as_f64() == Some(v);
+    let unset = |k: &str| t[k].is_null() || fixed(k, 0.);
+    if !(fixed("scaleX", 1.)
+        && fixed("scaleY", 1.)
+        && fixed("rotation", 0.)
+        && unset("skewX")
+        && unset("skewY"))
+    {
+        return Err("Scaled, rotated or skewed layers are not supported".into());
+    }
+    Ok((coord(&t["x"])?, coord(&t["y"])?))
+}
+
+fn fields(layer: &Value, extra: &[&str]) -> Result<(), String> {
+    let map = layer.as_object().ok_or(UNSUPPORTED)?;
+    match map
+        .keys()
+        .find(|k| !COMMON.contains(&k.as_str()) && !extra.contains(&k.as_str()))
+    {
+        Some(k) => Err(format!("Unsupported layer field \"{k}\"")),
+        None => Ok(()),
+    }
+}
+
+fn keys(value: &Value, allowed: &[&str]) -> Result<(), String> {
+    let map = value.as_object().ok_or(UNSUPPORTED)?;
+    match map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) => Err(format!("Unsupported field \"{k}\"")),
+        None => Ok(()),
+    }
+}
+
+fn empty(value: &Value) -> bool {
+    value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+}
+
+fn rgb(value: &Value) -> Result<[u8; 3], String> {
+    let hex = value
+        .as_str()
+        .and_then(|s| s.strip_prefix('#'))
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Colors must be #rrggbb")?;
+    let [_, r, g, b] = u32::from_str_radix(hex, 16)
+        .map_err(|e| e.to_string())?
+        .to_be_bytes();
+    Ok([r, g, b])
+}
+
+fn coord(value: &Value) -> Result<f32, String> {
+    value
+        .as_f64()
+        .filter(|v| v.abs() <= MAX_COORD)
+        .map(|v| v as f32)
+        .ok_or_else(|| "Coordinates must be numbers within 65536".into())
+}
+
+fn unit(value: &Value) -> Result<f32, String> {
+    value
+        .as_f64()
+        .filter(|v| (0.0..=1.).contains(v))
+        .map(|v| v as f32)
+        .ok_or_else(|| "Opacity must be from 0 to 1".into())
+}
+
+fn spend(left: &mut usize, n: usize) -> Result<(), String> {
+    *left = left.checked_sub(n).ok_or(COMPLEX)?;
+    Ok(())
+}

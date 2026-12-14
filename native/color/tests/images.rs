@@ -83,3 +83,21 @@ fn untagged_and_truncated_images_are_rejected() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn generated_profiles_declare_the_icc_d50_connection_space() -> Result<(), String> {
+    for profile in [
+        Profile::srgb()?,
+        Profile::display_p3()?,
+        Profile::adobe_rgb()?,
+    ] {
+        let header = &profile.icc()[68..80];
+        for (bytes, coordinate) in header.chunks_exact(4).zip([0.9642_f64, 1., 0.8249]) {
+            assert_eq!(
+                i32::from_be_bytes(bytes.try_into().unwrap()),
+                (coordinate * 65536.).round() as i32
+            );
+        }
+    }
+    Ok(())
+}
