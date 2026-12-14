@@ -1,14 +1,14 @@
 //! CROW-275 frame timeline: per-frame layer visibility and opacity over the single
-//! artboard, the web AnimationTimeline without cels.
-use super::Drawing;
+//! artboard, and the web AnimationTimeline's per-frame cels (src/animation/cels.ts).
+use super::{Drawing, Edit, Stroke, MAX_POINTS, MAX_RASTER, MAX_STROKES, MAX_TRAVEL};
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, RgbaImage};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use uuid::Uuid;
 
-const MAX_FRAMES: usize = 512;
+pub(super) const MAX_FRAMES: usize = 512;
 // Whole timelines are copied into history, so all frames share one override budget.
 pub(super) const MAX_ENTRIES: usize = 8192;
 // GIF delays are 16-bit centiseconds.
@@ -21,7 +21,10 @@ const MAX_TEXT: usize = 128;
 const INVALID: &str = "Invalid animation timeline";
 const MISSING: &str = "Select an existing frame";
 const PENDING: &str = "Finish painting before rendering frames";
+pub(super) const RASTER: &str = "Raster layers are not supported in cel animations";
 
+// The document's `cels` table holds layers, so Drawing owns it and the .crow
+// reader removes it before this type sees the timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Timeline {
@@ -30,8 +33,7 @@ pub struct Timeline {
     #[serde(rename = "loop")]
     looping: bool,
     current_frame: usize,
-    // Kept only for the web editor. Compact drafts store structs as arrays,
-    // so a field skipped when absent must stay last.
+    // Kept only for the web editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     onion_skin: Option<bool>,
 }
@@ -45,6 +47,10 @@ struct Frame {
     layer_visibility: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layer_opacity: Option<BTreeMap<String, f64>>,
+    // Frames that share a cel are exposures of one drawing. Either every frame
+    // names a cel or none does, as prepareCels assigns them all at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cel_id: Option<String>,
 }
 
 impl Frame {
@@ -55,6 +61,7 @@ impl Frame {
             duration: 0.,
             layer_visibility: BTreeMap::new(),
             layer_opacity: None,
+            cel_id: None,
         }
     }
     fn entries(&self) -> usize {
@@ -87,9 +94,14 @@ impl Drawing {
     pub fn frame_pixels(&self, index: usize) -> Result<Vec<u8>, String> {
         self.animation().ok_or(MISSING)?.render(self, index)
     }
+    pub fn check_animated_gif(&self) -> Result<(), String> {
+        self.animation().ok_or(MISSING)?.gif_delays(self).map(drop)
+    }
     pub fn animated_gif(&self) -> Result<Vec<u8>, String> {
         self.animation().ok_or(MISSING)?.gif(self)
     }
+    /// With cels, the current frame's drawing stays on the board and the others
+    /// move into history.
     pub fn clear_frames(&mut self) -> Result<(), String> {
         self.set_animation(None)
     }
@@ -104,7 +116,10 @@ impl Drawing {
                     return Err("Timeline frame limit reached".into());
                 }
                 let mut t = current.clone();
-                t.frames.push(Frame::blank(i));
+                // With cels the new frame exposes the drawing on the board.
+                let mut frame = Frame::blank(i);
+                frame.cel_id = current.frames[current.current_frame].cel_id.clone();
+                t.frames.push(frame);
                 (t, i)
             }
             None => (Timeline::new(12.)?, 0),
@@ -116,29 +131,257 @@ impl Drawing {
         Ok(index)
     }
 
+    /// Gives every frame one shared cel holding the board layers, as prepareCels does.
+    pub fn enable_cels(&mut self) -> Result<(), String> {
+        let mut t = self.animation().ok_or(MISSING)?.clone();
+        if t.frames[0].cel_id.is_some() {
+            return Ok(());
+        }
+        let id = Uuid::new_v4().to_string();
+        for frame in &mut t.frames {
+            frame.cel_id = Some(id.clone());
+        }
+        self.set_animation(Some(t))
+    }
+
+    pub fn select_frame(&mut self, index: usize) -> Result<(), String> {
+        let mut timeline = self.animation().ok_or(MISSING)?.clone();
+        timeline.set_current(index)?;
+        self.set_animation(Some(timeline))
+    }
+
+    /// When converting from a shared timeline the board stays on the selected
+    /// copy. All previous frames keep sharing the original drawing.
+    pub fn copy_frame(&mut self, index: usize) -> Result<usize, String> {
+        let current = self.animation().ok_or(MISSING)?;
+        let mut next = current.clone();
+        let copy = next.duplicate(index)?;
+        let source = self.frame_layers(current, index)?;
+        let (count, points, travel) = usage(
+            self.strokes
+                .iter()
+                .chain(self.cels.values().flatten())
+                .chain(source),
+        );
+        if count > MAX_STROKES || points > MAX_POINTS || travel > MAX_TRAVEL {
+            return Err("Copying this cel would exceed the document layer or point limit".into());
+        }
+        let cel = Uuid::new_v4().to_string();
+        let stored = if current.cel_id(0).is_none() {
+            let original = Uuid::new_v4().to_string();
+            for frame in &mut next.frames {
+                frame.cel_id = Some(original.clone());
+            }
+            original
+        } else {
+            cel.clone()
+        };
+        next.frames[copy].cel_id = Some(cel);
+        self.change_timeline(Some(next), vec![(stored, source.to_vec())])?;
+        Ok(copy)
+    }
+
+    /// Inserts a frame with its own copy of the frame's drawing after it and selects it.
+    /// Layer and path IDs stay, as in copyLayerTree's cel mode, so per-frame
+    /// overrides keep applying. Returns the copy's index.
+    pub fn duplicate_cel(&mut self, index: usize) -> Result<usize, String> {
+        let current = self.animation().ok_or(MISSING)?;
+        if current.cel_id(0).is_none() {
+            return Err("Enable cels before giving a frame its own drawing".into());
+        }
+        self.copy_frame(index)
+    }
+
     pub fn animation(&self) -> Option<&Timeline> {
         self.animation.as_deref()
     }
 
+    /// Selecting a frame with another cel swaps it onto the board, as selectCel does.
+    /// Cels no frame shows any more move into history. Frames cannot name new cels.
     pub fn set_animation(&mut self, next: Option<Timeline>) -> Result<(), String> {
+        self.change_timeline(next, Vec::new())
+    }
+
+    fn change_timeline(
+        &mut self,
+        next: Option<Timeline>,
+        cels: Vec<(String, Vec<Stroke>)>,
+    ) -> Result<(), String> {
         if self.has_pending() {
             return Err(PENDING.into());
         }
-        if let Some(ref t) = next {
+        if let Some(t) = &next {
             t.validate()?;
         }
-        if self.animation() != next.as_ref() {
-            let previous = std::mem::replace(&mut self.animation, next.map(Box::new));
-            self.record(super::Edit::Animation(previous));
+        if cels.is_empty() && self.animation() == next.as_ref() {
+            return Ok(());
         }
+        if let Some(r) = recel(self.animation(), next.as_ref()) {
+            let provided: BTreeSet<&str> = cels.iter().map(|(id, _)| id.as_str()).collect();
+            if provided.len() != cels.len() || provided != r.added {
+                return Err("Every frame must show an existing cel".into());
+            }
+            if self.strokes.iter().any(|s| s.raster.is_some()) {
+                return Err(RASTER.into());
+            }
+        } else if !cels.is_empty() {
+            return Err(INVALID.into());
+        }
+        let before = self.active_cel().map(str::to_owned);
+        let inverse = self.retime(next.map(Box::new), cels);
+        if before.as_deref() != self.active_cel() {
+            self.replay();
+        }
+        self.record(inverse);
         Ok(())
     }
+
+    /// Installs `next` and returns the inverse edit. Callers have checked that
+    /// `cels` holds exactly the cels `next` shows and the current timeline does not.
+    pub(super) fn retime(
+        &mut self,
+        next: Option<Box<Timeline>>,
+        cels: Vec<(String, Vec<Stroke>)>,
+    ) -> Edit {
+        let previous = self.animation.take();
+        let mut removed = Vec::new();
+        if let Some(r) = recel(previous.as_deref(), next.as_deref()) {
+            self.cels
+                .insert(r.from.to_owned(), std::mem::take(&mut self.strokes));
+            self.cels.extend(cels);
+            for id in r.removed {
+                removed.push((id.to_owned(), self.cels.remove(id).expect("checked cel")));
+            }
+            self.strokes = self.cels.remove(r.to).expect("checked cel");
+        }
+        self.animation = next;
+        if removed.is_empty() {
+            Edit::Animation(previous)
+        } else {
+            Edit::Cels(previous, removed)
+        }
+    }
+
+    fn active_cel(&self) -> Option<&str> {
+        self.animation()
+            .and_then(|t| t.frames[t.current_frame].cel_id.as_deref())
+    }
+
+    /// The layers a frame of `t` shows, as frameLayers: the board for the active cel.
+    fn frame_layers(&self, t: &Timeline, index: usize) -> Result<&[Stroke], String> {
+        match t.frames[index].cel_id.as_deref() {
+            None => Ok(&self.strokes),
+            Some(id) if Some(id) == self.active_cel() => Ok(&self.strokes),
+            Some(id) => self
+                .cels
+                .get(id)
+                .map(Vec::as_slice)
+                .ok_or_else(|| format!("Missing cel for frame {}", index + 1)),
+        }
+    }
+
+    pub(super) fn check_cels(&self) -> Result<(), String> {
+        let board: Vec<_> = self.strokes.iter().collect();
+        let cels = self
+            .cels
+            .iter()
+            .map(|(id, layers)| (id.as_str(), layers.iter().collect()))
+            .collect();
+        check_state(
+            self.animation(),
+            &board,
+            &cels,
+            [self.id.as_str(), self.board.as_str()],
+        )
+    }
+}
+
+/// Layer count, points and travel, which inactive cels share with the board.
+pub(super) fn usage<'a>(layers: impl Iterator<Item = &'a Stroke>) -> (usize, usize, f64) {
+    layers.fold((0, 0, 0.), |(n, p, t), s| {
+        (n + 1, p + s.points.len(), t + s.length)
+    })
+}
+
+pub(super) struct Recel<'a> {
+    pub(super) from: &'a str,
+    pub(super) to: &'a str,
+    pub(super) added: BTreeSet<&'a str>,
+    pub(super) removed: BTreeSet<&'a str>,
+}
+
+/// How replacing `from` with `to` moves layers between the board and inactive cels.
+/// A timeline without cels leaves the board to the other side's active cel, so
+/// enabling or clearing cels keeps the current drawing in place.
+pub(super) fn recel<'a>(from: Option<&'a Timeline>, to: Option<&'a Timeline>) -> Option<Recel<'a>> {
+    let (from, old, to, new) = match (
+        from.and_then(Timeline::cel_set),
+        to.and_then(Timeline::cel_set),
+    ) {
+        (None, None) => return None,
+        (Some((a, old)), None) => (a, old, a, BTreeSet::from([a])),
+        (None, Some((b, new))) => (b, BTreeSet::from([b]), b, new),
+        (Some(old), Some(new)) => (old.0, old.1, new.0, new.1),
+    };
+    Some(Recel {
+        from,
+        to,
+        added: new.difference(&old).copied().collect(),
+        removed: old.difference(&new).copied().collect(),
+    })
+}
+
+/// Holds for the live document and for every state its history can restore.
+pub(super) fn check_state(
+    timeline: Option<&Timeline>,
+    board: &[&Stroke],
+    cels: &BTreeMap<&str, Vec<&Stroke>>,
+    reserved: [&str; 2],
+) -> Result<(), String> {
+    let lists = || std::iter::once(board).chain(cels.values().map(Vec::as_slice));
+    let all = || lists().flatten().copied();
+    let (count, points, travel) = usage(all());
+    if count > MAX_STROKES
+        || points > MAX_POINTS
+        || travel > MAX_TRAVEL
+        || all().map(|s| s.raster_bytes()).sum::<usize>() > MAX_RASTER
+    {
+        return Err("Cels exceed the document layer, point or raster limit".into());
+    }
+    match timeline.and_then(Timeline::cel_set) {
+        None if !cels.is_empty() => return Err(INVALID.into()),
+        None => {}
+        Some((active, shown)) => {
+            if all().any(|s| s.raster.is_some()) {
+                return Err(RASTER.into());
+            }
+            if cels.contains_key(active)
+                || shown.len() != cels.len() + 1
+                || !cels.keys().all(|id| shown.contains(id))
+            {
+                return Err(INVALID.into());
+            }
+        }
+    }
+    // Cel copies repeat layer IDs, so uniqueness holds within each cel only.
+    for layers in lists() {
+        let mut ids = HashSet::from(reserved);
+        if !layers
+            .iter()
+            .all(|s| ids.insert(s.id.as_str()) && ids.insert(s.path_id.as_str()))
+        {
+            return Err("Repeated layer ID".into());
+        }
+    }
+    Ok(())
 }
 
 impl Timeline {
     pub(super) fn budget(&self) -> usize {
-        // Two strings per frame, one bounded key per override and compact scalar overhead.
-        64 + self.frames.len() * 288 + self.entries() * 144
+        // Two strings per frame plus its cel ID, one bounded key per override and
+        // compact scalar overhead.
+        let cels = self.frames.iter().filter(|f| f.cel_id.is_some()).count();
+        64 + self.frames.len() * 288 + cels * 144 + self.entries() * 144
     }
     /// One frame without overrides, so it shows the drawing as it is, like the web editor.
     pub fn new(fps: f64) -> Result<Self, String> {
@@ -161,10 +404,13 @@ impl Timeline {
         {
             return Err(INVALID.into());
         }
+        let cels = self.frames[0].cel_id.is_some();
         let mut ids = HashSet::new();
         for f in &self.frames {
             check_duration(f.duration)?;
             if !text(&f.id)
+                || f.cel_id.is_some() != cels
+                || !f.cel_id.as_deref().is_none_or(text)
                 || !ids.insert(f.id.as_str())
                 || f.name.len() > MAX_TEXT
                 || !f.layer_visibility.keys().all(|k| text(k))
@@ -199,22 +445,32 @@ impl Timeline {
         self.frames.get(index).map(|f| f.name.as_str())
     }
 
-    /// Replace the frame's overrides with every layer's current visibility and opacity.
+    /// Frames with the same cel ID show one drawing. None without cels.
+    pub fn cel_id(&self, index: usize) -> Option<&str> {
+        self.frames.get(index)?.cel_id.as_deref()
+    }
+
+    /// The current frame's cel and every cel a frame shows, for timelines with cels.
+    fn cel_set(&self) -> Option<(&str, BTreeSet<&str>)> {
+        let active = self.frames[self.current_frame].cel_id.as_deref()?;
+        let shown = self.frames.iter().filter_map(|f| f.cel_id.as_deref());
+        Some((active, shown.collect()))
+    }
+
+    /// Replace the frame's overrides with the visibility and opacity of every layer
+    /// in the drawing that frame shows.
     pub fn capture(&mut self, index: usize, d: &Drawing) -> Result<(), String> {
         self.check(index)?;
+        let layers = d.frame_layers(self, index)?;
         let others = self.entries() - self.frames[index].entries();
-        if others + 2 * d.strokes.len() > MAX_ENTRIES {
+        if others + 2 * layers.len() > MAX_ENTRIES {
             return Err("Timeline layer overrides exceed the limit".into());
         }
         let frame = &mut self.frames[index];
-        frame.layer_visibility = d
-            .strokes
-            .iter()
-            .map(|s| (s.id.clone(), !s.hidden))
-            .collect();
+        frame.layer_visibility = layers.iter().map(|s| (s.id.clone(), !s.hidden)).collect();
         // f32 Display is the shortest round-trip decimal, so slider values such as 0.3 stay exact.
         frame.layer_opacity = Some(
-            d.strokes
+            layers
                 .iter()
                 .map(|s| {
                     let opacity = s
@@ -230,6 +486,8 @@ impl Timeline {
     }
 
     /// Inserts the copy after its source and selects it. Returns the copy's index.
+    /// With cels the copy is an exposure of the same drawing. Use
+    /// `Drawing::duplicate_cel` for a frame with its own drawing.
     pub fn duplicate(&mut self, index: usize) -> Result<usize, String> {
         self.check(index)?;
         let source = &self.frames[index];
@@ -361,9 +619,10 @@ impl Timeline {
         }
         self.check(index)?;
         let frame = &self.frames[index];
+        let layers = d.frame_layers(self, index)?;
         let mut rgba = vec![255; d.pixels.len()];
         let clip = [0, 0, d.width as usize, d.height as usize];
-        for stroke in &d.strokes {
+        for stroke in layers {
             // Layers without an override keep their own state, as applyFrame does.
             let visible = frame
                 .layer_visibility
@@ -382,15 +641,14 @@ impl Timeline {
         Ok(rgba)
     }
 
-    pub fn gif(&self, d: &Drawing) -> Result<Vec<u8>, String> {
+    fn gif_delays(&self, d: &Drawing) -> Result<Vec<Delay>, String> {
         if d.has_pending() {
             return Err(PENDING.into());
         }
         if self.frames.len() as u64 * u64::from(d.width) * u64::from(d.height) > MAX_GIF_PIXELS {
             return Err("Animation is too large for GIF export".into());
         }
-        let delays = self
-            .frames
+        self.frames
             .iter()
             .map(|f| {
                 let centiseconds = (self.shown(f) / 10.).round();
@@ -400,7 +658,11 @@ impl Timeline {
                 }
                 Ok(Delay::from_numer_denom_ms(centiseconds as u32 * 10, 1))
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect()
+    }
+
+    pub fn gif(&self, d: &Drawing) -> Result<Vec<u8>, String> {
+        let delays = self.gif_delays(d)?;
         let mut out = Vec::new();
         // gif's recommended speed. The default of 1 quantizes a full canvas very slowly.
         let mut encoder = GifEncoder::new_with_speed(&mut out, 10);
@@ -425,6 +687,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::{animated, line, select};
     use super::*;
     use crate::checked::equivalent;
     use crate::Blend;
@@ -474,19 +737,21 @@ mod tests {
     }
 
     #[test]
-    fn web_json_with_cels_is_rejected() {
-        let frame = json!({"id":"f","name":"Frame 1","duration":0,"layerVisibility":{}});
-        let mut with_cels = json!({"frames":[frame],"fps":12,"loop":true,"currentFrame":0});
+    fn cel_ids_round_trip_but_cel_tables_belong_to_the_document() {
+        let frame =
+            json!({"id":"f","name":"Frame 1","duration":0,"layerVisibility":{},"celId":"c"});
+        let web = json!({"frames":[frame],"fps":12,"loop":true,"currentFrame":0});
+        let t: Timeline = serde_json::from_value(web.clone()).unwrap();
+        t.validate().unwrap();
+        assert_eq!(t.cel_id(0), Some("c"));
+        assert!(equivalent(&serde_json::to_value(&t).unwrap(), &web));
+        let mut with_cels = web;
         with_cels["cels"] = json!({});
         assert!(serde_json::from_value::<Timeline>(with_cels).is_err());
-        let mut cel_frame = frame.clone();
-        cel_frame["celId"] = json!("c");
-        let timeline = json!({"frames":[cel_frame],"fps":12,"loop":true,"currentFrame":0});
-        assert!(serde_json::from_value::<Timeline>(timeline).is_err());
     }
 
     #[test]
-    fn compact_draft_round_trips_optional_fields() {
+    fn draft_round_trips_optional_fields() {
         let mut d = Drawing::new(2, 2).unwrap();
         black(&mut d);
         let mut t = Timeline::new(24.).unwrap();
@@ -495,11 +760,18 @@ mod tests {
         t.duplicate(0).unwrap();
         assert_eq!(t.frames[0].layer_opacity, None);
         assert!(t.frames[2].layer_opacity.is_some());
-        for onion in [None, Some(false)] {
-            t.onion_skin = onion;
-            let bytes = rmp_serde::to_vec(&t).unwrap();
-            assert!(!bytes.windows(15).any(|w| w == b"layerVisibility"));
-            assert_eq!(rmp_serde::from_slice::<Timeline>(&bytes).unwrap(), t);
+        // A cel ID after an absent opacity table would shift positional fields.
+        let mut celled = t.clone();
+        for f in &mut celled.frames {
+            f.cel_id = Some("c".into());
+        }
+        for mut t in [t, celled] {
+            for onion in [None, Some(false)] {
+                t.onion_skin = onion;
+                let mut bytes = Vec::new();
+                rmp_serde::encode::write_named(&mut bytes, &t).unwrap();
+                assert_eq!(rmp_serde::from_slice::<Timeline>(&bytes).unwrap(), t);
+            }
         }
     }
 
@@ -590,6 +862,15 @@ mod tests {
             |t| {
                 t.frames[0].layer_visibility =
                     (0..=MAX_ENTRIES).map(|i| (i.to_string(), true)).collect()
+            },
+            |t| t.frames[0].cel_id = Some(String::new()),
+            |t| t.frames[0].cel_id = Some("__proto__".into()),
+            |t| t.frames[0].cel_id = Some("x".repeat(129)),
+            |t| {
+                let mut f = t.frames[0].clone();
+                f.id = "mixed".into();
+                f.cel_id = Some("c".into());
+                t.frames.push(f);
             },
         ];
         for case in cases {
@@ -735,5 +1016,235 @@ mod tests {
 
         t.set_fps(240.).unwrap();
         assert!(t.gif(&d).is_err());
+    }
+
+    type State = (Vec<Stroke>, BTreeMap<String, Vec<Stroke>>, Option<Timeline>);
+
+    fn state(d: &Drawing) -> State {
+        (d.strokes.clone(), d.cels.clone(), d.animation().cloned())
+    }
+
+    // Compares replayed board pixels, never live ink, with the frame renderer.
+    fn shows_current_frame(d: &Drawing) {
+        let t = d.animation().unwrap();
+        assert_eq!(d.frame_pixels(t.current()).unwrap(), d.pixels());
+    }
+
+    #[test]
+    fn enable_cels_matches_prepare_cels() {
+        let mut d = Drawing::new(16, 16).unwrap();
+        assert!(d.enable_cels().is_err());
+        line(&mut d, 2.);
+        d.capture_frame(100).unwrap();
+        d.capture_frame(100).unwrap();
+        d.enable_cels().unwrap();
+        let t = d.animation().unwrap();
+        let id = t.cel_id(0).unwrap().to_owned();
+        assert_eq!(t.cel_id(1), Some(id.as_str()));
+        assert!(d.cels.is_empty());
+        assert_eq!(d.layer_count(), 1);
+        let revision = d.revision();
+        d.enable_cels().unwrap();
+        assert_eq!(d.revision(), revision);
+        // A captured frame exposes the drawing on the board.
+        assert_eq!(d.capture_frame(100).unwrap(), 2);
+        assert_eq!(d.animation().unwrap().cel_id(2), Some(id.as_str()));
+        assert!(d.undo() && d.undo());
+        assert_eq!(d.animation().unwrap().cel_id(0), None);
+
+        let mut paint = Drawing::new(4, 4).unwrap();
+        black(&mut paint);
+        paint.capture_frame(100).unwrap();
+        assert_eq!(paint.enable_cels().err().as_deref(), Some(RASTER));
+        assert_eq!(paint.animation().unwrap().cel_id(0), None);
+    }
+
+    #[test]
+    fn cels_give_frames_their_own_drawings() {
+        let mut d = animated();
+        let t = d.animation().unwrap();
+        assert_eq!((t.frame_count(), t.current()), (2, 0));
+        assert_eq!(t.frame_name(1), Some("Frame 1 copy"));
+        let first = t.cel_id(0).unwrap().to_owned();
+        let copy = t.cel_id(1).unwrap().to_owned();
+        assert_ne!(first, copy);
+        assert_eq!(d.cels.keys().collect::<Vec<_>>(), [&copy]);
+        // The copy keeps layer and path IDs so per-frame overrides still apply.
+        let held = &d.cels[&copy];
+        assert_eq!(held.len(), 2);
+        assert!(held[0] == d.strokes[0]);
+        shows_current_frame(&d);
+        assert_ne!(d.frame_pixels(0).unwrap(), d.frame_pixels(1).unwrap());
+
+        select(&mut d, 1);
+        assert_eq!(d.layer_count(), 2);
+        assert_eq!(d.cels.keys().collect::<Vec<_>>(), [&first]);
+        shows_current_frame(&d);
+
+        // Editing the copy leaves the source cel alone.
+        d.toggle_layer(0).unwrap();
+        select(&mut d, 0);
+        assert_eq!(d.layer_visible(0), Some(true));
+        select(&mut d, 1);
+        assert_eq!(d.layer_visible(0), Some(false));
+
+        // A plain frame duplicate is an exposure of the same cel.
+        let mut t = d.animation().unwrap().clone();
+        assert_eq!(t.duplicate(1).unwrap(), 2);
+        d.set_animation(Some(t)).unwrap();
+        assert_eq!(d.animation().unwrap().cel_id(2), Some(copy.as_str()));
+        assert_eq!(d.frame_pixels(2).unwrap(), d.frame_pixels(1).unwrap());
+
+        // Copying an inactive frame reads its cel from the table.
+        assert_eq!(d.duplicate_cel(0).unwrap(), 1);
+        assert_eq!(d.layer_count(), 1);
+        assert_eq!(d.cels.len(), 2);
+        assert_eq!(d.frame_pixels(1).unwrap(), d.frame_pixels(0).unwrap());
+        assert!(d.duplicate_cel(9).is_err());
+    }
+
+    #[test]
+    fn cel_history_replays_in_order() {
+        let mut d = Drawing::new(16, 16).unwrap();
+        line(&mut d, 2.);
+        d.capture_frame(100).unwrap();
+        let mut states = vec![state(&d)];
+        d.enable_cels().unwrap();
+        states.push(state(&d));
+        d.duplicate_cel(0).unwrap();
+        states.push(state(&d));
+        line(&mut d, 12.);
+        states.push(state(&d));
+        select(&mut d, 0);
+        states.push(state(&d));
+        d.delete_layer(0).unwrap();
+        states.push(state(&d));
+        let mut t = d.animation().unwrap().clone();
+        t.delete(1).unwrap();
+        d.set_animation(Some(t)).unwrap();
+        // No frame shows the copy any more, so its drawing moves into history.
+        assert!(d.cels.is_empty());
+        assert!(matches!(d.undo.back(), Some(Edit::Cels(..))));
+        states.push(state(&d));
+
+        for s in states.iter().rev().skip(1) {
+            assert!(d.undo());
+            assert!(state(&d) == *s);
+            shows_current_frame(&d);
+        }
+        for s in &states[1..] {
+            assert!(d.redo());
+            assert!(state(&d) == *s);
+            shows_current_frame(&d);
+        }
+        assert!(!d.redo());
+    }
+
+    #[test]
+    fn clearing_cels_keeps_the_current_drawing() {
+        let mut d = animated();
+        select(&mut d, 1);
+        let before = state(&d);
+        d.clear_frames().unwrap();
+        assert!(d.animation().is_none() && d.cels.is_empty());
+        assert_eq!(d.layer_count(), 2);
+        assert!(d.undo());
+        assert!(state(&d) == before);
+        shows_current_frame(&d);
+    }
+
+    #[test]
+    fn host_timelines_cannot_invent_cels() {
+        let mut d = animated();
+        let before = state(&d);
+        let mut web = serde_json::to_value(d.animation().unwrap()).unwrap();
+        web["frames"][1]["celId"] = json!("elsewhere");
+        assert!(d
+            .set_animation(serde_json::from_value(web).unwrap())
+            .is_err());
+        assert!(state(&d) == before);
+
+        // Pointing the copy's frame at the first cel drops the copy with the edit.
+        let mut web = serde_json::to_value(d.animation().unwrap()).unwrap();
+        let first = web["frames"][0]["celId"].clone();
+        web["frames"][1]["celId"] = first;
+        d.set_animation(serde_json::from_value(web).unwrap())
+            .unwrap();
+        assert!(d.cels.is_empty());
+        assert!(d.undo());
+        assert!(state(&d) == before);
+
+        let mut plain = Drawing::new(16, 16).unwrap();
+        line(&mut plain, 2.);
+        plain.capture_frame(100).unwrap();
+        plain.capture_frame(100).unwrap();
+        let mut web = serde_json::to_value(plain.animation().unwrap()).unwrap();
+        web["frames"][0]["celId"] = json!("a");
+        web["frames"][1]["celId"] = json!("b");
+        assert!(plain
+            .set_animation(serde_json::from_value(web.clone()).unwrap())
+            .is_err());
+        // Frames sharing one cel adopt the board, as prepareCels does.
+        web["frames"][1]["celId"] = json!("a");
+        plain
+            .set_animation(serde_json::from_value(web).unwrap())
+            .unwrap();
+        assert_eq!(plain.animation().unwrap().cel_id(1), Some("a"));
+        assert_eq!(plain.layer_count(), 1);
+        assert!(plain.cels.is_empty());
+    }
+
+    #[test]
+    fn cels_share_the_point_budget() {
+        fn zigzag(d: &mut Drawing, samples: usize) -> bool {
+            d.begin(1., 1., 1.);
+            for i in 0..samples {
+                let p = if i % 2 == 0 { 2. } else { 1. };
+                d.push(p, p, 1.);
+            }
+            d.end()
+        }
+        let mut d = Drawing::new(16, 16).unwrap();
+        assert!(zigzag(&mut d, 12_000));
+        d.capture_frame(100).unwrap();
+        d.enable_cels().unwrap();
+        assert_eq!(d.duplicate_cel(0).unwrap(), 1);
+        let revision = d.revision();
+        assert!(d.duplicate_cel(0).is_err());
+        assert_eq!(d.revision(), revision);
+        let left = MAX_POINTS - 2 * 12_001;
+        assert!(!zigzag(&mut d, left));
+        assert!(zigzag(&mut d, left - 1));
+        assert_eq!(d.strokes.last().unwrap().points.len(), left);
+    }
+}
+
+#[cfg(test)]
+pub(super) mod fixtures {
+    use crate::Drawing;
+
+    pub fn line(d: &mut Drawing, y: f32) {
+        d.begin(2., y, 1.);
+        d.push(13., y, 1.);
+        assert!(d.end());
+    }
+
+    pub fn select(d: &mut Drawing, index: usize) {
+        let mut t = d.animation().unwrap().clone();
+        t.set_current(index).unwrap();
+        d.set_animation(Some(t)).unwrap();
+    }
+
+    /// 16 px square. Frame 0 holds one line on the board. Its cel copy, frame 1,
+    /// holds that line and a second one.
+    pub fn animated() -> Drawing {
+        let mut d = Drawing::new(16, 16).unwrap();
+        line(&mut d, 2.);
+        d.capture_frame(100).unwrap();
+        d.enable_cels().unwrap();
+        d.duplicate_cel(0).unwrap();
+        line(&mut d, 12.);
+        select(&mut d, 0);
+        d
     }
 }

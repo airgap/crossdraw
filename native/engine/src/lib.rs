@@ -20,7 +20,7 @@ pub use timeline::Timeline;
 
 use serde::{Deserialize, Serialize};
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -115,6 +115,9 @@ enum Edit {
     Effects(usize, Vec<Effect>),
     Replace(usize, Box<Stroke>),
     Pixels(usize, usize, usize, #[serde(with = "serde_bytes")] Vec<u8>),
+    // A timeline change that also restores the inactive cels it removed.
+    // Appended so earlier drafts keep their variant positions.
+    Cels(Option<Box<Timeline>>, Vec<(String, Vec<Stroke>)>),
 }
 
 impl Edit {
@@ -159,9 +162,8 @@ impl Edit {
                 }
                 Self::Pixels(index, start, span, patch)
             }
-            Self::Animation(value) => {
-                Self::Animation(std::mem::replace(&mut drawing.animation, value))
-            }
+            Self::Animation(value) => drawing.retime(value, Vec::new()),
+            Self::Cels(value, cels) => drawing.retime(value, cels),
             Self::Effects(index, effects) => Self::Effects(
                 index,
                 std::mem::replace(&mut strokes[index].effects, effects),
@@ -214,14 +216,20 @@ impl Edit {
             Self::Pixels(_, _, _, patch) => patch.len(),
             Self::Replace(_, s) => s.raster_bytes(),
             Self::Restore(paths) => paths.iter().map(|(_, s)| s.raster_bytes()).sum(),
+            Self::Cels(_, cels) => cels
+                .iter()
+                .flat_map(|(_, layers)| layers)
+                .map(|s| s.raster_bytes())
+                .sum(),
             _ => 0,
         }
     }
     fn timeline_bytes(&self) -> usize {
-        if let Self::Animation(Some(t)) = self {
-            t.budget()
-        } else {
-            0
+        match self {
+            Self::Animation(Some(t)) => t.budget(),
+            // Cel IDs are bounded text. Their layers count toward the point budget.
+            Self::Cels(t, cels) => t.as_ref().map_or(0, |t| t.budget()) + cels.len() * 144,
+            _ => 0,
         }
     }
 
@@ -237,6 +245,11 @@ impl Edit {
             | Self::Animation(_) => 0,
             Self::Replace(_, s) => s.points.len(),
             Self::Restore(paths) => paths.iter().map(|(_, s)| s.points.len()).sum(),
+            Self::Cels(_, cels) => cels
+                .iter()
+                .flat_map(|(_, layers)| layers)
+                .map(|s| s.points.len())
+                .sum(),
         }
     }
 }
@@ -295,6 +308,10 @@ pub struct Drawing {
     dpi: Option<f64>,
     #[serde(default)]
     animation: Option<Box<Timeline>>,
+    // Inactive cels by ID. The current frame's cel is `strokes`, as the web editor
+    // keeps it in board.layers so every tool edits one source of truth.
+    #[serde(default)]
+    cels: BTreeMap<String, Vec<Stroke>>,
 }
 
 impl Drawing {
@@ -314,6 +331,7 @@ impl Drawing {
             unit: None,
             dpi: None,
             animation: None,
+            cels: BTreeMap::new(),
             pixels: vec![255; count as usize * 4],
             strokes: Vec::new(),
             undo: VecDeque::new(),
@@ -360,6 +378,7 @@ impl Drawing {
             && self.unit == other.unit
             && self.dpi == other.dpi
             && self.animation == other.animation
+            && self.cels == other.cels
             && self.width == other.width
             && self.height == other.height
             && self.strokes == other.strokes
@@ -429,8 +448,10 @@ impl Drawing {
         if !x.is_finite() || !y.is_finite() || !pressure.is_finite() {
             return;
         }
-        let remaining = MAX_POINTS - self.strokes.iter().map(|s| s.points.len()).sum::<usize>();
-        let travel = self.strokes.iter().map(|s| s.length).sum();
+        // Inactive cels share the document's point and travel budgets.
+        let (_, points, travel) =
+            timeline::usage(self.strokes.iter().chain(self.cels.values().flatten()));
+        let remaining = MAX_POINTS - points;
         let name = self.next_name("Ink");
         let stroke = Stroke {
             brush: self.brush,
@@ -553,7 +574,8 @@ impl Drawing {
                     return;
                 }
                 stroke.length += point.distance(last);
-                if self.strokes.len() >= MAX_STROKES
+                if self.strokes.len() + self.cels.values().map(Vec::len).sum::<usize>()
+                    >= MAX_STROKES
                     || stroke.points.len() >= *remaining
                     || *travel + stroke.length > MAX_TRAVEL
                 {

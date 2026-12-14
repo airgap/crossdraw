@@ -157,12 +157,12 @@ impl Drawing {
             }
             stroke.length = length;
             // Sum in layer order so the total matches recovery's check bit for bit.
-            let (points, travel) = self.strokes.iter().enumerate().fold(
-                (0, 0.),
-                |(points, travel): (usize, f64), (i, s)| {
-                    let s = if i == index { &stroke } else { s };
-                    (points + s.points.len(), travel + s.length)
-                },
+            let (_, points, travel) = super::timeline::usage(
+                self.strokes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| if i == index { &stroke } else { s })
+                    .chain(self.cels.values().flatten()),
             );
             if points > MAX_POINTS || travel > MAX_TRAVEL {
                 return Err("The drawing has reached its ink limit".into());

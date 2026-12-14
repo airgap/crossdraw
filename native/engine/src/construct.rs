@@ -81,7 +81,13 @@ impl Drawing {
         self.check_shape(&[
             start.0, start.1, control1.0, control1.1, control2.0, control2.1, end.0, end.1,
         ])?;
-        let remaining = MAX_POINTS - self.strokes.iter().map(|s| s.points.len()).sum::<usize>();
+        let remaining = MAX_POINTS
+            - self
+                .strokes
+                .iter()
+                .chain(self.cels.values().flatten())
+                .map(|s| s.points.len())
+                .sum::<usize>();
         let mut path = vec![xy(start.0, start.1)];
         flatten(
             [
@@ -101,7 +107,7 @@ impl Drawing {
         if self.has_pending() {
             return Err("Finish the current gesture before adding a shape".into());
         }
-        if self.strokes.len() >= MAX_STROKES {
+        if self.strokes.len() + self.cels.values().map(Vec::len).sum::<usize>() >= MAX_STROKES {
             return Err(INK_LIMIT.into());
         }
         if values.iter().all(|v| v.is_finite()) {
@@ -139,14 +145,15 @@ impl Drawing {
         let length = points
             .windows(2)
             .fold(0., |sum, w| sum + w[1].distance(w[0]));
-        // Sum in layer order with the new layer last so the total matches recovery's check.
-        let (count, travel) = self
-            .strokes
-            .iter()
-            .fold((points.len(), 0.), |(count, travel): (usize, f64), s| {
-                (count + s.points.len(), travel + s.length)
+        let (_, count, travel) = super::timeline::usage(self.strokes.iter());
+        let (other, total) = self
+            .cels
+            .values()
+            .flatten()
+            .fold((0, travel + length), |(p, t), s| {
+                (p + s.points.len(), t + s.length)
             });
-        if count > MAX_POINTS || travel + length > MAX_TRAVEL {
+        if count + points.len() + other > MAX_POINTS || total > MAX_TRAVEL {
             return Err(INK_LIMIT.into());
         }
         let index = self.strokes.len();

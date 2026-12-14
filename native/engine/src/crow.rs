@@ -1,7 +1,7 @@
 use super::checked::{self, Chunk, Project};
 use super::{
-    Brush, Drawing, Edit, Point, Stroke, DEFAULT_BRUSH, MAX_POINTS, MAX_RASTER, MAX_STROKES,
-    MAX_TRAVEL,
+    Brush, Drawing, Edit, Point, Stroke, Timeline, DEFAULT_BRUSH, MAX_POINTS, MAX_RASTER,
+    MAX_STROKES, MAX_TRAVEL,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -94,7 +94,19 @@ impl Drawing {
             "assets":{"gradients":[],"patterns":[],"colors":[]}
         });
         if let Some(t) = self.animation() {
-            doc["artboards"][0]["animation"] = json!(t);
+            let mut animation = json!(t);
+            if t.cel_id(0).is_some() {
+                animation["cels"] = Value::Object(
+                    self.cels
+                        .iter()
+                        .map(|(id, layers)| {
+                            let layers = layers.iter().map(|s| s.layer(self.width, self.height));
+                            (id.clone(), layers.collect::<Value>())
+                        })
+                        .collect(),
+                );
+            }
+            doc["artboards"][0]["animation"] = animation;
         }
         doc
     }
@@ -103,6 +115,9 @@ impl Drawing {
         if self.pending.is_some() {
             return Err("Finish the current stroke before saving".into());
         }
+        // Layers added outside the timeline API may break cel limits. Never write
+        // a file that decode would refuse.
+        self.check_cels()?;
         let mut chunks = BTreeMap::new();
         let mut remaining = MAX_RASTER;
         for layer in &self.strokes {
@@ -139,11 +154,13 @@ impl Drawing {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 16
-            || !bytes.starts_with(HEADER)
+            || bytes[..6] != HEADER[..6]
+            || !matches!(bytes[6], 1..=3)
+            || bytes[7..12] != HEADER[7..12]
             || bytes.len() > MAX_BYTES
             || bytes[12..16] != ((bytes.len() - 16) as u32).to_le_bytes()
         {
-            return Err("Expected a complete uncompressed .crow v3 file up to 16 MiB".into());
+            return Err("Expected a complete uncompressed .crow v1–3 file up to 16 MiB".into());
         }
         let Project {
             document: doc,
@@ -158,15 +175,10 @@ impl Drawing {
         };
         let mut drawing = Self::new(dimension("width")?, dimension("height")?)?;
         let mut ids = HashSet::new();
-        let mut id = |v: &Value| {
-            let text = v.as_str().ok_or(UNSUPPORTED)?;
-            if text.is_empty() || text == "__proto__" || !ids.insert(text.to_owned()) {
-                return Err("Invalid or repeated project ID");
-            }
-            Ok(text.to_owned())
-        };
-        drawing.id = id(&doc["id"])?;
-        drawing.board = id(&board["id"])?;
+        drawing.id = unique(&mut ids, &doc["id"])?;
+        drawing.board = unique(&mut ids, &board["id"])?;
+        // Cel copies repeat the board's layer and path IDs, so each cel is checked alone.
+        let reserved = ids.clone();
         drawing.created = doc["metadata"]["created"]
             .as_str()
             .ok_or(UNSUPPORTED)?
@@ -181,118 +193,310 @@ impl Drawing {
         if !drawing.valid_metadata() {
             return Err(UNSUPPORTED.into());
         }
+        let mut cels = None;
         if let Some(t) = board.get("animation") {
-            let timeline: super::Timeline =
-                serde_json::from_value(t.clone()).map_err(|_| UNSUPPORTED)?;
+            let mut t = t.clone();
+            cels = t.as_object_mut().ok_or(UNSUPPORTED)?.remove("cels");
+            let timeline: Timeline = serde_json::from_value(t).map_err(|_| UNSUPPORTED)?;
             timeline.validate()?;
+            if cels.is_some() != timeline.cel_id(0).is_some() {
+                return Err(UNSUPPORTED.into());
+            }
             drawing.animation = Some(Box::new(timeline));
         }
-        let mut count = 0;
-        let mut travel = 0.;
+        let mut totals = Totals::default();
         for layer in board["layers"].as_array().ok_or(UNSUPPORTED)? {
-            if drawing.strokes.len() >= MAX_STROKES {
-                return Err(UNSUPPORTED.into());
-            }
-            let path = &layer["paths"][0];
-            let raster = layer["type"] == "raster";
-            let mut stroke = Stroke {
-                brush: DEFAULT_BRUSH,
-                length: 0.,
-                hidden: !layer["visible"].as_bool().ok_or(UNSUPPORTED)?,
-                name: layer["name"].as_str().ok_or(UNSUPPORTED)?.to_owned(),
-                id: id(&layer["id"])?,
-                path_id: id(if raster {
-                    &layer["imageChunkId"]
-                } else {
-                    &path["id"]
-                })?,
-                points: Vec::new(),
-                raster: None,
-                effects: serde_json::from_value(layer["effects"].clone())
-                    .map_err(|_| UNSUPPORTED)?,
-                opacity: layer["opacity"].as_f64().ok_or(UNSUPPORTED)? as f32,
-                blend: serde_json::from_value(layer["blendMode"].clone())
-                    .map_err(|_| UNSUPPORTED)?,
-            };
-            super::effects::validate(&stroke.effects)?;
-            if !(0.0..=1.0).contains(&stroke.opacity) {
-                return Err(UNSUPPORTED.into());
-            }
-            if raster {
-                let chunk = chunks
-                    .remove(stroke.path_id.as_str())
-                    .ok_or("Missing raster data")?;
-                if chunk.width != drawing.width
-                    || chunk.height != drawing.height
-                    || chunk.data.len() != drawing.pixels.len()
-                {
-                    return Err(
-                        "Raster chunk dimensions or byte count differ from the canvas".into(),
-                    );
-                }
-                stroke.raster = Some(chunk.data.to_vec());
-            } else {
-                let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
-                let profile = layer["stroke"]["widthProfile"]
-                    .as_array()
-                    .ok_or(UNSUPPORTED)?;
-                if segments.len() < 2 || segments.len() != profile.len() {
-                    return Err(UNSUPPORTED.into());
-                }
-                let mut length = 0.;
-                let mut points: Vec<Point> = Vec::new();
-                for (s, p) in segments.iter().zip(profile) {
-                    let point = Point {
-                        x: s["x"].as_f64().ok_or(UNSUPPORTED)? as f32,
-                        y: s["y"].as_f64().ok_or(UNSUPPORTED)? as f32,
-                        width: p[1].as_f64().ok_or(UNSUPPORTED)? as f32,
-                    };
-                    if !(0.0..=drawing.width as f32).contains(&point.x)
-                        || !(0.0..=drawing.height as f32).contains(&point.y)
-                        || !(0.15..=1.).contains(&point.width)
-                    {
-                        return Err(UNSUPPORTED.into());
-                    }
-                    if let Some(last) = points.last() {
-                        let step = point.distance(*last);
-                        if step == 0. {
-                            if segments.len() == 2 {
-                                break;
-                            }
-                            return Err(UNSUPPORTED.into());
-                        }
-                        length += step;
-                    }
-                    count += 1;
-                    if count > MAX_POINTS || travel + length > MAX_TRAVEL {
-                        return Err(UNSUPPORTED.into());
-                    }
-                    points.push(point);
-                }
-                travel += length;
-                let rgb = layer["stroke"]["color"]
-                    .as_str()
-                    .and_then(|s| s.strip_prefix('#'))
-                    .ok_or(UNSUPPORTED)?;
-                let brush = Brush {
-                    rgb: u32::from_str_radix(rgb, 16).map_err(|_| UNSUPPORTED)?,
-                    diameter: layer["stroke"]["width"].as_f64().ok_or(UNSUPPORTED)? as f32,
-                };
-                brush.validate()?;
-                stroke.brush = brush;
-                stroke.points = points;
-                stroke.length = length;
-            }
+            let stroke = drawing.read_layer(layer, &mut ids, &mut chunks, &mut totals)?;
             drawing
                 .undo
                 .push_back(Edit::Remove(vec![drawing.strokes.len()]));
             drawing.strokes.push(stroke);
         }
+        if let Some(cels) = cels {
+            let Value::Object(cels) = cels else {
+                return Err(UNSUPPORTED.into());
+            };
+            for (cel, layers) in cels {
+                let mut ids = reserved.clone();
+                let layers = layers
+                    .as_array()
+                    .ok_or(UNSUPPORTED)?
+                    .iter()
+                    .map(|layer| drawing.read_layer(layer, &mut ids, &mut chunks, &mut totals))
+                    .collect::<Result<Vec<_>, _>>()?;
+                drawing.cels.insert(cel, layers);
+            }
+        }
+        // The browser migrates legacy effects into separate filter layers with a different scope.
+        if bytes[6] < 3
+            && drawing
+                .strokes
+                .iter()
+                .chain(drawing.cels.values().flatten())
+                .any(|s| !s.effects.is_empty())
+        {
+            return Err("Open this legacy filter stack in the web editor".into());
+        }
+        drawing.check_cels()?;
         // Extra references, styles or transforms must not disappear during a save.
         if !chunks.is_empty() || !checked::equivalent(&drawing.document(modified), &doc) {
             return Err(UNSUPPORTED.into());
         }
         drawing.replay();
         Ok(drawing)
+    }
+
+    fn read_layer(
+        &self,
+        layer: &Value,
+        ids: &mut HashSet<String>,
+        chunks: &mut BTreeMap<&str, Chunk<'_>>,
+        totals: &mut Totals,
+    ) -> Result<Stroke, String> {
+        totals.layers += 1;
+        if totals.layers > MAX_STROKES {
+            return Err(UNSUPPORTED.into());
+        }
+        let path = &layer["paths"][0];
+        let raster = layer["type"] == "raster";
+        let mut stroke = Stroke {
+            brush: DEFAULT_BRUSH,
+            length: 0.,
+            hidden: !layer["visible"].as_bool().ok_or(UNSUPPORTED)?,
+            name: layer["name"].as_str().ok_or(UNSUPPORTED)?.to_owned(),
+            id: unique(ids, &layer["id"])?,
+            path_id: unique(
+                ids,
+                if raster {
+                    &layer["imageChunkId"]
+                } else {
+                    &path["id"]
+                },
+            )?,
+            points: Vec::new(),
+            raster: None,
+            effects: serde_json::from_value(layer["effects"].clone()).map_err(|_| UNSUPPORTED)?,
+            opacity: layer["opacity"].as_f64().ok_or(UNSUPPORTED)? as f32,
+            blend: serde_json::from_value(layer["blendMode"].clone()).map_err(|_| UNSUPPORTED)?,
+        };
+        super::effects::validate(&stroke.effects)?;
+        if !(0.0..=1.0).contains(&stroke.opacity) {
+            return Err(UNSUPPORTED.into());
+        }
+        if raster {
+            let chunk = chunks
+                .remove(stroke.path_id.as_str())
+                .ok_or("Missing raster data")?;
+            if chunk.width != self.width
+                || chunk.height != self.height
+                || chunk.data.len() != self.pixels.len()
+            {
+                return Err("Raster chunk dimensions or byte count differ from the canvas".into());
+            }
+            stroke.raster = Some(chunk.data.to_vec());
+            return Ok(stroke);
+        }
+        let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
+        let profile = layer["stroke"]["widthProfile"]
+            .as_array()
+            .ok_or(UNSUPPORTED)?;
+        if segments.len() < 2 || segments.len() != profile.len() {
+            return Err(UNSUPPORTED.into());
+        }
+        let mut length = 0.;
+        let mut points: Vec<Point> = Vec::new();
+        for (s, p) in segments.iter().zip(profile) {
+            let point = Point {
+                x: s["x"].as_f64().ok_or(UNSUPPORTED)? as f32,
+                y: s["y"].as_f64().ok_or(UNSUPPORTED)? as f32,
+                width: p[1].as_f64().ok_or(UNSUPPORTED)? as f32,
+            };
+            if !(0.0..=self.width as f32).contains(&point.x)
+                || !(0.0..=self.height as f32).contains(&point.y)
+                || !(0.15..=1.).contains(&point.width)
+            {
+                return Err(UNSUPPORTED.into());
+            }
+            if let Some(last) = points.last() {
+                let step = point.distance(*last);
+                if step == 0. {
+                    if segments.len() == 2 {
+                        break;
+                    }
+                    return Err(UNSUPPORTED.into());
+                }
+                length += step;
+            }
+            totals.points += 1;
+            if totals.points > MAX_POINTS || totals.travel + length > MAX_TRAVEL {
+                return Err(UNSUPPORTED.into());
+            }
+            points.push(point);
+        }
+        totals.travel += length;
+        let rgb = layer["stroke"]["color"]
+            .as_str()
+            .and_then(|s| s.strip_prefix('#'))
+            .ok_or(UNSUPPORTED)?;
+        let brush = Brush {
+            rgb: u32::from_str_radix(rgb, 16).map_err(|_| UNSUPPORTED)?,
+            diameter: layer["stroke"]["width"].as_f64().ok_or(UNSUPPORTED)? as f32,
+        };
+        brush.validate()?;
+        stroke.brush = brush;
+        stroke.points = points;
+        stroke.length = length;
+        Ok(stroke)
+    }
+}
+
+// Board and cel layers share the document's layer, point and travel limits.
+#[derive(Default)]
+struct Totals {
+    layers: usize,
+    points: usize,
+    travel: f64,
+}
+
+fn unique(ids: &mut HashSet<String>, v: &Value) -> Result<String, String> {
+    let text = v.as_str().ok_or(UNSUPPORTED)?;
+    if text.is_empty() || text == "__proto__" || !ids.insert(text.to_owned()) {
+        return Err("Invalid or repeated project ID".into());
+    }
+    Ok(text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::fixtures::{animated, line, select};
+    use crate::timeline::RASTER;
+
+    const MODIFIED: &str = "2026-12-13T00:00:00Z";
+
+    fn file(document: Value, chunks: BTreeMap<&str, Chunk>) -> Vec<u8> {
+        let mut bytes = HEADER.to_vec();
+        bytes.extend([0; 4]);
+        rmp_serde::encode::write_named(&mut bytes, &Project { document, chunks }).unwrap();
+        let len = (bytes.len() - 16) as u32;
+        bytes[12..16].copy_from_slice(&len.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn cels_save_and_reopen_in_the_web_layout() {
+        let mut d = animated();
+        // More cels than an ordinary project object may have keys.
+        for _ in 0..40 {
+            d.duplicate_cel(1).unwrap();
+        }
+        select(&mut d, 0);
+        let doc = d.document(MODIFIED);
+        let board = &doc["artboards"][0];
+        let t = d.animation().unwrap();
+        assert_eq!(board["animation"]["frames"][1]["celId"], json!(t.cel_id(1)));
+        let cels = board["animation"]["cels"].as_object().unwrap();
+        assert_eq!(cels.len(), 41);
+        assert!(!cels.contains_key(t.cel_id(0).unwrap()));
+        assert_eq!(
+            cels[t.cel_id(1).unwrap()][0]["id"],
+            board["layers"][0]["id"]
+        );
+
+        let reopened = Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(reopened.matches_project(&d));
+        assert_eq!(
+            reopened.frame_pixels(1).unwrap(),
+            d.frame_pixels(1).unwrap()
+        );
+    }
+
+    #[test]
+    fn visibility_timelines_keep_their_web_shape() {
+        let mut d = Drawing::new(16, 16).unwrap();
+        line(&mut d, 2.);
+        d.capture_frame(100).unwrap();
+        // Replay so the comparison covers composited pixels rather than live ink.
+        assert!(d.undo() && d.redo());
+        let doc = d.document(MODIFIED);
+        let animation = &doc["artboards"][0]["animation"];
+        assert!(animation.get("cels").is_none());
+        assert!(animation["frames"][0].get("celId").is_none());
+        let reopened = Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(reopened.matches_project(&d));
+    }
+
+    #[test]
+    fn inconsistent_cel_tables_are_rejected() {
+        let d = animated();
+        let doc = d.document(MODIFIED);
+        let t = d.animation().unwrap();
+        let (active, other) = (t.cel_id(0).unwrap(), t.cel_id(1).unwrap());
+        let cases: &[fn(&mut Value, &str, &str)] = &[
+            |a, _, _| a["cels"]["orphan"] = json!([]),
+            |a, _, other| {
+                a["cels"].as_object_mut().unwrap().remove(other);
+            },
+            |a, active, _| a["cels"][active] = json!([]),
+            |a, _, _| {
+                a.as_object_mut().unwrap().remove("cels");
+            },
+            |a, _, _| {
+                for f in a["frames"].as_array_mut().unwrap() {
+                    f.as_object_mut().unwrap().remove("celId");
+                }
+            },
+            |a, _, other| {
+                let layer = a["cels"][other][0].clone();
+                a["cels"][other].as_array_mut().unwrap().push(layer);
+            },
+        ];
+        for case in cases {
+            let mut doc = doc.clone();
+            case(&mut doc["artboards"][0]["animation"], active, other);
+            assert!(Drawing::decode(&file(doc, BTreeMap::new())).is_err());
+        }
+        let reopened = Drawing::decode(&file(doc, BTreeMap::new())).unwrap();
+        assert!(reopened.matches_project(&d));
+    }
+
+    #[test]
+    fn raster_layers_are_rejected_with_cels() {
+        let rgba = [0, 0, 0, 255].repeat(256);
+        let mut paint = Drawing::new(16, 16).unwrap();
+        let index = paint.add_raster("Paint".into(), rgba.clone()).unwrap();
+        let layer = paint.strokes[index].layer(16, 16);
+        let chunk = paint.strokes[index].path_id.as_str();
+
+        let d = animated();
+        let other = d.animation().unwrap().cel_id(1).unwrap();
+        for on_board in [true, false] {
+            let mut doc = d.document(MODIFIED);
+            let board = &mut doc["artboards"][0];
+            let list = if on_board {
+                &mut board["layers"]
+            } else {
+                &mut board["animation"]["cels"][other]
+            };
+            list.as_array_mut().unwrap().push(layer.clone());
+            let data = Chunk {
+                width: 16,
+                height: 16,
+                data: &rgba,
+            };
+            let bytes = file(doc, BTreeMap::from([(chunk, data)]));
+            assert_eq!(Drawing::decode(&bytes).err().as_deref(), Some(RASTER));
+        }
+
+        let mut d = animated();
+        assert_eq!(
+            d.add_raster("Paint".into(), rgba).err().as_deref(),
+            Some(RASTER)
+        );
+        d.strokes.push(paint.strokes.remove(index));
+        assert_eq!(d.encode().err().as_deref(), Some(RASTER));
+        let mut t = d.animation().unwrap().clone();
+        t.set_current(1).unwrap();
+        assert_eq!(d.set_animation(Some(t)).err().as_deref(), Some(RASTER));
     }
 }

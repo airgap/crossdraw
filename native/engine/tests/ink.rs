@@ -370,3 +370,34 @@ fn live_erase_matches_full_replay_at_crossings_and_edges() {
     assert!(drawing.redo());
     assert_eq!(drawing.pixels(), only_vertical);
 }
+
+#[test]
+fn legacy_ink_and_paint_upgrade_without_reinterpreting_filter_stacks() {
+    for version in [1, 2] {
+        for original in [
+            include_bytes!("../../fixtures/pressure.crow").as_slice(),
+            include_bytes!("../../fixtures/paint.crow").as_slice(),
+        ] {
+            let mut old = original.to_vec();
+            old[6] = version;
+            let mut d = Drawing::decode(&old).unwrap();
+            assert!(d.matches_project(&Drawing::decode(original).unwrap()));
+            d.rename_layer(0, "Original".into()).unwrap();
+            let bytes = d.encode().unwrap();
+            assert_eq!(&bytes[6..10], &3u32.to_le_bytes());
+            assert!(d.matches_project(&Drawing::decode(&bytes).unwrap()));
+            assert_eq!(old[6], version);
+        }
+        let mut with_effects = include_bytes!("../../fixtures/animation.crow").to_vec();
+        with_effects[6] = version;
+        assert!(Drawing::decode(&with_effects)
+            .err()
+            .unwrap()
+            .contains("legacy filter"));
+    }
+    for version in [0u32, 4, 257, u32::MAX] {
+        let mut unsupported = include_bytes!("../../fixtures/pressure.crow").to_vec();
+        unsupported[6..10].copy_from_slice(&version.to_le_bytes());
+        assert!(Drawing::decode(&unsupported).is_err());
+    }
+}

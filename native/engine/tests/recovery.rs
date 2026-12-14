@@ -275,7 +275,7 @@ fn earlier_draft_upgrades_with_visible_ink_and_undo_redo_intact() {
     assert_eq!(fs::read(path.join("draft-b")).unwrap(), old);
     assert!(fs::read(path.join("draft-a"))
         .unwrap()
-        .starts_with(b"CROWDR05"));
+        .starts_with(b"CROWDR06"));
     let mut recovered = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
     assert_eq!(recovered.layer_visible(0), Some(false));
     assert_eq!(recovered.layer_id(0), d.layer_id(0));
@@ -302,8 +302,8 @@ fn restored_layer_commands_must_target_existing_strokes_on_both_branches() {
     let file = path.join("draft-b");
     let bytes = fs::read(&file).unwrap();
     let payload: Value = rmp_serde::from_slice(&bytes[16..bytes.len() - 4]).unwrap();
-    assert_eq!(payload[7][3], json!({"Toggle":1}));
-    assert_eq!(payload[8][0], json!({"Move":[1,2]}));
+    assert_eq!(payload["undo"][3], json!({"Toggle":1}));
+    assert_eq!(payload["redo"][0], json!({"Move":[1,2]}));
     let write = |value: &Value| {
         let mut encoded = bytes[..16].to_vec();
         rmp_serde::encode::write(&mut encoded, value).unwrap();
@@ -315,9 +315,9 @@ fn restored_layer_commands_must_target_existing_strokes_on_both_branches() {
     assert!(valid.redo());
     assert_eq!(valid.layer_visible(2), Some(false));
     for (branch, slot, edit) in [
-        (7, 3, json!({"Toggle":3})),
-        (8, 0, json!({"Move":[3,0]})),
-        (8, 0, json!({"Move":[0,3]})),
+        ("undo", 3, json!({"Toggle":3})),
+        ("redo", 0, json!({"Move":[3,0]})),
+        ("redo", 0, json!({"Move":[0,3]})),
     ] {
         let mut bad = payload.clone();
         bad[branch][slot] = edit;
@@ -380,4 +380,96 @@ fn upgrade_animation_draft_restores_both_branches_before_a_rename() {
     }
     assert!(reopened.matches_project(&original));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copied_frame_is_one_undo_and_survives_a_selected_frame_restart() {
+    let mut d = Drawing::new(64, 64).unwrap();
+    d.begin(10., 15., 1.);
+    d.push(50., 15., 1.);
+    assert!(d.end());
+    d.capture_frame(120).unwrap();
+    let first = d.frame_pixels(0).unwrap();
+    let original_name = d.layer_name(0).unwrap().to_owned();
+    assert_eq!(d.copy_frame(0).unwrap(), 1);
+    assert!(d.undo());
+    assert_eq!(d.frame_count(), 1);
+    assert_eq!(d.animation().unwrap().cel_id(0), None);
+    assert!(d.redo());
+    assert_eq!(d.animation().unwrap().current(), 1);
+    d.rename_layer(0, "Copy".to_owned()).unwrap();
+    d.begin(10., 45., 1.);
+    d.push(50., 45., 1.);
+    assert!(d.end());
+    let second = d.frame_pixels(1).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(d.frame_pixels(0).unwrap(), first);
+    d.select_frame(0).unwrap();
+    assert_eq!(d.layer_name(0), Some(original_name.as_str()));
+    assert_eq!(d.pixels(), first);
+    d.clear_frames().unwrap();
+    assert!(d.undo());
+    let path = directory();
+    Recovery::open(&path).unwrap().checkpoint(&d).unwrap();
+    let mut restored = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
+    assert!(restored.redo());
+    assert_eq!(restored.frame_count(), 0);
+    assert!(restored.undo());
+    assert!(restored.undo());
+    assert_eq!(restored.layer_name(0), Some("Copy"));
+    assert_eq!(restored.pixels(), second);
+    let mut reopened = Drawing::decode(&restored.encode().unwrap()).unwrap();
+    assert_eq!(reopened.frame_pixels(0).unwrap(), first);
+    assert_eq!(reopened.frame_pixels(1).unwrap(), second);
+    reopened.select_frame(0).unwrap();
+    assert_eq!(reopened.layer_count(), 1);
+    assert_eq!(reopened.copy_frame(1).unwrap(), 2);
+    assert_eq!(reopened.pixels(), second);
+    assert_eq!(reopened.layer_count(), 2);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn web_cel_drawing_round_trips_without_an_opacity_map() {
+    let bytes = include_bytes!("../../fixtures/web-cels.crow");
+    let mut d = Drawing::decode(bytes).unwrap();
+    let path = directory();
+    let t = d.animation().unwrap();
+    assert_ne!(t.cel_id(0), t.cel_id(1));
+    let other = 1 - t.current();
+    d.select_frame(other).unwrap();
+    Recovery::open(&path).unwrap().checkpoint(&d).unwrap();
+    let restored = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
+    assert_eq!(restored.animation().unwrap().current(), other);
+    assert_eq!(restored.animation(), d.animation());
+    assert!(Drawing::decode(&restored.encode().unwrap())
+        .unwrap()
+        .matches_project(&d));
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn rename_v5_draft_migrates_both_history_stacks() {
+    let path = directory();
+    let mut journal = Recovery::open(&path).unwrap();
+    let old = include_bytes!("../../fixtures/rename-v5.draft");
+    fs::write(path.join("draft-b"), old).unwrap();
+    drop(journal);
+    journal = Recovery::open(&path).unwrap();
+    let mut d = journal.restore().unwrap().unwrap();
+    assert_eq!(d.layer_name(0), Some("From v5"));
+    assert_eq!(d.layer_count(), 1);
+    assert!(d.redo());
+    assert_eq!(d.layer_count(), 2);
+    assert!(d.undo() && d.undo());
+    assert_ne!(d.layer_name(0), Some("From v5"));
+    d.copy_frame(0).unwrap();
+    journal.checkpoint(&d).unwrap();
+    assert!(fs::read(path.join("draft-a"))
+        .unwrap()
+        .starts_with(b"CROWDR06"));
+    assert_eq!(fs::read(path.join("draft-b")).unwrap(), old);
+    assert_eq!(journal.restore().unwrap().unwrap().frame_count(), 2);
+    drop(journal);
+    fs::remove_dir_all(path).unwrap();
 }

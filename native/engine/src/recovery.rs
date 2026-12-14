@@ -1,15 +1,18 @@
-use super::{Drawing, Edit, Stroke, MAX_POINTS, MAX_STROKES, MAX_TRAVEL};
+use super::timeline::{check_state, recel};
+use super::{Drawing, Edit, Stroke, MAX_POINTS, MAX_RASTER, MAX_STROKES};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"CROWDR05";
+const MAGIC: &[u8; 8] = b"CROWDR06";
 
 const LIMIT: u64 = 36 * 1024 * 1024;
 const CORRUPT: &str = "Invalid draft. Keep the recovery directory for inspection.";
 
 fn supported(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
+        || bytes.starts_with(b"CROWDR05")
         || bytes.starts_with(b"CROWDR04")
         || bytes.starts_with(b"CROWDR03")
         || bytes.starts_with(b"CROWDR01")
@@ -171,13 +174,7 @@ impl Recovery {
             return Err("Finish the stroke before checkpointing".into());
         }
         let next = self.generation.checked_add(1).ok_or(CORRUPT)?;
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend(next.to_le_bytes());
-        rmp_serde::encode::write(&mut bytes, drawing).map_err(|e| e.to_string())?;
-        bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
-        if bytes.len() as u64 > LIMIT {
-            return Err("Draft exceeds the recovery limit".into());
-        }
+        let bytes = draft(drawing, next)?;
         // Replace only the older generation. Interrupted writes never truncate the last good file.
         let index = 1 - self.current;
         let path = slot(&self.dir, index);
@@ -225,6 +222,19 @@ impl Recovery {
     }
 }
 
+fn draft(drawing: &Drawing, generation: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend(generation.to_le_bytes());
+    // Named fields: positional arrays cannot tell which of a frame's optional
+    // opacity table and cel ID was omitted. Earlier array drafts still decode.
+    rmp_serde::encode::write_named(&mut bytes, drawing).map_err(|e| e.to_string())?;
+    bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+    if bytes.len() as u64 > LIMIT {
+        return Err("Draft exceeds the recovery limit".into());
+    }
+    Ok(bytes)
+}
+
 fn remove(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -248,53 +258,50 @@ impl Drawing {
             return Err(CORRUPT.into());
         }
         self.brush.validate()?;
+        let history = || self.undo.iter().chain(&self.redo);
         if let Some(t) = self.animation() {
             t.validate()?;
         }
-        for edit in self.undo.iter().chain(&self.redo) {
-            if let Edit::Animation(Some(t)) = edit {
+        for edit in history() {
+            if let Edit::Animation(Some(t)) | Edit::Cels(Some(t), _) = edit {
                 t.validate()?;
             }
         }
-        let mut ids = std::collections::HashSet::new();
-        let mut unique = |id: &String| {
-            !id.is_empty() && id != "__proto__" && id.len() <= 128 && ids.insert(id.clone())
-        };
-        if !unique(&self.id) || !unique(&self.board) {
+        let text = |id: &str| !id.is_empty() && id != "__proto__" && id.len() <= 128;
+        if !text(&self.id) || !text(&self.board) || self.id == self.board {
             return Err(CORRUPT.into());
         }
-        let mut total = 0;
-        let mut bytes: usize = self
-            .undo
+        // ID uniqueness depends on the state, since cel copies repeat layer IDs.
+        // The branch walk below checks it for every reachable state.
+        let mut held: Vec<&Stroke> = self
+            .strokes
             .iter()
-            .chain(&self.redo)
+            .chain(self.cels.values().flatten())
+            .collect();
+        for edit in history() {
+            match edit {
+                Edit::Restore(paths) => held.extend(paths.iter().map(|(_, s)| s)),
+                Edit::Replace(_, s) => held.push(s),
+                Edit::Cels(_, cels) => held.extend(cels.iter().flat_map(|(_, layers)| layers)),
+                _ => {}
+            }
+        }
+        let mut total = 0;
+        let mut bytes: usize = history()
             .filter_map(|e| match e {
                 Edit::Pixels(_, _, _, patch) => Some(patch.len()),
                 _ => None,
             })
             .sum();
-        // Replacements reuse both IDs. The branch walk below verifies their owner.
-        for (stroke, replacement) in self.strokes.iter().map(|s| (s, false)).chain(
-            self.undo.iter().chain(&self.redo).flat_map(|op| {
-                let paths: &[(usize, Stroke)] = match op {
-                    Edit::Restore(paths) => paths,
-                    _ => &[],
-                };
-                let previous = if let Edit::Replace(_, s) = op {
-                    Some((s.as_ref(), true))
-                } else {
-                    None
-                };
-                paths.iter().map(|(_, s)| (s, false)).chain(previous)
-            }),
-        ) {
+        for stroke in held {
             stroke.brush.validate()?;
             super::effects::validate(&stroke.effects)?;
             total += stroke.points.len();
             bytes += stroke.raster_bytes();
             if total > 3 * MAX_POINTS
-                || bytes > 3 * super::MAX_RASTER
-                || (!replacement && (!unique(&stroke.id) || !unique(&stroke.path_id)))
+                || bytes > 3 * MAX_RASTER
+                || !text(&stroke.id)
+                || !text(&stroke.path_id)
                 || stroke.name.len() > 128
                 || !(0.0..=1.).contains(&stroke.opacity)
             {
@@ -334,30 +341,24 @@ impl Drawing {
             }
         }
         // Check both branches before any restored index is used in a destructive edit.
-        let base: Vec<_> = self.strokes.iter().collect();
-        check_branch(
-            self.width as usize * 4,
-            base.clone(),
-            self.undo.iter().rev(),
-        )?;
-        check_branch(self.width as usize * 4, base, self.redo.iter().rev())
+        check_branch(self, self.undo.iter().rev())?;
+        check_branch(self, self.redo.iter().rev())
     }
 }
 
-fn check_branch<'a>(
-    stride: usize,
-    mut live: Vec<&'a Stroke>,
-    edits: impl Iterator<Item = &'a Edit>,
-) -> Result<(), String> {
-    let valid = |v: &[&Stroke]| {
-        v.len() <= MAX_STROKES
-            && v.iter().map(|s| s.raster_bytes()).sum::<usize>() <= super::MAX_RASTER
-            && v.iter().map(|s| s.points.len()).sum::<usize>() <= MAX_POINTS
-            && v.iter().map(|s| s.length).sum::<f64>() <= MAX_TRAVEL
-    };
-    if !valid(&live) {
-        return Err(CORRUPT.into());
-    }
+// Walks the board, the inactive cels and the timeline together, because a
+// timeline edit may swap which cel later index-based edits address.
+fn check_branch<'a>(d: &'a Drawing, edits: impl Iterator<Item = &'a Edit>) -> Result<(), String> {
+    let stride = d.width as usize * 4;
+    let reserved = [d.id.as_str(), d.board.as_str()];
+    let mut timeline = d.animation();
+    let mut live: Vec<&Stroke> = d.strokes.iter().collect();
+    let mut cels: BTreeMap<&str, Vec<&Stroke>> = d
+        .cels
+        .iter()
+        .map(|(id, layers)| (id.as_str(), layers.iter().collect()))
+        .collect();
+    check_state(timeline, &live, &cels, reserved).map_err(|_| CORRUPT)?;
     for edit in edits {
         match edit {
             Edit::Pixels(index, start, span, patch) => {
@@ -396,11 +397,38 @@ fn check_branch<'a>(
                 }
                 super::effects::validate(effects)?;
             }
-            Edit::Animation(_) => {}
             Edit::Rename(i, name) => {
                 if *i >= live.len() || name.len() > 128 {
                     return Err(CORRUPT.into());
                 }
+            }
+            Edit::Animation(next) | Edit::Cels(next, _) => {
+                let added: &[(String, Vec<Stroke>)] = match edit {
+                    Edit::Cels(_, added) => added,
+                    _ => &[],
+                };
+                let next = next.as_deref();
+                match recel(timeline, next) {
+                    None if !added.is_empty() => return Err(CORRUPT.into()),
+                    None => {}
+                    Some(r) => {
+                        let ids: BTreeSet<&str> = added.iter().map(|(id, _)| id.as_str()).collect();
+                        if ids.len() != added.len() || ids != r.added {
+                            return Err(CORRUPT.into());
+                        }
+                        cels.insert(r.from, std::mem::take(&mut live));
+                        cels.extend(
+                            added
+                                .iter()
+                                .map(|(id, layers)| (id.as_str(), layers.iter().collect())),
+                        );
+                        for id in &r.removed {
+                            cels.remove(id);
+                        }
+                        live = cels.remove(r.to).ok_or(CORRUPT)?;
+                    }
+                }
+                timeline = next;
             }
             Edit::Toggle(i) => {
                 if *i >= live.len() {
@@ -431,9 +459,96 @@ fn check_branch<'a>(
                 }
             }
         }
-        if !valid(&live) {
-            return Err(CORRUPT.into());
-        }
+        check_state(timeline, &live, &cels, reserved).map_err(|_| CORRUPT)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::fixtures::{animated, line};
+
+    fn reopen(bytes: &[u8]) -> Result<Drawing, String> {
+        let mut d = decode(bytes)?;
+        d.pixels = vec![255; d.width as usize * d.height as usize * 4];
+        d.replay();
+        Ok(d)
+    }
+
+    #[test]
+    fn cel_drafts_keep_their_history() {
+        let mut d = animated();
+        let bytes = draft(&d, 3).unwrap();
+        assert!(bytes.starts_with(MAGIC));
+        assert_eq!(generation(&bytes), Some(3));
+        let mut r = reopen(&bytes).unwrap();
+        assert!(r.matches_project(&d));
+        while d.undo() {
+            assert!(r.undo());
+            assert!(r.matches_project(&d));
+        }
+        assert!(!r.undo());
+        while d.redo() {
+            assert!(r.redo());
+            assert!(r.matches_project(&d));
+        }
+        assert!(!r.redo());
+    }
+
+    #[test]
+    fn version_4_array_drafts_still_open() {
+        let mut d = Drawing::new(16, 16).unwrap();
+        line(&mut d, 2.);
+        d.capture_frame(100).unwrap();
+        // Replay so the comparison covers composited pixels rather than live ink.
+        assert!(d.undo() && d.redo());
+        let mut bytes = b"CROWDR04".to_vec();
+        bytes.extend(1u64.to_le_bytes());
+        rmp_serde::encode::write(&mut bytes, &d).unwrap();
+        // Version 4 drawings were 14-field arrays that ended before the cel table.
+        assert_eq!(bytes[16], 0x9f);
+        assert_eq!(bytes.pop(), Some(0x80));
+        bytes[16] = 0x9e;
+        bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+        assert_eq!(generation(&bytes), Some(1));
+        let mut r = reopen(&bytes).unwrap();
+        assert!(r.matches_project(&d));
+        assert!(r.undo() && d.undo());
+        assert!(r.matches_project(&d));
+    }
+
+    #[test]
+    fn drafts_with_inconsistent_cels_are_rejected() {
+        let cases: &[fn(&mut Drawing)] = &[
+            |d| {
+                d.cels.insert("orphan".into(), Vec::new());
+            },
+            |d| {
+                let active = d.animation().unwrap().cel_id(0).unwrap().to_owned();
+                d.cels.insert(active, Vec::new());
+            },
+            |d| {
+                let repeated = d.strokes[0].clone();
+                d.cels.values_mut().next().unwrap().push(repeated);
+            },
+            |d| {
+                let mut paint = Drawing::new(16, 16).unwrap();
+                let index = paint.add_raster("Paint".into(), vec![0; 1024]).unwrap();
+                d.strokes.push(paint.strokes.remove(index));
+            },
+            |d| {
+                let Some(Edit::Animation(t)) = d.undo.pop_back() else {
+                    panic!("selection is the last edit");
+                };
+                d.undo
+                    .push_back(Edit::Cels(t, vec![("bogus".into(), Vec::new())]));
+            },
+        ];
+        for case in cases {
+            let mut d = animated();
+            case(&mut d);
+            assert!(decode(&draft(&d, 1).unwrap()).is_err());
+        }
+    }
 }

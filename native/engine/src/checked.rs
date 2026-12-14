@@ -71,7 +71,8 @@ pub(super) fn read(mut payload: &[u8]) -> Result<Project<'_>, String> {
     let mut budget = Budget {
         nodes: 320_000,
         overrides: super::timeline::MAX_ENTRIES,
-        frame_map: false,
+        cels: super::timeline::MAX_FRAMES,
+        keys: Keys::Fields,
     };
     for _ in 0..fields {
         let name = key(&mut payload)?;
@@ -110,7 +111,18 @@ pub(super) fn read(mut payload: &[u8]) -> Result<Project<'_>, String> {
 struct Budget {
     nodes: usize,
     overrides: usize,
-    frame_map: bool,
+    cels: usize,
+    keys: Keys,
+}
+
+// Frame override maps and the cel table are keyed by IDs, so they may hold more
+// and longer keys than other objects, within their own timeline limits.
+#[derive(Default)]
+enum Keys {
+    #[default]
+    Fields,
+    Overrides,
+    Cels,
 }
 
 impl<'de> DeserializeSeed<'de> for &mut Budget {
@@ -163,7 +175,7 @@ impl<'de> Visitor<'de> for &mut Budget {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        self.frame_map = false;
+        self.keys = Keys::Fields;
         let mut values = Vec::new();
         while let Some(value) = seq.next_element_seed(&mut *self)? {
             values.push(value);
@@ -172,16 +184,20 @@ impl<'de> Visitor<'de> for &mut Budget {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let frame_map = std::mem::take(&mut self.frame_map);
+        let keys = std::mem::take(&mut self.keys);
         let mut values = Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            if frame_map {
-                self.overrides = self
-                    .overrides
+            let left = match keys {
+                Keys::Fields => None,
+                Keys::Overrides => Some(&mut self.overrides),
+                Keys::Cels => Some(&mut self.cels),
+            };
+            if let Some(left) = left {
+                *left = left
                     .checked_sub(1)
-                    .ok_or_else(|| Error::custom("Timeline override limit exceeded"))?;
+                    .ok_or_else(|| Error::custom("Timeline override or cel limit exceeded"))?;
                 if key.len() > 128 || key == "__proto__" {
-                    return Err(Error::custom("Invalid frame layer ID"));
+                    return Err(Error::custom("Invalid frame layer or cel ID"));
                 }
             } else if key.len() > 64 || values.len() >= 32 {
                 return Err(Error::custom("Unsupported project field"));
@@ -189,9 +205,13 @@ impl<'de> Visitor<'de> for &mut Budget {
             if values.contains_key(&key) {
                 return Err(Error::custom("Unsupported or duplicate project field"));
             }
-            self.frame_map = matches!(key.as_str(), "layerVisibility" | "layerOpacity");
+            self.keys = match key.as_str() {
+                "layerVisibility" | "layerOpacity" => Keys::Overrides,
+                "cels" => Keys::Cels,
+                _ => Keys::Fields,
+            };
             let value = map.next_value_seed(&mut *self)?;
-            self.frame_map = false;
+            self.keys = Keys::Fields;
             values.insert(key, value);
         }
         Ok(Value::Object(values))

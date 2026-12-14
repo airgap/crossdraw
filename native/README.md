@@ -8,7 +8,7 @@ Choose a six-digit RGB color and a diameter from 1 to 64 pixels. Settings apply 
 
 Open Layers to inspect strokes from top to bottom. Every vector stroke gets its own layer above the others. Selection targets visibility, reordering and deletion. A hidden layer stays editable in the project and the eraser leaves it alone. PNG and SVG omit hidden strokes. A project save preserves layer IDs, order, names, visibility, geometry and style. Reopening reconstructs Undo from the saved strokes, including hidden ones. Older previews may refuse a colored file. Keep the newer build and an independent project copy. Antialiased edges can look darker than in the first preview.
 
-This build writes CROWDR05 drafts. It reads the four previous formats, including animation from CROWDR04. Save a project copy before switching to an older build. Earlier previews cannot recover the new draft format or edit projects with hidden ink.
+This build writes CROWDR06 drafts. It reads the five previous formats, including renamed layers from CROWDR05. Save a project copy before switching to an older build. Earlier previews cannot recover the new draft format or edit projects with hidden ink.
 
 The private draft records completed edits, including erased strokes, the current brush and both history stacks. On restart the newest valid checkpoint opens as unsaved work. The app can recover the prior checkpoint if the newest is damaged. Work in progress or edits since the last successful checkpoint can be lost. Each recovery directory supports one writer. Keep any unreadable drafts for inspection. An explicit discard or verified project save can retire the draft. Image export does not clear it.
 
@@ -18,7 +18,7 @@ Insert a static 8-bit PNG to place a paint layer at the upper left. The editor r
 
 Stack up to four adjustments per layer. Invert, Desaturate, Threshold, Posterize and Brightness/Contrast leave the source intact in the project. Clear the stack to see the original. Undo and Redo restore the stack. Image copies include the adjusted colors.
 
-Try the [animation fixture](fixtures/animation.crow). The first frame holds for 120 ms and the second for 230 ms. Prepare all layers, capture a frame, change layer visibility or opacity, then capture again. Frames share the artwork, stacking order and effects. New layers appear in earlier frames according to their current settings. Removing a layer removes its artwork from every frame. Web timelines with independent cels are unsupported in this build.
+Try the [animation fixture](fixtures/animation.crow). The first frame holds for 120 ms and the second for 230 ms. Prepare all layers, capture a frame, change layer visibility or opacity, then capture again. Frames sharing a drawing also share its stacking order and effects. New layers appear in those frames according to their current settings. Removing a layer removes its artwork from all frames that share that drawing.
 
 Capture accepts 20 to 600,000 ms. GIF export rounds to 10 ms and uses white paper. The timeline allows 512 frames and 8,192 overrides. Each capture uses two overrides per layer. Undo retains at most 2 MiB of timeline data. GIF export caps the total area at 268,435,456 pixels.
 
@@ -26,7 +26,9 @@ Use transparent PNG, lossless WebP or TIFF to keep alpha. Standard PNG, JPEG and
 
 The preview retains up to 1,024 edits, 65,536 stored points and 16 MiB of retained raster changes in the undo stack. Combined full-canvas RGBA layers must fit 8 MiB. At 1024 × 768 that allows two paint layers. The same limit applies to all layers when making a PSD copy. The preview refuses extra boards and unfamiliar properties. Keep originals in the existing editor. Browser renderers can interpolate the same width profile differently.
 
-The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Removing ink by undoing or erasing frees drawing capacity. Project files must be uncompressed .crow v3 and at most 16 MiB. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
+The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Removing ink by undoing or erasing frees drawing capacity. The preview reads uncompressed .crow versions 1–3 up to 16 MiB and saves v3 copies. Use the browser editor for older files with filter stacks. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
+
+Open the [two-frame project](fixtures/independent.crow) to edit separate ink drawings. Capturing a frame shares the current drawing and records visibility and opacity. Copying a frame gives it an independent drawing. Editing shows the source layers. Use Recapture to replace the selected frame’s visibility and opacity with the current layer settings, then preview or export the GIF. All drawings share the ink limits. Paint layers are supported on shared timelines only.
 
 Try the [layer fixture](fixtures/layers.crow). The blue stroke crosses over red. Reveal the hidden green stroke and raise red two places to the top. Undo three times to restore the original crossing and hide green again. Save a copy and reopen it to check that the hidden green layer is still available.
 

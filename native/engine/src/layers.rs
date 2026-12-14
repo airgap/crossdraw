@@ -229,6 +229,9 @@ impl Drawing {
     }
 
     pub fn add_raster(&mut self, name: String, rgba: Vec<u8>) -> Result<usize, String> {
+        if self.animation().and_then(|t| t.cel_id(0)).is_some() {
+            return Err(super::timeline::RASTER.into());
+        }
         if self.has_pending()
             || self.layer_count() >= MAX_STROKES
             || !valid_new_name(&name)
@@ -278,17 +281,17 @@ impl Drawing {
     pub fn duplicate_layer(&mut self, index: usize) -> Result<usize, String> {
         self.check_layer(index)?;
         let source = &self.strokes[index];
-        if self.layer_count() >= MAX_STROKES
-            || self.strokes.iter().map(Stroke::raster_bytes).sum::<usize>() + source.raster_bytes()
-                > MAX_RASTER
-            || self.strokes.iter().map(|s| s.points.len()).sum::<usize>() + source.points.len()
-                > MAX_POINTS
-            || self.strokes[..=index]
+        let (count, points, travel) = super::timeline::usage(
+            self.strokes[..=index]
                 .iter()
                 .chain(&self.strokes[index..])
-                .map(|s| s.length)
-                .sum::<f64>()
-                > MAX_TRAVEL
+                .chain(self.cels.values().flatten()),
+        );
+        if count > MAX_STROKES
+            || self.strokes.iter().map(Stroke::raster_bytes).sum::<usize>() + source.raster_bytes()
+                > MAX_RASTER
+            || points > MAX_POINTS
+            || travel > MAX_TRAVEL
         {
             return Err("The duplicate would exceed the drawing limits".into());
         }

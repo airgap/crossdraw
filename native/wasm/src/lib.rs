@@ -439,6 +439,58 @@ impl Ink {
         self.0.frame_count()
     }
 
+    pub fn current_frame(&self) -> Option<usize> {
+        self.0.animation().map(|t| t.current())
+    }
+
+    pub fn has_cels(&self) -> bool {
+        self.0.animation().and_then(|t| t.cel_id(0)).is_some()
+    }
+
+    pub fn copy_frame(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<usize, String> {
+        self.0.copy_frame(frame_index(index)?)
+    }
+
+    pub fn select_frame(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<(), String> {
+        self.0.select_frame(frame_index(index)?)
+    }
+
+    pub fn recapture_frame(&mut self) -> Result<(), String> {
+        let mut timeline = self.0.animation().ok_or("No frame selected")?.clone();
+        timeline.capture(timeline.current(), &self.0)?;
+        self.0.set_animation(Some(timeline))
+    }
+
+    pub fn set_frame_duration(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] duration_ms: &JsValue,
+    ) -> Result<(), String> {
+        let mut timeline = self.0.animation().ok_or("No frame selected")?.clone();
+        timeline.set_duration(timeline.current(), milliseconds(duration_ms)?.into())?;
+        self.0.set_animation(Some(timeline))
+    }
+
+    pub fn move_frame(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] to: &JsValue,
+    ) -> Result<(), String> {
+        let mut timeline = self.0.animation().ok_or("No frame selected")?.clone();
+        timeline.reorder(timeline.current(), frame_index(to)?)?;
+        self.0.set_animation(Some(timeline))
+    }
+
+    pub fn delete_frame(&mut self) -> Result<(), String> {
+        let mut timeline = self.0.animation().ok_or("No frame selected")?.clone();
+        timeline.delete(timeline.current())?;
+        self.0.set_animation(Some(timeline))
+    }
+
     pub fn frame_duration(
         &self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,

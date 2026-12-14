@@ -1,3 +1,4 @@
+import { frameLayers, selectCel } from '@/animation/cels'
 import { expect, test } from 'bun:test'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { encodeDocument, parseDocument } from '@/io/file-format'
@@ -12,7 +13,11 @@ test('native pressure ink stays editable with a tapered path, round tap and frac
   expect(board!.layers.map((layer) => layer.type)).toEqual(['vector', 'vector', 'vector'])
   const first = board!.layers[0]!
   if (first.type !== 'vector') throw new Error('Expected an editable vector')
-  expect(first.paths[0]!.segments[1]).toEqual({ type: 'line', x: 384.5, y: 200 })
+  expect(first.paths[0]!.segments[1]).toEqual({
+    type: 'line',
+    x: 384.5,
+    y: 200,
+  })
   const svg = exportArtboardToSVG(copy.document)
   const image = await loadImage(Buffer.from(svg))
   const canvas = createCanvas(image.width, image.height)
@@ -103,8 +108,15 @@ test('native animation keeps frame timing, editable adjustments and unmodified p
   const timeline = board.animation!
   const paint = board.layers[0]!
   if (paint.type !== 'raster') throw new Error('Expected paint under ink')
-  expect(paint.effects![0]!.params).toEqual({ kind: 'color-adjust', adjustType: 'invert' })
-  expect(board.layers[1]!.effects![0]!.params).toEqual({ kind: 'color-adjust', adjustType: 'posterize', levels: 4 })
+  expect(paint.effects![0]!.params).toEqual({
+    kind: 'color-adjust',
+    adjustType: 'invert',
+  })
+  expect(board.layers[1]!.effects![0]!.params).toEqual({
+    kind: 'color-adjust',
+    adjustType: 'posterize',
+    levels: 4,
+  })
   const source = chunks[paint.imageChunkId]!
   const pixels = createCanvas(32, 16).getContext('2d').createImageData(32, 16) as ImageData
   pixels.data.set(source.data)
@@ -157,4 +169,48 @@ test('shape geometry and moved paint survive a browser project copy', async () =
   const saved = parseDocument(encodeDocument(document, (id) => (id === paint.imageChunkId ? pixels : undefined)))
   expect(saved.document).toEqual(document)
   expect(saved.chunks[paint.imageChunkId]!.data).toEqual(data.data)
+})
+
+test('web migration leaves native ink and paint intact and promotes legacy effects to filter layers', async () => {
+  for (const version of [1, 2]) {
+    for (const name of ['pressure', 'paint', 'animation']) {
+      const bytes = await Bun.file(new URL(`../native/fixtures/${name}.crow`, import.meta.url)).arrayBuffer()
+      const expected = parseDocument(bytes.slice(0))
+      new DataView(bytes).setUint32(6, version, true)
+      const migrated = parseDocument(bytes)
+      if (name === 'animation') {
+        expect(migrated.document.artboards[0]!.layers.map((l) => l.type)).toEqual([
+          'filter',
+          'raster',
+          'filter',
+          'vector',
+        ])
+      } else {
+        expect(migrated.document).toEqual(expected.document)
+        expect(migrated.chunks).toEqual(expected.chunks)
+      }
+    }
+  }
+})
+
+test('native independent drawings retain frame-specific edits through web selection and save', async () => {
+  const file = Bun.file(new URL('../native/fixtures/independent.crow', import.meta.url))
+  const { document } = parseDocument(await file.arrayBuffer())
+  const board = document.artboards[0]!
+  expect(board.animation!.currentFrame).toBe(1)
+  expect(board.animation!.frames.map((f) => f.duration)).toEqual([100, 100])
+  const first = frameLayers(board, 0)
+  const second = frameLayers(board, 1)
+  expect(first).toHaveLength(4)
+  expect(second).toHaveLength(4)
+  expect(first.slice(0, 3)).toEqual(second.slice(0, 3))
+  expect(first[3]!.id).not.toBe(second[3]!.id)
+  selectCel(board, 0)
+  expect(board.layers).toEqual(first)
+  board.layers[3]!.name = 'Web cel edit'
+  const saved = parseDocument(encodeDocument(document)).document.artboards[0]!
+  selectCel(saved, 1)
+  expect(saved.layers).toEqual(second)
+  selectCel(saved, 0)
+  expect(saved.layers[3]!.name).toBe('Web cel edit')
 })
