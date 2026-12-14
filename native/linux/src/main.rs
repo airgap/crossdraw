@@ -46,7 +46,7 @@ use wayland_client::Connection;
 // The usable area of a decorated 1280 × 800 desktop at 2× scale.
 const MIN_WINDOW: Size = Size { w: 624., h: 352. };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Input {
     Middle,
     Pinch,
@@ -791,7 +791,11 @@ impl Widget for Paper {
                 }
             }
             Event::PointerMove { pos } if self.0.owner.get().is_none() => {
-                self.0.paint.hover.set(Some(pos))
+                self.0.paint.hover.set(Some(raster::Hover {
+                    source: Input::Pointer,
+                    at: pos,
+                    tilt: Point::default(),
+                }))
             }
             Event::PointerMove { pos } => self.0.sample(Input::Pointer, pos, 0.5, false),
             Event::PointerButton {
@@ -804,7 +808,15 @@ impl Widget for Paper {
                 cx.release_pointer();
             }
             Event::PointerLeave => {
-                self.0.paint.hover.set(None);
+                if self
+                    .0
+                    .paint
+                    .hover
+                    .peek()
+                    .is_some_and(|h| h.source == Input::Pointer)
+                {
+                    self.0.paint.hover.set(None);
+                }
                 self.0.finish(Input::Pointer, true);
                 self.0.finish(Input::Middle, true);
                 self.0.finish(Input::Pinch, true);

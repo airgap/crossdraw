@@ -1,4 +1,4 @@
-use super::{Editor, Input};
+use super::{Editor, Input, raster::Hover};
 use gravitas_ui::geometry::Point;
 use std::{collections::HashMap, rc::Rc};
 use wayland_client::{
@@ -40,6 +40,7 @@ impl Tablets {
 #[derive(Default)]
 struct Pen {
     position: Option<Point>,
+    tilt: Point,
     pressure: Option<f32>,
     release_force: f32,
     eraser: bool,
@@ -86,9 +87,14 @@ impl Pen {
             Input::Pen(id)
         };
         // The marker may belong to another input that is still drawing.
-        if cancel && self.position.take().is_some() && editor.owner.get().is_none_or(|o| o == owner)
-        {
-            editor.paint.hover.set(None);
+        if cancel {
+            self.position = None;
+            self.tilt = Point::default();
+            if editor.owner.get().is_none_or(|o| o == owner)
+                && editor.paint.hover.peek().is_some_and(|h| h.source == owner)
+            {
+                editor.paint.hover.set(None);
+            }
         }
         if self.down {
             editor.finish(owner, cancel);
@@ -114,6 +120,12 @@ impl Pen {
             tool::Event::Capability {
                 capability: WEnum::Value(tool::Capability::Pressure),
             } => self.pressure = Some(0.),
+            tool::Event::Tilt { tilt_x, tilt_y } => {
+                self.tilt = Point {
+                    x: tilt_x as f32,
+                    y: tilt_y as f32,
+                };
+            }
             tool::Event::Motion { x, y } => {
                 self.position = Some(Point {
                     x: x as f32,
@@ -125,9 +137,13 @@ impl Pen {
                     return;
                 }
                 let origin = editor.origin.get();
-                editor.paint.hover.set(self.position.map(|p| Point {
-                    x: p.x - origin.x,
-                    y: p.y - origin.y,
+                editor.paint.hover.set(self.position.map(|p| Hover {
+                    source: owner,
+                    at: Point {
+                        x: p.x - origin.x,
+                        y: p.y - origin.y,
+                    },
+                    tilt: self.tilt,
                 }));
             }
             tool::Event::Pressure { pressure } => {
@@ -336,12 +352,23 @@ mod tests {
         ] {
             pen.route(&editor, 7, e, false)
         }
-        assert_eq!(editor.paint.hover.peek(), Some(Point { x: 50., y: 88. }));
+        assert_eq!(
+            editor.paint.hover.peek(),
+            Some(Hover {
+                at: Point { x: 50., y: 88. },
+                source: Input::Pen(7),
+                tilt: Point::default()
+            })
+        );
         assert!(!editor.dirty.get());
         for e in [
             Down { serial: 2 },
             Frame { time: 2 },
             Pressure { pressure: 8192 },
+            Tilt {
+                tilt_x: -26.,
+                tilt_y: 35.,
+            },
             Frame { time: 3 },
             Pressure { pressure: 65535 },
             Motion { x: 410., y: 122. },
@@ -369,6 +396,69 @@ mod tests {
         assert_eq!(editor.drawing.borrow().pixels(), expected.pixels());
         assert!(editor.owner.get().is_none());
         assert!(editor.paint.hover.peek().is_none());
+    }
+
+    #[test]
+    fn tilt_tracks_the_hovering_tool_until_proximity_ends() {
+        let (_dir, editor) = super::super::test_editor(Drawing::new(160, 80).unwrap());
+        let blank = editor.drawing.borrow().pixels().to_vec();
+        let mut pen = Pen::default();
+        pen.route(
+            &editor,
+            1,
+            Tilt {
+                tilt_x: 26.5,
+                tilt_y: -12.,
+            },
+            false,
+        );
+        pen.route(&editor, 1, Motion { x: 6., y: 41. }, false);
+        assert!(editor.paint.hover.peek().is_none());
+        pen.route(&editor, 1, Frame { time: 1 }, false);
+        let hover = Hover {
+            at: Point { x: 6., y: 41. },
+            tilt: Point { x: 26.5, y: -12. },
+            source: Input::Pen(1),
+        };
+        assert_eq!(editor.paint.hover.peek(), Some(hover));
+        pen.route(
+            &editor,
+            1,
+            Tilt {
+                tilt_x: -18.,
+                tilt_y: 24.,
+            },
+            false,
+        );
+        assert_eq!(editor.paint.hover.peek(), Some(hover));
+        pen.route(&editor, 1, Frame { time: 2 }, false);
+        assert_eq!(
+            editor.paint.hover.peek(),
+            Some(Hover {
+                tilt: Point { x: -18., y: 24. },
+                ..hover
+            })
+        );
+        let mut other = Pen::default();
+        for event in [Motion { x: 32., y: 40. }, Frame { time: 3 }] {
+            other.route(&editor, 2, event, false);
+        }
+        pen.route(&editor, 1, ProximityOut, false);
+        assert_eq!(editor.paint.hover.peek().unwrap().source, Input::Pen(2));
+        other.route(&editor, 2, Removed, false);
+        assert!(editor.paint.hover.peek().is_none());
+        for event in [Motion { x: 6., y: 41. }, Frame { time: 4 }] {
+            pen.route(&editor, 1, event, false);
+        }
+        assert_eq!(
+            editor.paint.hover.peek(),
+            Some(Hover {
+                tilt: Point::default(),
+                ..hover
+            })
+        );
+        assert_eq!(editor.drawing.borrow().pixels(), blank);
+        assert!(!editor.dirty.get());
     }
 
     #[test]
@@ -497,7 +587,14 @@ mod tests {
         for event in [ProximityOut, Motion { x: 30., y: 40. }, Frame { time: 4 }] {
             pen.route(&editor, 3, event, false);
         }
-        assert_eq!(editor.paint.hover.peek(), Some(Point { x: 30., y: 40. }));
+        assert_eq!(
+            editor.paint.hover.peek(),
+            Some(Hover {
+                at: Point { x: 30., y: 40. },
+                source: Input::Eraser(3),
+                tilt: Point::default()
+            })
+        );
     }
 
     #[test]
@@ -531,7 +628,14 @@ mod tests {
         }
         editor.owner.set(Some(Input::Pointer));
         other.route(&editor, 5, Motion { x: 60., y: 20. }, true);
-        assert_eq!(editor.paint.hover.peek(), Some(Point { x: 50., y: 20. }));
+        assert_eq!(
+            editor.paint.hover.peek(),
+            Some(Hover {
+                at: Point { x: 50., y: 20. },
+                source: Input::Pen(5),
+                tilt: Point::default()
+            })
+        );
     }
 
     #[test]

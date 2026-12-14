@@ -1,4 +1,4 @@
-use super::{Editor, toolbar_style};
+use super::{Editor, Input, toolbar_style};
 use crossdraw_engine::{Blend, PaintOptions};
 use gravitas_ui::{
     element::{Element, IntoElement, Prop},
@@ -18,9 +18,16 @@ pub(super) enum Tool {
     Smudge,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Hover {
+    pub source: Input,
+    pub at: Point,
+    pub tilt: Point,
+}
+
 pub(super) struct Paint {
     pub tool: Signal<Tool>,
-    pub hover: Signal<Option<Point>>,
+    pub hover: Signal<Option<Hover>>,
     pub(super) softness: Signal<f64>,
     pub(super) opacity: Signal<f64>,
     pub(super) alpha_lock: Signal<bool>,
@@ -91,7 +98,7 @@ impl Editor {
         }
     }
     pub(super) fn hover_ring(&self, cx: &mut PaintCx<'_>, paper: Rect, scale: f32) {
-        if let Some(at) = self.paint.hover.get()
+        if let Some(Hover { at, tilt, .. }) = self.paint.hover.get()
             && self.owner.get().is_none()
             && !self.busy.get()
             && self.tools.get().is_none()
@@ -106,6 +113,17 @@ impl Editor {
             };
             cx.stroke_rounded_rect(bounds, r, 2.5, Color::from_rgba8(0, 0, 0, 175));
             cx.stroke_rounded_rect(bounds, r, 1., Color::from_rgba8(255, 255, 255, 255));
+            if tilt != Point::default() {
+                // Keep the tilt cue inside the brush footprint even at high inclinations.
+                let scale = r * 0.62 / tilt.x.hypot(tilt.y).max(45.);
+                let dot = Point {
+                    x: at.x + tilt.x * scale,
+                    y: at.y + tilt.y * scale,
+                };
+                let size = (r * 0.36).min(3.);
+                cx.fill_circle(dot, size, Color::from_rgba8(0, 0, 0, 255));
+                cx.fill_circle(dot, size * 0.58, Color::from_rgba8(255, 255, 255, 255));
+            }
         }
     }
 }
