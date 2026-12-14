@@ -41,7 +41,7 @@ final class ProviderProbe extends ContentProvider {
     private Handler handler;
     private final File file;
 
-    private ProviderProbe(File file) {
+    ProviderProbe(File file) {
         this.file = file;
     }
 

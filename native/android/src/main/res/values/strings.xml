@@ -218,4 +218,11 @@
     <string name="fill_visible">Fill visible</string>
     <string name="fill_visible_selected">Fill selected raster using boundaries from visible layers</string>
     <string name="smudge_power">Smudge strength</string>
+    <string name="edit_lettering">Edit lettering in a copy…</string>
+    <string name="lettering_text">Layer text</string>
+    <string name="lettering_layer">%1$d. %2$s · %3$s</string>
+    <string name="lettering_choose">Choose a text layer</string>
+    <string name="lettering_none">No editable text layers. Choose an uncompressed v3 .crow file with unlocked, plain text.</string>
+    <string name="lettering_invalid">Use printable text, line breaks or tabs up to 64 KiB.</string>
+    <string name="lettering_copy">Lettering copy.crow</string>
 </resources>

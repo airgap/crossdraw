@@ -2,6 +2,9 @@
     <application android:allowBackup="false"
         android:label="Crossdraw Ink Preview"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".LetteringActivity" android:exported="false"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize" android:label="@string/edit_lettering" />
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

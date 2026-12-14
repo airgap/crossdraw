@@ -1,0 +1,31 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:fitsSystemWindows="true">
+    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:fadeScrollbars="false">
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:id="@+id/close_lettering" android:text="@string/cancel"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:id="@id/undo" android:text="@string/undo"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:id="@id/redo" android:text="@string/redo"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:id="@id/save" android:text="@string/save_copy"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+        </LinearLayout>
+    </HorizontalScrollView>
+    <TextView android:id="@+id/lettering_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:padding="8dp" android:textColor="#FFFFFF"
+        android:maxLines="2" android:ellipsize="end" android:labelFor="@id/lettering"
+        android:text="@string/lettering_text"/>
+    <EditText android:id="@+id/lettering" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:gravity="top"
+        android:imeOptions="flagNoExtractUi|flagNoPersonalizedLearning"
+        android:inputType="textMultiLine|textNoSuggestions" android:importantForAutofill="no"
+        android:allowUndo="false" android:saveEnabled="false"/>
+</LinearLayout>

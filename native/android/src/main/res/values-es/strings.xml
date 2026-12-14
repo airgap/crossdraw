@@ -218,4 +218,11 @@
     <string name="fill_visible">Rellenar visible</string>
     <string name="fill_visible_selected">Rellenar la capa seleccionada con los límites de las capas visibles</string>
     <string name="smudge_power">Intensidad del difuminado</string>
+    <string name="edit_lettering">Editar texto en una copia…</string>
+    <string name="lettering_text">Texto de la capa</string>
+    <string name="lettering_layer">%1$d. %2$s · %3$s</string>
+    <string name="lettering_choose">Elige una capa de texto</string>
+    <string name="lettering_none">No hay capas de texto editables. Elige un archivo .crow v3 sin comprimir con texto simple desbloqueado.</string>
+    <string name="lettering_invalid">Usa texto imprimible, saltos de línea o tabulaciones hasta 64 KiB.</string>
+    <string name="lettering_copy">Copia del texto.crow</string>
 </resources>

@@ -1,6 +1,9 @@
-use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery, SelectionTransform};
-use jni::objects::{JByteBuffer, JObject, JString};
-use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
+use crossdraw_engine::{
+    list_text_layers, Adjustment, Blend, Drawing, Lettering, PaintOptions, Recovery,
+    SelectionTransform,
+};
+use jni::objects::{JByteBuffer, JClass, JObject, JString};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jobjectArray, jsize, jstring};
 use jni::JNIEnv;
 use std::error::Error;
 use std::path::Path;
@@ -16,6 +19,10 @@ fn with_drawing<T: Default>(
         Ok(mut drawing) => operation(&mut drawing),
         Err(error) => Err(error.into()),
     };
+    report(env, result)
+}
+
+fn report<T: Default>(env: &JNIEnv, result: Result<T>) -> T {
     match result {
         Ok(value) => value,
         Err(error) => {
@@ -1075,4 +1082,70 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_checkAnimatedGif(
     owner: JObject,
 ) {
     with_drawing(&env, owner, |d| Ok(d.check_animated_gif()?));
+}
+
+fn text_layers(env: &JNIEnv, source: jbyteArray) -> Result<jobjectArray> {
+    let layers = list_text_layers(&env.convert_byte_array(source)?)?;
+    let fields: Vec<&String> = layers
+        .iter()
+        .flat_map(|layer| {
+            [
+                &layer.board_id,
+                &layer.layer_id,
+                &layer.board_name,
+                &layer.name,
+                &layer.text,
+            ]
+        })
+        .collect();
+    let array = env.new_object_array(
+        jsize::try_from(fields.len())?,
+        "java/lang/String",
+        JObject::null(),
+    )?;
+    for (index, field) in (0..).zip(fields) {
+        let value = env.new_string(field)?;
+        let stored = env.set_object_array_element(array, index, value);
+        env.delete_local_ref(value.into())?;
+        stored?;
+    }
+    Ok(array)
+}
+
+fn edit_lettering<'a>(
+    env: &JNIEnv<'a>,
+    source: jbyteArray,
+    board_id: JString<'a>,
+    layer_id: JString<'a>,
+    text: JString<'a>,
+) -> Result<jbyteArray> {
+    let source = env.convert_byte_array(source)?;
+    let board_id = String::from(env.get_string(board_id)?);
+    let layer_id = String::from(env.get_string(layer_id)?);
+    let text = String::from(env.get_string(text)?);
+    let mut lettering = Lettering::open(&source, &board_id, &layer_id)?;
+    lettering.select(0..lettering.text().len())?;
+    lettering.replace_selection(&text)?;
+    Ok(env.byte_array_from_slice(&lettering.export()?)?)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_textLayers(
+    env: JNIEnv,
+    _owner: JClass,
+    source: jbyteArray,
+) -> jobjectArray {
+    report(&env, text_layers(&env, source))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_editLettering<'a>(
+    env: JNIEnv<'a>,
+    _owner: JClass<'a>,
+    source: jbyteArray,
+    board_id: JString<'a>,
+    layer_id: JString<'a>,
+    text: JString<'a>,
+) -> jbyteArray {
+    report(&env, edit_lettering(&env, source, board_id, layer_id, text))
 }

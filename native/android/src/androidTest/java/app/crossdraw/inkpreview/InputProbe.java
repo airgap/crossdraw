@@ -44,9 +44,11 @@ public final class InputProbe extends Instrumentation {
     private int[] blank;
     private Throwable failure;
     private File scratch;
+    private final LetteringProbe letters = new LetteringProbe();
 
     @Override public Activity newActivity(ClassLoader loader, String name, Intent intent)
             throws ClassNotFoundException, IllegalAccessException, InstantiationException {
+        if (LetteringActivity.class.getName().equals(name)) return letters.create();
         if (!MainActivity.class.getName().equals(name)) return super.newActivity(loader, name, intent);
         // Isolate both persistence locations before the Activity loads a file or opens a lock.
         return new MainActivity() {
@@ -152,6 +154,7 @@ public final class InputProbe extends Instrumentation {
                 navigation();
                 viewportRestart();
                 shortWindowLayers();
+                editLettering();
             }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
@@ -1386,6 +1389,82 @@ public final class InputProbe extends Instrumentation {
             action | 2 << MotionEvent.ACTION_POINTER_INDEX_SHIFT, 3, pointers,
             new PointerCoords[]{point(-100, 0, 1), point(100, 0, 1), point(220, 145, 1)},
             0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0);
+    }
+
+    private void editLettering() throws Throwable {
+        byte[] source;
+        try (InputStream input = getContext().getAssets().open("lettering.crow")) {
+            source = ProjectFiles.read(input);
+        }
+        LetteringProbe.run(source);
+        letters.original = new File(scratch, "original.crow");
+        letters.target = new File(scratch, "lettering.crow");
+        Files.write(letters.original.toPath(), source);
+        Files.createFile(letters.target.toPath());
+        File draft = new File(scratch, "ink-drafts");
+        java.util.Map<File, byte[]> prior = new java.util.HashMap<>();
+        for (File file : draft.listFiles()) if (file.isFile()) prior.put(file, Files.readAllBytes(file.toPath()));
+        check(!prior.isEmpty(), "Missing drawing draft before lettering");
+        File project = new File(scratch, "preview.crow");
+        byte[] preview = Files.readAllBytes(project.toPath());
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_lettering)));
+        String label = activity.getString(R.string.lettering_layer, 1, "Artboard 1", "Lettering");
+        boolean[] selected = {false};
+        for (int i = 0; i < 120 && !selected[0]; i++) {
+            SystemClock.sleep(50);
+            onUi(() -> {
+                for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    ListView menu = find(window, ListView.class);
+                    if (menu != null && menu.getCount() == 1 && label.equals(menu.getItemAtPosition(0))) {
+                        choose(label);
+                        selected[0] = true;
+                        return;
+                    }
+                }
+            });
+        }
+        check(selected[0], "Missing editable board and text layer");
+        Activity original = letters.current;
+        onUi(() -> {
+            EditText field = original.findViewById(R.id.lettering);
+            check("Hello!".contentEquals(field.getText()) && !original.findViewById(R.id.save).isEnabled(),
+                "Lettering changed before input");
+            field.getText().replace(0, field.length(), LetteringProbe.TEXT);
+            field.setSelection(2, 4);
+            check(original.findViewById(R.id.save).isEnabled(), "Unicode text not accepted");
+            original.recreate();
+        });
+        for (int i = 0; i < 120 && letters.current == original; i++) SystemClock.sleep(50);
+        check(letters.current != original, "Lettering window was not recreated");
+        waitForIdleSync();
+        Activity current = letters.current;
+        onUi(() -> {
+            EditText field = current.findViewById(R.id.lettering);
+            check(LetteringProbe.TEXT.contentEquals(field.getText()) && field.getSelectionStart() == 2
+                && field.getSelectionEnd() == 4, "Rotation lost text or selection");
+            current.findViewById(R.id.undo).performClick();
+            check("Hello!".contentEquals(field.getText()) && !current.findViewById(R.id.save).isEnabled(),
+                "Local text Undo failed");
+            current.findViewById(R.id.redo).performClick();
+            check(LetteringProbe.TEXT.contentEquals(field.getText()), "Local text Redo failed");
+            letters.cancel = true;
+            current.findViewById(R.id.save).performClick();
+        });
+        onUi(() -> {
+            check(letters.target.length() == 0 && !current.isFinishing(), "Cancelled Save Copy wrote or closed");
+            letters.cancel = false;
+            current.findViewById(R.id.save).performClick();
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Lettering did not return to drawing");
+        LetteringProbe.checkCopy(source, Files.readAllBytes(letters.target.toPath()));
+        check(Arrays.equals(source, Files.readAllBytes(letters.original.toPath())), "Original text file changed");
+        check(Arrays.equals(preview, Files.readAllBytes(project.toPath())), "Current drawing changed");
+        for (java.util.Map.Entry<File,byte[]> entry : prior.entrySet()) {
+            check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Current draft changed");
+        }
+        report.putString("lettering", "PASS board/layer, Unicode, rotation, selection, Undo/Redo, cancelled and verified copy, original, private drawing and draft unchanged");
     }
 
     private void shortWindowLayers() throws Throwable {

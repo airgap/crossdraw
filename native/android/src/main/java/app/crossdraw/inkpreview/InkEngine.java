@@ -8,6 +8,9 @@ final class InkEngine implements AutoCloseable {
         System.loadLibrary("crossdraw_android");
     }
 
+    static native String[] textLayers(byte[] source) throws IOException;
+    static native byte[] editLettering(byte[] source, String board, String layer, String text) throws IOException;
+
     static final int WIDTH = 1024;
     static final int HEIGHT = 768;
 
