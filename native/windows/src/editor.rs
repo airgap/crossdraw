@@ -1029,32 +1029,39 @@ impl Editor {
                 e.to_string()
             }
         })?;
+        // An interrupted process cannot clean up a half-written copy. Let the
+        // exclusive handle delete it on close until readback has succeeded.
+        #[cfg(windows)]
+        let disposition = |file: &File, delete: bool| -> io::Result<()> {
+            let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
+            let ok = unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileDispositionInfo,
+                    std::ptr::from_ref(&info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        #[cfg(windows)]
+        disposition(&file, true).map_err(|e| {
+            format!(
+                "Save stopped before writing. Cannot protect empty copy at {} ({e}).",
+                path.display()
+            )
+        })?;
         if let Err(error) = file
             .write_all(data)
             .and_then(|()| file.sync_all())
             .and_then(|()| verify(&mut file))
         {
-            // Deleting via the exclusive handle avoids a race with another file taking this name.
-            #[cfg(windows)]
-            let removed = {
-                let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-                let ok = unsafe {
-                    SetFileInformationByHandle(
-                        file.as_raw_handle(),
-                        FileDispositionInfo,
-                        std::ptr::from_ref(&info).cast(),
-                        std::mem::size_of_val(&info) as u32,
-                    )
-                };
-                if ok == 0 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            };
+            drop(file);
             #[cfg(not(windows))]
-            let removed = std::fs::remove_file(path);
-            if let Err(cleanup) = removed {
+            if let Err(cleanup) = std::fs::remove_file(path) {
                 return Err(format!(
                     "Save failed ({error}). Could not remove incomplete copy at {} ({cleanup}).",
                     path.display()
@@ -1064,6 +1071,8 @@ impl Editor {
                 "Save failed ({error}). The incomplete copy was removed."
             ));
         }
+        #[cfg(windows)]
+        disposition(&file, false).map_err(|e| format!("Cannot keep the verified copy. {e}"))?;
         Ok(())
     }
 }
@@ -3145,6 +3154,32 @@ mod tests {
         session.editor.history(true);
         assert_eq!(session.editor.drawing.pixels(), ink);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_save_drops_the_unverified_copy() {
+        const OUTPUT: &str = "CROSSDRAW_INTERRUPTED_SAVE";
+        if let Some(path) = std::env::var_os(OUTPUT) {
+            // Exit during readback, before any Rust destructor or error handler can run.
+            Editor::write_new(Path::new(&path), b"partial", |_| std::process::exit(77)).unwrap();
+            unreachable!()
+        }
+        let dir = Sandbox::new();
+        let path = dir.0.join("interrupted.crow");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(OUTPUT, &path)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(77), "{child:?}");
+        assert!(!path.try_exists().unwrap());
+        let mut e = editor();
+        e.save_copy(&path).unwrap();
+        assert!(Editor::read(&path).is_ok());
+        let original = std::fs::read(&path).unwrap();
+        assert!(e.save_copy(&path).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), original);
     }
 
     #[cfg(target_os = "linux")]
