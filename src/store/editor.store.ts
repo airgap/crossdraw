@@ -100,6 +100,10 @@ import { generateRepeaterInstances, createRepeaterGroup } from '@/tools/repeater
 import { createDefaultPerspectiveConfig } from '@/render/perspective-grid'
 import { copyLayerTree, frameLayers, prepareCels, selectCel } from '@/animation/cels'
 import { createTimeline, startPlayback, stopPlayback } from '@/animation/timeline'
+import { AUTH_CHANGED_EVENT, ensureValidToken, getSession, type AuthUser } from '@/auth/auth'
+import { CollabProvider, isTrustedCollabServer, type CollabTermination } from '@/collab/collab-provider'
+import { CRDTDocument } from '@/collab/crdt-document'
+import { patchesToCollabOps } from '@/collab/patch-bridge'
 
 enablePatches()
 
@@ -611,7 +615,13 @@ export interface EditorActions {
   setCloudFileId: (id: string | null) => void
 
   // Collaboration
-  startCollabSession: (roomId: string, serverUrl: string) => void
+  /**
+   * Join `roomId` on `serverUrl`. The sign-in token (and `password`, for edit-share rooms) is
+   * only sent when `serverUrl` is exactly this site's /ws endpoint; a password for any other
+   * server throws. Logout, account switch, expired sign-in or a revoked/expired share ends the
+   * session and keeps the drawing.
+   */
+  startCollabSession: (roomId: string, serverUrl: string, password?: string) => void
   leaveCollabSession: () => void
   updateCollabPresence: (cursorX: number, cursorY: number) => void
 
@@ -963,6 +973,109 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     )
   }
 
+  // ── Collab session bookkeeping ──
+
+  /** setTimeout clamps larger delays to ~1 ms; long sign-in expiries are re-armed in steps. */
+  const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+  const COLLAB_TERMINATION_NOTICES: Record<CollabTermination, string> = {
+    revoked: 'The share link was revoked, so the collaboration session ended. Your drawing was kept.',
+    expired: 'The share link expired, so the collaboration session ended. Your drawing was kept.',
+    unavailable: 'The collaboration room is no longer available. Your drawing was kept.',
+    replaced: 'This collaboration session was opened in another window. Your drawing was kept here.',
+  }
+
+  /** Stops the active session's sign-in watch (auth events and expiry timer). */
+  let stopCollabAuthWatch: (() => void) | null = null
+
+  /**
+   * End `provider`'s session if it is still the active one. The drawing, its history and its
+   * unsaved state are left as they are.
+   */
+  function endCollabSession(provider: CollabProvider, notice: string | null) {
+    if (get().collabProvider !== provider) return
+    stopCollabAuthWatch?.()
+    stopCollabAuthWatch = null
+    provider.disconnect()
+    set({ collabProvider: null, collabPresences: [], crdtDocument: null })
+    if (notice) addToast(notice, 'error')
+  }
+
+  function sameCollabUser(a: AuthUser, b: AuthUser): boolean {
+    return a.id || b.id ? a.id === b.id : a.email === b.email
+  }
+
+  /** Renew an expired sign-in for `provider`'s session; ends the session when that fails. */
+  async function renewCollabAuth(provider: CollabProvider): Promise<boolean> {
+    let token: string | null
+    try {
+      token = await ensureValidToken()
+    } catch (err) {
+      endCollabSession(
+        provider,
+        `${translateLabel('Could not renew your sign-in, so the collaboration session ended. Your drawing was kept.')} ${err instanceof Error ? err.message : String(err)}`,
+      )
+      return false
+    }
+    if (get().collabProvider !== provider) return false
+    if (!token) {
+      endCollabSession(
+        provider,
+        translateLabel('Your sign-in expired, so the collaboration session ended. Your drawing was kept.'),
+      )
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Keep a signed-in session tied to the account it joined with. Logout or an account switch
+   * (in any tab) ends it; a refresh for the same account only swaps the token used for
+   * reconnects; a sign-in that expires and cannot be renewed ends it.
+   */
+  function watchCollabAuth(provider: CollabProvider, user: AuthUser): void {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const arm = (expiresAt: number) => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(onExpiry, Math.min(Math.max(expiresAt - Date.now(), 0), MAX_TIMER_DELAY_MS))
+    }
+    const follow = () => {
+      if (get().collabProvider !== provider) return
+      const session = getSession()
+      if (!session || !sameCollabUser(session.user, user)) {
+        endCollabSession(
+          provider,
+          translateLabel('You signed out, so the collaboration session ended. Your drawing was kept.'),
+        )
+        return
+      }
+      provider.setAuthToken(session.accessToken)
+      arm(session.expiresAt)
+    }
+    const onExpiry = () => {
+      timer = null
+      if (get().collabProvider !== provider) return
+      const session = getSession()
+      if (session && session.expiresAt > Date.now()) {
+        arm(session.expiresAt)
+        return
+      }
+      void renewCollabAuth(provider).then((renewed) => {
+        if (renewed) follow()
+      })
+    }
+
+    const win = typeof window !== 'undefined' && typeof window.addEventListener === 'function' ? window : null
+    win?.addEventListener(AUTH_CHANGED_EVENT, follow)
+    // Registered before the first check, which may already end the session.
+    stopCollabAuthWatch = () => {
+      win?.removeEventListener(AUTH_CHANGED_EVENT, follow)
+      if (timer !== null) clearTimeout(timer)
+      timer = null
+    }
+    follow()
+  }
+
   async function runCloudSave({ auto = false, asCopy = false }: CloudSaveOptions): Promise<CloudSaveResult> {
     const skip = (reason: string): CloudSaveResult => {
       if (!auto) addToast(translateLabel(reason), 'error')
@@ -1123,16 +1236,11 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Broadcast to collaborators if in a collab session
     if (state.collabProvider) {
-      try {
-        const { patchesToCollabOps } = require('@/collab/patch-bridge') as typeof import('@/collab/patch-bridge')
-        const ops = patchesToCollabOps(patches, state.collabProvider.clientId, nextDoc)
-        for (const op of ops) {
-          state.collabProvider.broadcastOperation(op)
-          // Also record in local CRDT for conflict tracking
-          if (state.crdtDocument) state.crdtDocument.applyLocal(op)
-        }
-      } catch {
-        /* patch-bridge not available */
+      const ops = patchesToCollabOps(patches, state.collabProvider.clientId, nextDoc)
+      for (const op of ops) {
+        state.collabProvider.broadcastOperation(op)
+        // Also record in local CRDT for conflict tracking
+        if (state.crdtDocument) state.crdtDocument.applyLocal(op)
       }
     }
   }
@@ -2972,87 +3080,92 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // ── Collaboration ──
 
-    startCollabSession(roomId: string, serverUrl: string) {
+    startCollabSession(roomId: string, serverUrl: string, password?: string) {
+      // The signed-in identity (token and name) only goes to this site's own /ws endpoint,
+      // never to a custom server or one named by an invite link.
+      const session = isTrustedCollabServer(serverUrl) ? getSession() : null
+      const user = session?.user ?? null
+
+      // Built first: it throws (leaving any current session running) for a password bound
+      // for an untrusted server.
+      const clientId = crypto.randomUUID()
+      const provider = new CollabProvider(
+        roomId,
+        serverUrl,
+        clientId,
+        session?.accessToken ?? '',
+        user?.displayName,
+        password,
+      )
+
       // Tear down existing session if any
       const existing = get().collabProvider
-      if (existing) {
-        existing.disconnect()
-      }
-
-      // Use authenticated identity if available
-      let authToken = ''
-      let userName: string | undefined
-      try {
-        const auth = require('@/auth/auth') as typeof import('@/auth/auth')
-        const user = auth.getCurrentUser()
-        if (user) {
-          userName = user.displayName
-          authToken = auth.getAccessToken() ?? ''
-        }
-      } catch {
-        /* auth module not available */
-      }
-
-      const clientId = crypto.randomUUID()
-      const { CollabProvider } = require('@/collab/collab-provider') as typeof import('@/collab/collab-provider')
-      const provider = new CollabProvider(roomId, serverUrl, clientId, authToken, userName)
+      if (existing) endCollabSession(existing, null)
 
       // Create a persistent CRDTDocument for this session
-      const { CRDTDocument } = require('@/collab/crdt-document') as typeof import('@/collab/crdt-document')
       const crdt = new CRDTDocument(get().document)
+
+      // Callbacks from a session that has since ended are stale and ignored.
+      const isActive = () => get().collabProvider === provider
 
       // Listen for remote operations
       provider.onRemoteOperation((op) => {
+        if (!isActive()) return
         const applied = crdt.applyRemote(op)
         if (applied) {
-          set({ document: crdt.getState() })
+          // Collaborators' edits exist only in this drawing until it is saved.
+          set({ document: crdt.getState(), isDirty: true })
         }
       })
 
       // Listen for remote raster updates
       provider.onRasterUpdate((chunkId, data) => {
-        try {
-          const { storeRasterData } = require('@/store/raster-data') as typeof import('@/store/raster-data')
-          const bytes = new Uint8ClampedArray(data)
-          // Infer dimensions from data size (RGBA = 4 bytes per pixel)
-          // The actual dimensions are stored in the layer metadata
-          const doc = get().document
-          for (const ab of doc.artboards) {
-            for (const layer of ab.layers) {
-              if (layer.type === 'raster' && layer.imageChunkId === chunkId) {
-                const imageData = new ImageData(bytes, layer.width, layer.height)
-                storeRasterData(chunkId, imageData)
-                break
-              }
+        if (!isActive()) return
+        const bytes = new Uint8ClampedArray(data)
+        // Infer dimensions from data size (RGBA = 4 bytes per pixel)
+        // The actual dimensions are stored in the layer metadata
+        const doc = get().document
+        for (const ab of doc.artboards) {
+          for (const layer of ab.layers) {
+            if (layer.type === 'raster' && layer.imageChunkId === chunkId) {
+              const imageData = new ImageData(bytes, layer.width, layer.height)
+              storeRasterData(chunkId, imageData)
+              break
             }
           }
-        } catch {
-          /* raster-data module not available */
         }
       })
 
       // Listen for presence updates
       provider.onPresenceUpdate((presences) => {
-        set({ collabPresences: presences })
+        if (isActive()) set({ collabPresences: presences })
       })
 
-      provider.connect()
-
-      // Send initial presence with current selection
-      const state = get()
-      provider.updatePresence({
-        selectedLayerIds: state.selection.layerIds,
+      // The server ended the session (share revoked/expired, room gone, opened elsewhere).
+      provider.onTerminated((reason) => {
+        endCollabSession(provider, translateLabel(COLLAB_TERMINATION_NOTICES[reason]))
       })
 
       set({ collabProvider: provider, collabPresences: [], crdtDocument: crdt })
+      if (user) watchCollabAuth(provider, user)
+      if (!isActive()) return
+
+      // Send initial presence with current selection
+      provider.updatePresence({
+        selectedLayerIds: get().selection.layerIds,
+      })
+
+      try {
+        provider.connect()
+      } catch (err) {
+        endCollabSession(provider, null)
+        throw err
+      }
     },
 
     leaveCollabSession() {
       const provider = get().collabProvider
-      if (provider) {
-        provider.disconnect()
-      }
-      set({ collabProvider: null, collabPresences: [], crdtDocument: null })
+      if (provider) endCollabSession(provider, null)
     },
 
     updateCollabPresence(cursorX: number, cursorY: number) {

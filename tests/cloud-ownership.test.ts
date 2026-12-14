@@ -233,6 +233,8 @@ async function launchIsolatedServer(opts: { apiKey?: string; jwksUrl: string }):
     const dataDir = join(appDir, 'data')
     mkdirSync(serverDir, { recursive: true })
     for (const file of SERVER_FILES) copyFileSync(join(SERVER_SRC, file), join(serverDir, file))
+    mkdirSync(join(appDir, 'dist'))
+    writeFileSync(join(appDir, 'dist', 'index.html'), '<head><script src="./assets/entry.js"></script></head>')
     seedLegacyWorkspace(dataDir)
     mkdirSync(join(root, 'home'))
     mkdirSync(join(root, 'tmp'))
@@ -769,6 +771,10 @@ describe('CROW-282 prototype shares and team libraries — API key mode (isolate
   })
 
   test('edit links return the document and its collaboration room', async () => {
+    const link = await api(bob, 'GET', '/edit/abc123')
+    expect(link.status).toBe(200)
+    expect(new TextDecoder().decode(link.bytes)).toContain('<base href="/"><script src="./assets/entry.js">')
+
     const doc = newDocument('alice editable')
     const share = await createShare(api, alice, { documentData: doc, name: 'Alice editable', permission: 'edit' })
     expect(share.permission).toBe('edit')
@@ -1734,5 +1740,145 @@ describe('CROW-282 write recovery — malformed metadata fails closed (isolated 
     const res = await api(legacy, 'GET', `/api/files/${entry.id}`)
     expect(res.status).toBe(404)
     expect(textOf(res.bytes)).not.toContain(body)
+  })
+})
+
+// ── Preference sync (one blob per signed-in account) ──
+
+interface PreferenceBody {
+  updatedAt: number
+  data: Record<string, string>
+}
+
+const preferenceBody = (theme: string, updatedAt = Date.now()): PreferenceBody => ({
+  updatedAt,
+  data: { 'crossdraw:theme': theme, 'crossdraw:default-unit': 'mm' },
+})
+
+describe('CROW-282 preference sync — API key mode (isolated loopback server)', () => {
+  const apiKey = `crow-282-synthetic-key-${crypto.randomUUID()}`
+  const legacy: Principal = { label: 'legacy API key', headers: { 'X-API-Key': apiKey } }
+  const nobody: Principal = { label: 'no credentials', headers: {} }
+  let server: IsolatedServer | undefined
+  let api: Api
+  let alice: Principal
+  let bob: Principal
+
+  beforeAll(async () => {
+    server = await launchIsolatedServer({ apiKey, jwksUrl: idp!.jwksUrl })
+    api = makeClient(server)
+    alice = await signIn(ALICE)
+    bob = await signIn(BOB)
+  }, HOOK_TIMEOUT_MS)
+
+  afterAll(async () => {
+    await server?.stop()
+    server = undefined
+  }, HOOK_TIMEOUT_MS)
+
+  const getPrefs = (who: Principal) => api(who, 'GET', '/api/preferences')
+  const putPrefs = (who: Principal, body: unknown) => sendJson(api, who, 'PUT', '/api/preferences', body)
+  async function readPrefs(who: Principal): Promise<PreferenceBody> {
+    const res = await getPrefs(who)
+    expect(res.status).toBe(200)
+    return parseJson<PreferenceBody>(res)
+  }
+
+  test('each signed-in user has a separate preference blob', async () => {
+    expect((await getPrefs(alice)).status).toBe(404)
+    const aliceTheme = unique('alice theme')
+    const saved = await putPrefs(alice, preferenceBody(aliceTheme))
+    expect(saved.status).toBe(200)
+    expect(parseJson(saved)).toMatchObject({ ok: true })
+
+    const bobBefore = await getPrefs(bob)
+    expect(bobBefore.status).toBe(404)
+    expect(textOf(bobBefore.bytes)).not.toContain(aliceTheme)
+
+    const bobTheme = unique('bob theme')
+    expect((await putPrefs(bob, preferenceBody(bobTheme))).status).toBe(200)
+    expect((await readPrefs(alice)).data['crossdraw:theme']).toBe(aliceTheme)
+    expect((await readPrefs(bob)).data['crossdraw:theme']).toBe(bobTheme)
+    expect((await getPrefs(alice)).headers.get('Cache-Control')).toBe('no-store')
+  })
+
+  test('the shared API key and missing credentials get no preference blob', async () => {
+    const aliceTheme = unique('alice key check')
+    expect((await putPrefs(alice, preferenceBody(aliceTheme))).status).toBe(200)
+    const before = await readPrefs(alice)
+
+    for (const who of [legacy, nobody]) {
+      for (const res of [await getPrefs(who), await putPrefs(who, preferenceBody(unique(`${who.label} theme`)))]) {
+        expect(res.status).toBe(401)
+        expect(textOf(res.bytes)).not.toContain(aliceTheme)
+      }
+    }
+    expect(await readPrefs(alice)).toEqual(before)
+  })
+
+  test('older timestamps are refused with 409 and the newer copy is kept', async () => {
+    const newer = unique('alice newer')
+    const ok = await putPrefs(alice, preferenceBody(newer))
+    expect(ok.status).toBe(200)
+    const savedAt = parseJson<{ updatedAt: number }>(ok).updatedAt
+    expect(typeof savedAt).toBe('number')
+
+    const stale = await putPrefs(alice, preferenceBody(unique('alice older'), savedAt - 1))
+    expect(stale.status).toBe(409)
+    expect(parseJson(stale)).toMatchObject({ error: 'Stale preferences', updatedAt: savedAt })
+    expect(await readPrefs(alice)).toEqual({ updatedAt: savedAt, data: preferenceBody(newer).data })
+
+    const later = unique('alice later')
+    expect((await putPrefs(alice, preferenceBody(later, savedAt + 1))).status).toBe(200)
+    expect((await readPrefs(alice)).data['crossdraw:theme']).toBe(later)
+  })
+
+  test('a timestamp ahead of the server clock is stored at server time and does not lock out later writes', async () => {
+    const future = Date.now() + 24 * 60 * 60 * 1000
+    const res = await putPrefs(bob, preferenceBody(unique('bob future'), future))
+    expect(res.status).toBe(200)
+    const savedAt = parseJson<{ updatedAt: number }>(res).updatedAt
+    expect(savedAt).toBeLessThan(future)
+    expect(savedAt).toBeLessThanOrEqual(Date.now())
+
+    await Bun.sleep(5)
+    const now = unique('bob now')
+    expect((await putPrefs(bob, preferenceBody(now, Date.now()))).status).toBe(200)
+    expect((await readPrefs(bob)).data['crossdraw:theme']).toBe(now)
+  })
+
+  test('malformed preferences are rejected and the stored copy is kept', async () => {
+    expect((await putPrefs(alice, preferenceBody(unique('alice keep')))).status).toBe(200)
+    const before = await readPrefs(alice)
+
+    const invalid: unknown[] = [
+      { data: { 'crossdraw:theme': 'dark' } },
+      { updatedAt: 'now', data: {} },
+      { updatedAt: -1, data: {} },
+      { updatedAt: Date.now(), data: null },
+      { updatedAt: Date.now(), data: ['dark'] },
+      { updatedAt: Date.now(), data: { 'crossdraw:theme': 42 } },
+      ['not', 'an', 'object'],
+    ]
+    for (const body of invalid) expect((await putPrefs(alice, body)).status).toBe(400)
+    const notJson = await api(alice, 'PUT', '/api/preferences', {
+      body: bytesOf('not json'),
+      headers: { 'Content-Type': 'application/json' },
+    })
+    expect(notJson.status).toBe(400)
+
+    expect(await readPrefs(alice)).toEqual(before)
+  })
+
+  test('saves are atomic per-account files with no temp files or shared-key blob left behind', async () => {
+    const { readdirSync, readFileSync } = await import('fs')
+    const dir = join(server!.dataDir, 'preferences')
+    const names = readdirSync(dir).sort()
+    expect(names).toEqual([`${ALICE.sub}.json`, `${BOB.sub}.json`].sort())
+    for (const name of names) {
+      const stored = JSON.parse(readFileSync(join(dir, name), 'utf-8')) as PreferenceBody
+      expect(typeof stored.updatedAt).toBe('number')
+      expect(typeof stored.data['crossdraw:theme']).toBe('string')
+    }
   })
 })

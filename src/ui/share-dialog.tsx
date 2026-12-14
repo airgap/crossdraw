@@ -1,8 +1,8 @@
 import { useLanguage, useLabel, translateLabel } from '@/i18n'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useEditorStore } from '@/store/editor.store'
 import { encodeDocument } from '@/io/file-format'
-import { getCloudConfig } from '@/cloud/cloud-client'
+import { getCloudConfig, getCloudContextKey, subscribeCloudContext, type CloudConfig } from '@/cloud/cloud-client'
 import {
   createShareWithName,
   deleteShare,
@@ -14,6 +14,17 @@ import {
 
 interface Props {
   onClose: () => void
+}
+
+/** The cloud server/account the dialog's list and links belong to. */
+interface ShareContext {
+  config: CloudConfig
+  key: string
+}
+
+function currentShareContext(): ShareContext {
+  const config = getCloudConfig()
+  return { config, key: getCloudContextKey(config) }
 }
 
 export function ShareDialog({ onClose }: Props) {
@@ -31,24 +42,51 @@ export function ShareDialog({ onClose }: Props) {
   const [useExpiry, setUseExpiry] = useState(false)
   const [expiryDate, setExpiryDate] = useState('')
 
-  const config = getCloudConfig()
+  // Follow server/account changes (sign-in, sign-out, settings, other tabs): the list and any
+  // link built from it must belong to the identity that is current now.
+  const [context, setContext] = useState(currentShareContext)
+  useEffect(
+    () =>
+      subscribeCloudContext(() =>
+        setContext((prev) => {
+          const next = currentShareContext()
+          return next.key === prev.key ? prev : next
+        }),
+      ),
+    [],
+  )
+  const config = context.config
   const hasServer = config.serverUrl.length > 0
 
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  /** A result may be shown only while the dialog is open for the context it was requested in. */
+  const isCurrent = useCallback((key: string) => alive.current && getCloudContextKey() === key, [])
+
+  const listSeq = useRef(0)
   const refreshShares = useCallback(async () => {
+    const seq = ++listSeq.current
     if (!hasServer) return
     try {
-      const entries = await listShares()
-      setShares(entries)
+      const entries = await listShares(context.config)
+      if (seq === listSeq.current && isCurrent(context.key)) setShares(entries)
     } catch {
       // Silently ignore — server may be unavailable
     }
-  }, [hasServer])
+  }, [hasServer, context, isCurrent])
 
   useEffect(() => {
+    setShares([])
     refreshShares()
   }, [refreshShares])
 
   const handleCreateShare = async () => {
+    const { config: cfg, key } = context
     setLoading(true)
     setError(null)
     try {
@@ -64,16 +102,18 @@ export function ShareDialog({ onClose }: Props) {
         options.expiresAt = new Date(expiryDate).toISOString()
       }
 
-      const result = await createShareWithName(encoded, name, options)
-      const shareUrl = getShareUrl(result.slug)
+      const result = await createShareWithName(encoded, name, options, cfg)
+      // The link points at the server the share was created on, in the form its permission needs.
+      const shareUrl = getShareUrl(result.slug, cfg.serverUrl, result.permission === 'edit' ? 'edit' : 'view')
+      if (!alive.current) return
 
       // Copy to clipboard
       await navigator.clipboard.writeText(shareUrl)
       setCopied(result.slug)
       setTimeout(() => setCopied(null), 2000)
 
-      // Refresh list
-      await refreshShares()
+      // Refresh list (ignored if the account or server changed meanwhile)
+      if (isCurrent(key)) await refreshShares()
 
       // Reset options
       setPermission('view')
@@ -82,25 +122,26 @@ export function ShareDialog({ onClose }: Props) {
       setUseExpiry(false)
       setExpiryDate('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : translateLabel('Failed to create share link'))
+      if (alive.current) setError(err instanceof Error ? err.message : translateLabel('Failed to create share link'))
     } finally {
-      setLoading(false)
+      if (alive.current) setLoading(false)
     }
   }
 
   const handleDeleteShare = async (slug: string) => {
+    const { config: cfg, key } = context
     try {
-      await deleteShare(slug)
-      setShares((prev) => prev.filter((s) => s.slug !== slug))
+      await deleteShare(slug, cfg)
+      if (isCurrent(key)) setShares((prev) => prev.filter((s) => s.slug !== slug))
     } catch (err) {
-      setError(err instanceof Error ? err.message : translateLabel('Failed to delete share'))
+      if (alive.current) setError(err instanceof Error ? err.message : translateLabel('Failed to delete share'))
     }
   }
 
-  const handleCopyLink = async (slug: string) => {
-    const shareUrl = getShareUrl(slug)
+  const handleCopyLink = async (share: ShareEntry) => {
+    const shareUrl = getShareUrl(share.slug, config.serverUrl, share.permission === 'edit' ? 'edit' : 'view')
     await navigator.clipboard.writeText(shareUrl)
-    setCopied(slug)
+    setCopied(share.slug)
     setTimeout(() => setCopied(null), 2000)
   }
 
@@ -275,7 +316,7 @@ export function ShareDialog({ onClose }: Props) {
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 4 }}>
-                    <button onClick={() => handleCopyLink(share.slug)} style={iconButtonStyle} title={tr('Copy link')}>
+                    <button onClick={() => handleCopyLink(share)} style={iconButtonStyle} title={tr('Copy link')}>
                       {copied === share.slug ? (
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2">
                           <polyline points="20 6 9 17 4 12" />
@@ -311,6 +352,69 @@ export function ShareDialog({ onClose }: Props) {
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+interface EditSharePasswordProps {
+  /** The previous attempt was rejected. */
+  incorrect: boolean
+  onSubmit: (password: string) => void
+  onCancel: () => void
+}
+
+/** Masked password prompt for a password-protected `/edit/<slug>` link. */
+export function EditSharePasswordDialog({ incorrect, onSubmit, onCancel }: EditSharePasswordProps) {
+  const tr = useLabel()
+  const [value, setValue] = useState('')
+  return (
+    <div style={overlayStyle} onClick={onCancel}>
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="edit-share-password-title"
+        style={dialogStyle}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onCancel()
+        }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (value) onSubmit(value)
+        }}
+      >
+        <div style={headerStyle}>
+          <h2 id="edit-share-password-title" style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#fff' }}>
+            {tr('Password required')}
+          </h2>
+        </div>
+        {incorrect && <div style={errorStyle}>{tr('Incorrect password. Try again.')}</div>}
+        <div style={sectionStyle}>
+          <div style={{ fontSize: 13, color: '#ccc' }}>{tr('This edit link is password protected.')}</div>
+          <input
+            type="password"
+            autoFocus
+            autoComplete="off"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder={tr('Enter password')}
+            aria-label={tr('Enter password')}
+            style={inputStyle}
+          />
+          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+            <button type="button" onClick={onCancel} style={{ ...permToggleStyle, flex: 1 }}>
+              {tr('Cancel')}
+            </button>
+            <button
+              type="submit"
+              disabled={!value}
+              style={{ ...primaryButtonStyle, flex: 1, width: 'auto', opacity: value ? 1 : 0.5 }}
+            >
+              {tr('Open')}
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   )
 }

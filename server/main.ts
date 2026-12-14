@@ -52,6 +52,8 @@ Options:
   --port <number>   Port to listen on (default: 3000)
   --host <string>   Host to bind to (default: 127.0.0.1 without API key, 0.0.0.0 with)
   --help, -h        Show this help message
+
+Standalone builds store files in ./data under the working directory.
 `)
     process.exit(0)
   }
@@ -146,7 +148,8 @@ export interface FileIndex {
   files: CloudFileMetadata[]
 }
 
-const DATA_DIR = resolve(import.meta.dir, '..', 'data')
+// Bun's standalone modules live on a read-only virtual filesystem.
+const DATA_DIR = embedded ? resolve('data') : resolve(import.meta.dir, '..', 'data')
 const FILES_DIR = join(DATA_DIR, 'files')
 const SHARES_DIR = join(DATA_DIR, 'shares')
 const INDEX_PATH = join(DATA_DIR, 'index.json')
@@ -1030,41 +1033,114 @@ async function handleApiRequest(req: Request, pathname: string): Promise<Respons
     return sharingRes
   }
 
-  // ── Preferences (cloud sync) ────────────────────────────────
+  // ── Preferences (cloud sync, one blob per signed-in account) ──
 
   if (pathname === '/api/preferences') {
-    const authResult = await authenticateRequest(req)
-    if (!authResult.authenticated || authResult.user.id === '__anonymous__') {
-      return errorResponse('Authentication required', 401)
-    }
-    const userId = authResult.user.id
-    const prefsPath = join(PREFS_DIR, `${userId}.json`)
-
-    if (req.method === 'GET') {
-      if (!existsSync(prefsPath)) return errorResponse('No preferences', 404)
-      try {
-        const raw = readFileSync(prefsPath, 'utf-8')
-        return jsonResponse(JSON.parse(raw))
-      } catch {
-        return errorResponse('Failed to read preferences', 500)
-      }
-    }
-
-    if (req.method === 'PUT') {
-      try {
-        const body = (await req.json()) as { updatedAt?: number; data?: Record<string, string> }
-        if (typeof body.updatedAt !== 'number' || typeof body.data !== 'object' || body.data === null) {
-          return errorResponse('Invalid preferences format', 400)
-        }
-        writeFileSync(prefsPath, JSON.stringify(body, null, 2), 'utf-8')
-        return jsonResponse({ ok: true })
-      } catch {
-        return errorResponse('Failed to save preferences', 500)
-      }
-    }
+    const prefsRes = await handlePreferencesRequest(req)
+    prefsRes.headers.set('Cache-Control', 'no-store')
+    return prefsRes
   }
 
   return errorResponse('Not found', 404)
+}
+
+interface StoredPreferences {
+  updatedAt: number
+  data: Record<string, string>
+}
+
+/**
+ * Per-account preferences file. Plain ids keep their existing `<id>.json` name; anything that
+ * is not a simple file name (path separators, dots, reserved `__…__` ids, odd characters) is
+ * hashed, with a `~` prefix no plain id can produce, so no id can escape or collide in PREFS_DIR.
+ */
+function preferencesPath(ownerId: string): string {
+  const name = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/.test(ownerId)
+    ? ownerId
+    : `~${createHash('sha256').update(ownerId).digest('hex')}`
+  return join(PREFS_DIR, `${name}.json`)
+}
+
+/**
+ * Validates a preferences blob. Strict mode (client PUTs) rejects any non-string value;
+ * lenient mode (files already on disk) drops them instead.
+ */
+function parsePreferences(value: unknown, strict: boolean): StoredPreferences | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { updatedAt, data } = value as Record<string, unknown>
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) return null
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const entries: [string, string][] = []
+  for (const [key, val] of Object.entries(data)) {
+    if (typeof val === 'string') entries.push([key, val])
+    else if (strict) return null
+  }
+  return { updatedAt, data: Object.fromEntries(entries) }
+}
+
+/** Returns null when the account has no preferences yet; throws when the stored copy is unreadable. */
+function readStoredPreferences(path: string): StoredPreferences | null {
+  if (!existsSync(path)) return null
+  const parsed = parsePreferences(JSON.parse(readFileSync(path, 'utf-8')), false)
+  if (!parsed) throw new Error(`Invalid preferences file: ${path}`)
+  return parsed
+}
+
+async function handlePreferencesRequest(req: Request): Promise<Response> {
+  const scope = await resolveFileScope(req)
+  if (!scope) return errorResponse('Authentication required', 401)
+  // Preferences belong to a signed-in account. The shared API key and the anonymous dev
+  // workspace have none, so they get no (global) preference blob to read or overwrite.
+  if (scope.ownerId === null) return errorResponse('Sign in required for preference sync', 401)
+  const prefsPath = preferencesPath(scope.ownerId)
+
+  if (req.method === 'GET') {
+    let stored: StoredPreferences | null
+    try {
+      stored = readStoredPreferences(prefsPath)
+    } catch {
+      return errorResponse('Failed to read preferences', 500)
+    }
+    if (!stored) return errorResponse('No preferences', 404)
+    return jsonResponse(stored)
+  }
+
+  if (req.method === 'PUT') {
+    let body: unknown
+    try {
+      body = await req.json()
+    } catch {
+      return errorResponse('Invalid preferences format', 400)
+    }
+    const incoming = parsePreferences(body, true)
+    if (!incoming) return errorResponse('Invalid preferences format', 400)
+
+    // Read-compare-write is synchronous (no await), so concurrent PUTs cannot interleave here.
+    let current: StoredPreferences | null
+    try {
+      current = readStoredPreferences(prefsPath)
+    } catch {
+      // Fail closed: never replace a copy we could not check the timestamp of.
+      return errorResponse('Failed to read preferences', 500)
+    }
+    if (current && incoming.updatedAt < current.updatedAt) {
+      return jsonResponse({ error: 'Stale preferences', updatedAt: current.updatedAt }, 409)
+    }
+    // Never store a timestamp ahead of the server clock, so one device with a fast clock
+    // cannot make every later write from other devices look stale.
+    const saved: StoredPreferences = {
+      updatedAt: Math.max(current?.updatedAt ?? 0, Math.min(incoming.updatedAt, Date.now())),
+      data: incoming.data,
+    }
+    try {
+      writeFileAtomic(prefsPath, JSON.stringify(saved, null, 2))
+    } catch {
+      return errorResponse('Failed to save preferences', 500)
+    }
+    return jsonResponse({ ok: true, updatedAt: saved.updatedAt })
+  }
+
+  return errorResponse('Method not allowed', 405)
 }
 
 // ── Share viewer HTML generators ─────────────────────────────────
@@ -1623,6 +1699,16 @@ const server = Bun.serve<WSData>({
       const shareSlug = sharePageMatch[1]!
       const query = url.search || ''
       return Response.redirect(`${url.origin}/api/shares/${shareSlug}/view${query}`, 302)
+    }
+
+    // Desktop builds use relative asset URLs. Deep links must resolve those against the app root.
+    if (/^\/edit\/[a-z0-9]+$/.test(pathname)) {
+      const index = fileCache.get('/index.html')
+      if (index) {
+        return new Response(index.data.toString('utf8').replace('<head>', '<head><base href="/">'), {
+          headers: { 'Content-Type': index.mime, 'Cache-Control': 'no-store' },
+        })
+      }
     }
 
     // Try exact match

@@ -122,3 +122,47 @@ describe('preference-sync', () => {
     })
   })
 })
+
+describe('preference-sync account binding (CROW-282)', () => {
+  async function withRecordedFetch(run: () => Promise<void>): Promise<unknown[]> {
+    const realFetch = globalThis.fetch
+    const calls: unknown[] = []
+    globalThis.fetch = (async (...args: unknown[]) => {
+      calls.push(args)
+      return new Response(null, { status: 500 })
+    }) as unknown as typeof fetch
+    try {
+      await run()
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    return calls
+  }
+
+  test('without a signed-in account nothing is requested, even with a cloud API key configured', async () => {
+    const { logout } = await import('@/auth/auth')
+    const { fetchServerPreferences, pushPreferences } = await import('@/cloud/preference-sync')
+    logout()
+    store.setItem(
+      'crossdraw:cloud-config',
+      JSON.stringify({ serverUrl: 'http://127.0.0.1:9', apiKey: 'crow-282-synthetic-key' }),
+    )
+
+    const calls = await withRecordedFetch(async () => {
+      expect(await fetchServerPreferences()).toEqual({ status: 'signed-out' })
+      expect(await pushPreferences({ updatedAt: Date.now(), data: { 'crossdraw:theme': 'dark' } })).toEqual({
+        status: 'signed-out',
+      })
+    })
+    expect(calls).toEqual([])
+  })
+
+  test('without a cloud server nothing is requested', async () => {
+    const { fetchServerPreferences, pushPreferences } = await import('@/cloud/preference-sync')
+    const calls = await withRecordedFetch(async () => {
+      expect(await fetchServerPreferences()).toEqual({ status: 'not-configured' })
+      expect(await pushPreferences({ updatedAt: Date.now(), data: {} })).toEqual({ status: 'not-configured' })
+    })
+    expect(calls).toEqual([])
+  })
+})

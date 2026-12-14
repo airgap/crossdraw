@@ -194,31 +194,139 @@ export async function listShares(config?: CloudConfig): Promise<ShareEntry[]> {
 
 /**
  * Build the full shareable URL for a given slug and server URL.
+ * View shares use `/share/<slug>` (the server redirects to the prototype viewer); edit shares
+ * use `/edit/<slug>`, which the server's SPA fallback hands to the editor.
  */
-export function getShareUrl(slug: string, serverUrl?: string): string {
+export function getShareUrl(slug: string, serverUrl?: string, permission: 'view' | 'edit' = 'view'): string {
   const base = serverUrl ?? getCloudConfig().serverUrl
+  if (permission === 'edit') return buildUrl(base, `/edit/${encodeURIComponent(slug)}`)
   return buildUrl(base, `/share/${slug}`)
+}
+
+/** Server share slugs (see the /api/shares routes). */
+const SLUG_RE = /^[a-z0-9]+$/
+
+/** The slug of an editor `/edit/<slug>` path, or null for any other path. */
+export function parseEditSharePath(pathname: string): string | null {
+  const match = /^\/edit\/([^/]+)\/?$/.exec(pathname)
+  return match && SLUG_RE.test(match[1]!) ? match[1]! : null
+}
+
+function originOf(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    return parsed.origin === 'null' ? null : parsed.origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Request config for an edit link opened on `origin` (the page's own origin). The configured
+ * API key, and through buildAuthHeaders the session token, are only attached when the configured
+ * cloud server is exactly that origin; otherwise the request carries no credentials at all.
+ */
+export function editShareRequestConfig(origin: string, configured: CloudConfig = getCloudConfig()): CloudConfig {
+  return { serverUrl: origin, apiKey: editShareUsesCredentials(origin, configured) ? configured.apiKey : '' }
+}
+
+/** True when the configured cloud server is `origin`, i.e. edit-link requests there may carry credentials. */
+export function editShareUsesCredentials(origin: string, configured: CloudConfig = getCloudConfig()): boolean {
+  return configured.serverUrl !== '' && buildUrl(configured.serverUrl, '') === origin
+}
+
+/** The collaboration WebSocket endpoint of the page's own origin (`ws(s)://<host>/ws`). */
+export function sameOriginCollabUrl(origin: string): string {
+  return `${origin.replace(/^http/, 'ws')}/ws`
+}
+
+/**
+ * The WebSocket URL a `?collab=` invite may connect to, or null if it names another server.
+ * Invites never pick the server: the session token is attached to the socket, so only the
+ * page's own `/ws` endpoint is ever used.
+ */
+export function resolveCollabInviteUrl(serverParam: string | null, origin: string): string | null {
+  const own = sameOriginCollabUrl(origin)
+  if (serverParam === null || serverParam === '') return own
+  const ownOrigin = originOf(own.replace(/^ws/, 'http'))
+  const requested = originOf(serverParam.replace(/^ws/i, 'http'))
+  return requested !== null && requested === ownOrigin ? own : null
+}
+
+/** A share request the server answered with a non-2xx status. */
+export class ShareRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** The server's `error` text, if it sent one. */
+    readonly serverError: string | null,
+  ) {
+    super(message)
+    this.name = 'ShareRequestError'
+  }
+}
+
+/** The share needs a password (none or a wrong one was sent). */
+export function isSharePasswordError(err: unknown): err is ShareRequestError {
+  return (
+    err instanceof ShareRequestError &&
+    err.status === 403 &&
+    (err.serverError === 'Password required' || err.serverError === 'Incorrect password')
+  )
+}
+
+/** Decode the base64 `.crow` payload of an edit share. */
+export function decodeShareDocument(documentData: string): ArrayBuffer {
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(documentData) || documentData.length % 4 !== 0) {
+    throw new Error('Invalid shared document data')
+  }
+  const binary = atob(documentData)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes.buffer
 }
 
 /**
  * Fetch document data for an edit-permission share.
  * Returns the base64-encoded document and room ID for multiplayer.
  * Password-protected shares need `password` (sent as `?password=`, like the /view page).
+ * Redirects are refused so the request's headers can never be replayed to another origin.
  */
 export async function fetchEditShareData(
   slug: string,
   config?: CloudConfig,
   password?: string,
+  signal?: AbortSignal,
 ): Promise<EditShareData> {
+  if (!SLUG_RE.test(slug)) throw new Error('Invalid share link')
   const cfg = config ?? getCloudConfig()
   const query = password ? `?password=${encodeURIComponent(password)}` : ''
   const url = buildUrl(cfg.serverUrl, `/api/shares/${encodeURIComponent(slug)}/data${query}`)
   const res = await fetch(url, {
     method: 'GET',
     headers: buildAuthHeaders(cfg),
+    redirect: 'error',
+    signal,
   })
   if (!res.ok) {
-    throw new Error(await errorMessage(res, `Failed to fetch share data: ${res.status}`))
+    const body = (await res.json().catch(() => ({}))) as { error?: unknown }
+    const serverError = typeof body.error === 'string' ? body.error : null
+    throw new ShareRequestError(serverError ?? `Failed to fetch share data: ${res.status}`, res.status, serverError)
   }
-  return (await res.json()) as EditShareData
+  const data = (await res.json()) as Partial<EditShareData> | null
+  if (
+    !data ||
+    typeof data.documentData !== 'string' ||
+    typeof data.roomId !== 'string' ||
+    data.roomId === '' ||
+    data.permission !== 'edit'
+  ) {
+    throw new Error('Invalid edit share response')
+  }
+  return {
+    documentData: data.documentData,
+    name: typeof data.name === 'string' ? data.name : '',
+    roomId: data.roomId,
+    permission: 'edit',
+  }
 }

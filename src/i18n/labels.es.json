@@ -2258,5 +2258,14 @@
   "Could not read settings on this device.": "No se pudo leer la configuración en este dispositivo.",
   "These settings are too large to export.": "Esta configuración es demasiado grande para exportarla.",
   "Confirm the export before saving the settings file.": "Confirma la exportación antes de guardar el archivo de configuración.",
-  "Could not export settings.": "No se pudo exportar la configuración."
+  "Could not export settings.": "No se pudo exportar la configuración.",
+  "Password required": "Se requiere contraseña",
+  "Incorrect password. Try again.": "Contraseña incorrecta. Inténtalo de nuevo.",
+  "This edit link is password protected.": "Este enlace de edición está protegido con contraseña.",
+  "Open “{name}” to edit it with others?": "¿Abrir «{name}» para editarlo con otras personas?",
+  "Could not open the shared drawing:": "No se pudo abrir el dibujo compartido:",
+  "The drawing changed while the shared drawing was loading. Your changes were kept.": "El dibujo cambió mientras se cargaba el dibujo compartido. Se conservaron tus cambios.",
+  "Sign in and connect to this server in Cloud settings to open this edit link.": "Para abrir este enlace de edición, inicia sesión y conéctate a este servidor en los ajustes de la nube.",
+  "Could not join the shared editing session.": "No se pudo acceder a la sesión de edición compartida.",
+  "This invite points to another server and was not opened.": "La invitación apunta a otro servidor y no se abrió."
 }

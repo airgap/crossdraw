@@ -1,4 +1,4 @@
-import { translateLabel, useLabel } from '@/i18n'
+import { formatLabel, translateLabel, useLabel } from '@/i18n'
 import { useEffect, useState, useCallback, lazy, Suspense } from 'react'
 import { Viewport } from '@/render/viewport'
 import { Toolbar } from '@/ui/toolbar'
@@ -13,11 +13,32 @@ import { SplashScreen } from '@/ui/splash-screen'
 import { LoginPage } from '@/ui/login-page'
 import { isAuthenticated } from '@/auth/auth'
 import { NewDocumentModal } from '@/ui/new-document-modal'
-import { restoreLastDocument, setupSessionPersist, type RecoveryStatus } from '@/io/session-persist'
+import { restoreLastDocument, setupSessionPersist, startFileDraft, type RecoveryStatus } from '@/io/session-persist'
 import { handleCallback as handleAuthCallback } from '@/auth/auth'
 import { useEditorStore } from '@/store/editor.store'
 import { usePanelLayoutStore } from '@/ui/panels/panel-layout-store'
-import { ShareDialog } from '@/ui/share-dialog'
+import { EditSharePasswordDialog, ShareDialog } from '@/ui/share-dialog'
+import { decodeDocument } from '@/io/file-format'
+import { loadDocumentFonts } from '@/fonts/loader'
+import { getCloudContextKey, subscribeCloudContext } from '@/cloud/cloud-client'
+import {
+  decodeShareDocument,
+  editShareRequestConfig,
+  editShareUsesCredentials,
+  fetchEditShareData,
+  isSharePasswordError,
+  parseEditSharePath,
+  resolveCollabInviteUrl,
+  sameOriginCollabUrl,
+  ShareRequestError,
+  type EditShareData,
+} from '@/cloud/share-client'
+import { isFilling } from '@/tools/paint-fill'
+import { isBrushDrawing } from '@/tools/brush'
+import { isPencilDrawing } from '@/tools/pencil'
+import { isMixerDrawing } from '@/tools/mixer-brush'
+import { isSmudgeDrawing } from '@/tools/smudge'
+import { isEraserDrawing } from '@/tools/eraser'
 import { ToastContainer, addToast } from '@/ui/toast'
 import { Onboarding } from '@/ui/onboarding'
 import { AboutModal } from '@/ui/about-modal'
@@ -41,6 +62,17 @@ function useHashRoute() {
 
 type BootState = 'loading' | 'login' | 'splash' | 'editor'
 
+interface PasswordPrompt {
+  incorrect: boolean
+  answer: (password: string | null) => void
+}
+
+function isEditingInProgress() {
+  return (
+    isFilling() || isBrushDrawing() || isPencilDrawing() || isMixerDrawing() || isSmudgeDrawing() || isEraserDrawing()
+  )
+}
+
 export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | undefined> }) {
   const tr = useLabel()
   const hash = useHashRoute()
@@ -48,6 +80,10 @@ export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | u
   const [recovery, setRecovery] = useState<RecoveryStatus>('')
   const [showNewDoc, setShowNewDoc] = useState(false)
   const [showShareDialog, setShowShareDialog] = useState(false)
+  // Edit link (/edit/<slug>) still to be opened; cleared once it is opened, refused or cancelled.
+  const [editSlug, setEditSlug] = useState(() => parseEditSharePath(window.location.pathname))
+  const [openedWithEditLink] = useState(() => editSlug !== null)
+  const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null)
 
   // All hooks must be called unconditionally (before any early returns)
   const showPrototypePlayer = useEditorStore((s) => s.showPrototypePlayer)
@@ -176,60 +212,166 @@ export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | u
     }
   }, [])
 
-  // Handle share link URLs: /share/<slug>
+  // Handle edit links: /edit/<slug> (served through the server's SPA fallback; view links
+  // /share/<slug> are redirected to the prototype viewer by the server and never reach here).
+  // Runs once startup restore has settled and the user is signed in or chose to continue
+  // signed out; requests go to this page's own origin only.
+  const editReady = boot === 'splash' || boot === 'editor'
   useEffect(() => {
-    const path = window.location.pathname
-    const shareMatch = path.match(/^\/share\/(.+)$/)
-    if (!shareMatch) return
-    const slug = shareMatch[1]
+    if (!editSlug || !editReady || hash === '#/download') return
+    const slug = editSlug
+    const origin = window.location.origin
+    // Credentials only go to this origin, and only if it is the configured cloud server.
+    const requestConfig = editShareRequestConfig(origin)
+    const contextKey = () => getCloudContextKey(editShareRequestConfig(origin))
+    const startKey = contextKey()
+    // Everything that would mean the user moved on while the link was loading.
+    const start = useEditorStore.getState()
+    const changedSinceStart = () => {
+      const s = useEditorStore.getState()
+      return (
+        s.document !== start.document ||
+        s.history !== start.history ||
+        s.historyIndex !== start.historyIndex ||
+        (s.isDirty && !start.isDirty) ||
+        s.readOnlyMode !== start.readOnlyMode ||
+        s.collabProvider !== start.collabProvider ||
+        s.cloudFileId !== start.cloudFileId ||
+        s.cloudLink !== start.cloudLink ||
+        s.filePath !== start.filePath ||
+        s.cloudSyncStatus === 'loading' ||
+        isEditingInProgress()
+      )
+    }
 
-    // Fetch share data from server and load document
-    const serverUrl = window.location.origin
-    fetch(`${serverUrl}/api/shares/${slug}/data`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`Share not found: ${res.status}`)
-        const arrayBuffer = await res.arrayBuffer()
-        const { decodeDocument } = await import('@/io/file-format')
-        const doc = decodeDocument(arrayBuffer)
+    const controller = new AbortController()
+    const { signal } = controller
+    /** Terminal outcome: stop this attempt for good, drop the link from the address bar. */
+    const finish = (message?: string, kind: 'error' | 'info' = 'error') => {
+      if (signal.aborted) return
+      controller.abort()
+      setEditSlug(null)
+      if (parseEditSharePath(window.location.pathname) === slug) window.history.replaceState({}, '', '/')
+      if (message) addToast(message, kind)
+    }
+    const accountChanged = () =>
+      finish(translateLabel('The cloud account or server changed while the file was loading.'))
+    const unsubscribe = subscribeCloudContext(() => {
+      if (contextKey() !== startKey) accountChanged()
+    })
+    const askPassword = (incorrect: boolean) =>
+      new Promise<string | null>((resolve) => {
+        const answer = (password: string | null) => {
+          signal.removeEventListener('abort', onAbort)
+          setPasswordPrompt(null)
+          resolve(password)
+        }
+        const onAbort = () => answer(null)
+        signal.addEventListener('abort', onAbort)
+        setPasswordPrompt({ incorrect, answer })
+      })
+
+    void (async () => {
+      let password: string | undefined
+      let data: EditShareData | null = null
+      while (data === null) {
+        if (contextKey() !== startKey) return accountChanged()
+        try {
+          data = await fetchEditShareData(slug, requestConfig, password, signal)
+        } catch (err) {
+          if (signal.aborted) return
+          if (isSharePasswordError(err)) {
+            const next = await askPassword(password !== undefined)
+            if (signal.aborted) return
+            if (next === null) return finish()
+            password = next
+            continue
+          }
+          if (err instanceof ShareRequestError && err.status === 401 && !editShareUsesCredentials(origin)) {
+            return finish(
+              translateLabel('Sign in and connect to this server in Cloud settings to open this edit link.'),
+            )
+          }
+          const reason = err instanceof Error ? err.message : String(err)
+          return finish(`${translateLabel('Could not open the shared drawing:')} ${reason}`)
+        }
+      }
+      if (signal.aborted) return
+      if (contextKey() !== startKey) return accountChanged()
+
+      let bytes: ArrayBuffer
+      try {
+        bytes = decodeShareDocument(data.documentData)
+      } catch (err) {
+        return finish(`${translateLabel('Could not open the shared drawing:')} ${String(err)}`)
+      }
+      const keptChanges = translateLabel(
+        'The drawing changed while the shared drawing was loading. Your changes were kept.',
+      )
+      if (changedSinceStart()) return finish(keptChanges, 'info')
+      if (useEditorStore.getState().isDirty) {
+        const name = data.name || slug
+        const ok = window.confirm(
+          [
+            formatLabel(translateLabel('Open “{name}” to edit it with others?'), { name }),
+            translateLabel('Continuing replaces your unsaved drawing. Cancel to save it first.'),
+          ].join('\n\n'),
+        )
+        if (signal.aborted) return
+        if (!ok) return finish()
+        if (changedSinceStart()) return finish(keptChanges, 'info')
+      }
+
+      // Nothing async from here until the store holds the new drawing. decodeDocument validates
+      // the whole file before it touches any pixels, then captures the outgoing drawing's
+      // recovery draft (throwing if it cannot) and only then installs the new raster chunks.
+      try {
+        const doc = decodeDocument(bytes)
+        startFileDraft(doc)
+        const current = useEditorStore.getState()
+        if (current.collabProvider) current.leaveCollabSession()
         useEditorStore.setState({
           document: doc,
           history: [],
           historyIndex: -1,
           selection: { layerIds: [] },
           isDirty: false,
+          filePath: null,
+          cloudFileId: null,
+          cloudLink: null,
+          readOnlyMode: false,
+          activeTabId: 'overview',
+          tabViewports: {},
         })
-        setBoot('editor')
+        loadDocumentFonts(doc)
+      } catch (err) {
+        return finish(`${translateLabel('Could not open the shared drawing:')} ${String(err)}`)
+      }
+      finish()
+      setBoot('editor')
+      try {
+        useEditorStore.getState().startCollabSession(data.roomId, sameOriginCollabUrl(origin), password)
+      } catch (err) {
+        addToast(`${translateLabel('Could not join the shared editing session.')} ${String(err)}`, 'error')
+      }
+    })()
 
-        // Check permission from response headers or fetch share info
-        try {
-          const infoRes = await fetch(`${serverUrl}/api/shares/${slug}`)
-          if (infoRes.ok) {
-            const info = (await infoRes.json()) as { permission?: string; roomId?: string }
-            if (info.permission === 'view') {
-              useEditorStore.getState().setReadOnlyMode(true)
-            } else if (info.permission === 'edit' && info.roomId) {
-              const wsUrl = serverUrl.replace(/^http/, 'ws')
-              useEditorStore.getState().startCollabSession(info.roomId, wsUrl)
-            }
-          }
-        } catch {
-          /* share info not available */
-        }
-      })
-      .catch((err) => {
-        console.error('Failed to load shared document:', err)
-        window.history.replaceState({}, '', '/')
-      })
-  }, [])
+    return () => {
+      unsubscribe()
+      // Unmount (or a StrictMode re-run) cancels this attempt without consuming the link.
+      controller.abort()
+    }
+  }, [editSlug, editReady, hash])
 
-  // Handle collab invite URLs: ?collab=<roomId>
+  // Handle collab invite URLs: ?collab=<roomId>. The invite cannot choose the server: the
+  // session token is attached to the socket, so only this origin's /ws endpoint is used.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const collabRoom = params.get('collab')
-    const collabServer = params.get('server')
     if (collabRoom && boot === 'editor') {
-      const wsUrl = collabServer || window.location.origin.replace(/^http/, 'ws')
-      useEditorStore.getState().startCollabSession(collabRoom, wsUrl)
+      const wsUrl = resolveCollabInviteUrl(params.get('server'), window.location.origin)
+      if (wsUrl) useEditorStore.getState().startCollabSession(collabRoom, wsUrl)
+      else addToast(translateLabel('This invite points to another server and was not opened.'), 'error')
       // Clean up URL
       window.history.replaceState({}, '', window.location.pathname)
     }
@@ -271,8 +413,23 @@ export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | u
     )
   }
 
+  const passwordDialog = passwordPrompt && (
+    <EditSharePasswordDialog
+      incorrect={passwordPrompt.incorrect}
+      onSubmit={(password) => passwordPrompt.answer(password)}
+      onCancel={() => passwordPrompt.answer(null)}
+    />
+  )
+
   if (boot === 'splash') {
-    return <SplashScreen onReady={() => setBoot('editor')} />
+    // An edit link can be opened from the splash screen, so its prompt and errors show here too.
+    return (
+      <>
+        <SplashScreen onReady={() => setBoot('editor')} />
+        {passwordDialog}
+        {openedWithEditLink && <ToastContainer />}
+      </>
+    )
   }
 
   return (
@@ -317,6 +474,7 @@ export function App({ desktopRecovery }: { desktopRecovery?: Promise<boolean | u
         <PrintDialog />
       </Suspense>
       {showShareDialog && <ShareDialog onClose={() => setShowShareDialog(false)} />}
+      {passwordDialog}
       {showNewDoc && <NewDocumentModal onClose={() => setShowNewDoc(false)} onCreate={handleCreate} />}
       {showPrototypePlayer && prototypeStartArtboardId && (
         <Suspense fallback={null}>
