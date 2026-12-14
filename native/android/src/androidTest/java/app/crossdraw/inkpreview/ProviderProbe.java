@@ -47,14 +47,14 @@ final class ProviderProbe extends ContentProvider {
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
     }
 
-    private static void export(ContentResolver resolver, File target, InkEngine editor, int type)
+    private static void export(Context context, ContentResolver resolver, File target, InkEngine editor, int type)
             throws IOException, XmlPullParserException {
         boolean png = type == MainActivity.PNG;
-        Intent intent = MainActivity.documentIntent(type);
+        Intent intent = MainActivity.documentIntent(context, type);
         if (!Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
             || !intent.hasCategory(Intent.CATEGORY_OPENABLE)
             || !(png ? "image/png" : "image/svg+xml").equals(intent.getType())
-            || !(png ? "Drawing.png" : "Drawing.svg").equals(intent.getStringExtra(Intent.EXTRA_TITLE))) {
+            || !context.getString(R.string.export_file, png ? "png" : "svg").equals(intent.getStringExtra(Intent.EXTRA_TITLE))) {
             throw new AssertionError("Wrong export picker");
         }
 
@@ -92,6 +92,50 @@ final class ProviderProbe extends ContentProvider {
         }
     }
 
+    private static void rasterExports(Context context, ContentResolver resolver, File target) throws IOException {
+        Uri document = Uri.parse("content://app.crossdraw.inkpreview.probe/exports");
+        try (InkEngine editor = new InkEngine(); InkEngine copy = new InkEngine()) {
+            Files.write(target.toPath(), RasterProbe.flatPsd());
+            editor.decode(ProjectFiles.open(resolver, document));
+            if (editor.width() != 64 || editor.height() != 48 || !editor.isRaster(0)) {
+                throw new AssertionError("PSD provider import lost dimensions");
+            }
+            editor.toggleLayer(0);
+            int layer = editor.newRaster();
+            editor.setBrush(0xc54437, 16);
+            editor.beginRaster(layer, 10, 10, 1, false, 0, 1, false);
+            if (!editor.end()) throw new AssertionError("Paint not committed");
+            String[] types = {"image/png", "image/svg+xml", "image/png", "image/vnd.adobe.photoshop",
+                "application/pdf", "image/jpeg", "image/webp", "image/tiff", "image/gif"};
+            String[] endings = {".png", ".svg", ".png", ".psd", ".pdf", ".jpg", ".webp", ".tiff", ".gif"};
+            for (MainActivity.Output format : MainActivity.Output.values()) {
+                int i = format.ordinal();
+                Intent intent = MainActivity.documentIntent(context, MainActivity.PNG + i);
+                if (!types[i].equals(intent.getType()) || !Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
+                    || !intent.getStringExtra(Intent.EXTRA_TITLE).endsWith(endings[i])) {
+                    throw new AssertionError("Bad export intent " + format);
+                }
+                byte[] bytes = format.encode(editor);
+                Files.write(target.toPath(), new byte[0]);
+                ProjectFiles.saveCopy(resolver, null, document, bytes);
+                byte[] saved = ProjectFiles.open(resolver, document);
+                if (saved.length == 0 || !Arrays.equals(saved, bytes)) throw new AssertionError("Bad " + format);
+                if (format == MainActivity.Output.PSD) {
+                    copy.decode(saved);
+                    if (copy.layerCount() != 2 || copy.layerVisible(0) || !Arrays.equals(copy.png(), editor.png())) {
+                        throw new AssertionError("Provider PSD layers or pixels");
+                    }
+                }
+                if (format == MainActivity.Output.ALPHA || format == MainActivity.Output.WEBP) {
+                    Bitmap decoded = BitmapFactory.decodeByteArray(saved, 0, saved.length);
+                    if (decoded.getPixel(10,10) != 0xffc54437 || decoded.getPixel(63,47) != 0) {
+                        throw new AssertionError("Transparency lost in " + format);
+                    }
+                }
+            }
+        }
+    }
+
     static void run(Context context) throws IOException, XmlPullParserException {
         File target = File.createTempFile("probe", ".crow", context.getCacheDir());
         try (InkEngine original = new InkEngine(); InkEngine reopened = new InkEngine()) {
@@ -124,14 +168,15 @@ final class ProviderProbe extends ContentProvider {
                 ProjectFiles.verify(new ByteArrayInputStream(Arrays.copyOf(saved, saved.length - 1)), project);
                 throw new AssertionError("Accepted truncated copy");
             } catch (IOException rejected) {
-                if (!rejected.getMessage().contains("incomplete")) throw rejected;
+                if (!(rejected instanceof ProjectFiles.Problem problem) || problem.reason != R.string.incomplete) throw rejected;
             }
             original.setBrush(0xC54437, 20);
             original.begin(35, 210, 1);
             original.push(90, 210, 1);
             if (!original.end()) throw new AssertionError("Colored brush rejected");
-            export(resolver, target, original, MainActivity.PNG);
-            export(resolver, target, original, MainActivity.SVG);
+            export(context, resolver, target, original, MainActivity.PNG);
+            export(context, resolver, target, original, MainActivity.SVG);
+            rasterExports(context, resolver, target);
         } finally {
             Files.delete(target.toPath());
         }

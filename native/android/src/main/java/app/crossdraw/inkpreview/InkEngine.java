@@ -14,6 +14,12 @@ final class InkEngine implements AutoCloseable {
     // Owned by JNI and retained across Activity configuration changes.
     private long handle;
     private long recovery;
+    enum Tool { INK, PAINT, FILL }
+    Tool tool = Tool.INK;
+    int paintLayer = -1;
+    float softness;
+    float paintOpacity = 1;
+    boolean alphaLock;
     boolean eraser;
     boolean modified;
     boolean loadFailed;
@@ -27,6 +33,7 @@ final class InkEngine implements AutoCloseable {
 
     native boolean openRecovery(String directory) throws IOException;
     native void checkpoint() throws IOException;
+    native void closeRecovery();
     native void clearRecovery() throws IOException;
 
     native int brushColor();
@@ -42,7 +49,17 @@ final class InkEngine implements AutoCloseable {
     native void redo();
     native boolean canUndo();
     native boolean canRedo();
+    native int width();
+    native int height();
     native int layerCount();
+    native boolean isRaster(int index);
+    native int newRaster() throws IOException;
+    native float layerOpacity(int index);
+    native int layerBlend(int index);
+    native void setLayerStyle(int index, float opacity, int blend) throws IOException;
+    native void beginRaster(int index, float x, float y, float pressure, boolean erase, float softness,
+                            float opacity, boolean alphaLock) throws IOException;
+    native void fillRaster(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;
     native String layerId(int index);
     native int layerIndex(String id);
     native String layerName(int index);
@@ -53,6 +70,7 @@ final class InkEngine implements AutoCloseable {
     native void deleteLayer(int index) throws IOException;
     native void render(ByteBuffer rgba);
     native byte[] png() throws IOException;
+    native byte[] exportImage(String format) throws IOException;
     native byte[] svg() throws IOException;
     native byte[] encode() throws IOException;
     native void decode(byte[] bytes) throws IOException;

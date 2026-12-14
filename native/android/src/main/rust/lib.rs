@@ -1,4 +1,4 @@
-use crossdraw_engine::{Drawing, Recovery};
+use crossdraw_engine::{Blend, Drawing, PaintOptions, Recovery};
 use jni::objects::{JByteBuffer, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
@@ -45,6 +45,15 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_create(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_closeRecovery(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    env.take_rust_field::<_, _, Recovery>(owner, "recovery")
+        .expect("cannot release draft lock");
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_close(env: JNIEnv, owner: JObject) {
     if env
         .get_field(owner, "recovery", "J")
@@ -52,8 +61,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_close(env: JNIEnv
         .expect("missing recovery field")
         != 0
     {
-        env.take_rust_field::<_, _, Recovery>(owner, "recovery")
-            .expect("cannot release draft lock");
+        Java_app_crossdraw_inkpreview_InkEngine_closeRecovery(env, owner);
     }
     env.take_rust_field::<_, _, Drawing>(owner, "handle")
         .expect("cannot release drawing");
@@ -193,11 +201,12 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_decode(
     bytes: jbyteArray,
 ) {
     with_drawing(&env, owner, |d| {
-        let next = Drawing::decode(&env.convert_byte_array(bytes)?)?;
-        if (next.width(), next.height()) != (d.width(), d.height()) {
-            return Err("Incompatible preview dimensions".into());
-        }
-        *d = next;
+        let data = env.convert_byte_array(bytes)?;
+        *d = if data.starts_with(b"8BPS") {
+            Drawing::decode_psd(&data)?
+        } else {
+            Drawing::decode(&data)?
+        };
         Ok(())
     });
 }
@@ -241,11 +250,6 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openRecovery<'a>(
         let path: String = env.get_string(directory)?.into();
         let store = Recovery::open(Path::new(&path))?;
         let draft = store.restore()?;
-        if let Some(next) = &draft {
-            if (next.width(), next.height()) != (d.width(), d.height()) {
-                return Err("Incompatible recovery dimensions".into());
-            }
-        }
         env.set_rust_field(owner, "recovery", store)?;
         if let Some(next) = draft {
             *d = next;
@@ -399,5 +403,167 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerRgb(
 ) -> jint {
     with_drawing(&env, owner, |d| {
         Ok(d.layer_rgb(index as usize).ok_or("No such ink layer")? as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_width(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_drawing(&env, owner, |d| Ok(d.width() as jint))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_height(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_drawing(&env, owner, |d| Ok(d.height() as jint))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_isRaster(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jboolean {
+    with_drawing(&env, owner, |d| Ok(d.is_raster(index as usize).into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_newRaster(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_drawing(&env, owner, |d| Ok(d.new_raster()? as jint))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerOpacity(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jfloat {
+    with_drawing(&env, owner, |d| {
+        Ok(d.layer_opacity(index as usize).ok_or("No such layer")?)
+    })
+}
+
+const BLENDS: [Blend; 5] = [
+    Blend::Normal,
+    Blend::Multiply,
+    Blend::Screen,
+    Blend::Darken,
+    Blend::Lighten,
+];
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerBlend(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        let mode = d.layer_blend(index as usize).ok_or("No such layer")?;
+        Ok(BLENDS
+            .iter()
+            .position(|&value| value == mode)
+            .ok_or("Unsupported blend mode")? as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_setLayerStyle(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    opacity: jfloat,
+    blend: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.set_layer_style(
+            index as usize,
+            opacity,
+            *BLENDS.get(blend as usize).ok_or("Unsupported blend mode")?,
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginRaster(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+    erase: jboolean,
+    softness: jfloat,
+    opacity: jfloat,
+    alpha_lock: jboolean,
+) {
+    with_drawing(&env, owner, |d| {
+        d.begin_raster(
+            index as usize,
+            x,
+            y,
+            pressure,
+            PaintOptions {
+                erase: erase != 0,
+                softness,
+                opacity,
+                alpha_lock: alpha_lock != 0,
+            },
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_fillRaster(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jint,
+    y: jint,
+    opacity: jfloat,
+    alpha_lock: jboolean,
+) {
+    with_drawing(&env, owner, |d| {
+        d.fill_raster(
+            index as usize,
+            x as u32,
+            y as u32,
+            PaintOptions {
+                opacity,
+                alpha_lock: alpha_lock != 0,
+                ..PaintOptions::default()
+            },
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_exportImage(
+    env: JNIEnv,
+    owner: JObject,
+    format: JString,
+) -> jbyteArray {
+    with_drawing(&env, owner, |d| {
+        let name: String = env.get_string(format)?.into();
+        let bytes = match name.as_str() {
+            "alpha" => d.transparent_png()?,
+            "jpg" => d.jpeg()?,
+            "gif" => d.gif()?,
+            "webp" => d.webp()?,
+            "tiff" => d.tiff()?,
+            "psd" => d.encode_psd()?,
+            "pdf" => d.pdf()?,
+            _ => return Err("Unsupported export format".into()),
+        };
+        Ok(env.byte_array_from_slice(&bytes)?)
     })
 }

@@ -4,16 +4,22 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.text.InputFilter;
 import android.window.OnBackInvokedDispatcher;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.ScrollView;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -21,6 +27,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ToggleButton;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,6 +42,36 @@ public class MainActivity extends Activity {
     private static final int COPY = 2;
     static final int PNG = 3;
     static final int SVG = 4;
+    private static final int SAVE_AS = 20;
+    private static final int SAVE_AND_CLOSE = 21;
+
+    enum Output {
+        PAPER(R.string.format_png, "image/png", "png"),
+        VECTOR(R.string.format_svg, "image/svg+xml", "svg"),
+        ALPHA(R.string.format_alpha, "image/png", "alpha"),
+        PSD(R.string.format_psd, "image/vnd.adobe.photoshop", "psd"),
+        PDF(R.string.format_pdf, "application/pdf", "pdf"),
+        JPEG(R.string.format_jpeg, "image/jpeg", "jpg"),
+        WEBP(R.string.format_webp, "image/webp", "webp"),
+        TIFF(R.string.format_tiff, "image/tiff", "tiff"),
+        GIF(R.string.format_gif, "image/gif", "gif");
+
+        final int label;
+        final String mime, format;
+        Output(int label, String mime, String format) {
+            this.label = label;
+            this.mime = mime;
+            this.format = format;
+        }
+
+        byte[] encode(InkEngine engine) throws IOException {
+            return switch (this) {
+                case PAPER -> engine.png();
+                case VECTOR -> engine.svg();
+                default -> engine.exportImage(format);
+            };
+        }
+    }
 
     // The picker and provider can outlive this Activity during a rotation.
     private static final class Session {
@@ -55,7 +92,7 @@ public class MainActivity extends Activity {
     private AlertDialog progress;
     private InkView surface;
     private LayerPanel layers;
-    private Button undo, redo, save, reopen, brush;
+    private Button undo, redo, save, reopen, brush, mode;
     private ToggleButton eraser;
     private File preview;
 
@@ -74,39 +111,46 @@ public class MainActivity extends Activity {
         page.setFitsSystemWindows(true);
         LinearLayout toolbar = new LinearLayout(this);
         page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        undo = button(toolbar, "Undo", () -> history(false));
-        redo = button(toolbar, "Redo", () -> history(true));
+        undo = button(toolbar, getString(R.string.undo), () -> history(false));
+        redo = button(toolbar, getString(R.string.redo), () -> history(true));
+        undo.setId(R.id.undo);
+        redo.setId(R.id.redo);
         eraser = new ToggleButton(this);
-        eraser.setTextOff("Eraser");
-        eraser.setTextOn("Eraser on");
-        eraser.setContentDescription("Whole-stroke eraser");
+        eraser.setId(R.id.eraser);
+        eraser.setTextOff(getString(R.string.eraser));
+        eraser.setTextOn(getString(R.string.eraser_on));
+        eraser.setContentDescription(getString(R.string.erase_stroke));
         eraser.setChecked(engine.eraser);
         eraser.setAllCaps(false);
         eraser.setOnCheckedChangeListener((button, checked) -> engine.eraser = checked);
         toolbar.addView(eraser, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        brush = button(toolbar, "Brush", this::brushDialog);
-        brush.setContentDescription("Brush color and size");
-        Button toggleLayers = button(toolbar, "Layers", () -> {
+        mode = button(toolbar, getString(R.string.ink), this::toolDialog);
+        mode.setId(R.id.drawing_tool);
+        mode.setContentDescription(getString(R.string.drawing_tool));
+        setTool(engine.tool);
+        brush = button(toolbar, getString(R.string.brush), this::brushDialog);
+        brush.setContentDescription(getString(R.string.brush_properties));
+        Button toggleLayers = button(toolbar, getString(R.string.layers), () -> {
             if (!layers.close()) layers.open(layers.selectedId());
         });
-        toggleLayers.setContentDescription("Open layers");
+        toggleLayers.setId(R.id.layers);
+        toggleLayers.setContentDescription(getString(R.string.open_layers));
         int width = getResources().getConfiguration().screenWidthDp;
-        if (width < 1010) {
+        if (width < 1120) {
             toolbar = new LinearLayout(this);
             page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-        save = button(toolbar, "Save", () -> save(false));
-        reopen = button(toolbar, "Reopen", this::reopen);
-        button(toolbar, "Open", () -> pick(OPEN));
-        button(toolbar, "Save Copy", () -> pick(COPY));
-        button(toolbar, "Export", () -> {
-            if (surface.finishInput()) {
-                new AlertDialog.Builder(this).setTitle("Export drawing")
-                    .setItems(new String[]{"PNG", "SVG"}, (dialog, which) -> pick(which == 0 ? PNG : SVG))
-                    .show();
-            }
+        save = button(toolbar, getString(R.string.save), () -> save(false));
+        reopen = button(toolbar, getString(R.string.reopen), this::reopen);
+        save.setId(R.id.save);
+        reopen.setId(R.id.reopen);
+        button(toolbar, getString(R.string.open), () -> pick(OPEN));
+        button(toolbar, getString(R.string.save_copy), () -> pick(COPY));
+        button(toolbar, getString(R.string.export), this::exportDialog);
+        surface = new InkView(this, engine, addedInk -> {
+            if (addedInk) layers.resetSelection();
+            changed();
         });
-        surface = new InkView(this, engine, this::changed);
         LinearLayout workspace = new LinearLayout(this);
         boolean stacked = width < 480;
         workspace.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
@@ -117,6 +161,7 @@ public class MainActivity extends Activity {
             : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         layers = new LayerPanel(this, engine, surface, this::changed, toggleLayers, workspace, stacked);
         setContentView(page);
+        if (!fresh) layers.restoreSelection(session.selectedLayer);
         update(engine.modified);
         if (fresh) {
             if (preview.exists()) load();
@@ -127,11 +172,12 @@ public class MainActivity extends Activity {
                 if (restored) {
                     // The recovered project may have come from another provider.
                     session.imported = true;
+                    layers.resetSelection();
                     update(true);
-                    Toast.makeText(this, "Recovered unsaved drawing", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.recovered), Toast.LENGTH_LONG).show();
                 }
             } catch (IOException error) {
-                showError("Automatic recovery is unavailable for this session. " + error.getMessage());
+                showError(getString(R.string.recovery_unavailable, detail(error)));
             }
         }
         showBrush();
@@ -152,6 +198,66 @@ public class MainActivity extends Activity {
         return button;
     }
 
+    void setTool(InkEngine.Tool tool) {
+        engine.tool = tool;
+        mode.setText(switch (tool) {
+            case INK -> getString(R.string.ink);
+            case PAINT -> getString(R.string.paint);
+            case FILL -> getString(R.string.fill);
+        });
+        eraser.setContentDescription(tool == InkEngine.Tool.INK ? getString(R.string.erase_stroke) : getString(R.string.erase_pixel));
+    }
+
+    private void toolDialog() {
+        if (surface.hasInput()) return;
+        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer)}
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected)};
+        new AlertDialog.Builder(this).setTitle(R.string.drawing_tool).setItems(tools, (dialog, choice) -> {
+            eraser.setChecked(false);
+            if (choice == 1) layers.addRaster();
+            else setTool(switch (choice) {
+                case 0 -> InkEngine.Tool.INK;
+                case 2 -> InkEngine.Tool.PAINT;
+                case 3 -> InkEngine.Tool.FILL;
+                default -> throw new IllegalArgumentException("Unknown drawing tool");
+            });
+        }).show();
+    }
+
+    SeekBar percentSlider(LinearLayout form, String title, float value) {
+        TextView label = new TextView(form.getContext());
+        form.addView(label);
+        SeekBar slider = new SeekBar(form.getContext());
+        slider.setContentDescription(title);
+        slider.setMax(100);
+        slider.setProgress(Math.round(value * 100));
+        label.setText(getString(R.string.percentage, title, slider.getProgress()));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar slider, int amount, boolean user) {
+                label.setText(getString(R.string.percentage, title, amount));
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        form.addView(slider);
+        return slider;
+    }
+
+    private void exportDialog() {
+        if (surface.hasInput()) return;
+        Output[] outputs = Output.values();
+        String[] labels = new String[outputs.length];
+        for (int i = 0; i < labels.length; i++) labels[i] = getString(outputs[i].label);
+        new AlertDialog.Builder(this).setTitle(R.string.export_drawing).setItems(labels, (dialog, choice) -> {
+            if (outputs[choice] == Output.PSD) {
+                new AlertDialog.Builder(this).setTitle(R.string.export_psd_title)
+                    .setMessage(R.string.export_psd_warning)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.export_psd, (prompt, which) -> pick(PNG + choice)).show();
+            } else pick(PNG + choice);
+        }).show();
+    }
+
     private void showBrush() {
         int unit = Math.round(getResources().getDisplayMetrics().density);
         GradientDrawable dot = new GradientDrawable();
@@ -165,14 +271,14 @@ public class MainActivity extends Activity {
     }
 
     private void brushDialog() {
-        if (!surface.finishInput()) return;
+        if (surface.hasInput()) return;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         int margin = Math.round(20 * getResources().getDisplayMetrics().density);
         panel.setPadding(margin, margin / 2, margin, 0);
 
         EditText color = new EditText(this);
-        color.setContentDescription("Brush color hex");
+        color.setContentDescription(getString(R.string.color_hex));
         color.setSingleLine(true);
         color.setFilters(new InputFilter[]{new InputFilter.LengthFilter(7)});
         color.setSelectAllOnFocus(true);
@@ -189,7 +295,7 @@ public class MainActivity extends Activity {
         TextView label = new TextView(this);
         panel.addView(label);
         SeekBar size = new SeekBar(this);
-        size.setContentDescription("Brush diameter");
+        size.setContentDescription(getString(R.string.diameter));
         size.setMin(1);
         size.setMax(64);
         size.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -202,20 +308,34 @@ public class MainActivity extends Activity {
         size.setProgress(Math.round(engine.brushSize()));
         label.setText(getString(R.string.brush_diameter, size.getProgress()));
         panel.addView(size);
+        LinearLayout rasterOptions = new LinearLayout(this);
+        rasterOptions.setOrientation(LinearLayout.VERTICAL);
+        SeekBar strength = percentSlider(rasterOptions, getString(R.string.paint_opacity), engine.paintOpacity);
+        SeekBar softness = percentSlider(rasterOptions, getString(R.string.edge_softness), engine.softness);
+        CheckBox lock = new CheckBox(this);
+        lock.setText(R.string.lock_alpha);
+        lock.setChecked(engine.alphaLock);
+        rasterOptions.addView(lock);
+        if (engine.tool != InkEngine.Tool.INK) panel.addView(rasterOptions);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Ink brush")
-            .setView(panel)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Apply", null)
+            .setTitle(engine.tool == InkEngine.Tool.INK ? getString(R.string.ink_brush) : getString(R.string.paint_brush))
+            .setView(scroll)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.apply, null)
             .show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String hex = color.getText().toString().trim();
             if (!hex.matches("#?[a-fA-F0-9]{6}")) {
-                color.setError("Enter a six-digit RGB color.");
+                color.setError(getString(R.string.invalid_rgb));
                 return;
             }
             try {
                 engine.setBrush(Integer.parseInt(hex.replace("#", ""), 16), size.getProgress());
+                engine.paintOpacity = strength.getProgress() / 100f;
+                engine.softness = softness.getProgress() / 100f;
+                engine.alphaLock = lock.isChecked();
                 eraser.setChecked(false);
                 showBrush();
                 dialog.dismiss();
@@ -231,7 +351,7 @@ public class MainActivity extends Activity {
             try {
                 engine.checkpoint();
             } catch (IOException error) {
-                Toast.makeText(this, "Draft save failed: " + error.getMessage(), Toast.LENGTH_LONG).show();
+                Toast.makeText(this, getString(R.string.draft_failed, detail(error)), Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -241,7 +361,7 @@ public class MainActivity extends Activity {
             try {
                 engine.clearRecovery();
             } catch (IOException error) {
-                showError("The old draft may return on restart. " + error.getMessage());
+                showError(getString(R.string.draft_return, detail(error)));
                 return false;
             }
         }
@@ -252,7 +372,7 @@ public class MainActivity extends Activity {
         engine.modified = modified;
         undo.setEnabled(engine.canUndo());
         redo.setEnabled(engine.canRedo());
-        save.setEnabled(modified && !engine.loadFailed);
+        save.setEnabled(modified && (!engine.loadFailed || session.source != null));
         reopen.setEnabled(preview.exists());
         surface.refresh();
         layers.refresh();
@@ -271,11 +391,15 @@ public class MainActivity extends Activity {
 
     private void save(boolean closeAfter) {
         if (!surface.finishInput() || !save.isEnabled()) return;
+        if (session.source != null) {
+            pick(closeAfter ? SAVE_AND_CLOSE : SAVE_AS);
+            return;
+        }
         if (session.imported && preview.exists()) {
             new AlertDialog.Builder(this)
-                .setMessage("Replace your private drawing with this project? The original file stays unchanged.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Replace", (dialog, which) -> writePrivate(closeAfter))
+                .setMessage(R.string.replace_private)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.replace, (dialog, which) -> writePrivate(closeAfter))
                 .show();
         } else {
             writePrivate(closeAfter);
@@ -294,13 +418,24 @@ public class MainActivity extends Activity {
                 ProjectFiles.verify(input, data);
             }
             Files.move(pending.toPath(), preview.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            // The renamed entry must survive a power loss before the draft can be removed.
+            try {
+                FileDescriptor directory = Os.open(getFilesDir().getPath(), OsConstants.O_RDONLY, 0);
+                try {
+                    Os.fsync(directory);
+                } finally {
+                    Os.close(directory);
+                }
+            } catch (ErrnoException error) {
+                throw new IOException(getString(R.string.uncertain_private), error);
+            }
             session.imported = false;
             if (!clearDraft()) return;
             update(false);
-            Toast.makeText(this, "Saved in Ink Preview", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.saved_private), Toast.LENGTH_SHORT).show();
             if (closeAfter) finish();
         } catch (IOException error) {
-            Toast.makeText(this, "Save failed: " + error.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.save_failed, detail(error)), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -311,9 +446,9 @@ public class MainActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this)
-            .setMessage("Discard edits and reopen your saved drawing?")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Reopen", (dialog, which) -> load())
+            .setMessage(R.string.discard_reopen)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.reopen, (dialog, which) -> load())
             .show();
     }
 
@@ -330,9 +465,9 @@ public class MainActivity extends Activity {
             engine.loadFailed = true;
             save.setEnabled(false);
             new AlertDialog.Builder(this)
-                .setTitle("Cannot open saved drawing")
-                .setMessage(error.getMessage() + "\nSaving is disabled to protect the file.")
-                .setPositiveButton("OK", null)
+                .setTitle(R.string.open_failed)
+                .setMessage(getString(R.string.protected_file, detail(error)))
+                .setPositiveButton(R.string.ok, null)
                 .show();
         }
     }
@@ -341,45 +476,48 @@ public class MainActivity extends Activity {
         if (!surface.finishInput() || session.request != 0) return;
         if (request == OPEN && engine.modified) {
             new AlertDialog.Builder(this)
-                .setMessage("Discard unsaved edits if the selected drawing opens successfully?")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Open", (dialog, which) -> launchPicker(OPEN))
+                .setMessage(R.string.discard_open)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.open, (dialog, which) -> launchPicker(OPEN))
                 .show();
         } else {
             launchPicker(request);
         }
     }
 
-    static Intent documentIntent(int request) {
+    static Intent documentIntent(Context context, int request) {
         Intent intent = new Intent(request == OPEN ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        return switch (request) {
-            case OPEN -> intent.setType("*/*");
-            case COPY -> intent.setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "Drawing copy.crow");
-            case PNG -> intent.setType("image/png").putExtra(Intent.EXTRA_TITLE, "Drawing.png");
-            case SVG -> intent.setType("image/svg+xml").putExtra(Intent.EXTRA_TITLE, "Drawing.svg");
-            default -> throw new IllegalArgumentException("Unknown file action");
-        };
+        if (request == OPEN) return intent.setType("*/*");
+        if (request == COPY || request == SAVE_AS || request == SAVE_AND_CLOSE) {
+            return intent.setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, context.getString(R.string.project_copy));
+        }
+        Output output = Output.values()[request - PNG];
+        String file = output == Output.ALPHA ? context.getString(R.string.export_transparent)
+            : context.getString(R.string.export_file, output.format);
+        return intent.setType(output.mime).putExtra(Intent.EXTRA_TITLE, file);
     }
 
     private void launchPicker(int request) {
-        Intent intent = documentIntent(request);
+        Intent intent = documentIntent(this, request);
         session.request = request;
         session.revision = engine.revision();
         try {
             startActivityForResult(intent, request);
         } catch (ActivityNotFoundException error) {
             session.request = 0;
-            showError("No system document picker is available.");
+            showError(getString(R.string.no_picker));
         }
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request < OPEN || request > SVG) return;
+        if (request != SAVE_AS && request != SAVE_AND_CLOSE
+                && (request < OPEN || request >= PNG + Output.values().length)) return;
         // A recreated Activity without its retained session can hold a different drawing.
         if (session.request != request) {
-            if (result == RESULT_OK) showError("The drawing session ended. Please choose the file again.");
+            if (result == RESULT_OK) showError(getString(R.string.ended));
             return;
         }
         if (result != RESULT_OK) {
@@ -389,17 +527,15 @@ public class MainActivity extends Activity {
         Uri target = data == null ? null : data.getData();
         if (target == null || surface.hasInput() || session.revision != engine.revision()) {
             session.request = 0;
-            showError("The selection is no longer valid. Please try again.");
+            showError(getString(R.string.invalid_choice));
             return;
         }
         byte[] snapshot;
         try {
             snapshot = switch (request) {
                 case OPEN -> null;
-                case COPY -> engine.encode();
-                case PNG -> engine.png();
-                case SVG -> engine.svg();
-                default -> throw new IllegalArgumentException("Unknown file action");
+                case COPY, SAVE_AS, SAVE_AND_CLOSE -> engine.encode();
+                default -> Output.values()[request - PNG].encode(engine);
             };
         } catch (IOException error) {
             session.request = 0;
@@ -423,9 +559,11 @@ public class MainActivity extends Activity {
 
     private void observeTransfer() {
         boolean opening = session.request == OPEN;
-        boolean exporting = session.request == PNG || session.request == SVG;
+        boolean closing = session.request == SAVE_AND_CLOSE;
+        boolean saveAs = session.request == SAVE_AS || closing;
+        boolean exporting = !saveAs && session.request >= PNG;
         progress = new AlertDialog.Builder(this)
-            .setMessage(opening ? "Opening drawing…" : "Saving and checking copy…")
+            .setMessage(opening ? getString(R.string.opening) : getString(R.string.saving_copy))
             .setCancelable(false)
             .show();
         session.transfer.whenComplete((bytes, error) -> runOnUiThread(() -> {
@@ -436,12 +574,12 @@ public class MainActivity extends Activity {
             session.request = 0;
             if (error != null) {
                 Throwable cause = error instanceof CompletionException ? error.getCause() : error;
-                showError(opening ? cause.toString() : "The copy was not verified. The destination may be incomplete.\n" + cause);
+                showError(opening ? detail(cause) : getString(R.string.copy_failure, detail(cause)));
                 return;
             }
             if (opening) {
                 if (surface.hasInput() || session.revision != engine.revision()) {
-                    showError("The current drawing changed. Please open the file again.");
+                    showError(getString(R.string.changed));
                     return;
                 }
                 try {
@@ -455,14 +593,23 @@ public class MainActivity extends Activity {
                     showError(invalid.getMessage());
                 }
             } else {
-                Toast.makeText(this, exporting ? "Export verified" : "Copy saved and verified", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, exporting ? getString(R.string.export_ready) : getString(R.string.copy_ready), Toast.LENGTH_SHORT).show();
+                if (saveAs && !surface.hasInput() && session.revision == engine.revision() && clearDraft()) {
+                    update(false);
+                    if (closing) finish();
+                }
             }
         }));
     }
 
+    private String detail(Throwable error) {
+        if (error instanceof ProjectFiles.Problem problem) return getString(problem.reason);
+        return error.getLocalizedMessage();
+    }
+
     private void showError(String message) {
-        new AlertDialog.Builder(this).setTitle("File operation failed")
-            .setMessage(message).setPositiveButton("OK", null).show();
+        new AlertDialog.Builder(this).setTitle(R.string.file_error)
+            .setMessage(message).setPositiveButton(R.string.ok, null).show();
     }
 
     private void leave() {
@@ -472,13 +619,13 @@ public class MainActivity extends Activity {
             return;
         }
         AlertDialog.Builder prompt = new AlertDialog.Builder(this)
-            .setMessage("Leave with unsaved edits?")
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Discard", (dialog, which) -> {
+            .setMessage(R.string.leave)
+            .setNegativeButton(R.string.cancel, null)
+            .setNeutralButton(R.string.discard, (dialog, which) -> {
                 if (clearDraft()) finish();
             });
-        if (!engine.loadFailed) {
-            prompt.setPositiveButton("Save", (dialog, which) -> save(true));
+        if (save.isEnabled()) {
+            prompt.setPositiveButton(R.string.save, (dialog, which) -> save(true));
         }
         prompt.show();
     }
@@ -513,6 +660,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         surface.cancelInput();
+        // A new launch may start before the old Activity receives onDestroy.
+        if (isFinishing() && session.recoveryReady) {
+            engine.closeRecovery();
+            session.recoveryReady = false;
+        }
         super.onPause();
     }
 

@@ -1,34 +1,39 @@
 package app.crossdraw.inkpreview;
 
-import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckedTextView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.IOException;
 
 final class LayerPanel {
+    private final MainActivity activity;
     private final InkEngine engine;
     private final InkView surface;
     private final Runnable changed;
-    private final Button toggle, up, down, visibility, delete;
+    private final Button toggle, up, down, visibility, delete, style, addPaint;
     private final TextView heading;
     private final ListView list;
     private final LinearLayout panel;
     private String selected;
     private int index = -1;
 
-    LayerPanel(Activity activity, InkEngine engine, InkView surface, Runnable changed,
+    LayerPanel(MainActivity activity, InkEngine engine, InkView surface, Runnable changed,
                Button toggle, LinearLayout workspace, boolean stacked) {
+        this.activity = activity;
         this.engine = engine;
         this.surface = surface;
         this.changed = changed;
@@ -52,13 +57,14 @@ final class LayerPanel {
         panel.addView(heading);
         list = new ListView(activity);
         list.setDrawSelectorOnTop(true);
-        list.setContentDescription("Ink layers, top first");
+        list.setContentDescription(activity.getString(R.string.layer_list));
         list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
         list.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return engine.layerCount(); }
             @Override public String getItem(int position) {
                 int layer = getCount() - 1 - position;
                 String name = engine.layerName(layer);
+                if (engine.isRaster(layer)) name = activity.getString(R.string.paint_name, name);
                 return engine.layerVisible(layer) ? name : activity.getString(R.string.layer_hidden, name);
             }
             @Override public long getItemId(int position) { return position; }
@@ -84,16 +90,32 @@ final class LayerPanel {
                 return row;
             }
         });
-        list.setOnItemClickListener((parent, row, position, id) -> select(engine.layerCount() - 1 - position));
+        list.setOnItemClickListener((parent, row, position, id) -> {
+            if (surface.hasInput()) {
+                list.setItemChecked(engine.layerCount() - 1 - index, true);
+                return;
+            }
+            select(engine.layerCount() - 1 - position, true);
+        });
         panel.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        LinearLayout tools = new LinearLayout(activity);
+        panel.addView(tools);
+        addPaint = action(tools, activity.getString(R.string.add_paint));
+        style = action(tools, activity.getString(R.string.style));
         LinearLayout order = new LinearLayout(activity);
         panel.addView(order);
-        up = action(order, "Up");
-        down = action(order, "Down");
+        up = action(order, activity.getString(R.string.up));
+        down = action(order, activity.getString(R.string.down));
         LinearLayout actions = new LinearLayout(activity);
         panel.addView(actions);
-        visibility = action(actions, "Hide");
-        delete = action(actions, "Delete");
+        visibility = action(actions, activity.getString(R.string.hide));
+        delete = action(actions, activity.getString(R.string.delete));
+        addPaint.setId(R.id.add_paint);
+        style.setId(R.id.style);
+        up.setId(R.id.up);
+        down.setId(R.id.down);
+        visibility.setId(R.id.visibility);
+        delete.setId(R.id.delete);
     }
 
     private Button action(LinearLayout row, String label) {
@@ -114,15 +136,20 @@ final class LayerPanel {
 
     boolean isOpen() { return panel.getVisibility() == View.VISIBLE; }
     String selectedId() { return selected; }
+    void restoreSelection(String id) { selected = id; }
 
-    void resetSelection() { selected = null; }
+    void resetSelection() {
+        selected = null;
+        index = -1;
+        engine.tool = InkEngine.Tool.INK;
+    }
 
     void open(String id) {
         if (surface.hasInput()) return;
         selected = id;
         index = -1;
         panel.setVisibility(View.VISIBLE);
-        toggle.setContentDescription("Close layers");
+        toggle.setContentDescription(activity.getString(R.string.close_layers));
         refresh();
         if (index >= 0) list.requestFocus();
     }
@@ -131,45 +158,90 @@ final class LayerPanel {
         if (!isOpen()) return false;
         if (surface.hasInput()) return true;
         panel.setVisibility(View.GONE);
-        toggle.setContentDescription("Open layers");
+        toggle.setContentDescription(activity.getString(R.string.open_layers));
         toggle.requestFocus();
         return true;
     }
 
     void refresh() {
-        if (!isOpen()) return;
         int count = engine.layerCount();
-        heading.setText(count == 0 ? "No ink layers" : panel.getResources().getString(R.string.layer_count, count));
+        heading.setText(count == 0 ? activity.getString(R.string.no_layers) : panel.getResources().getString(R.string.layer_count, count));
         ((BaseAdapter) list.getAdapter()).notifyDataSetChanged();
         int current = selected == null ? -1 : engine.layerIndex(selected);
         boolean reveal = current < 0 || current != index;
-        select(current < 0 ? count - 1 : current);
-        if (reveal && index >= 0) list.setSelection(count - 1 - index);
+        select(current < 0 ? count - 1 : current, current < 0);
+        if (isOpen() && reveal && index >= 0) list.setSelection(count - 1 - index);
     }
 
-    private void select(int layer) {
+    private void select(int layer, boolean activate) {
         index = layer;
         boolean active = index >= 0;
         selected = active ? engine.layerId(index) : null;
+        engine.paintLayer = active && engine.isRaster(index) ? index : -1;
+        if (activate || engine.paintLayer < 0) {
+            activity.setTool(engine.paintLayer >= 0 ? InkEngine.Tool.PAINT : InkEngine.Tool.INK);
+        }
+        style.setEnabled(active);
         if (active) list.setItemChecked(engine.layerCount() - 1 - index, true);
         else list.clearChoices();
         up.setEnabled(active && index < engine.layerCount() - 1);
         down.setEnabled(index > 0);
         visibility.setEnabled(active);
-        visibility.setText(active && !engine.layerVisible(index) ? "Show" : "Hide");
+        visibility.setText(active && !engine.layerVisible(index) ? activity.getString(R.string.show) : activity.getString(R.string.hide));
         delete.setEnabled(active);
+    }
+
+    private void styleDialog() {
+        String layer = selected;
+        float before = engine.layerOpacity(index);
+        LinearLayout form = new LinearLayout(activity);
+        form.setOrientation(LinearLayout.VERTICAL);
+        SeekBar opacity = activity.percentSlider(form, activity.getString(R.string.layer_opacity), before);
+        Spinner blend = new Spinner(activity);
+        blend.setContentDescription(activity.getString(R.string.blend_mode));
+        blend.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item,
+            new String[]{activity.getString(R.string.blend_normal), activity.getString(R.string.blend_multiply), activity.getString(R.string.blend_screen), activity.getString(R.string.blend_darken), activity.getString(R.string.blend_lighten)}));
+        blend.setSelection(engine.layerBlend(index));
+        form.addView(blend);
+        new AlertDialog.Builder(activity).setTitle(R.string.layer_style).setView(form)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.apply, (dialog, which) -> {
+                if (surface.hasInput() || !layer.equals(selected)) return;
+                long revision = engine.revision();
+                // Editing blend alone must preserve exact PSD opacity.
+                float amount = opacity.getProgress() == Math.round(100 * before)
+                    ? before : opacity.getProgress() / 100f;
+                try {
+                    engine.setLayerStyle(index, amount, blend.getSelectedItemPosition());
+                    if (engine.revision() != revision) changed.run();
+                } catch (IOException error) {
+                    Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }).show();
+    }
+
+    void addRaster() {
+        edit(addPaint);
     }
 
     private void edit(View button) {
         if (surface.hasInput()) return;
         boolean focused = button.hasFocus();
         try {
-            if (button == up) engine.moveLayer(index, index + 1);
+            if (button == style) {
+                styleDialog();
+                return;
+            }
+            if (button == addPaint) {
+                selected = engine.layerId(engine.newRaster());
+                activity.setTool(InkEngine.Tool.PAINT);
+            } else if (button == up) engine.moveLayer(index, index + 1);
             else if (button == down) engine.moveLayer(index, index - 1);
             else if (button == visibility) engine.toggleLayer(index);
             else {
                 engine.deleteLayer(index);
                 selected = engine.layerCount() == 0 ? null : engine.layerId(Math.max(0, index - 1));
+                if (selected != null && engine.isRaster(Math.max(0, index - 1))) activity.setTool(InkEngine.Tool.PAINT);
             }
             changed.run();
             if (focused && !button.isEnabled()) {

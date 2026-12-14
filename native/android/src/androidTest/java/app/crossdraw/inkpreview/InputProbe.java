@@ -3,6 +3,9 @@ package app.crossdraw.inkpreview;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.content.Context;
+import android.content.res.Configuration;
+import java.util.Locale;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.GradientDrawable;
@@ -17,6 +20,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.ListView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.ToggleButton;
 import android.widget.TextView;
 import java.io.File;
@@ -50,10 +55,22 @@ public final class InputProbe extends Instrumentation {
 
     @Override public void onStart() {
         try {
+            Configuration config = new Configuration(getTargetContext().getResources().getConfiguration());
+            config.setLocale(Locale.forLanguageTag("es"));
+            Context es = getTargetContext().createConfigurationContext(config);
+            check(MainActivity.documentIntent(es, MainActivity.PNG)
+                .getStringExtra(Intent.EXTRA_TITLE).equals("Dibujo.png"), "Wrong Spanish filename");
+            check(es.getString(R.string.undo).equals("Deshacer")
+                && es.getString(R.string.layer_hidden, "Ink 1").equals("Oculta · Ink 1")
+                && es.getString(R.string.percentage, es.getString(R.string.layer_opacity), 35)
+                    .equals("Opacidad de la capa 35%"), "Spanish resource selection failed");
+            report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
             RecoveryProbe.run(scratch.toPath());
             LayerProbe.run(scratch.toPath());
+            RasterProbe.run(scratch.toPath());
+            report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
                 LayerProbe.fixture(ProjectFiles.read(input));
             }
@@ -83,9 +100,10 @@ public final class InputProbe extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 ProviderProbe.run(getTargetContext());
                 report.putString("provider", "PASS copy, byte verification, reopen, original and alias protection");
-                report.putString("exports", "PASS PNG pixels, SVG geometry, MIME, names and provider readback");
+                report.putString("exports", "PASS nine formats, PNG/WebP transparency, SVG geometry, PSD layers, MIME, names, provider readback");
             }
             layers();
+            if (android.os.Build.VERSION.SDK_INT >= 29) rasterTools();
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
             report.putString("result", "PASS native Android MotionEvent injection");
@@ -104,17 +122,10 @@ public final class InputProbe extends Instrumentation {
         }
     }
 
-    private static Button control(View node, String name) {
-        if (node instanceof Button && (name.contentEquals(((Button) node).getText())
-            || name.equals(node.getContentDescription()))) return (Button) node;
-        if (node instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) node;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                Button child = control(group.getChildAt(i), name);
-                if (child != null) return child;
-            }
-        }
-        return null;
+    private static Button control(View root, int id) {
+        Button button = root.findViewById(id);
+        check(button != null, "Missing control " + root.getResources().getResourceName(id));
+        return button;
     }
 
     private static <T extends View> T find(View node, Class<T> type) {
@@ -202,7 +213,7 @@ public final class InputProbe extends Instrumentation {
         boolean retry = false;
         for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
             TextView text = window.findViewById(android.R.id.message);
-            if (text != null && text.getText().toString().contains("Please choose the file again")) {
+            if (text != null && text.getText().toString().equals(activity.getString(R.string.ended))) {
                 retry = true;
                 window.findViewById(android.R.id.button1).performClick();
             }
@@ -318,7 +329,7 @@ public final class InputProbe extends Instrumentation {
     private void layers() throws Throwable {
         View root = activity.findViewById(android.R.id.content);
         onUi(() -> {
-            Button layers = control(root, "Layers");
+            Button layers = control(root, R.id.layers);
             send(pen(MotionEvent.ACTION_DOWN, -200, 90, .9f, 0));
             layers.performClick();
             check(view.hasInput() && ((View) find(root, ListView.class).getParent()).getVisibility() == View.GONE,
@@ -338,7 +349,7 @@ public final class InputProbe extends Instrumentation {
             check(list.getCount() == 2 && list.getChildCount() == 2, "Missing layer rows " + measured);
             check("Ink 2".equals(list.getItemAtPosition(0)) && "Ink 1".equals(list.getItemAtPosition(1)),
                 "Wrong stacking order");
-            check(!control(root, "Up").isEnabled() && control(root, "Down").isEnabled(), "Top boundary enabled");
+            check(!control(root, R.id.up).isEnabled() && control(root, R.id.down).isEnabled(), "Top boundary enabled");
             View row = list.getChildAt(1);
             long now = SystemClock.uptimeMillis();
             for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
@@ -352,9 +363,9 @@ public final class InputProbe extends Instrumentation {
         SystemClock.sleep(android.view.ViewConfiguration.getPressedStateDuration() + 100);
         onUi(() -> {
             measureCanvas();
-            Button up = control(root, "Up"), down = control(root, "Down");
-            Button hide = control(root, "Hide"), delete = control(root, "Delete");
-            Button toggleLayers = control(root, "Layers");
+            Button up = control(root, R.id.up), down = control(root, R.id.down);
+            Button hide = control(root, R.id.visibility), delete = control(root, R.id.delete);
+            Button toggleLayers = control(root, R.id.layers);
             check(list.getCheckedItemPosition() == 1 && up.isEnabled() && !down.isEnabled(), "Row selection failed");
             TextView row = (TextView) list.getChildAt(1);
             GradientDrawable swatch = (GradientDrawable) row.getCompoundDrawablesRelative()[0];
@@ -380,12 +391,14 @@ public final class InputProbe extends Instrumentation {
             check(Arrays.equals(draw(), both), "Layer action changed pending ink");
             hide.performClick();
             int[] one = draw();
-            check(!Arrays.equals(one, both) && list.getItemAtPosition(1).equals("Hidden · Ink 1"), "Hide failed");
+            check(!Arrays.equals(one, both) && list.getItemAtPosition(1).equals(activity.getString(R.string.layer_hidden, "Ink 1")), "Hide failed");
             ctrl(KeyEvent.KEYCODE_Z);
             check(Arrays.equals(both, draw()), "Hide Undo failed");
             ctrl(KeyEvent.KEYCODE_Y);
             check(Arrays.equals(one, draw()), "Hide Redo failed");
-            control(root, "Show").performClick();
+            check(activity.getString(R.string.show).contentEquals(control(root, R.id.visibility).getText()),
+                "Show label missing");
+            control(root, R.id.visibility).performClick();
             check(Arrays.equals(both, draw()), "Show failed");
             up.performClick();
             check(list.getCheckedItemPosition() == 0 && list.getItemAtPosition(0).equals("Ink 1"), "Move up failed");
@@ -397,24 +410,26 @@ public final class InputProbe extends Instrumentation {
             check(list.getCheckedItemPosition() == 1 && !down.isEnabled(), "Move down failed");
             delete.performClick();
             check(list.getCount() == 1 && Arrays.equals(one, draw()), "Delete removed wrong stroke");
-            control(root, "Undo").performClick();
+            control(root, R.id.undo).performClick();
             check(list.getCount() == 2 && Arrays.equals(both, draw()), "Delete Undo failed");
-            control(root, "Redo").performClick();
+            control(root, R.id.redo).performClick();
             check(list.getCount() == 1 && Arrays.equals(one, draw()), "Delete Redo failed");
-            control(root, "Undo").performClick();
+            control(root, R.id.undo).performClick();
             check(list.getItemAtPosition(0).equals("Ink 2"), "Lost top layer");
             hide.performClick();
             int[] hidden = draw();
             check(!Arrays.equals(hidden, both) && !Arrays.equals(hidden, one), "Wrong layer hidden");
-            control(root, "Save").performClick();
-            check(!control(root, "Save").isEnabled(), "Layer changes not saved");
+            control(root, R.id.save).performClick();
+            check(!control(root, R.id.save).isEnabled(), "Layer changes not saved");
             layoutLayers(root);
             list.performItemClick(list.getChildAt(1), 1, list.getItemIdAtPosition(1));
             check(list.getCheckedItemPosition() == 1, "Could not select bottom layer");
-            control(root, "Reopen").performClick();
-            check(list.getCheckedItemPosition() == 0 && list.getItemAtPosition(0).equals("Hidden · Ink 2")
+            control(root, R.id.reopen).performClick();
+            check(list.getCheckedItemPosition() == 0 && list.getItemAtPosition(0).equals(activity.getString(R.string.layer_hidden, "Ink 2"))
                 && Arrays.equals(hidden, draw()), "Private reopen lost layers or reused old selection");
-            control(root, "Show").performClick();
+            check(activity.getString(R.string.show).contentEquals(control(root, R.id.visibility).getText()),
+                "Show label missing");
+            control(root, R.id.visibility).performClick();
             check(Arrays.equals(both, draw()), "Reopen lost hidden ink");
             send(pen(MotionEvent.ACTION_DOWN, 0, 140, .9f, 0));
             send(pen(MotionEvent.ACTION_UP, 0, 140, 0, 0));
@@ -434,6 +449,89 @@ public final class InputProbe extends Instrumentation {
         });
     }
 
+    private void rasterTools() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> {
+            control(root, R.id.layers).performClick();
+            layoutLayers(root);
+            measureCanvas();
+            ListView list = find(root, ListView.class);
+            int before = list.getCount();
+            control(root, R.id.add_paint).performClick();
+            check(list.getCount() == before + 1 && list.getCheckedItemPosition() == 0
+                && list.getItemAtPosition(0).toString().startsWith(activity.getString(R.string.paint_name, "")), "New raster not selected");
+            check(activity.getString(R.string.paint).contentEquals(control(root, R.id.drawing_tool).getText()), "Paint tool did not activate");
+            blank = draw();
+            send(pen(MotionEvent.ACTION_HOVER_MOVE, 30, -170, 0, 0));
+            check(changed() > 0, "Paint hover invisible");
+            send(pen(MotionEvent.ACTION_HOVER_EXIT, 30, -170, 0, 0));
+            send(pen(MotionEvent.ACTION_DOWN, -160, -170, .3f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, 160, -170, 1, 0));
+            check(changed() > 0, "Live raster missing");
+            send(pen(MotionEvent.ACTION_CANCEL, 0, 0, 0, 0));
+            check(changed() == 0, "Cancelled raster left paint");
+            send(pen(MotionEvent.ACTION_DOWN, -160, -170, .3f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, 160, -170, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, 160, -170, 0, 0));
+            int[] stroke = draw();
+            check(changed() > 0, "No raster stroke");
+            send(tool(MotionEvent.ACTION_DOWN, 140, -170, 1, 0, MotionEvent.TOOL_TYPE_ERASER, 0));
+            send(tool(MotionEvent.ACTION_UP, 140, -170, 0, 0, MotionEvent.TOOL_TYPE_ERASER, 0));
+            check(changed() > 0 && !Arrays.equals(stroke, draw()), "Pixel erase lost whole stroke or did nothing");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(Arrays.equals(stroke, draw()), "Pixel erase Undo lost raster");
+            control(root, R.id.style).performClick();
+        });
+        onUi(() -> {
+            for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                Spinner blend = find(window, Spinner.class);
+                if (blend == null) continue;
+                SeekBar opacity = find(window, SeekBar.class);
+                opacity.setProgress(50);
+                blend.setSelection(1);
+                window.findViewById(android.R.id.button1).performClick();
+                return;
+            }
+            throw new AssertionError("Layer style dialog missing");
+        });
+        onUi(() -> {
+            int[] styled = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() > 0 && !Arrays.equals(styled, draw()), "Style Undo lost stroke or left style");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(styled, draw()), "Style Redo mismatch");
+            blank = styled;
+            control(root, R.id.drawing_tool).performClick();
+        });
+        onUi(() -> {
+            for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                ListView tools = find(window, ListView.class);
+                if (tools == null) continue;
+                for (int i = 0; i < tools.getCount(); i++) {
+                    if (!activity.getString(R.string.fill_selected).equals(tools.getItemAtPosition(i))) continue;
+                    tools.performItemClick(tools.getAdapter().getView(i, null, tools), i, tools.getItemIdAtPosition(i));
+                    return;
+                }
+            }
+            throw new AssertionError("Missing raster fill choice");
+        });
+        onUi(() -> {
+            check(activity.getString(R.string.fill).contentEquals(control(root, R.id.drawing_tool).getText()), "Fill tool did not activate");
+            send(pen(MotionEvent.ACTION_DOWN, 180, 120, 1, 0));
+            send(pen(MotionEvent.ACTION_CANCEL, 180, 120, 0, 0));
+            check(changed() == 0, "Palm cancellation applied a fill");
+            send(pen(MotionEvent.ACTION_DOWN, 180, 120, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, 180, 120, 0, 0));
+            check(changed() > 1000, "Fill failed");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Fill Undo failed");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Raster reopen lost edits");
+            report.putString("rasterTools", "PASS real layer tools, hover, pressured paint, pixel erase, style, fill, cancellation, Undo/Redo, Save and Reopen");
+        });
+    }
+
     private void measureCanvas() {
         check(view != null && view.getWidth() > 0 && view.getHeight() > 0, "drawing view missing");
         cx = view.getWidth()/2f;
@@ -447,7 +545,7 @@ public final class InputProbe extends Instrumentation {
         report.putString("view", bitmap.getWidth()+"x"+bitmap.getHeight());
         // An upgrade may reopen a previous drawing. Only the instrumented process changes.
         View root = activity.findViewById(android.R.id.content);
-        Button undo = control(root, "Undo");
+        Button undo = control(root, R.id.undo);
         int prior = 0;
         while (undo.isEnabled()) {
             check(++prior <= 1024, "Cannot clear in-memory drawing");
@@ -487,7 +585,7 @@ public final class InputProbe extends Instrumentation {
         int[] result = draw();
         check(result[apex]!=blank[apex],"historical apex missing");
         check(result[tail]==blank[tail],"zero pressure release drew tail");
-        ToggleButton toggle = (ToggleButton) control(root, "Whole-stroke eraser");
+        ToggleButton toggle = (ToggleButton) control(root, R.id.eraser);
         send(tool(MotionEvent.ACTION_DOWN, 0, 210, .7f, 0, MotionEvent.TOOL_TYPE_ERASER, 0));
         send(tool(MotionEvent.ACTION_UP, 0, 210, 0, 0, MotionEvent.TOOL_TYPE_ERASER, 0));
         check(changed()==heavy, "eraser miss changed ink");

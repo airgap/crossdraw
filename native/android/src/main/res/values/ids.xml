@@ -1,0 +1,15 @@
+<resources>
+    <item name="undo" type="id" />
+    <item name="redo" type="id" />
+    <item name="save" type="id" />
+    <item name="reopen" type="id" />
+    <item name="layers" type="id" />
+    <item name="eraser" type="id" />
+    <item name="drawing_tool" type="id" />
+    <item name="up" type="id" />
+    <item name="down" type="id" />
+    <item name="visibility" type="id" />
+    <item name="delete" type="id" />
+    <item name="style" type="id" />
+    <item name="add_paint" type="id" />
+</resources>
