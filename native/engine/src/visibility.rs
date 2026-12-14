@@ -1,10 +1,5 @@
-//! Show or hide existing layers, nested groups included, in a strict, uncompressed
-//! `.crow` v3 file.
-//!
-//! As with `MaskCopy`, the source is never re-encoded. Save rewrites only the MessagePack
-//! boolean marker of each changed layer's own `visible` field, so every other byte,
-//! unknown field, asset and raster chunk is kept, and descendants keep their own flags.
-//! The result must then decode to the source tree with only those booleans changed.
+//! Only changed flags and opacity values are rewritten. Unknown fields, masks,
+//! raster assets and descendant properties keep their exact encodings.
 //!
 //! A layer is addressed by its board ID plus the layer IDs from the board's top-level
 //! layer down to it.
@@ -53,9 +48,13 @@ pub struct LayerVisibility {
     source: Vec<u8>,
     // Every layer on every board, editable or not, so refusals stay specific.
     entries: Vec<Entry>,
-    // Every recorded edit flips one entry's boolean, so history holds entry indices.
-    undo: VecDeque<usize>,
-    redo: Vec<usize>,
+    undo: VecDeque<Change>,
+    redo: Vec<Change>,
+}
+
+enum Change {
+    Visibility(usize),
+    Opacity(usize, f64),
 }
 
 impl LayerVisibility {
@@ -95,17 +94,68 @@ impl LayerVisibility {
             return Ok(false);
         }
         self.locate(index)?;
-        self.flip(index);
-        self.undo.push_back(index);
+        self.change(Change::Visibility(index));
+        Ok(true)
+    }
+
+    pub fn opacity(&self, board_id: &str, path: &[String]) -> Result<Option<f64>, String> {
+        Ok(self.entries[self.find(board_id, path)?].opacity)
+    }
+
+    pub fn set_opacity(
+        &mut self,
+        board_id: &str,
+        path: &[String],
+        value: f64,
+    ) -> Result<bool, String> {
+        if !(0.0..=1.0).contains(&value) {
+            return Err("Opacity must be between 0 and 1".into());
+        }
+        let index = self.find(board_id, path)?;
+        let entry = &mut self.entries[index];
+        let old = entry.opacity.ok_or("Layer has no valid stored opacity")?;
+        if value == old {
+            return Ok(false);
+        }
+        if entry.opacity_at.is_none() {
+            let span = locate(
+                payload(&self.source)?,
+                &steps(entry.board, &entry.indices, "opacity"),
+            )?;
+            entry.opacity_at = Some(16 + span.start..16 + span.end);
+        }
+        // Replacing an integer or float32 with float64 can grow a near-limit file.
+        let mut size = self.source.len();
+        for (i, item) in self.entries.iter().enumerate() {
+            let current = if i == index {
+                Some(value)
+            } else {
+                item.opacity
+            };
+            if current != item.original_opacity {
+                size += 9 - item.opacity_at.as_ref().ok_or(MALFORMED)?.len();
+            }
+        }
+        if size > crate::crow::MAX_BYTES {
+            return Err("Opacity edit would exceed the project size limit".into());
+        }
+        self.change(Change::Opacity(index, value));
+        Ok(true)
+    }
+
+    fn change(&mut self, edit: Change) {
+        let reverse = self.apply(edit);
+        self.undo.push_back(reverse);
         if self.undo.len() > MAX_HISTORY {
             self.undo.pop_front();
         }
         self.redo.clear();
-        Ok(true)
     }
 
     pub fn is_modified(&self) -> bool {
-        self.entries.iter().any(|e| e.info.visible != e.original)
+        self.entries
+            .iter()
+            .any(|e| e.info.visible != e.original || e.opacity != e.original_opacity)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -117,25 +167,25 @@ impl LayerVisibility {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(index) = self.undo.pop_back() else {
+        let Some(change) = self.undo.pop_back() else {
             return false;
         };
-        self.flip(index);
-        self.redo.push(index);
+        let reverse = self.apply(change);
+        self.redo.push(reverse);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(index) = self.redo.pop() else {
+        let Some(change) = self.redo.pop() else {
             return false;
         };
-        self.flip(index);
+        let reverse = self.apply(change);
         // Undo and redo together never exceed the cap, so this cannot overflow it.
-        self.undo.push_back(index);
+        self.undo.push_back(reverse);
         true
     }
 
-    /// A new file of the same length. The original states return the source bytes exactly.
+    /// Restoring the original values returns the exact source bytes, including numeric encodings.
     pub fn save(&self) -> Result<Vec<u8>, String> {
         let mut out = self.source.clone();
         let mut edits = Vec::new();
@@ -144,8 +194,36 @@ impl LayerVisibility {
             out[entry.at.ok_or(MALFORMED)?] = marker(entry.info.visible);
             edits.push((
                 steps(entry.board, &entry.indices, "visible"),
-                entry.info.visible,
+                Value::Bool(entry.info.visible),
             ));
+        }
+        let mut changes = Vec::new();
+        for entry in self
+            .entries
+            .iter()
+            .filter(|e| e.opacity != e.original_opacity)
+        {
+            let value = entry.opacity.ok_or(MALFORMED)?;
+            edits.push((
+                steps(entry.board, &entry.indices, "opacity"),
+                Value::from(value),
+            ));
+            changes.push((entry.opacity_at.clone().ok_or(MALFORMED)?, value));
+        }
+        if !changes.is_empty() {
+            // Copy each intervening chunk once even when hundreds of fields grow.
+            changes.sort_unstable_by_key(|(span, _)| span.start);
+            let original = out;
+            out = Vec::with_capacity(original.len() + 8 * changes.len());
+            let mut cursor = 0;
+            for (span, value) in changes {
+                out.extend_from_slice(&original[cursor..span.start]);
+                rmp::encode::write_f64(&mut out, value).map_err(|e| e.to_string())?;
+                cursor = span.end;
+            }
+            out.extend_from_slice(&original[cursor..]);
+            let size = (out.len() - 16) as u32;
+            out[12..16].copy_from_slice(&size.to_le_bytes());
         }
         if edits.is_empty() {
             return Ok(out);
@@ -189,9 +267,21 @@ impl LayerVisibility {
         Ok(())
     }
 
-    fn flip(&mut self, index: usize) {
-        let info = &mut self.entries[index].info;
-        info.visible = !info.visible;
+    fn apply(&mut self, edit: Change) -> Change {
+        match edit {
+            Change::Visibility(index) => {
+                let info = &mut self.entries[index].info;
+                info.visible = !info.visible;
+                Change::Visibility(index)
+            }
+            Change::Opacity(index, value) => {
+                let old = self.entries[index]
+                    .opacity
+                    .replace(value)
+                    .expect("validated opacity");
+                Change::Opacity(index, old)
+            }
+        }
     }
 }
 
@@ -199,12 +289,12 @@ fn marker(value: bool) -> u8 {
     (if value { Marker::True } else { Marker::False }).to_u8()
 }
 
-// `out` must decode to the source tree with only the `visible` values at `edits` replaced.
-fn verify(source: &[u8], out: &[u8], edits: &[(Vec<Step>, bool)]) -> Result<(), String> {
+// `out` must decode to the source tree with only the requested values at `edits` replaced.
+fn verify(source: &[u8], out: &[u8], edits: &[(Vec<Step>, Value)]) -> Result<(), String> {
     let before = checked::read(payload(source)?)?;
     let after = checked::read(payload(out)?).map_err(|e| format!("Readback failed: {e}"))?;
     let mut expected = before.document;
-    for (steps, visible) in edits {
+    for (steps, value) in edits {
         let mut target = &mut expected;
         for step in steps {
             target = match *step {
@@ -213,10 +303,10 @@ fn verify(source: &[u8], out: &[u8], edits: &[(Vec<Step>, bool)]) -> Result<(), 
             }
             .ok_or(MALFORMED)?;
         }
-        if !target.is_boolean() {
+        if target.is_boolean() != value.is_boolean() {
             return Err(MALFORMED.into());
         }
-        *target = Value::Bool(*visible);
+        *target = value.clone();
     }
     let (a, b) = (&before.chunks, &after.chunks);
     let chunks = a.len() == b.len()
@@ -235,6 +325,9 @@ struct Entry {
     // Layer indices from the board's top-level layers.
     indices: Vec<usize>,
     original: bool,
+    original_opacity: Option<f64>,
+    opacity: Option<f64>,
+    opacity_at: Option<std::ops::Range<usize>>,
     // File offset of the `visible` boolean marker, once located.
     at: Option<usize>,
     refusal: Option<&'static str>,
@@ -304,11 +397,17 @@ impl<'v> Scan<'v> {
                 kind: text(&layer["type"]).to_owned(),
                 visible,
             };
+            let opacity = layer["opacity"]
+                .as_f64()
+                .filter(|n| (0.0..=1.0).contains(n));
             self.entries.push(Entry {
                 info,
                 board: self.board,
                 indices: self.indices.clone(),
                 original: visible,
+                original_opacity: opacity,
+                opacity,
+                opacity_at: None,
                 at: None,
                 refusal,
             });
@@ -828,5 +927,43 @@ mod tests {
         let error = LayerVisibility::open(&bytes).err().unwrap();
         assert!(error.contains("Unsupported project string"), "{error}");
         assert!(list_visibility_layers(&bytes).is_err());
+    }
+
+    #[test]
+    fn mixed_opacity_history_preserves_opaque_chunks_and_locks() {
+        let mut d = base();
+        panel(&mut d)["opacity"] = json!(1);
+        leaf(&mut d)["opacity"] = json!(0.25);
+        let bytes = file(d.clone());
+        let mut edit = LayerVisibility::open(&bytes).unwrap();
+        assert!(edit.set_opacity("board", &p(&["panel"]), 0.3).unwrap());
+        assert!(edit.set_visible("board", &p(HIDDEN), true).unwrap());
+        assert!(edit.set_opacity("board", &p(LEAF), 0.).unwrap());
+        let saved = edit.save().unwrap();
+        panel(&mut d)["opacity"] = json!(0.3);
+        inner(&mut d)["children"][1]["visible"] = json!(true);
+        leaf(&mut d)["opacity"] = json!(0.0);
+        assert_eq!(document(&saved), d);
+        assert_eq!(
+            checked::read(&saved[16..]).unwrap().chunks["chunk"].data,
+            RGBA
+        );
+        let cold = LayerVisibility::open(&saved).unwrap();
+        assert_eq!(cold.opacity("board", &p(LEAF)).unwrap(), Some(0.));
+        assert_eq!(cold.save().unwrap(), saved);
+        assert!(edit.undo());
+        assert_eq!(edit.opacity("board", &p(LEAF)).unwrap(), Some(0.25));
+        assert!(edit.visible("board", &p(HIDDEN)).unwrap());
+        for bad in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
+            assert!(edit.set_opacity("board", &p(LEAF), bad).is_err());
+        }
+        assert!(edit.set_opacity("board", &p(&["bg"]), 0.4).is_err());
+        assert!(edit.set_opacity("board", &p(HIDDEN), 0.4).is_err());
+        assert!(!edit.set_opacity("board", &p(LEAF), 0.25).unwrap());
+        assert!(edit.redo());
+        assert_eq!(edit.save().unwrap(), saved);
+        assert!(edit.undo() && edit.undo() && edit.undo());
+        assert!(!edit.is_modified());
+        assert_eq!(edit.save().unwrap(), bytes);
     }
 }

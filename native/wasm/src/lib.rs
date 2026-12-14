@@ -1492,6 +1492,24 @@ impl VisibilityCopy {
         self.edit.visible(board, path)
     }
 
+    pub fn opacity(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<Option<f64>, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        self.edit.opacity(board, path)
+    }
+
+    pub fn set_opacity(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+    ) -> Result<bool, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        self.edit
+            .set_opacity(board, path, number(opacity, "opacity")?)
+    }
+
     // True when the flag changed; an unchanged flag leaves history alone.
     pub fn set_visible(
         &mut self,
@@ -1516,7 +1534,7 @@ impl VisibilityCopy {
         self.edit.redo()
     }
 
-    // The source bytes exactly when no flag differs from the file.
+    // The source bytes exactly when no property differs from the file.
     pub fn save(&self) -> Result<Vec<u8>, String> {
         self.edit.save()
     }

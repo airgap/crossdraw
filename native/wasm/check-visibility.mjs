@@ -217,4 +217,33 @@ const browser = new Uint8Array(
   assert.deepEqual(copy.save(), browser)
 }
 
+{
+  const copy = new VisibilityCopy(browser)
+  assert.equal(copy.opacity(0), 1)
+  fails(() => copy.set_opacity(0, '0.5'), 'Expected opacity to be a number')
+  for (const bad of [-1, 2, NaN, Infinity]) {
+    fails(() => copy.set_opacity(0, bad), 'Opacity must be between 0 and 1')
+  }
+  assert.equal(copy.set_opacity(0, 1), false)
+  assert.equal(copy.undo(), false)
+  assert.equal(copy.set_opacity(0, 0.75), true)
+  assert.equal(copy.set_visible(1, true), true)
+  assert.equal(copy.set_opacity(2, 0), true)
+  const edited = copy.save()
+  const expected = decode(browser)
+  const [outer] = expected.artboards[0].layers
+  outer.opacity = 0.75
+  outer.children[0].visible = true
+  outer.children[0].children[0].opacity = 0
+  assert.deepEqual(decode(edited), expected)
+  const reopened = new VisibilityCopy(edited)
+  assert.equal(reopened.opacity(0), 0.75)
+  assert.equal(reopened.opacity(2), 0)
+  assert.deepEqual(reopened.save(), edited)
+  for (let i = 0; i < 3; i++) assert.equal(copy.undo(), true)
+  assert.deepEqual(copy.save(), browser)
+  for (let i = 0; i < 3; i++) assert.equal(copy.redo(), true)
+  assert.deepEqual(copy.save(), edited)
+}
+
 console.log('VisibilityCopy checks passed')
