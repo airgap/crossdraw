@@ -12,7 +12,7 @@ use tiny_skia::{
 };
 
 const UNSUPPORTED: &str =
-    "This proof supports translated vector, group, pattern fill and text layers only";
+    "This proof supports translated vector, group, raster, pattern fill and text layers only";
 const COMPLEX: &str = "Artboard exceeds the proof's layer, path or compositing limits";
 const TOO_LARGE: &str = "Artboard exceeds the proof's size limit";
 const MAX_SIDE: u64 = 8192;
@@ -219,6 +219,7 @@ impl Proof<'_> {
         match layer["type"].as_str() {
             Some("vector") => self.vector(target, layer, origin, alpha),
             Some("fill") => self.pattern(target, layer, origin, alpha),
+            Some("raster") => self.raster(target, layer, origin, alpha),
             Some("text") => {
                 // Text on a path takes its placement from the guide layer instead.
                 if !layer["pathReference"].is_null() {
@@ -332,6 +333,58 @@ impl Proof<'_> {
             rect,
             &paint,
             Transform::from_translate(origin.0, origin.1),
+            None,
+        );
+        Ok(())
+    }
+
+    fn raster(
+        &mut self,
+        target: &mut Pixmap,
+        layer: &Value,
+        origin: Origin,
+        alpha: f32,
+    ) -> Result<(), String> {
+        // Crops and mesh warps change which pixels show. Alpha lock only affects painting.
+        fields(layer, &["imageChunkId", "width", "height", "alphaLock"])?;
+        if !matches!(layer["alphaLock"], Value::Null | Value::Bool(_)) {
+            return Err(UNSUPPORTED.into());
+        }
+        let (x, y) = offset(layer)?;
+        let (x, y) = (origin.0 + x, origin.1 + y);
+        // The browser resamples at fractional offsets, so nominal colors would not survive.
+        if x.fract() != 0. || y.fract() != 0. {
+            return Err("Raster layers must sit on whole pixels".into());
+        }
+        let id = layer["imageChunkId"].as_str().ok_or(UNSUPPORTED)?;
+        let tile = self.tiles.get(id).ok_or("Missing raster data")?;
+        if layer["width"].as_u64() != Some(tile.width().into())
+            || layer["height"].as_u64() != Some(tile.height().into())
+        {
+            return Err("Raster chunk dimensions differ from the layer".into());
+        }
+        let (x, y) = (x as i64, y as i64);
+        let visible = |at: i64, len: u32, side: u32| {
+            (at + i64::from(len)).clamp(0, side.into()) - at.clamp(0, side.into())
+        };
+        let w = visible(x, tile.width(), self.width);
+        let h = visible(y, tile.height(), self.height);
+        if w <= 0 || h <= 0 {
+            return Ok(());
+        }
+        // Shares the painted-area budget: one chunk may back many full-board layers.
+        spend(&mut self.vector_area, (w * h) as usize)?;
+        let paint = PixmapPaint {
+            opacity: alpha,
+            ..PixmapPaint::default()
+        };
+        // Nearest sampling at whole-pixel offsets copies chunk pixels unchanged.
+        target.draw_pixmap(
+            x as i32,
+            y as i32,
+            tile.as_ref(),
+            &paint,
+            Transform::identity(),
             None,
         );
         Ok(())

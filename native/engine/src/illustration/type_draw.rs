@@ -159,6 +159,60 @@ fn em_top(face: &Face, size: f32) -> Result<f32, String> {
     Ok((size * ascender / height * 64.0).round() / 64.0)
 }
 
+/// Spaced text is drawn one scalar value at a time, which only matches the browser
+/// where no character combines, joins, reorders or changes shape with its neighbours.
+fn plain(c: char) -> bool {
+    matches!(c as u32,
+        0x20..=0x7e | 0xa0..=0xac | 0xae..=0x24f | 0x370..=0x3ff | 0x400..=0x482 |
+        0x48a..=0x52f | 0x1e00..=0x1fff | 0x2010..=0x2027 | 0x2030..=0x205e |
+        0x20a0..=0x20c0 | 0x2100..=0x214f | 0x2190..=0x22ff)
+}
+
+/// Matches `advance` in text-layout.ts, used for area line breaking.
+fn extent(measured: f64, spaces: usize, chars: usize, word: f32, letter: f32) -> f64 {
+    measured + f64::from(word) * spaces as f64 + f64::from(letter) * chars.saturating_sub(1) as f64
+}
+
+/// Pen offsets from the line start for each scalar value in `slice`. The browser places
+/// space-separated runs by their shaped width, but advances within a run by each
+/// character's standalone width, so both measurements are needed to match it.
+fn pens(
+    slice: &str,
+    letter: f32,
+    word: f32,
+    justify: f32,
+    mut measure: impl FnMut(&str) -> Result<f32, String>,
+) -> Result<Vec<(usize, f32)>, String> {
+    let split = word != 0.0 || justify != 0.0;
+    let parts: Vec<&str> = if split {
+        slice.split(' ').collect()
+    } else {
+        vec![slice]
+    };
+    let space = if split { measure(" ")? + word } else { 0.0 };
+    let mut out = Vec::new();
+    let (mut start, mut offset) = (0f32, 0usize);
+    let mut buf = [0u8; 4];
+    for part in parts {
+        let mut pen = start;
+        for (i, c) in part.char_indices() {
+            out.push((offset + i, pen));
+            pen += measure(c.encode_utf8(&mut buf))? + letter;
+        }
+        if split {
+            let size = if part.is_empty() {
+                0.0
+            } else {
+                measure(part)? + part.chars().count().saturating_sub(1) as f32 * letter
+            };
+            let letters = if part.is_empty() { 1.0 } else { 2.0 };
+            start += size + space + justify + letters * letter;
+        }
+        offset += part.len() + 1;
+    }
+    Ok(out)
+}
+
 pub(super) fn paint(
     pixmap: &mut tiny_skia::Pixmap,
     layer: &serde_json::Value,
@@ -227,8 +281,17 @@ pub(super) fn paint(
     }
     let size = number(layer, "fontSize", None, 1.0..=4096.0)?;
     let line_height = size * number(layer, "lineHeight", Some(1.4), 0.1..=10.0)?;
-    // The browser draws spaced text one code point at a time, bypassing shaping.
-    neutral(layer, "letterSpacing", |v| v.as_f64() == Some(0.0))?;
+    let letter = number(layer, "letterSpacing", Some(0.0), -SPACING..=SPACING)?;
+    // A value that rounds to zero in f32 still makes the browser bypass shaping.
+    let spaced = field(layer, "letterSpacing")
+        .and_then(Value::as_f64)
+        .is_some_and(|v| v != 0.0);
+    if let Some(c) = text.chars().find(|&c| spaced && c != '\n' && !plain(c)) {
+        return Err(format!(
+            "letterSpacing is unsupported for U+{:04X}",
+            c as u32
+        ));
+    }
     let word = number(layer, "wordSpacing", Some(0.0), -SPACING..=SPACING)?;
     let shift = number(layer, "baselineShift", Some(0.0), -LIMIT..=LIMIT)?;
     let text_width = number(layer, "textWidth", Some(0.0), 0.0..=LIMIT)?;
@@ -294,12 +357,20 @@ pub(super) fn paint(
         }
         let mut advance = vec![0f64; n + 1];
         let mut spaces = vec![0usize; n + 1];
+        let mut scalars = vec![0usize; n + 1];
         for (i, &b) in text.as_bytes().iter().enumerate() {
             advance[i + 1] = advance[i] + own[i];
             spaces[i + 1] = spaces[i] + usize::from(b == b' ');
+            scalars[i + 1] = scalars[i] + usize::from(b & 0xc0 != 0x80);
         }
         let measure = |s: usize, e: usize| {
-            advance[e] - advance[s] + f64::from(word) * (spaces[e] - spaces[s]) as f64
+            extent(
+                advance[e] - advance[s],
+                spaces[e] - spaces[s],
+                scalars[e] - scalars[s],
+                word,
+                letter,
+            )
         };
         'paragraphs: for p in paragraphs {
             let (mut start, mut end) = (p.start, p.start);
@@ -345,6 +416,8 @@ pub(super) fn paint(
     let mut paths: Vec<Path> = Vec::new();
     let mut outlines: HashMap<u16, Option<usize>> = HashMap::new();
     let mut placed: Vec<(usize, f32, f32)> = Vec::new();
+    type GlyphCell = (Vec<(u32, f32, f32)>, f32);
+    let mut cells: HashMap<char, GlyphCell> = HashMap::new();
     let (mut glyph_count, mut coverage) = (0usize, 0f64);
     for (index, (range, last)) in lines.iter().enumerate() {
         let column = index / max_lines;
@@ -355,6 +428,9 @@ pub(super) fn paint(
         let mut prev: Option<usize> = None;
         for line in shape(slice, &fonts, &style)? {
             natural += line.advance;
+            if spaced {
+                continue;
+            }
             for g in line.runs.iter().flat_map(|r| &r.glyphs) {
                 if let Some(p) = prev.filter(|&p| p != g.cluster) {
                     if slice.as_bytes().get(p) == Some(&b' ') {
@@ -366,18 +442,56 @@ pub(super) fn paint(
                 glyphs.push((g.id, g.cluster, g.x + extra, g.y, gaps));
             }
         }
-        glyph_count += glyphs.len();
-        if glyph_count > MAX_GLYPHS {
-            return Err("Text has too many glyphs".into());
-        }
         let spaces = slice.bytes().filter(|&b| b == b' ').count();
-        let natural = natural + word * spaces as f32;
+        let natural = natural
+            + word * spaces as f32
+            + letter * slice.chars().count().saturating_sub(1) as f32;
         let slack = width - natural;
         let justify = if align == "justify" && !last && spaces > 0 {
             slack.max(0.0) / spaces as f32
         } else {
             0.0
         };
+        if spaced {
+            let measure = |s: &str| -> Result<f32, String> {
+                let mut it = s.chars();
+                let (Some(c), None) = (it.next(), it.next()) else {
+                    return Ok(shape(s, &fonts, &style)?.iter().map(|l| l.advance).sum());
+                };
+                if let Some(cell) = cells.get(&c) {
+                    return Ok(cell.1);
+                }
+                let mut cell = (Vec::new(), 0f32);
+                for line in shape(s, &fonts, &style)? {
+                    cell.1 += line.advance;
+                    let runs = line.runs.iter().flat_map(|r| &r.glyphs);
+                    cell.0.extend(runs.map(|g| (g.id, g.x, g.y)));
+                }
+                let advance = cell.1;
+                cells.insert(c, cell);
+                Ok(advance)
+            };
+            // Justification is already folded into the pen offsets, so gaps stay zero.
+            for (cluster, pen) in pens(slice, letter, word, justify, measure)? {
+                let cell = slice
+                    .get(cluster..)
+                    .and_then(|s| s.chars().next())
+                    .and_then(|c| cells.get(&c))
+                    .ok_or("Spaced character was not measured")?;
+                glyphs.extend(
+                    cell.0
+                        .iter()
+                        .map(|&(id, gx, gy)| (id, cluster, pen + gx, gy, 0)),
+                );
+                if glyph_count + glyphs.len() > MAX_GLYPHS {
+                    return Err("Text has too many glyphs".into());
+                }
+            }
+        }
+        glyph_count += glyphs.len();
+        if glyph_count > MAX_GLYPHS {
+            return Err("Text has too many glyphs".into());
+        }
         let left = x
             + column as f32 * (width + gap)
             + match align {
@@ -469,4 +583,116 @@ pub(super) fn paint(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // "AV" is kerned tighter than its standalone characters, like a real font.
+    fn widths(s: &str) -> Result<f32, String> {
+        Ok(match s {
+            "A" => 10.0,
+            "V" => 8.0,
+            "B" => 9.0,
+            " " => 4.0,
+            "é" => 7.0,
+            "AV" => 15.0,
+            _ => return Err(format!("unexpected measure of {s:?}")),
+        })
+    }
+
+    #[test]
+    fn unsplit_line_advances_by_standalone_widths_without_measuring_the_line() {
+        assert_eq!(
+            pens("AV", 2.0, 0.0, 0.0, widths).unwrap(),
+            [(0, 0.0), (1, 12.0)]
+        );
+        assert_eq!(
+            pens("AV", -3.0, 0.0, 0.0, widths).unwrap(),
+            [(0, 0.0), (1, 7.0)]
+        );
+        assert_eq!(
+            pens("A B", 1.0, 0.0, 0.0, widths).unwrap(),
+            [(0, 0.0), (1, 11.0), (2, 16.0)]
+        );
+    }
+
+    #[test]
+    fn word_spacing_places_runs_by_their_kerned_width() {
+        // 15 + 2 for "AV", 4 + 3 for the space, then a letter gap on each side of it.
+        assert_eq!(
+            pens("AV B", 2.0, 3.0, 0.0, widths).unwrap(),
+            [(0, 0.0), (1, 12.0), (3, 28.0)]
+        );
+    }
+
+    #[test]
+    fn empty_runs_take_one_letter_gap() {
+        assert_eq!(
+            pens("A  B", 2.0, 1.0, 0.0, widths).unwrap(),
+            [(0, 0.0), (3, 26.0)]
+        );
+    }
+
+    #[test]
+    fn justification_alone_splits_runs() {
+        assert_eq!(
+            pens("A B", 1.0, 0.0, 5.0, widths).unwrap(),
+            [(0, 0.0), (2, 21.0)]
+        );
+    }
+
+    #[test]
+    fn offsets_are_utf8_bytes_of_each_scalar() {
+        assert_eq!(
+            pens("éA", 1.0, 0.0, 0.0, widths).unwrap(),
+            [(0, 0.0), (2, 8.0)]
+        );
+        assert!(pens("", 1.0, 0.0, 0.0, widths).unwrap().is_empty());
+    }
+
+    #[test]
+    fn measurement_errors_propagate() {
+        assert!(pens("AX", 1.0, 0.0, 0.0, widths).is_err());
+        assert!(pens("A Z", 1.0, 1.0, 0.0, widths).is_err());
+    }
+
+    #[test]
+    fn line_breaking_extent_matches_browser_advance() {
+        assert_eq!(extent(25.0, 1, 4, 3.0, 2.0), 34.0);
+        assert_eq!(extent(10.0, 0, 1, 0.0, 2.0), 10.0);
+        assert_eq!(extent(0.0, 0, 0, 0.0, 2.0), 0.0);
+        assert_eq!(extent(12.5, 2, 6, 1.5, 0.0), 15.5);
+    }
+
+    #[test]
+    fn only_non_combining_scripts_can_be_spaced() {
+        for c in [
+            'A', '~', '\u{a0}', 'é', 'ſ', 'Ω', 'Ж', 'ẞ', '—', '…', '€', '™', '→', '≠',
+        ] {
+            assert!(plain(c), "U+{:04X}", c as u32);
+        }
+        for c in [
+            '\u{ad}',
+            '\u{301}',
+            '\u{483}',
+            'א',
+            'ب',
+            'क',
+            'ก',
+            '\u{1100}',
+            '가',
+            '語',
+            '\u{200b}',
+            '\u{200d}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{fe0f}',
+            '😀',
+            '\u{e0001}',
+        ] {
+            assert!(!plain(c), "U+{:04X}", c as u32);
+        }
+    }
 }
