@@ -979,6 +979,79 @@ mod tests {
     }
 
     #[test]
+    fn vibrance_and_exposure_undo_redo_recover_and_reopen() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let mut source = Drawing::new(2, 1)?;
+        source.set_brush(0x2a6b9c, 12.)?;
+        source.begin(0., 0., 1.);
+        assert!(source.end());
+        let png = source.transparent_png()?;
+        s.edit(|e| e.paste(&png))?;
+        s.save_copy(&dir.0.join("base.crow"))?;
+        let base = s.editor.drawing.pixels().to_vec();
+        let mut results = Vec::new();
+        for (name, effect) in [
+            (
+                "vibrance",
+                Adjustment::Vibrance {
+                    amount: 50.,
+                    saturation: 0.,
+                },
+            ),
+            (
+                "exposure-up",
+                Adjustment::Exposure {
+                    exposure: 1.,
+                    offset: 0.,
+                    gamma: 1.,
+                },
+            ),
+            (
+                "exposure-down",
+                Adjustment::Exposure {
+                    exposure: -1.,
+                    offset: 0.,
+                    gamma: 1.,
+                },
+            ),
+        ] {
+            assert!(!s.editor.dirty, "{name}");
+            assert_eq!(s.editor.drawing.adjustment_count(0), 0, "{name}");
+            assert_eq!(s.editor.drawing.pixels(), base, "{name}");
+            s.edit(|e| e.adjustment(Some(effect)))?;
+            assert!(s.editor.dirty, "{name}");
+            assert_eq!(s.editor.drawing.adjustment_count(0), 1, "{name}");
+            let edited = s.editor.drawing.pixels().to_vec();
+            assert_ne!(edited, base, "{name}");
+            assert_eq!(s.recovery.restore()?.unwrap().pixels(), edited, "{name}");
+            s.editor.history(false);
+            assert_eq!(s.editor.drawing.adjustment_count(0), 0, "{name}");
+            assert_eq!(s.editor.drawing.pixels(), base, "{name}");
+            s.editor.history(true);
+            assert_eq!(s.editor.drawing.adjustment_count(0), 1, "{name}");
+            assert_eq!(s.editor.drawing.pixels(), edited, "{name}");
+            let copy = dir.0.join(format!("{name}.crow"));
+            s.save_copy(&copy)?;
+            let reopened = Editor::read(&copy)?;
+            assert_eq!(reopened.drawing.adjustment_count(0), 1, "{name}");
+            assert!(
+                reopened.drawing.matches_project(&s.editor.drawing),
+                "{name}"
+            );
+            assert_eq!(reopened.drawing.pixels(), edited, "{name}");
+            s.edit(|e| e.adjustment(None))?;
+            s.save_copy(&dir.0.join(format!("{name}-cleared.crow")))?;
+            results.push(edited);
+        }
+        // Each choice must reach the engine with its own parameters.
+        assert_ne!(results[0], results[1]);
+        assert_ne!(results[0], results[2]);
+        assert_ne!(results[1], results[2]);
+        Ok(())
+    }
+
+    #[test]
     fn independent_cels_and_current_frame_survive_restart_history_and_reopen() -> Result<(), String>
     {
         use FrameAction::*;

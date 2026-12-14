@@ -28,6 +28,7 @@ done
     wasm-bindgen --target web --out-dir "$output/pkg" "$output/crossdraw_wasm.wasm"
     printf '%s\n' '{"type":"module"}' > "$output/pkg/package.json"
     node check.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-effects.mjs "$output/pkg/crossdraw_wasm.js"
 )
 cd ..
 bun test tests/native-ink.test.ts

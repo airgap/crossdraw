@@ -669,6 +669,15 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_addAdjustment(
                 brightness: value.into(),
                 contrast: contrast.into(),
             },
+            5 => Adjustment::Vibrance {
+                amount: value.into(),
+                saturation: 0.,
+            },
+            6 => Adjustment::Exposure {
+                exposure: value.into(),
+                offset: 0.,
+                gamma: 1.,
+            },
             _ => return Err("Unsupported adjustment".into()),
         };
         d.add_adjustment(index as usize, adjustment)?;

@@ -116,6 +116,9 @@
     <string name="levels">Levels</string>
     <string name="threshold">Threshold</string>
     <string name="brightness_contrast">Brightness and contrast</string>
+    <string name="vibrance_50" formatted="false">Vibrance +50%</string>
+    <string name="exposure_up">Exposure +1 EV</string>
+    <string name="exposure_down">Exposure −1 EV</string>
     <string name="brightness">Brightness</string>
     <string name="contrast">Contrast</string>
     <string name="clear_all">Clear all</string>

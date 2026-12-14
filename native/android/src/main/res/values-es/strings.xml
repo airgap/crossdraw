@@ -116,6 +116,9 @@
     <string name="levels">Niveles</string>
     <string name="threshold">Umbral</string>
     <string name="brightness_contrast">Brillo y contraste</string>
+    <string name="vibrance_50" formatted="false">Intensidad +50 %</string>
+    <string name="exposure_up">Exposición +1 EV</string>
+    <string name="exposure_down">Exposición −1 EV</string>
     <string name="brightness">Brillo</string>
     <string name="contrast">Contraste</string>
     <string name="clear_all">Borrar todo</string>

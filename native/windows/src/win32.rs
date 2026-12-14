@@ -119,7 +119,8 @@ const CAPTURES: [(usize, u32, &str); 4] = [
     (302, 500, "Capture &500 ms"),
     (303, 1000, "Capture &1 second"),
 ];
-const EFFECTS: [(usize, Adjustment, &str); 12] = [
+const LAST_EFFECT: usize = 414;
+const EFFECTS: [(usize, Adjustment, &str); 15] = [
     (400, Adjustment::Invert, "&Invert\tCtrl+I"),
     (401, Adjustment::Desaturate, "&Desaturate"),
     (402, Adjustment::Threshold { value: 64. }, "Threshold 64"),
@@ -171,6 +172,32 @@ const EFFECTS: [(usize, Adjustment, &str); 12] = [
             contrast: -10.,
         },
         "Contrast −10",
+    ),
+    (
+        412,
+        Adjustment::Vibrance {
+            amount: 50.,
+            saturation: 0.,
+        },
+        "&Vibrance +50%",
+    ),
+    (
+        413,
+        Adjustment::Exposure {
+            exposure: 1.,
+            offset: 0.,
+            gamma: 1.,
+        },
+        "&Exposure +1 EV",
+    ),
+    (
+        414,
+        Adjustment::Exposure {
+            exposure: -1.,
+            offset: 0.,
+            gamma: 1.,
+        },
+        "Exposure −1 EV",
     ),
 ];
 const SHAPES: [(usize, Shape, &str, &str, &str); 4] = [
@@ -1223,7 +1250,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=411)
+    if matches!(id,PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1287,7 +1314,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         PREVIOUS_FRAME..=DELETE_FRAME | CLEAR_FRAMES => change_frame(hwnd, id)?,
         CLEAR_EFFECTS => edit(|e| e.adjustment(None))?,
         300..=303 => edit(|e| e.frame(FrameAction::Capture(CAPTURES[id - 300].1)))?,
-        400..=411 => edit(|e| e.adjustment(Some(EFFECTS[id - 400].1)))?,
+        400..=LAST_EFFECT => edit(|e| e.adjustment(Some(EFFECTS[id - 400].1)))?,
         SAVE => {
             save_copy(hwnd)?;
         }
@@ -2125,6 +2152,38 @@ mod tests {
         assert_eq!(shortcut(WM_KEYDOWN, VK_DELETE, false, true, false), None);
         assert_eq!(shortcut(WM_KEYDOWN, VK_O, true, true, false), Some(PLACE));
         assert_eq!(shortcut(WM_KEYDOWN, VK_V, true, true, false), Some(SVG));
+    }
+
+    #[test]
+    fn effect_ids_dispatch_by_position_and_include_vibrance_and_exposure() {
+        // `400..=LAST_EFFECT` dispatches through `EFFECTS[id - 400]`.
+        for (i, (id, _, _)) in EFFECTS.iter().enumerate() {
+            assert_eq!(*id, 400 + i);
+        }
+        assert_eq!(EFFECTS[EFFECTS.len() - 1].0, LAST_EFFECT);
+        let labels: Vec<&str> = EFFECTS.iter().map(|e| e.2).collect();
+        for label in ["&Vibrance +50%", "&Exposure +1 EV", "Exposure −1 EV"] {
+            assert!(labels.contains(&label), "{label}");
+        }
+        assert!(matches!(
+            EFFECTS[412 - 400].1,
+            Adjustment::Vibrance { amount, saturation } if amount == 50. && saturation == 0.
+        ));
+        for (id, ev) in [(413, 1.), (414, -1.)] {
+            assert!(matches!(
+                EFFECTS[id - 400].1,
+                Adjustment::Exposure { exposure, offset, gamma }
+                    if exposure == ev && offset == 0. && gamma == 1.
+            ));
+        }
+        // Menu-only choices: Ctrl+I stays the sole effect shortcut.
+        assert_eq!(shortcut(WM_KEYDOWN, VK_I, true, false, false), Some(400));
+        for key in 0..=0xffu16 {
+            for (control, shift) in [(false, false), (true, false), (false, true), (true, true)] {
+                let action = shortcut(WM_KEYDOWN, key, control, shift, false);
+                assert!(!matches!(action, Some(412..=LAST_EFFECT)), "{key:#x}");
+            }
+        }
     }
 
     #[test]

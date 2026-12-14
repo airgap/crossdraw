@@ -85,9 +85,14 @@ fn levels(value: &JsValue) -> Result<u16, String> {
 }
 
 const ADJUSTMENT_KINDS: &str =
-    "Expected kind to be invert, desaturate, posterize, threshold or brightness-contrast";
+    "Expected kind to be invert, desaturate, posterize, threshold, vibrance, exposure or brightness-contrast";
 
-fn adjustment(kind: &JsValue, value: &JsValue, contrast: &JsValue) -> Result<Adjustment, String> {
+fn adjustment(
+    kind: &JsValue,
+    value: &JsValue,
+    second: &JsValue,
+    gamma: &JsValue,
+) -> Result<Adjustment, String> {
     let number = |v: &JsValue, name: &str| {
         v.as_f64()
             .ok_or_else(|| format!("Expected {name} to be a number"))
@@ -110,14 +115,32 @@ fn adjustment(kind: &JsValue, value: &JsValue, contrast: &JsValue) -> Result<Adj
         Some("brightness-contrast") => (
             Adjustment::BrightnessContrast {
                 brightness: number(value, "brightness")?,
-                contrast: number(contrast, "contrast")?,
+                contrast: number(second, "contrast")?,
             },
             2,
+        ),
+        Some("vibrance") => (
+            Adjustment::Vibrance {
+                amount: number(value, "amount")?,
+                saturation: number(second, "saturation")?,
+            },
+            2,
+        ),
+        Some("exposure") => (
+            Adjustment::Exposure {
+                exposure: number(value, "exposure")?,
+                offset: number(second, "offset")?,
+                gamma: number(gamma, "gamma")?,
+            },
+            3,
         ),
         _ => return Err(ADJUSTMENT_KINDS.to_owned()),
     };
     // An argument the kind ignores is a caller mistake, so it must not be dropped silently.
-    if [value, contrast][used..].iter().any(|v| !v.is_undefined()) {
+    if [value, second, gamma][used..]
+        .iter()
+        .any(|v| !v.is_undefined())
+    {
         return Err("Pass only the values this adjustment uses".to_owned());
     }
     Ok(adjustment)
@@ -489,11 +512,12 @@ impl Ink {
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
         #[wasm_bindgen(unchecked_param_type = "string")] kind: &JsValue,
         #[wasm_bindgen(unchecked_param_type = "number | undefined")] value: &JsValue,
-        #[wasm_bindgen(unchecked_param_type = "number | undefined")] contrast: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number | undefined")] second: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number | undefined")] gamma: &JsValue,
     ) -> Result<(), String> {
         let index = layer_index(index)?;
         self.0
-            .add_adjustment(index, adjustment(kind, value, contrast)?)
+            .add_adjustment(index, adjustment(kind, value, second, gamma)?)
     }
 
     pub fn clear_adjustments(

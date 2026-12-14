@@ -14,6 +14,8 @@ enum Kind {
     Threshold,
     Posterize,
     Tone,
+    Vibrance,
+    Exposure(i8),
 }
 
 pub(super) struct Settings {
@@ -24,12 +26,15 @@ pub(super) struct Settings {
     contrast: Signal<String>,
 }
 
-const CHOICES: [(&str, Kind); 5] = [
+const CHOICES: [(&str, Kind); 8] = [
     ("Invert", Kind::Invert),
     ("Desaturate", Kind::Desaturate),
     ("Threshold", Kind::Threshold),
     ("Posterize", Kind::Posterize),
     ("Brightness / contrast", Kind::Tone),
+    ("Vibrance +50%", Kind::Vibrance),
+    ("Exposure +1 EV", Kind::Exposure(1)),
+    ("Exposure −1 EV", Kind::Exposure(-1)),
 ];
 
 impl Settings {
@@ -62,6 +67,15 @@ impl Settings {
                     .trim()
                     .parse()
                     .map_err(|_| "Enter 2 to 256 levels")?,
+            },
+            Kind::Vibrance => Adjustment::Vibrance {
+                amount: 50.,
+                saturation: 0.,
+            },
+            Kind::Exposure(stops) => Adjustment::Exposure {
+                exposure: f64::from(stops),
+                offset: 0.,
+                gamma: 1.,
             },
             Kind::Tone => Adjustment::BrightnessContrast {
                 brightness: self
@@ -110,7 +124,7 @@ pub(super) fn controls(editor: Rc<Editor>, name: Element, count: usize) -> Eleme
                 label("Contrast"),
                 field("Contrast value", &s.contrast),
             ))],
-            Kind::Invert | Kind::Desaturate => vec![],
+            Kind::Invert | Kind::Desaturate | Kind::Vibrance | Kind::Exposure(_) => vec![],
         }
     });
     let apply = editor.clone();

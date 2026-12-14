@@ -29,7 +29,7 @@ Choose Style in Layers to edit opacity and blend mode. Apply style commits both 
 
 Copy PNG or Ctrl+C puts the visible artwork on the Wayland clipboard with transparency. Paste or Ctrl+V adds an image/png offer as a new editable paint layer at the top left. Use a static 8-bit sRGB PNG without an embedded profile, up to 16 MiB, that fits on the page and within the raster budget. Escape cancels a waiting paste. In text fields Ctrl+C and Ctrl+V operate on text. A clipboard manager may be needed to keep an offer after the app closes.
 
-Choose FX to apply Invert, Desaturate, Threshold, Posterize or Brightness / contrast to the selected layer. Add effect appends one adjustment. Clear effects removes the stack. Each layer holds up to four adjustments. Save a .crow copy to retain them. PSD export renders the adjustments into each pixel layer.
+Choose FX to apply Invert, Desaturate, Threshold, Posterize, Brightness / contrast, Vibrance +50% or Exposure (±1 EV) to the selected layer. Vibrance boosts muted colors. Exposure raises or lowers brightness by one stop. Add effect appends one adjustment. Clear effects removes the stack. Each layer holds up to four adjustments. Save a .crow copy to retain them. PSD export renders the adjustments into each pixel layer.
 
 ## Frames
 

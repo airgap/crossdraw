@@ -681,6 +681,57 @@ fn layer_effects_stack_on_original_ink_and_psd_bakes_the_result() {
 }
 
 #[test]
+fn vibrance_and_exposure_presets_keep_ink_editable_through_history_and_reopen() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "FX");
+    let mut active = "Invert";
+    let original = e.drawing.borrow().pixels().to_vec();
+    let pixel = 4 * (40 * 128 + 61);
+    let mut previous = original.clone();
+    for (index, (name, rgb)) in [
+        ("Vibrance +50%", [31, 90, 168]),
+        ("Exposure +1 EV", [62, 180, 255]),
+        ("Exposure −1 EV", [31, 90, 128]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        click(&mut h, active);
+        for _ in 0..6 + index {
+            h.key(Key::Named(NamedKey::Down), Modifiers::default());
+            h.frame();
+        }
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        assert_eq!(h.popup_count(), 0);
+        assert!(!disabled(&mut h, name));
+        active = name;
+        assert!(e.drawing.borrow().pixels() == previous);
+        click(&mut h, "Add effect");
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        let applied = e.drawing.borrow().pixels().to_vec();
+        assert_eq!(&applied[pixel..pixel + 3], &rgb);
+        assert_eq!(e.drawing.borrow().layer_rgb(1), Some(0x265ba0));
+        ctrl(&mut h, Key::Char('z'));
+        assert_eq!(e.drawing.borrow().adjustment_count(1), index);
+        assert!(e.drawing.borrow().pixels() == previous);
+        ctrl(&mut h, Key::Char('y'));
+        assert_eq!(e.drawing.borrow().adjustment_count(1), index + 1);
+        assert!(e.drawing.borrow().pixels() == applied);
+        previous = applied;
+    }
+    let saved = dir.path().join("Color.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(saved.clone())));
+    assert!(!e.dirty.get());
+    let mut reopened = crate::open(&saved).unwrap();
+    assert!(reopened.matches_project(&e.drawing.borrow()));
+    assert!(reopened.pixels() == previous);
+    reopened.clear_adjustments(1).unwrap();
+    assert!(reopened.pixels() == original);
+}
+
+#[test]
 fn frame_capture_preview_visibility_history_recovery_and_gif_export() {
     let (dir, e) = test_editor(overlap());
     let mut h = mount(&e);

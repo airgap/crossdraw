@@ -87,6 +87,9 @@ public final class InputProbe extends Instrumentation {
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
             check(es.getString(R.string.rotate_counterclockwise).equals("Girar región 90° a la izquierda")
                 && es.getString(R.string.copy_region).equals("Copiar región a una capa nueva"), "Missing Spanish region labels");
+            check(es.getString(R.string.vibrance_50).equals("Intensidad +50 %")
+                && es.getString(R.string.exposure_up).equals("Exposición +1 EV")
+                && es.getString(R.string.exposure_down).equals("Exposición −1 EV"), "Missing Spanish light controls");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -100,7 +103,7 @@ public final class InputProbe extends Instrumentation {
                 CelProbe.run(scratch.toPath(), ProjectFiles.read(input));
             }
             report.putString("cels", "PASS browser and native cels, shared overrides, selection, independent edits, raster rejection, draft and reopen");
-            report.putString("frames", "PASS five adjustments, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
+            report.putString("frames", "PASS seven adjustments, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
             report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
                 LayerProbe.fixture(ProjectFiles.read(input));
@@ -138,6 +141,7 @@ public final class InputProbe extends Instrumentation {
                 celTools();
                 rasterTools();
                 smudgeTools();
+                lightAndColor();
                 animationTools();
                 brushPresets();
                 keyBindings();
@@ -880,6 +884,54 @@ public final class InputProbe extends Instrumentation {
             if (window.findViewById(R.id.duration) != null) return window;
         }
         throw new AssertionError("Missing Frames dialog");
+    }
+
+    private void lightAndColor() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        Button effects = control(root, R.id.effects);
+        File project = new File(scratch, "preview.crow");
+        byte[] before = Files.readAllBytes(project.toPath());
+        for (int label : new int[]{R.string.vibrance_50, R.string.exposure_up, R.string.exposure_down}) {
+            String name = activity.getString(label);
+            onUi(() -> {
+                blank = draw();
+                check(effects.requestFocusFromTouch(), "Effects unreachable");
+                effects.performClick();
+            });
+            onUi(() -> choose(name));
+            onUi(() -> {
+                check(effects.hasFocus() && changed() > 0, name + " lost focus or did not change pixels");
+                int[] adjusted = draw();
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(changed() == 0, name + " Undo left changed pixels");
+                ctrl(KeyEvent.KEYCODE_Y);
+                check(Arrays.equals(adjusted, draw()), name + " Redo changed pixels");
+                control(root, R.id.save).performClick();
+                control(root, R.id.reopen).performClick();
+                check(Arrays.equals(adjusted, draw()) && !control(root, R.id.save).isEnabled(),
+                    name + " did not survive reopen");
+                effects.performClick();
+            });
+            try (InkEngine expected = new InkEngine(); InkEngine saved = new InkEngine()) {
+                expected.decode(before);
+                saved.decode(Files.readAllBytes(project.toPath()));
+                int layer = expected.layerCount() - 1;
+                if (label == R.string.vibrance_50) expected.addAdjustment(layer, 5, 50, 0);
+                else expected.addAdjustment(layer, 6, label == R.string.exposure_up ? 1 : -1, 0);
+                check(saved.adjustmentCount(layer) == 1 && Arrays.equals(saved.png(), expected.png()),
+                    name + " applied the wrong adjustment");
+            }
+            onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button3).performClick());
+            onUi(() -> {
+                check(changed() == 0, name + " changed the underlying paint");
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(changed() > 0, name + " clear Undo lost effect");
+                ctrl(KeyEvent.KEYCODE_Y);
+                check(changed() == 0, name + " clear Redo left effect");
+                control(root, R.id.save).performClick();
+            });
+        }
+        report.putString("lightAndColor", "PASS Vibrance +50%, Exposure ±1 EV, selected layer, focus, Undo/Redo, reopen and clear");
     }
 
     private void animationTools() throws Throwable {

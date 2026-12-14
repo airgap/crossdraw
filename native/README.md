@@ -22,7 +22,7 @@ Fill follows matching pixels on the selected paint layer. Fill Visible follows m
 
 Insert a static 8-bit PNG to place a paint layer at the upper left. The editor rejects clipping and embedded profiles or orientation metadata. Android uses its document picker. On Linux use Ctrl+C for the composite and Ctrl+V to paste PNG. On Windows paste PNG with Ctrl+V or place a file with Ctrl+Shift+O.
 
-Stack up to four adjustments per layer. Invert, Desaturate, Threshold, Posterize and Brightness/Contrast leave the source intact in the project. Clear the stack to see the original. Undo and Redo restore the stack. Image copies include the adjusted colors.
+Stack up to four adjustments per layer. Invert, Desaturate, Threshold, Posterize, Brightness/Contrast, Vibrance +50% and Exposure ±1 EV leave the source intact in the project. Clear the stack to see the original. Undo and Redo restore the stack. Image copies include the adjusted colors.
 
 Try the [animation fixture](fixtures/animation.crow). The first frame holds for 120 ms and the second for 230 ms. Prepare all layers, capture a frame, change layer visibility or opacity, then capture again. Frames sharing a drawing also share its stacking order and effects. New layers appear in those frames according to their current settings. Removing a layer removes its artwork from all frames that share that drawing.
 

@@ -18,7 +18,64 @@ final class AnimationProbe {
         return pixels.getInt(0);
     }
 
+    private static void lightAndColor(Path scratch) throws IOException {
+        Path dir = Files.createTempDirectory(scratch, "light-");
+        // At +50% the gain is 0.5 × 37/196. At −1 EV the red channel rounds from 18.5 to 19.
+        int[][] cases = {{5, 50, 0x1ecc58ff}, {6, 1, 0x4affb4ff}, {6, -1, 0x13622dff}};
+        byte[] original;
+        try (InkEngine editor = new InkEngine()) {
+            editor.decode(RasterProbe.flatPsd());
+            check(!editor.openRecovery(dir.toString()), "Nonempty light draft");
+            original = editor.png();
+            check(color(editor, -1) == 0x25c45aff, "Unexpected source green");
+            for (int[] c : cases) {
+                editor.addAdjustment(0, c[0], c[1], 0);
+                check(editor.adjustmentCount(0) == 1 && color(editor, -1) == c[2],
+                    "Unexpected light pixels " + c[0] + " " + c[1]);
+                editor.undo();
+                check(editor.adjustmentCount(0) == 0 && Arrays.equals(original, editor.png()), "Light Undo failed");
+                editor.redo();
+                check(editor.adjustmentCount(0) == 1 && color(editor, -1) == c[2], "Light Redo failed");
+                try (InkEngine reopened = new InkEngine()) {
+                    reopened.decode(editor.encode());
+                    check(reopened.adjustmentCount(0) == 1 && color(reopened, -1) == c[2], "Reopen lost light effect");
+                }
+                editor.clearAdjustments(0);
+                check(editor.adjustmentCount(0) == 0 && Arrays.equals(original, editor.png()),
+                    "Light clear changed original");
+            }
+            long revision = editor.revision();
+            for (int[] bad : new int[][]{{5, 101}, {6, 6}}) {
+                try {
+                    editor.addAdjustment(0, bad[0], bad[1], 0);
+                    throw new AssertionError("Out of range light accepted " + bad[0] + " " + bad[1]);
+                } catch (IOException expected) {
+                    check(editor.revision() == revision && editor.adjustmentCount(0) == 0
+                        && Arrays.equals(original, editor.png()), "Rejected light mutated drawing");
+                }
+            }
+            editor.addAdjustment(0, 5, 50, 0);
+            editor.addAdjustment(0, 6, -1, 0);
+            check(editor.adjustmentCount(0) == 2 && color(editor, -1) == 0x0f662cff, "Light stack order changed");
+            editor.clearAdjustments(0);
+            check(editor.adjustmentCount(0) == 0 && Arrays.equals(original, editor.png()),
+                "Stacked clear changed original");
+            editor.checkpoint();
+        }
+        try (InkEngine restored = new InkEngine()) {
+            check(restored.openRecovery(dir.toString()) && restored.adjustmentCount(0) == 0
+                && Arrays.equals(original, restored.png()) && restored.canUndo(), "Draft lost light clear");
+            restored.undo();
+            check(restored.adjustmentCount(0) == 2 && color(restored, -1) == 0x0f662cff && restored.canRedo(),
+                "Draft Undo lost light stack");
+            restored.redo();
+            check(restored.adjustmentCount(0) == 0 && Arrays.equals(original, restored.png()), "Draft Redo failed");
+            restored.clearRecovery();
+        }
+    }
+
     static byte[] run(Path scratch) throws IOException {
+        lightAndColor(scratch);
         Path dir = Files.createTempDirectory(scratch, "frames-");
         byte[] baseline;
         byte[] animated;

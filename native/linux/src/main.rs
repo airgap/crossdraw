@@ -1639,7 +1639,10 @@ mod tests {
             assert!(editor.busy.peek());
             h.key(Key::Char('s'), ctrl);
             h.key(Key::Char('z'), ctrl);
-            h.click(Point { x: 290., y: 195. });
+            h.pointer_move(Point { x: 290., y: 145. });
+            h.pointer_button(MouseButton::Left, true);
+            assert!(editor.owner.get().is_none());
+            h.pointer_button(MouseButton::Left, false);
             assert!(!editor.may_discard(Discard::Close, true));
             assert!(request.get().is_none());
             editor.chosen(FileAction::Open, result);
@@ -1653,6 +1656,12 @@ mod tests {
         for result in [Ok(None), Ok(Some(path.clone()))] {
             h.key(Key::Char('s'), ctrl);
             assert!(request.take() == Some(FileAction::Write(Format::Crow)));
+            h.pointer_move(Point { x: 338., y: 96. });
+            h.pointer_button(MouseButton::Left, true);
+            assert!(editor.owner.get().is_none());
+            h.pointer_button(MouseButton::Left, false);
+            assert!(editor.drawing.borrow().pixels() == ink);
+            assert!(!editor.close(false));
             editor.chosen(FileAction::Write(Format::Crow), result);
             assert!(editor.dirty.get());
             assert_eq!(std::fs::read(&path).unwrap(), b"truncated");

@@ -5,53 +5,105 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
-/// Serializes as the web `params` object of a `color-adjust` or `brightness-contrast` effect.
+/// Serializes as the web `params` object of a `color-adjust`, `brightness-contrast` or
+/// `exposure` effect. Values use the web document's units, so vibrance is in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Adjustment {
     Invert,
     Desaturate,
-    Posterize { levels: u16 },
-    Threshold { value: f64 },
-    BrightnessContrast { brightness: f64, contrast: f64 },
+    Posterize {
+        levels: u16,
+    },
+    Threshold {
+        value: f64,
+    },
+    BrightnessContrast {
+        brightness: f64,
+        contrast: f64,
+    },
+    /// `vibranceAmount` and `vibranceSaturation`, each -100 to 100.
+    Vibrance {
+        amount: f64,
+        saturation: f64,
+    },
+    /// EV stops -5 to 5, offset -0.5 to 0.5, gamma 0.01 to 10.
+    Exposure {
+        exposure: f64,
+        offset: f64,
+        gamma: f64,
+    },
 }
 
-const KINDS: &[&str] = &["color-adjust", "brightness-contrast"];
-const ADJUST_TYPES: &[&str] = &["invert", "desaturate", "posterize", "threshold"];
+const KINDS: &[&str] = &["color-adjust", "brightness-contrast", "exposure"];
+const ADJUST_TYPES: &[&str] = &["invert", "desaturate", "posterize", "threshold", "vibrance"];
 const FIELDS: &[&str] = &[
     "kind",
     "adjustType",
     "levels",
     "thresholdValue",
+    "vibranceAmount",
+    "vibranceSaturation",
     "brightness",
     "contrast",
+    "exposure",
+    "offset",
+    "gamma",
 ];
+const UNSUPPORTED: &str = "Unsupported color adjustment params";
+
+/// The web `clamp255`: `Math.round` after clamping, which matches `f64::round` for v >= 0.
+fn clamp255(v: f64) -> u8 {
+    v.clamp(0., 255.).round() as u8
+}
 
 impl Adjustment {
     fn kind(self) -> &'static str {
         match self {
             Self::BrightnessContrast { .. } => "brightness-contrast",
+            Self::Exposure { .. } => "exposure",
             _ => "color-adjust",
         }
     }
 
-    // Documented web slider ranges. The web silently rounds and clamps posterize levels,
-    // so a stored value must already be the one that renders.
+    // Documented web ranges from color-adjust.ts. The web silently rounds and clamps
+    // posterize levels and clamps gamma up to 0.01, so a stored value must already be the
+    // one that renders.
     fn validate(self) -> Result<(), String> {
-        let valid = match self {
-            Self::Invert | Self::Desaturate => true,
-            Self::Posterize { levels } => (2..=256).contains(&levels),
-            Self::Threshold { value } => (0.0..=255.).contains(&value),
+        let percent = |v: f64| (-100.0..=100.).contains(&v);
+        let (valid, message) = match self {
+            Self::Invert | Self::Desaturate => (true, ""),
+            Self::Posterize { levels } => (
+                (2..=256).contains(&levels),
+                "Choose posterize levels from 2 to 256",
+            ),
+            Self::Threshold { value } => (
+                (0.0..=255.).contains(&value),
+                "Choose a threshold from 0 to 255",
+            ),
             Self::BrightnessContrast {
                 brightness,
                 contrast,
-            } => (-100.0..=100.).contains(&brightness) && (-100.0..=100.).contains(&contrast),
+            } => (
+                percent(brightness) && percent(contrast),
+                "Choose brightness and contrast from -100 to 100",
+            ),
+            Self::Vibrance { amount, saturation } => (
+                percent(amount) && percent(saturation),
+                "Choose vibrance and saturation from -100 to 100",
+            ),
+            Self::Exposure {
+                exposure,
+                offset,
+                gamma,
+            } => (
+                (-5.0..=5.).contains(&exposure)
+                    && (-0.5..=0.5).contains(&offset)
+                    && (0.01..=10.).contains(&gamma),
+                "Choose exposure from -5 to 5, offset from -0.5 to 0.5 and gamma from 0.01 to 10",
+            ),
         };
         if !valid {
-            return Err(
-                "Choose posterize levels from 2 to 256, a threshold from 0 to 255, \
-                 or brightness and contrast from -100 to 100"
-                    .into(),
-            );
+            return Err(message.into());
         }
         Ok(())
     }
@@ -85,6 +137,29 @@ impl Adjustment {
                         .round() as u8
                 })
             }
+            // applyColorAdjustEffect divides both percentages by 100 before applyVibrance.
+            Self::Vibrance { amount, saturation } => {
+                let (amount, saturation) = (amount / 100., saturation / 100.);
+                let [r, g, b] = [r / 255., g / 255., b / 255.];
+                let max = r.max(g).max(b);
+                let min = r.min(g).min(b);
+                let sat = if max == 0. { 0. } else { (max - min) / max };
+                let boost = (1. + amount * (1. - sat)) * (1. + saturation) - 1.;
+                let avg = (r + g + b) / 3.;
+                [r, g, b].map(|c| clamp255((c + (c - avg) * boost) * 255.))
+            }
+            Self::Exposure {
+                exposure,
+                offset,
+                gamma,
+            } => {
+                let mult = 2f64.powf(exposure);
+                let inv_gamma = 1. / gamma.max(0.01);
+                rgb.map(|c| {
+                    let v = (f64::from(c) / 255. * mult + offset).clamp(0., 1.);
+                    clamp255(v.powf(inv_gamma) * 255.)
+                })
+            }
         }
     }
 }
@@ -92,10 +167,10 @@ impl Adjustment {
 impl Serialize for Adjustment {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.validate().map_err(<S::Error as ser::Error>::custom)?;
-        let len = if matches!(self, Self::Invert | Self::Desaturate) {
-            2
-        } else {
-            3
+        let len = match self {
+            Self::Invert | Self::Desaturate => 2,
+            Self::Posterize { .. } | Self::Threshold { .. } | Self::BrightnessContrast { .. } => 3,
+            Self::Vibrance { .. } | Self::Exposure { .. } => 4,
         };
         let mut params = serializer.serialize_struct("Params", len)?;
         params.serialize_field("kind", self.kind())?;
@@ -116,6 +191,20 @@ impl Serialize for Adjustment {
             } => {
                 params.serialize_field("brightness", &brightness)?;
                 params.serialize_field("contrast", &contrast)?;
+            }
+            Self::Vibrance { amount, saturation } => {
+                params.serialize_field("adjustType", "vibrance")?;
+                params.serialize_field("vibranceAmount", &amount)?;
+                params.serialize_field("vibranceSaturation", &saturation)?;
+            }
+            Self::Exposure {
+                exposure,
+                offset,
+                gamma,
+            } => {
+                params.serialize_field("exposure", &exposure)?;
+                params.serialize_field("offset", &offset)?;
+                params.serialize_field("gamma", &gamma)?;
             }
         }
         params.end()
@@ -155,11 +244,73 @@ fn checked<E: de::Error>(adjustment: Adjustment) -> Result<Adjustment, E> {
     Ok(adjustment)
 }
 
+/// Named params as read, before the tags pick which of them belong together.
+#[derive(Default)]
+struct Slots {
+    kind: Option<String>,
+    adjust_type: Option<String>,
+    levels: Option<u16>,
+    threshold_value: Option<f64>,
+    vibrance_amount: Option<f64>,
+    vibrance_saturation: Option<f64>,
+    brightness: Option<f64>,
+    contrast: Option<f64>,
+    exposure: Option<f64>,
+    offset: Option<f64>,
+    gamma: Option<f64>,
+}
+
+impl Slots {
+    // Optional web fields that render through a default (levels ?? 4, vibranceAmount ?? 50,
+    // vibranceSaturation ?? 0) are required here, because writing the default back would
+    // change the document. Fields belonging to another adjustment are rejected.
+    fn adjustment(mut self) -> Option<Adjustment> {
+        let adjustment = match (self.kind.as_deref()?, self.adjust_type.as_deref()) {
+            ("color-adjust", Some("invert")) => Adjustment::Invert,
+            ("color-adjust", Some("desaturate")) => Adjustment::Desaturate,
+            ("color-adjust", Some("posterize")) => Adjustment::Posterize {
+                levels: self.levels.take()?,
+            },
+            ("color-adjust", Some("threshold")) => Adjustment::Threshold {
+                value: self.threshold_value.take()?,
+            },
+            ("color-adjust", Some("vibrance")) => Adjustment::Vibrance {
+                amount: self.vibrance_amount.take()?,
+                saturation: self.vibrance_saturation.take()?,
+            },
+            ("brightness-contrast", None) => Adjustment::BrightnessContrast {
+                brightness: self.brightness.take()?,
+                contrast: self.contrast.take()?,
+            },
+            ("exposure", None) => Adjustment::Exposure {
+                exposure: self.exposure.take()?,
+                offset: self.offset.take()?,
+                gamma: self.gamma.take()?,
+            },
+            _ => return None,
+        };
+        let leftover = self.levels.is_some()
+            || [
+                self.threshold_value,
+                self.vibrance_amount,
+                self.vibrance_saturation,
+                self.brightness,
+                self.contrast,
+                self.exposure,
+                self.offset,
+                self.gamma,
+            ]
+            .iter()
+            .any(Option::is_some);
+        (!leftover).then_some(adjustment)
+    }
+}
+
 impl<'de> Visitor<'de> for ParamsVisitor {
     type Value = Adjustment;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("color-adjust or brightness-contrast effect params")
+        f.write_str("color-adjust, brightness-contrast or exposure effect params")
     }
 
     // Compact recovery drafts store params positionally, so the tags decide the arity.
@@ -169,6 +320,11 @@ impl<'de> Visitor<'de> for ParamsVisitor {
             "brightness-contrast" => Adjustment::BrightnessContrast {
                 brightness: element(&mut seq, 1)?,
                 contrast: element(&mut seq, 2)?,
+            },
+            "exposure" => Adjustment::Exposure {
+                exposure: element(&mut seq, 1)?,
+                offset: element(&mut seq, 2)?,
+                gamma: element(&mut seq, 3)?,
             },
             "color-adjust" => {
                 let adjust_type: String = element(&mut seq, 1)?;
@@ -180,6 +336,10 @@ impl<'de> Visitor<'de> for ParamsVisitor {
                     },
                     "threshold" => Adjustment::Threshold {
                         value: element(&mut seq, 2)?,
+                    },
+                    "vibrance" => Adjustment::Vibrance {
+                        amount: element(&mut seq, 2)?,
+                        saturation: element(&mut seq, 3)?,
                     },
                     other => return Err(de::Error::unknown_variant(other, ADJUST_TYPES)),
                 }
@@ -193,52 +353,29 @@ impl<'de> Visitor<'de> for ParamsVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Adjustment, A::Error> {
-        let mut kind: Option<String> = None;
-        let mut adjust_type: Option<String> = None;
-        let mut levels: Option<u16> = None;
-        let mut threshold: Option<f64> = None;
-        let mut brightness: Option<f64> = None;
-        let mut contrast: Option<f64> = None;
+        let mut s = Slots::default();
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
-                "kind" => once(&mut kind, &mut map, "kind")?,
-                "adjustType" => once(&mut adjust_type, &mut map, "adjustType")?,
-                "levels" => once(&mut levels, &mut map, "levels")?,
-                "thresholdValue" => once(&mut threshold, &mut map, "thresholdValue")?,
-                "brightness" => once(&mut brightness, &mut map, "brightness")?,
-                "contrast" => once(&mut contrast, &mut map, "contrast")?,
+                "kind" => once(&mut s.kind, &mut map, "kind")?,
+                "adjustType" => once(&mut s.adjust_type, &mut map, "adjustType")?,
+                "levels" => once(&mut s.levels, &mut map, "levels")?,
+                "thresholdValue" => once(&mut s.threshold_value, &mut map, "thresholdValue")?,
+                "vibranceAmount" => once(&mut s.vibrance_amount, &mut map, "vibranceAmount")?,
+                "vibranceSaturation" => {
+                    once(&mut s.vibrance_saturation, &mut map, "vibranceSaturation")?
+                }
+                "brightness" => once(&mut s.brightness, &mut map, "brightness")?,
+                "contrast" => once(&mut s.contrast, &mut map, "contrast")?,
+                "exposure" => once(&mut s.exposure, &mut map, "exposure")?,
+                "offset" => once(&mut s.offset, &mut map, "offset")?,
+                "gamma" => once(&mut s.gamma, &mut map, "gamma")?,
                 other => return Err(de::Error::unknown_field(other, FIELDS)),
             }
         }
-        // Optional web fields that render through a default (levels ?? 4) are required
-        // here, because writing the default back would change the document.
-        let adjustment = match (
-            kind.as_deref(),
-            adjust_type.as_deref(),
-            levels,
-            threshold,
-            brightness,
-            contrast,
-        ) {
-            (Some("color-adjust"), Some("invert"), None, None, None, None) => Adjustment::Invert,
-            (Some("color-adjust"), Some("desaturate"), None, None, None, None) => {
-                Adjustment::Desaturate
-            }
-            (Some("color-adjust"), Some("posterize"), Some(levels), None, None, None) => {
-                Adjustment::Posterize { levels }
-            }
-            (Some("color-adjust"), Some("threshold"), None, Some(value), None, None) => {
-                Adjustment::Threshold { value }
-            }
-            (Some("brightness-contrast"), None, None, None, Some(brightness), Some(contrast)) => {
-                Adjustment::BrightnessContrast {
-                    brightness,
-                    contrast,
-                }
-            }
-            _ => return Err(de::Error::custom("Unsupported color adjustment params")),
-        };
-        checked(adjustment)
+        match s.adjustment() {
+            Some(adjustment) => checked(adjustment),
+            None => Err(de::Error::custom(UNSUPPORTED)),
+        }
     }
 }
 
@@ -370,6 +507,18 @@ mod tests {
         Effect::new(adjustment).unwrap().apply(rgb)
     }
 
+    fn vibrance(amount: f64, saturation: f64) -> Adjustment {
+        Adjustment::Vibrance { amount, saturation }
+    }
+
+    fn exposure(exposure: f64, offset: f64, gamma: f64) -> Adjustment {
+        Adjustment::Exposure {
+            exposure,
+            offset,
+            gamma,
+        }
+    }
+
     #[test]
     fn json_uses_the_web_effect_shape() {
         let effect = Effect::new(Adjustment::Posterize { levels: 4 }).unwrap();
@@ -378,6 +527,25 @@ mod tests {
             value,
             json!({"id": effect.id, "type": "color-adjust", "enabled": true, "opacity": 1,
                 "params": {"kind": "color-adjust", "adjustType": "posterize", "levels": 4}})
+        );
+        assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
+
+        let effect = Effect::new(vibrance(50., -25.)).unwrap();
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(
+            value,
+            json!({"id": effect.id, "type": "color-adjust", "enabled": true, "opacity": 1,
+                "params": {"kind": "color-adjust", "adjustType": "vibrance",
+                    "vibranceAmount": 50.0, "vibranceSaturation": -25.0}})
+        );
+        assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
+
+        let effect = Effect::new(exposure(1.5, -0.25, 2.2)).unwrap();
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(
+            value,
+            json!({"id": effect.id, "type": "exposure", "enabled": true, "opacity": 1,
+                "params": {"kind": "exposure", "exposure": 1.5, "offset": -0.25, "gamma": 2.2}})
         );
         assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
     }
@@ -389,6 +557,15 @@ mod tests {
             json!({"kind": "color-adjust", "adjustType": "desaturate"}),
             json!({"kind": "color-adjust", "adjustType": "threshold", "thresholdValue": 128}),
             json!({"kind": "brightness-contrast", "brightness": -20, "contrast": 35.5}),
+            json!({"kind": "color-adjust", "adjustType": "vibrance",
+                "vibranceAmount": 50, "vibranceSaturation": 0}),
+            json!({"kind": "color-adjust", "adjustType": "vibrance",
+                "vibranceAmount": -100, "vibranceSaturation": 100}),
+            json!({"vibranceSaturation": -12.5, "vibranceAmount": 33.3,
+                "adjustType": "vibrance", "kind": "color-adjust"}),
+            json!({"kind": "exposure", "exposure": 0, "offset": 0, "gamma": 1}),
+            json!({"kind": "exposure", "exposure": -5, "offset": 0.5, "gamma": 0.01}),
+            json!({"gamma": 10, "offset": -0.5, "exposure": 5, "kind": "exposure"}),
         ] {
             let web = json!({"id": ID, "type": params["kind"], "enabled": false, "opacity": 1,
                 "params": params});
@@ -435,6 +612,96 @@ mod tests {
     }
 
     #[test]
+    fn json_rejects_vibrance_it_cannot_reproduce() {
+        let valid = json!({"id": ID, "type": "color-adjust", "enabled": true, "opacity": 1,
+            "params": {"kind": "color-adjust", "adjustType": "vibrance",
+                "vibranceAmount": 50, "vibranceSaturation": 0}});
+        assert!(serde_json::from_value::<Effect>(valid.clone()).is_ok());
+        let edits: &[fn(&mut Value)] = &[
+            |v| {
+                v["params"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("vibranceSaturation");
+            },
+            |v| {
+                v["params"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("vibranceAmount");
+            },
+            |v| v["params"]["vibranceAmount"] = json!(100.5),
+            |v| v["params"]["vibranceAmount"] = json!(-101),
+            |v| v["params"]["vibranceSaturation"] = json!(100.01),
+            |v| v["params"]["vibranceSaturation"] = json!(-150),
+            |v| v["params"]["vibranceAmount"] = Value::Null,
+            |v| v["params"]["vibranceAmount"] = json!("50"),
+            |v| v["params"]["levels"] = json!(4),
+            |v| v["params"]["exposure"] = json!(0),
+            |v| v["params"]["channelGray"] = json!([1, 0, 0]),
+            |v| v["params"]["adjustType"] = json!("channel-mixer"),
+            |v| v["params"]["adjustType"] = json!("Vibrance"),
+            |v| v["type"] = json!("exposure"),
+            |v| v["opacity"] = json!(0.5),
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut value = valid.clone();
+            edit(&mut value);
+            assert!(serde_json::from_value::<Effect>(value).is_err(), "edit {i}");
+        }
+        let duplicate = format!(
+            r#"{{"id":"{}","type":"color-adjust","enabled":true,"opacity":1,"params":{{"kind":"color-adjust","adjustType":"vibrance","vibranceAmount":50,"vibranceAmount":50,"vibranceSaturation":0}}}}"#,
+            ID
+        );
+        assert!(serde_json::from_str::<Effect>(&duplicate).is_err());
+    }
+
+    #[test]
+    fn json_rejects_exposure_it_cannot_reproduce() {
+        let valid = json!({"id": ID, "type": "exposure", "enabled": true, "opacity": 1,
+            "params": {"kind": "exposure", "exposure": 1, "offset": 0, "gamma": 1}});
+        assert!(serde_json::from_value::<Effect>(valid.clone()).is_ok());
+        let edits: &[fn(&mut Value)] = &[
+            // The web clamps gamma up to 0.01, so smaller values would not survive editing.
+            |v| v["params"]["gamma"] = json!(0),
+            |v| v["params"]["gamma"] = json!(0.009),
+            |v| v["params"]["gamma"] = json!(-1),
+            |v| v["params"]["gamma"] = json!(10.5),
+            |v| v["params"]["exposure"] = json!(5.5),
+            |v| v["params"]["exposure"] = json!(-5.01),
+            |v| v["params"]["offset"] = json!(0.6),
+            |v| v["params"]["offset"] = json!(-0.75),
+            |v| v["params"]["offset"] = Value::Null,
+            |v| {
+                v["params"].as_object_mut().unwrap().remove("gamma");
+            },
+            |v| {
+                v["params"].as_object_mut().unwrap().remove("offset");
+            },
+            |v| {
+                v["params"].as_object_mut().unwrap().remove("exposure");
+            },
+            |v| v["params"]["adjustType"] = json!("exposure"),
+            |v| v["params"]["contrast"] = json!(0),
+            |v| v["params"]["vibranceAmount"] = json!(50),
+            |v| v["params"]["kind"] = json!("brightness-contrast"),
+            |v| v["params"]["kind"] = json!("color-adjust"),
+            |v| v["type"] = json!("color-adjust"),
+            |v| v["opacity"] = json!(0),
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut value = valid.clone();
+            edit(&mut value);
+            assert!(serde_json::from_value::<Effect>(value).is_err(), "edit {i}");
+        }
+        let duplicate = format!(
+            r#"{{"id":"{}","type":"exposure","enabled":true,"opacity":1,"params":{{"kind":"exposure","exposure":1,"offset":0,"gamma":1,"gamma":1}}}}"#,
+            ID
+        );
+        assert!(serde_json::from_str::<Effect>(&duplicate).is_err());
+    }
+
+    #[test]
     fn invalid_adjustments_fail_loudly() {
         for adjustment in [
             Adjustment::Posterize { levels: 1 },
@@ -449,13 +716,39 @@ mod tests {
                 brightness: 0.,
                 contrast: f64::INFINITY,
             },
+            vibrance(f64::NAN, 0.),
+            vibrance(0., f64::NEG_INFINITY),
+            vibrance(100.5, 0.),
+            vibrance(0., -100.5),
+            exposure(f64::NAN, 0., 1.),
+            exposure(0., f64::NAN, 1.),
+            exposure(0., 0., f64::NAN),
+            exposure(0., 0., f64::INFINITY),
+            exposure(0., 0., 0.),
+            exposure(0., 0., 0.0099),
+            exposure(0., 0., 10.001),
+            exposure(5.001, 0., 1.),
+            exposure(0., -0.501, 1.),
         ] {
-            assert!(Effect::new(adjustment).is_err());
+            assert!(Effect::new(adjustment).is_err(), "{adjustment:?}");
+        }
+        for adjustment in [
+            vibrance(-100., -100.),
+            vibrance(100., 100.),
+            exposure(-5., -0.5, 0.01),
+            exposure(5., 0.5, 10.),
+        ] {
+            assert!(Effect::new(adjustment).is_ok(), "{adjustment:?}");
         }
         let mut effect = Effect::new(Adjustment::Invert).unwrap();
         effect.adjustment = Adjustment::Posterize { levels: 1 };
         assert!(serde_json::to_value(&effect).is_err());
         assert!(rmp_serde::to_vec(&effect).is_err());
+        for bad in [vibrance(0., 200.), exposure(0., 0., 0.)] {
+            effect.adjustment = bad;
+            assert!(serde_json::to_value(&effect).is_err());
+            assert!(rmp_serde::to_vec(&effect).is_err());
+        }
     }
 
     #[test]
@@ -469,6 +762,8 @@ mod tests {
                 brightness: -100.,
                 contrast: 0.3,
             },
+            vibrance(-37.5, 12.25),
+            exposure(-2.5, 0.125, 0.45),
         ]
         .into_iter()
         .map(|a| Effect::new(a).unwrap())
@@ -481,6 +776,11 @@ mod tests {
         let invert = rmp_serde::to_vec(&effects[0]).unwrap();
         assert_eq!(invert[0], 0x95);
         assert!(invert.ends_with(&rmp_serde::to_vec(&("color-adjust", "invert")).unwrap()));
+        let vibrant = rmp_serde::to_vec(&effects[5]).unwrap();
+        assert!(vibrant
+            .ends_with(&rmp_serde::to_vec(&("color-adjust", "vibrance", -37.5, 12.25)).unwrap()));
+        let exposed = rmp_serde::to_vec(&effects[6]).unwrap();
+        assert!(exposed.ends_with(&rmp_serde::to_vec(&("exposure", -2.5, 0.125, 0.45)).unwrap()));
 
         let id = effects[0].id.as_str();
         let decode = |bytes: Vec<u8>| rmp_serde::from_slice::<Effect>(&bytes);
@@ -502,6 +802,18 @@ mod tests {
                         contrast: -5.,
                     }
         );
+        let integral = (
+            id,
+            "color-adjust",
+            true,
+            1,
+            ("color-adjust", "vibrance", 50, -25),
+        );
+        let effect = decode(rmp_serde::to_vec(&integral).unwrap()).unwrap();
+        assert!(effect.adjustment == vibrance(50., -25.));
+        let integral = (id, "exposure", true, 1, ("exposure", 1, 0, 2));
+        let effect = decode(rmp_serde::to_vec(&integral).unwrap()).unwrap();
+        assert!(effect.adjustment == exposure(1., 0., 2.));
         for bad in [
             rmp_serde::to_vec(&(id, "color-adjust", true, 1, ("color-adjust", "invert", 4))),
             rmp_serde::to_vec(&(id, "color-adjust", true, 1, ("color-adjust", "posterize"))),
@@ -513,6 +825,39 @@ mod tests {
                 ("color-adjust", "invert"),
             )),
             rmp_serde::to_vec(&(id, "color-adjust", true, 0.5, ("color-adjust", "invert"))),
+            rmp_serde::to_vec(&(
+                id,
+                "color-adjust",
+                true,
+                1,
+                ("color-adjust", "vibrance", 50),
+            )),
+            rmp_serde::to_vec(&(
+                id,
+                "color-adjust",
+                true,
+                1,
+                ("color-adjust", "vibrance", 50, 0, 1),
+            )),
+            rmp_serde::to_vec(&(
+                id,
+                "color-adjust",
+                true,
+                1,
+                ("color-adjust", "vibrance", 101, 0),
+            )),
+            rmp_serde::to_vec(&(id, "exposure", true, 1, ("exposure", 1, 0))),
+            rmp_serde::to_vec(&(id, "exposure", true, 1, ("exposure", 1, 0, 1, 0))),
+            rmp_serde::to_vec(&(id, "exposure", true, 1, ("exposure", 1, 0, 0))),
+            rmp_serde::to_vec(&(id, "color-adjust", true, 1, ("exposure", 1, 0, 1))),
+            rmp_serde::to_vec(&(
+                id,
+                "exposure",
+                true,
+                1,
+                ("color-adjust", "exposure", 1, 0, 1),
+            )),
+            rmp_serde::to_vec(&(id, "exposure", true, 0.5, ("exposure", 1, 0, 1))),
         ] {
             assert!(decode(bad.unwrap()).is_err());
         }
@@ -562,5 +907,83 @@ mod tests {
         let mut effect = Effect::new(Adjustment::Invert).unwrap();
         effect.enabled = false;
         assert_eq!(effect.apply(0x123456), 0x123456);
+    }
+
+    #[test]
+    fn vibrance_math_matches_color_adjust_ts() {
+        // 0xc86464 has HSV saturation 0.5 and channel mean 133.33.
+        assert_eq!(apply(vibrance(100., 0.), 0xc86464), 0xe95353);
+        assert_eq!(apply(vibrance(-100., 0.), 0xc86464), 0xa77575);
+        assert_eq!(apply(vibrance(0., 100.), 0xc86464), 0xff4343);
+        // Saturation -100 makes boost -1, collapsing every channel onto the mean.
+        assert_eq!(apply(vibrance(50., -100.), 0xc86464), 0x858585);
+        // Fully saturated colors get no vibrance boost.
+        assert_eq!(apply(vibrance(100., 0.), 0xff0000), 0xff0000);
+        assert_eq!(apply(vibrance(-100., 0.), 0x00ff00), 0x00ff00);
+        // max == 0 takes the zero-saturation branch instead of dividing by zero.
+        assert_eq!(apply(vibrance(100., 100.), 0x000000), 0x000000);
+        assert_eq!(apply(vibrance(100., 100.), 0xffffff), 0xffffff);
+        for r in (0..=255u32).step_by(15) {
+            for g in (0..=255u32).step_by(15) {
+                for b in (0..=255u32).step_by(15) {
+                    let rgb = r << 16 | g << 8 | b;
+                    assert_eq!(apply(vibrance(0., 0.), rgb), rgb);
+                    let [_, r2, g2, b2] = apply(vibrance(50., -100.), rgb).to_be_bytes();
+                    assert!(r2 == g2 && g2 == b2, "{rgb:06x}");
+                }
+            }
+        }
+        for c in 0..=255u32 {
+            let grey = c * 0x010101;
+            assert_eq!(apply(vibrance(100., 100.), grey), grey);
+        }
+    }
+
+    #[test]
+    fn exposure_math_matches_color_adjust_ts() {
+        assert_eq!(apply(exposure(1., 0., 1.), 0x406080), 0x80c0ff);
+        assert_eq!(apply(exposure(-1., 0., 1.), 0x406080), 0x203040);
+        assert_eq!(apply(exposure(5., 0., 1.), 0x080000), 0xff0000);
+        assert_eq!(apply(exposure(-5., 0., 1.), 0xff0f00), 0x080000);
+        // 127.5 rounds up, as Math.round does.
+        assert_eq!(apply(exposure(0., 0.5, 1.), 0x000000), 0x808080);
+        assert_eq!(apply(exposure(0., -0.5, 1.), 0xffffff), 0x808080);
+        assert_eq!(apply(exposure(0., -0.5, 1.), 0x7f0000), 0x000000);
+        assert_eq!(apply(exposure(0., 0., 2.), 0x1040ff), 0x4080ff);
+        assert_eq!(apply(exposure(0., 0., 0.5), 0x8040ff), 0x4010ff);
+        assert_eq!(apply(exposure(0., 0., 0.01), 0xfe80ff), 0xac00ff);
+        assert_eq!(apply(exposure(0., 0., 10.), 0x00ff00), 0x00ff00);
+        for c in 0..=255u32 {
+            let grey = c * 0x010101;
+            assert_eq!(apply(exposure(0., 0., 1.), grey), grey);
+        }
+    }
+
+    #[test]
+    fn layers_keep_alpha_and_round_trip_through_crow() {
+        let mut d = crate::Drawing::new(3, 1).unwrap();
+        let raster = vec![200, 100, 100, 180, 200, 100, 100, 255, 12, 34, 56, 0];
+        let i = d.add_raster("Photo".into(), raster).unwrap();
+        let before = d.layer_pixels(i);
+        d.add_adjustment(i, vibrance(100., 0.)).unwrap();
+        let vibrant = d.layer_pixels(i);
+        assert_eq!(&vibrant[..8], &[233, 83, 83, 180, 233, 83, 83, 255]);
+        d.add_adjustment(i, exposure(1., 0., 1.)).unwrap();
+        let exposed = d.layer_pixels(i);
+        assert_eq!(&exposed[..8], &[255, 166, 166, 180, 255, 166, 166, 255]);
+        for pixels in [&vibrant, &exposed] {
+            let alpha: Vec<u8> = pixels.chunks_exact(4).map(|p| p[3]).collect();
+            assert_eq!(alpha, [180, 255, 0]);
+        }
+        assert_eq!(d.adjustment_count(i), 2);
+
+        let saved = crate::Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(saved.matches_project(&d));
+        assert_eq!(saved.layer_pixels(i), exposed);
+
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), vibrant);
+        d.clear_adjustments(i).unwrap();
+        assert_eq!(d.layer_pixels(i), before);
     }
 }

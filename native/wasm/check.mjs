@@ -680,7 +680,35 @@ for (const [kind, value, contrast, expected] of [
   assert.equal(adjusted.adjustment_count(top), 0)
   assert.deepEqual(adjusted.pixels(), plain)
 }
+for (const [args, rgb] of [
+  [['vibrance', 50, 0], [210, 98, 42]],
+  [['exposure', 1, 0, 1], [255, 200, 100]],
+  [['exposure', -1, 0, 1], [100, 50, 25]],
+]) {
+  adjusted.add_adjustment(top, ...args)
+  const changed = adjusted.layer_pixels(top)
+  assert.deepEqual(at(changed, tint), [...rgb, 255])
+  assert.equal(changed[3], 128)
+  assert.ok(adjusted.undo())
+  assert.deepEqual(adjusted.layer_pixels(top), swatchLayer)
+  assert.ok(adjusted.redo())
+  const reopenedAdjustment = new Ink(adjusted.save())
+  assert.equal(reopenedAdjustment.adjustment_count(top), 1)
+  assert.deepEqual(reopenedAdjustment.layer_pixels(top), changed)
+  reopenedAdjustment.clear_adjustments(top)
+  assert.deepEqual(reopenedAdjustment.layer_pixels(top), swatchLayer)
+  reopenedAdjustment.free()
+  assert.ok(adjusted.undo())
+}
 const rejected = [
+  ['vibrance', 10],
+  ['vibrance', 50, 0, 0],
+  ['exposure', 1, 0],
+  ['exposure', 1, 0.6, 1],
+  ['exposure', 1, 0, NaN],
+  ['exposure', '1', 0, 1],
+  ['exposure', 5.01, 0, 1],
+  ['exposure', 0, 0, 0],
   ...[undefined, null, 0, '', 'Invert', 'color-adjust', 'brightness_contrast'].map((kind) => [kind]),
   ['invert', 0],
   ['invert', undefined, 0],
@@ -690,6 +718,8 @@ const rejected = [
   ...[undefined, null, '128', NaN, Infinity, -1, 255.5].map((v) => ['threshold', v]),
   ['threshold', 128, 0],
   ...[undefined, null, '0', NaN, Infinity, -100.5, 100.5].flatMap((v) => [
+    ['vibrance', v, 0],
+    ['vibrance', 0, v],
     ['brightness-contrast', v, 0],
     ['brightness-contrast', 0, v],
   ]),

@@ -241,13 +241,22 @@ final class LayerPanel {
         int count = engine.adjustmentCount(index);
         String[] names = { activity.getString(R.string.invert), activity.getString(R.string.desaturate),
             activity.getString(R.string.threshold), activity.getString(R.string.posterize),
-            activity.getString(R.string.brightness_contrast) };
+            activity.getString(R.string.brightness_contrast), activity.getString(R.string.vibrance_50),
+            activity.getString(R.string.exposure_up), activity.getString(R.string.exposure_down) };
         AlertDialog.Builder dialog = new AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.adjustment_count, count))
             .setNegativeButton(R.string.cancel, null)
             .setItems(names, (choice, kind) -> {
                 if (kind < 2) {
                     applyEffect(layer, kind, 0, 0);
+                    return;
+                }
+                if (kind == 5) {
+                    applyEffect(layer, 5, 50, 0);
+                    return;
+                }
+                if (kind == 6 || kind == 7) {
+                    applyEffect(layer, 6, kind == 6 ? 1 : -1, 0);
                     return;
                 }
                 LinearLayout form = new LinearLayout(activity);
