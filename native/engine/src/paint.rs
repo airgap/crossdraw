@@ -50,14 +50,22 @@ pub(super) fn stamp(
     rgb: u32,
     options: PaintOptions,
     (original, mask): (&[u8], &mut [u8]),
-    texture: &[f32],
+    texture: &[f64],
 ) {
     let width = width as usize;
     let height = pixels.len() / 4 / width;
     let [_, red, green, blue] = rgb.to_be_bytes();
-    let size = (radius * 2.).ceil() as usize;
-    let left = (x - size as f32 * 0.5 + 0.5).floor() as isize;
-    let top = (y - size as f32 * 0.5 + 0.5).floor() as isize;
+    if !texture.is_empty() {
+        textured(
+            pixels,
+            width,
+            [x, y, radius * 2.],
+            [red, green, blue],
+            options,
+            texture,
+        );
+        return;
+    }
     let feather = radius * options.softness;
     for row in (y - radius - 0.5).max(0.) as usize..((y + radius + 1.5) as usize).min(height) {
         for col in (x - radius - 0.5).max(0.) as usize..((x + radius + 1.5) as usize).min(width) {
@@ -69,19 +77,7 @@ pub(super) fn stamp(
             } else {
                 0.
             };
-            let strength = edge * (1. - fade * fade * (3. - 2. * fade));
-            let coverage = if texture.is_empty() {
-                strength
-            } else {
-                let u = (col as isize - left) as usize;
-                let v = (row as isize - top) as usize;
-                if u >= size || v >= size {
-                    continue;
-                }
-                // The browser textures an already quantized dab in a Uint8ClampedArray.
-                let alpha = f64::from((strength * 255.).round());
-                (alpha * f64::from(texture[v * size + u])).round_ties_even() as f32 / 255.
-            };
+            let coverage = edge * (1. - fade * fade * (3. - 2. * fade));
             // Opacity limits the whole gesture even when samples overlap.
             let index = row * width + col;
             let level = (coverage * 255.).round() as u8;
@@ -97,6 +93,83 @@ pub(super) fn stamp(
                 coverage * options.opacity,
                 options,
             );
+        }
+    }
+}
+
+// The browser's textured tip composites each stamp from a discrete ImageData
+// buffer. Overlaps pick up the last deposition, unlike the solid native brush.
+fn textured(
+    pixels: &mut [u8],
+    width: usize,
+    [x, y, size]: [f32; 3],
+    color: [u8; 3],
+    options: PaintOptions,
+    texture: &[f64],
+) {
+    let n = size.ceil() as usize;
+    let center = n as f64 / 2.;
+    let left = (f64::from(x) - center + 0.5).floor() as isize;
+    let top = (f64::from(y) - center + 0.5).floor() as isize;
+    let height = pixels.len() / 4 / width;
+    let coverage = |u: f64, v: f64| {
+        let dist = ((u - center).powi(2) + (v - center).powi(2)).sqrt() / (f64::from(size) * 0.5);
+        let softness = f64::from(options.softness);
+        if dist > 1. {
+            0.
+        } else if dist <= 1. - softness {
+            1.
+        } else {
+            let fade = 1. - (dist - (1. - softness)) / softness;
+            fade * fade * fade
+        }
+    };
+    for (i, &grain) in texture.iter().enumerate() {
+        let (u, v) = (i % n, i / n);
+        let (col, row) = ((left + u as isize) as usize, (top + v as isize) as usize);
+        if col >= width || row >= height {
+            continue;
+        }
+        let opacity = if n == 2 {
+            // Subpixel integration keeps the thinnest taper from disappearing.
+            let mut sum = 0.;
+            for sy in 0..8 {
+                for sx in 0..8 {
+                    sum += coverage(
+                        u as f64 + (f64::from(sx) + 0.5) / 8.,
+                        v as f64 + (f64::from(sy) + 0.5) / 8.,
+                    ) / 64.;
+                }
+            }
+            sum
+        } else {
+            coverage(u as f64 + 0.5, v as f64 + 0.5)
+        };
+        let alpha = (opacity * f64::from(options.opacity) * 255.).round();
+        let strength = (alpha * grain).round_ties_even() / 255.;
+        if strength == 0. {
+            continue;
+        }
+        let offset = (row * width + col) * 4;
+        let pixel = &mut pixels[offset..offset + 4];
+        if options.erase {
+            deposit(pixel, color, strength as f32, options);
+        } else if options.alpha_lock {
+            if pixel[3] != 0 {
+                for (dst, ink) in pixel[..3].iter_mut().zip(color) {
+                    *dst = (f64::from(ink) * strength + f64::from(*dst) * (1. - strength))
+                        .round_ties_even() as u8;
+                }
+            }
+        } else {
+            let previous = f64::from(pixel[3]) / 255.;
+            let out = strength + previous * (1. - strength);
+            for (dst, ink) in pixel[..3].iter_mut().zip(color) {
+                *dst = ((f64::from(ink) * strength + f64::from(*dst) * previous * (1. - strength))
+                    / out)
+                    .round() as u8;
+            }
+            pixel[3] = (out * 255.).round() as u8;
         }
     }
 }

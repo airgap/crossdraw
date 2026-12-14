@@ -74,7 +74,7 @@ pub(super) struct Stamps {
     pub(super) tip: Option<Point>,
     remainder: f64,
     seed: i32,
-    grain: Vec<f32>,
+    grain: Vec<f64>,
 }
 
 impl Stamps {
@@ -116,7 +116,7 @@ impl Stamps {
         f64::from((self.seed as u32) % 10000) / 10000.
     }
 
-    fn pattern(&mut self, size: f32) -> &[f32] {
+    fn pattern(&mut self, size: f32) -> &[f64] {
         if self.dynamics.texture_depth == 0. {
             return &[];
         }
@@ -172,7 +172,7 @@ impl Stamps {
                     }
                 };
                 self.grain
-                    .push((1. - depth + depth * f64::from(shade as f32)) as f32);
+                    .push(1. - depth + depth * f64::from(shade as f32));
             }
         }
         &self.grain
@@ -182,7 +182,7 @@ impl Stamps {
         &mut self,
         last: Option<Point>,
         p: Point,
-        mut stamp: impl FnMut(f32, f32, f32, &[f32]),
+        mut stamp: impl FnMut(f32, f32, f32, &[f64]),
     ) -> bool {
         let Some(a) = last else {
             stamp(p.x, p.y, p.width, self.pattern(p.width));

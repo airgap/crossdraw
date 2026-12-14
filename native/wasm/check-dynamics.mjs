@@ -1,3 +1,8 @@
+import { ImageData } from '@napi-rs/canvas'
+import { beginStroke, paintStroke, cancelBrushStroke, createBrushDab } from '../../src/tools/brush.ts'
+import { setScatterSettings } from '../../src/tools/scatter-brush.ts'
+import { useEditorStore } from '../../src/store/editor.store.ts'
+import { storeRasterData, getRasterData } from '../../src/store/raster-data.ts'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -16,6 +21,32 @@ await init({ module_or_path: readFileSync(new URL('crossdraw_wasm_bg.wasm', url)
 const d = new Ink(readFileSync(new URL('../fixtures/pressure.crow', import.meta.url)))
 while (d.layer_count()) d.delete_layer(0)
 const layer = d.new_raster()
+globalThis.ImageData = ImageData
+const { document: source } = parseDocument(d.save().slice().buffer)
+const board = source.artboards[0],
+  raster = board.layers[0]
+useEditorStore.setState({
+  document: source,
+  activeTabId: board.id,
+  selection: { layerIds: [raster.id] },
+  penStabilization: 0,
+})
+function reference(texture, scale, size, spacing, softness, opacity, depth, xs) {
+  storeRasterData(raster.imageChunkId, new ImageData(d.width, d.height))
+  setScatterSettings({
+    ...defaultScatterSettings,
+    textureEnabled: true,
+    texturePattern: texture,
+    textureScale: scale,
+    textureDepth: depth,
+  })
+  assert.equal(beginStroke(), raster.imageChunkId)
+  for (const x of xs)
+    paintStroke([{ x, y: 24 }], { size, spacing, hardness: 1 - softness, opacity, flow: 1, color: '#4a244d' }, 1)
+  const result = Uint8Array.from(getRasterData(raster.imageChunkId).data)
+  cancelBrushStroke()
+  return result
+}
 const blank = d.layer_pixels(layer)
 const preset = {
   spacing: 1.5,
@@ -58,14 +89,16 @@ for (const texture of ['canvas', 'burlap', 'noise', 'brick', 'crosshatch']) {
     d.push(72, 24, 1)
     assert(d.end())
     const pixels = d.layer_pixels(layer)
+    same(pixels, reference(texture, scale, 16, preset.spacing, 0, 1, 100, [24, 31, 45, 72]))
+    const dab = createBrushDab(16, 1, '#4a244d', 1)
     for (let y = 0; y < d.height; y++)
       for (let x = 0; x < d.width; x++) {
         const i = Math.round((x - 24) / 24)
         const u = x - (16 + i * 24),
           v = y - 16
-        const edge = Math.min(1, Math.max(0, 8.5 - Math.hypot(u - 7.5, v - 7.5)))
+        const edge = u >= 0 && v >= 0 && u < 16 && v < 16 ? dab.data[4 * (v * 16 + u) + 3] : 0
         const grain = marks[i]?.[v * 16 + u]
-        const expected = edge > 0 && i >= 0 && i < 3 ? new Uint8ClampedArray([grain * Math.round(255 * edge)])[0] : 0
+        const expected = edge > 0 && i >= 0 && i < 3 ? new Uint8ClampedArray([grain * edge])[0] : 0
         assert.equal(at(pixels, x, y), expected)
       }
     const saved = d.save()
@@ -81,6 +114,17 @@ for (const texture of ['canvas', 'burlap', 'noise', 'brick', 'crosshatch']) {
     copy.free()
   }
 }
+for (const size of [1, 2, 9, 16, 23, 48]) {
+  d.set_brush(0x4a244d, size)
+  const settings = { ...preset, texture: 'canvas', textureDepth: 75, spacing: 0.25 }
+  const xs = [24, 29, 36, 37, 39, 41, 47, 52]
+  d.begin_preset(layer, 24, 24, 1, 0, 0, false, 0.5, 0.75, false, JSON.stringify(settings))
+  for (const x of xs.slice(1)) d.push(x, 24, 1)
+  assert(d.end())
+  same(d.layer_pixels(layer), reference('canvas', 100, size, 0.25, 0.5, 0.75, 75, xs))
+  assert(d.undo())
+}
+d.set_brush(0x4a244d, 16)
 for (const calibration of ['light', 'linear', 'heavy']) {
   setPressureMapping({ calibration, tiltBoost: preset.tiltBoost })
   for (const tilt of [
