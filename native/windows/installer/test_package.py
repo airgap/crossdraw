@@ -1,0 +1,77 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import package
+
+
+class PreviewInstaller(unittest.TestCase):
+    def test_identity_uses_the_effective_installer_version(self):
+        self.assertEqual(package.normalize_version("001.002.00003"), "1.2.3")
+        self.assertEqual(package.normalize_version("255.255.65535"), "255.255.65535")
+        for value in ["256.1.1", "1.256.1", "1.1.65536", "1.2", "1.2.3.4", "1.2.3-rc", "1.2.٣"]:
+            with self.subTest(value=value), self.assertRaises(package.PackageError):
+                package.normalize_version(value)
+
+    def test_upgrade_keeps_the_user_registration_and_replaces_the_binary(self):
+        prior = package.tables("0.1.0", 100)
+        update = package.tables("0.1.1", 200)
+        old = dict(prior["Property"])
+        new = dict(update["Property"])
+        self.assertEqual(old["UpgradeCode"], new["UpgradeCode"])
+        self.assertNotEqual(old["ProductCode"], new["ProductCode"])
+        self.assertEqual(prior["Shortcut"], update["Shortcut"])
+        self.assertNotIn("ALLUSERS", new)
+        self.assertIn("NOT ALLUSERS", dict(update["LaunchCondition"]))
+        self.assertEqual({row[1] for row in update["Registry"]}, {1})
+        for _, _, key, name, *_ in update["Registry"]:
+            if key.startswith(r"Software\Classes\.crow"):
+                self.assertEqual((key, name), (r"Software\Classes\.crow\OpenWithProgids", package.PROG_ID))
+        identities = [{row[0]: row[1] for row in t["Component"]} for t in (prior, update)]
+        self.assertEqual(identities[0]["App"], identities[1]["App"])
+        self.assertNotEqual(identities[0]["Binary"], identities[1]["Binary"])
+        for table in [prior, update]:
+            self.assertTrue(all(row[2] is None for row in table["RemoveFile"]))
+            actions = {key: order for key, _, order in table["InstallExecuteSequence"]}
+            self.assertLess(actions["InstallFiles"], actions["InstallExecute"])
+            self.assertLess(actions["InstallExecute"], actions["RemoveExistingProducts"])
+            self.assertLess(actions["RemoveExistingProducts"], actions["PublishProduct"])
+
+    def test_delayed_removal_only_targets_an_upgraded_application(self):
+        previous = "0.1.0"
+        rows = package.tables("0.1.1", 200, previous)
+        cleanup = [record for record in rows["RemoveFile"] if record[2] is not None]
+        self.assertEqual(len(cleanup), 1)
+        _, component, filename, folder, mode = cleanup[0]
+        self.assertEqual(filename.split("|")[1], package.EXE_NAME)
+        self.assertEqual(mode, 2)
+        condition = next(row[4] for row in rows["Component"] if row[0] == component)
+        prior = package.product_code(previous)
+        self.assertEqual(condition, f'OLDERVERSIONBEINGUPGRADED = "{prior}" OR (Installed AND RETIREDPRODUCT = "{prior}")')
+        action, kind, target, value, _ = rows["CustomAction"][0]
+        self.assertEqual((kind, target, value), (51, folder, "[PriorDir]"))
+        guard = next(row[1] for row in rows["InstallExecuteSequence"] if row[0] == action)
+        self.assertEqual(guard, f'Installed AND REMOVE="ALL" AND RETIREDPRODUCT="{prior}"')
+        directories = {row[0]: row[2] for row in rows["Directory"]}
+        self.assertEqual(directories["PriorDir"], package.version_folder(previous))
+        for invalid in ["0.1.1", "0.2.0", "../0"]:
+            with self.subTest(invalid=invalid), self.assertRaises(package.PackageError):
+                package.tables("0.1.1", 200, invalid)
+
+    def test_bad_input_never_publishes_or_overwrites_an_installer(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            exe = Path(scratch) / package.EXE_NAME
+            exe.write_bytes(b"MZ")
+            output = exe.with_suffix(".msi")
+            with self.assertRaisesRegex(package.PackageError, "x64"):
+                package.build(exe, "0.1.1", exe, output)
+            self.assertFalse(output.exists())
+            original = b"retained preview"
+            output.write_bytes(original)
+            with self.assertRaisesRegex(package.PackageError, "already exists"):
+                package.build(exe, "0.1.1", exe, output)
+            self.assertEqual(output.read_bytes(), original)
+
+
+if __name__ == "__main__":
+    unittest.main()
