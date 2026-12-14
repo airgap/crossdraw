@@ -31,8 +31,10 @@ APK_MEMBERS = {
     "AndroidManifest.xml",
     "classes.dex",
     "classes2.dex",
+    "classes3.dex",
     "resources.arsc",
     "res/drawable/layer_control.xml",
+    "res/layout/lettering.xml",
     "lib/arm64-v8a/libcrossdraw_android.so",
     "lib/x86_64/libcrossdraw_android.so",
 }
@@ -255,7 +257,7 @@ def verify_android(path):
 
     if certificate[0] != expected_signer:
         raise SystemExit("APK: certificate differs from the expected preview signer")
-    for name in ("classes.dex", "classes2.dex"):
+    for name in sorted(entry for entry in APK_MEMBERS if entry.endswith(".dex")):
         dex = read_member(archive, name, "APK")
         for marker in (b"Landroid/webkit/WebView;", b"Landroidx/webkit/", b"Lcom/getcapacitor/"):
             if marker in dex:
