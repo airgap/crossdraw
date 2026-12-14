@@ -108,7 +108,10 @@ pub(super) fn controls(editor: Rc<Editor>, name: Element, d: &Drawing, layer: us
         row((
             name,
             column((
-                button(Prop::compute(move || caption.get().0)).on_click(move || trigger.set(true)),
+                button(Prop::compute(move || caption.get().0))
+                    .on_click(move || trigger.set(true))
+                    .into_element()
+                    .focus_when(true),
                 menu(open, entries),
             )),
             button(tr!("Back to FX")).on_click(move || {

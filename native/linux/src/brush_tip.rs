@@ -99,7 +99,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
             .position(|&(_, c)| c == initial.calibration)
             .expect("known pressure curve"),
     );
-    let picker = |title: &'static str, options: Vec<&'static str>, selected: &Signal<usize>| {
+    let picker = |title: &'static str, options: Vec<_>, selected: &Signal<usize>, first: bool| {
         let open = signal(false);
         let trigger = open.clone();
         let active = selected.clone();
@@ -115,7 +115,9 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
             button(Prop::compute(move || {
                 format!("{title} · {}", options[active.get()])
             }))
-            .on_click(move || trigger.set(true)),
+            .on_click(move || trigger.set(true))
+            .into_element()
+            .focus_when(first),
             menu(open, entries),
         ))
     };
@@ -129,8 +131,13 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
     };
     column((
         row((
-            picker(tr!("Texture"), tips.map(|t| t.0).to_vec(), &tip),
-            picker(tr!("Pressure"), curves.map(|c| c.0).to_vec(), &pressure),
+            picker(tr!("Texture"), tips.map(|t| t.0).to_vec(), &tip, true),
+            picker(
+                tr!("Pressure"),
+                curves.map(|c| c.0).to_vec(),
+                &pressure,
+                false,
+            ),
         ))
         .style(gap),
         row((

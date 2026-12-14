@@ -3094,6 +3094,7 @@ fn layer_opacity_reformatted_as_the_same_percentage_preserves_its_exact_value() 
 
 fn choose_mixer(h: &mut Harness, n: usize, name: &str) {
     click(h, "Channel mixer…");
+    assert_eq!(h.focused_name().as_deref(), Some("New RGB mixer"));
     click(h, "New RGB mixer");
     for _ in 0..n {
         h.key(Key::Named(NamedKey::Down), Modifiers::default());
@@ -3237,6 +3238,10 @@ fn custom_tip_options_validate_cancel_and_recover_a_saved_preset() {
     let original = e.drawing.borrow().pixels().to_vec();
     assert!(e.paint.dynamics.peek().is_none());
     click(&mut h, "Brush tip…");
+    assert_eq!(h.focused_name().as_deref(), Some("Texture · Canvas"));
+    h.key(Key::Named(NamedKey::Tab), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Pressure · Linear"));
     replace_field(&mut h, "Stroke smoothing", "91");
     click(&mut h, "Apply tip");
     assert!(e.message.peek().contains("0–90%"));
@@ -3279,6 +3284,12 @@ fn custom_tip_options_validate_cancel_and_recover_a_saved_preset() {
     click(&mut h, "Save new");
     assert!(e.message.peek().contains("Preset saved"));
     click(&mut h, "Done");
+    click(&mut h, "Custom tip…");
+    assert_eq!(h.focused_name().as_deref(), Some("Texture · Crosshatch"));
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert_eq!(e.paint.dynamics.peek(), Some(expected));
     click(&mut h, "Custom tip…");
     click(&mut h, "Classic brush");
     assert!(e.paint.dynamics.peek().is_none());
