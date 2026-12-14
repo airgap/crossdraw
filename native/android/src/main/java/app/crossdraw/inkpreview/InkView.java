@@ -32,6 +32,7 @@ final class InkView extends View {
     private boolean drawing;
     private boolean erasing;
     private boolean pendingFill;
+    LassoBar lasso;
     private InkEngine.Shape dragging;
     private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float x0, y0, x1, y1;
@@ -166,9 +167,10 @@ final class InkView extends View {
             }
             canvas.restore();
         }
+        if (lasso != null) lasso.drawPolygon(canvas, paper);
         if (hovering) {
             float unit = cursor.getStrokeWidth();
-            if ((engine.tool == InkEngine.Tool.FILL || engine.tool == InkEngine.Tool.FILL_VISIBLE) && !erasing) {
+            if (lasso != null || ((engine.tool == InkEngine.Tool.FILL || engine.tool == InkEngine.Tool.FILL_VISIBLE) && !erasing)) {
                 canvas.drawLine(hoverX - 8 * unit, hoverY, hoverX + 8 * unit, hoverY, cursor);
                 canvas.drawLine(hoverX, hoverY - 8 * unit, hoverX, hoverY + 8 * unit, cursor);
             } else {
@@ -365,6 +367,18 @@ final class InkView extends View {
             return true;
         }
 
+        if (lasso != null) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+                float x = event.getX(index), y = event.getY(index);
+                pointer = MotionEvent.INVALID_POINTER_ID;
+                if (paper.contains(x, y)) {
+                    lasso.append((x - paper.left) * bitmap.getWidth() / paper.width(),
+                        (y - paper.top) * bitmap.getHeight() / paper.height());
+                }
+            }
+            return true;
+        }
+
         for (int i = 0; i < event.getHistorySize(); i++) {
             sample(event.getHistoricalX(index, i), event.getHistoricalY(index, i),
                 event.getHistoricalPressure(index, i));
@@ -373,9 +387,10 @@ final class InkView extends View {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             if (pendingFill && paper.contains(event.getX(index), event.getY(index))) {
                 try {
-                    if (engine.fillTolerance != 0) {
-                        engine.fillWithin(engine.paintLayer, seedX, seedY, engine.fillTolerance,
-                            engine.tool == InkEngine.Tool.FILL_VISIBLE, engine.paintOpacity, engine.alphaLock);
+                    if (engine.fillTolerance != 0 || engine.fillGap != 0 || engine.fillExpand != 0) {
+                        engine.fillWithin(engine.paintLayer, seedX, seedY, engine.fillTolerance, engine.fillGap,
+                            engine.fillExpand, engine.tool == InkEngine.Tool.FILL_VISIBLE, engine.paintOpacity,
+                            engine.alphaLock);
                     } else if (engine.tool == InkEngine.Tool.FILL_VISIBLE) {
                         engine.fillVisible(engine.paintLayer, seedX, seedY, engine.paintOpacity, engine.alphaLock);
                     } else {

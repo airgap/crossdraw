@@ -220,6 +220,9 @@
     <string name="fill_visible">Fill visible</string>
     <string name="fill_tolerance">Fill tolerance · this session</string>
     <string name="fill_exact">0 · Exact match</string>
+    <string name="fill_gap">Close gaps (px) · this session</string>
+    <string name="fill_expand">Expand fill (px) · this session</string>
+    <string name="fill_off">0 · Off</string>
     <string name="fill_visible_selected">Fill selected raster using boundaries from visible layers</string>
     <string name="smudge_power">Smudge strength</string>
     <string name="edit_lettering">Edit lettering in a copy…</string>
@@ -240,4 +243,18 @@
     <string name="format_apng">APNG · Animation</string>
     <string name="export_apng">Animation.apng</string>
     <string name="preparing_apng">Preparing animation…</string>
+    <string name="lasso">Polygon lasso</string>
+    <string name="lasso_prompt">Tap at least three points · %1$d</string>
+    <string name="lasso_points">Points · %1$d</string>
+    <string name="lasso_add">Add point</string>
+    <string name="lasso_limit">A lasso can have up to 2,048 points.</string>
+    <string name="lasso_remove">Remove point</string>
+    <string name="lasso_cut">Cut</string>
+    <string name="lasso_copy">Copy</string>
+    <string name="lasso_move">Move</string>
+    <string name="lasso_layer">Pasted selection</string>
+    <string name="lasso_copied">Use Paste selection in the tool menu to add a new layer.</string>
+    <string name="paste_lasso">Paste selection as new layer</string>
+    <string name="lasso_locked">" · Alpha locked"</string>
+    <string name="lasso_lifted">Cut. Use Paste selection in the tool menu to add a new layer.</string>
 </resources>

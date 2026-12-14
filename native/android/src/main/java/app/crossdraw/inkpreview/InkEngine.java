@@ -55,6 +55,8 @@ final class InkEngine implements AutoCloseable {
     float smudgeSoftness;
     boolean smudgeAlphaLock;
     int fillTolerance;
+    int fillGap;
+    int fillExpand;
     boolean eraser;
     boolean modified;
     boolean loadFailed;
@@ -98,6 +100,10 @@ final class InkEngine implements AutoCloseable {
     native void clearRegion(int index, int x, int y, int width, int height) throws IOException;
     native void transformRegion(int index, int x, int y, int width, int height, int op) throws IOException;
     native int duplicateRegion(int index, int x, int y, int width, int height) throws IOException;
+    native void copyLasso(int layer, float[] xy, boolean cut, boolean alphaLock) throws IOException;
+    native void moveLasso(int layer, float[] xy, int dx, int dy, boolean alphaLock) throws IOException;
+    native int pasteLasso(String name) throws IOException;
+    native boolean hasLasso();
     native int pastePng(byte[] bytes) throws IOException;
     native int adjustmentCount(int index);
     native void addAdjustment(int index, int kind, int value, int contrast) throws IOException;
@@ -129,8 +135,8 @@ final class InkEngine implements AutoCloseable {
                             float strength, boolean alphaLock) throws IOException;
     native void fillRaster(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;
     native void fillVisible(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;
-    native void fillWithin(int index, int x, int y, int tolerance, boolean visible, float opacity,
-                           boolean alphaLock) throws IOException;
+    native void fillWithin(int index, int x, int y, int tolerance, int gap, int expand, boolean visible,
+                           float opacity, boolean alphaLock) throws IOException;
     native String layerId(int index);
     native int layerIndex(String id);
     native String layerName(int index);

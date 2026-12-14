@@ -1,9 +1,11 @@
 use crossdraw_engine::{
-    list_mask_layers, list_text_layers, Adjustment, Blend, Drawing, Lettering, MaskCopy,
-    PaintOptions, Recovery, SelectionTransform,
+    list_mask_layers, list_text_layers, Adjustment, Blend, Drawing, FloodOptions, Lettering,
+    MaskCopy, PaintOptions, Recovery, SelectionTransform,
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
-use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jobjectArray, jsize, jstring};
+use jni::sys::{
+    jboolean, jbyteArray, jfloat, jfloatArray, jint, jlong, jobjectArray, jsize, jstring,
+};
 use jni::JNIEnv;
 use std::error::Error;
 use std::path::Path;
@@ -15,8 +17,23 @@ fn with_drawing<T: Default>(
     owner: JObject,
     operation: impl FnOnce(&mut Drawing) -> Result<T>,
 ) -> T {
-    let result = match env.get_rust_field::<_, _, Drawing>(owner, "handle") {
-        Ok(mut drawing) => operation(&mut drawing),
+    with_editor(env, owner, |editor| operation(&mut editor.drawing))
+}
+
+// Keep the cut and its clipboard under one lock. A second JNI field would
+// reacquire the Java monitor while the drawing mutex is held.
+struct Editor {
+    drawing: Drawing,
+    clipboard: Option<LassoClip>,
+}
+
+fn with_editor<T: Default>(
+    env: &JNIEnv,
+    owner: JObject,
+    operation: impl FnOnce(&mut Editor) -> Result<T>,
+) -> T {
+    let result = match env.get_rust_field::<_, _, Editor>(owner, "handle") {
+        Ok(mut editor) => operation(&mut editor),
         Err(error) => Err(error.into()),
     };
     report(env, result)
@@ -39,6 +56,103 @@ fn report<T: Default>(env: &JNIEnv, result: Result<T>) -> T {
     }
 }
 
+struct LassoClip {
+    rect: [u32; 4],
+    canvas: [u32; 2],
+    rgba: Vec<u8>,
+}
+
+fn lasso_points(env: &JNIEnv, xy: jfloatArray) -> Result<Vec<[f32; 2]>> {
+    let len = env.get_array_length(xy)?;
+    if len % 2 != 0 || !(6..=4096).contains(&len) {
+        return Err("A lasso needs 3 to 2048 points".into());
+    }
+    let mut flat = vec![0.0; len as usize];
+    env.get_float_array_region(xy, 0, &mut flat)?;
+    Ok(flat.chunks_exact(2).map(|p| [p[0], p[1]]).collect())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_copyLasso(
+    env: JNIEnv,
+    owner: JObject,
+    layer: jint,
+    xy: jfloatArray,
+    cut: jboolean,
+    alpha_lock: jboolean,
+) {
+    with_editor(&env, owner, |editor| {
+        let d = &mut editor.drawing;
+        let points = lasso_points(&env, xy)?;
+        let index = layer as usize;
+        let (rect, rgba) = if cut != 0 {
+            d.cut_lasso(index, &points, alpha_lock != 0)?
+        } else if d.is_raster(index) && d.layer_visible(index) == Some(true) {
+            d.copy_lasso(index, &points)?
+        } else {
+            return Err("Select a visible paint layer".into());
+        };
+        editor.clipboard = Some(LassoClip {
+            rect,
+            canvas: [d.width(), d.height()],
+            rgba,
+        });
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_moveLasso(
+    env: JNIEnv,
+    owner: JObject,
+    layer: jint,
+    xy: jfloatArray,
+    dx: jint,
+    dy: jint,
+    alpha_lock: jboolean,
+) {
+    with_drawing(&env, owner, |d| {
+        let points = lasso_points(&env, xy)?;
+        Ok(d.move_lasso(layer as usize, &points, dx, dy, alpha_lock != 0)?)
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_pasteLasso(
+    env: JNIEnv,
+    owner: JObject,
+    name: JString,
+) -> jint {
+    with_editor(&env, owner, |editor| {
+        let d = &mut editor.drawing;
+        let name: String = env.get_string(name)?.into();
+        let clip = editor
+            .clipboard
+            .as_ref()
+            .ok_or("Copy a lasso selection first")?;
+        if clip.canvas != [d.width(), d.height()] {
+            return Err("The canvas size changed since the lasso was copied".into());
+        }
+        let width = d.width() as usize;
+        let mut rgba = vec![0; width * d.height() as usize * 4];
+        let [x, y, w, h] = clip.rect.map(|v| v as usize);
+        let row = w * 4;
+        for r in 0..h {
+            let start = ((y + r) * width + x) * 4;
+            rgba[start..start + row].copy_from_slice(&clip.rgba[r * row..][..row]);
+        }
+        Ok(d.add_raster(name, rgba)? as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_hasLasso(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_editor(&env, owner, |editor| Ok(editor.clipboard.is_some().into()))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_create(
     env: JNIEnv,
@@ -47,8 +161,15 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_create(
     height: jint,
 ) {
     let drawing = Drawing::new(width as u32, height as u32).expect("invalid preview dimensions");
-    env.set_rust_field(owner, "handle", drawing)
-        .expect("cannot attach drawing");
+    env.set_rust_field(
+        owner,
+        "handle",
+        Editor {
+            drawing,
+            clipboard: None,
+        },
+    )
+    .expect("cannot attach drawing");
 }
 
 #[no_mangle]
@@ -70,7 +191,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_close(env: JNIEnv
     {
         Java_app_crossdraw_inkpreview_InkEngine_closeRecovery(env, owner);
     }
-    env.take_rust_field::<_, _, Drawing>(owner, "handle")
+    env.take_rust_field::<_, _, Editor>(owner, "handle")
         .expect("cannot release drawing");
 }
 
@@ -207,13 +328,16 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_decode(
     owner: JObject,
     bytes: jbyteArray,
 ) {
-    with_drawing(&env, owner, |d| {
+    with_editor(&env, owner, |editor| {
+        let d = &mut editor.drawing;
         let data = env.convert_byte_array(bytes)?;
-        *d = if data.starts_with(b"8BPS") {
+        let next = if data.starts_with(b"8BPS") {
             Drawing::decode_psd(&data)?
         } else {
             Drawing::decode(&data)?
         };
+        editor.clipboard = None;
+        *d = next;
         Ok(())
     });
 }
@@ -253,12 +377,14 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openRecovery<'a>(
     owner: JObject<'a>,
     directory: JString<'a>,
 ) -> jboolean {
-    with_drawing(&env, owner, |d| {
+    with_editor(&env, owner, |editor| {
+        let d = &mut editor.drawing;
         let path: String = env.get_string(directory)?.into();
         let store = Recovery::open(Path::new(&path))?;
         let draft = store.restore()?;
         env.set_rust_field(owner, "recovery", store)?;
         if let Some(next) = draft {
+            editor.clipboard = None;
             *d = next;
             return Ok(true.into());
         }
@@ -615,22 +741,30 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_fillWithin(
     x: jint,
     y: jint,
     tolerance: jint,
+    gap: jint,
+    expand: jint,
     visible: jboolean,
     opacity: jfloat,
     alpha_lock: jboolean,
 ) {
     with_drawing(&env, owner, |d| {
-        let tolerance = u8::try_from(tolerance)?;
-        let options = PaintOptions {
-            opacity,
-            alpha_lock: alpha_lock != 0,
-            ..PaintOptions::default()
+        let flood = FloodOptions {
+            tolerance: u8::try_from(tolerance)?,
+            gap: u8::try_from(gap)?,
+            expand: u8::try_from(expand)?,
         };
-        if visible != 0 {
-            d.fill_visible_within(index as usize, x as u32, y as u32, tolerance, options)?;
-        } else {
-            d.fill_raster_within(index as usize, x as u32, y as u32, tolerance, options)?;
-        }
+        d.fill_region(
+            index as usize,
+            x as u32,
+            y as u32,
+            visible != 0,
+            flood,
+            PaintOptions {
+                opacity,
+                alpha_lock: alpha_lock != 0,
+                ..PaintOptions::default()
+            },
+        )?;
         Ok(())
     });
 }

@@ -96,6 +96,8 @@ public class MainActivity extends Activity {
         boolean recoveryReady;
         ToolSettings.Viewport view;
         String selectedLayer;
+        ArrayList<android.graphics.PointF> lasso;
+        boolean lassoLayers;
         int request;
         long revision;
         Uri target;
@@ -113,6 +115,7 @@ public class MainActivity extends Activity {
     private ToggleButton eraser;
     private File preview;
     private Layout layout;
+    private LinearLayout page;
 
     private record Layout(boolean compact, boolean split, boolean stacked, boolean scrollLayers) {
         static Layout forWindow(Configuration config) {
@@ -147,7 +150,7 @@ public class MainActivity extends Activity {
         settings = session.tools;
         engine = session.engine;
 
-        LinearLayout page = new LinearLayout(this);
+        page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setMotionEventSplittingEnabled(false);
         page.setBackgroundColor(0xff202632);
@@ -247,6 +250,7 @@ public class MainActivity extends Activity {
             }
             if (session.view.layers) layers.open(session.selectedLayer);
         }
+        if (session.lasso != null) showLasso();
         if (session.transfer != null) observeTransfer();
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -255,7 +259,8 @@ public class MainActivity extends Activity {
     }
 
     private void saveViewport() {
-        session.view = new ToolSettings.Viewport(engine.documentId(), layers.isOpen(),
+        session.view = new ToolSettings.Viewport(engine.documentId(),
+            session.lasso != null ? session.lassoLayers : layers.isOpen(),
             surface.zoom, surface.centerX, surface.centerY);
         if (settings == null) return;
         try {
@@ -305,10 +310,32 @@ public class MainActivity extends Activity {
     }
 
     private void toolDialog() {
-        if (surface.hasInput()) return;
+        if (surface.hasInput() || session.request != 0) return;
         String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
             : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
-        new AlertDialog.Builder(this).setTitle(R.string.drawing_tool).setItems(tools, (dialog, choice) -> {
+        ArrayList<String> options = new ArrayList<>(java.util.Arrays.asList(tools));
+        int lassoChoice = engine.paintLayer >= 0 && engine.layerVisible(engine.paintLayer) ? options.size() : -1;
+        if (lassoChoice >= 0) options.add(getString(R.string.lasso));
+        if (engine.hasLasso() && engine.activeCel().isEmpty()) options.add(getString(R.string.paste_lasso));
+        new AlertDialog.Builder(this).setTitle(R.string.drawing_tool).setItems(options.toArray(new String[0]), (dialog, choice) -> {
+            if (choice == lassoChoice) {
+                session.lassoLayers = layers.isOpen();
+                session.lasso = new ArrayList<>();
+                showLasso();
+                return;
+            }
+            if (choice >= tools.length) {
+                try {
+                    int layer = engine.pasteLasso(getString(R.string.lasso_layer));
+                    layers.restoreSelection(engine.layerId(layer));
+                    setTool(InkEngine.Tool.PAINT);
+                    eraser.setChecked(false);
+                    changed();
+                } catch (IOException error) {
+                    showError(error.getMessage());
+                }
+                return;
+            }
             if (choice == tools.length - 1) {
                 shortcutDialog();
                 return;
@@ -347,6 +374,29 @@ public class MainActivity extends Activity {
             });
             if (choice != 1) mode.requestFocus();
         }).show();
+    }
+
+    private void showLasso() {
+        layers.close();
+        ArrayList<View> commands = new ArrayList<>();
+        for (int i = 0; i < page.getChildCount(); i++) {
+            View child = page.getChildAt(i);
+            if (child != surface.getParent() && child.getVisibility() == View.VISIBLE) {
+                commands.add(child);
+                child.setVisibility(View.GONE);
+            }
+        }
+        surface.lasso = new LassoBar(this, engine, surface, session.lasso, () -> {
+            page.removeView(surface.lasso.bar);
+            surface.lasso = null;
+            session.lasso = null;
+            for (View row : commands) row.setVisibility(View.VISIBLE);
+            if (session.lassoLayers) layers.open(layers.selectedId());
+            surface.invalidate();
+            mode.requestFocus();
+        }, this::changed);
+        page.addView(surface.lasso.bar, 0, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private void shapeDialog() {
@@ -508,6 +558,24 @@ public class MainActivity extends Activity {
                 : String.format(Locale.ROOT, "#%06X", engine.brushColor())));
     }
 
+    private Spinner levelSpinner(LinearLayout parent, int label, int id, int[] levels, int off, int current) {
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setLabelFor(id);
+        parent.addView(title);
+        Spinner spinner = new Spinner(this);
+        spinner.setId(id);
+        String[] choices = new String[levels.length];
+        choices[0] = getString(off);
+        for (int i = 1; i < levels.length; i++) choices[i] = Integer.toString(levels[i]);
+        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, choices));
+        for (int i = 0; i < levels.length; i++) {
+            if (levels[i] == current) spinner.setSelection(i);
+        }
+        parent.addView(spinner);
+        return spinner;
+    }
+
     private void brushDialog(int index) {
         if (surface.hasInput()) return;
         ToolSettings.Preset saved = index < 0 ? null : settings.preset(index);
@@ -568,19 +636,16 @@ public class MainActivity extends Activity {
         lock.setChecked(saved == null || saved.tool == InkEngine.Tool.SMUDGE ? engine.alphaLock : saved.alphaLock);
         raster.addView(lock);
         panel.addView(raster);
-        TextView toleranceLabel = new TextView(this);
-        toleranceLabel.setText(R.string.fill_tolerance);
-        toleranceLabel.setLabelFor(R.id.fill_tolerance);
-        raster.addView(toleranceLabel);
-        Spinner tolerance = new Spinner(this);
-        tolerance.setId(R.id.fill_tolerance);
+        LinearLayout flood = new LinearLayout(this);
+        flood.setOrientation(LinearLayout.VERTICAL);
         int[] levels = {0, 24, 64};
-        String[] choices = {getString(R.string.fill_exact), Integer.toString(levels[1]), Integer.toString(levels[2])};
-        tolerance.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, choices));
-        for (int i = 0; i < levels.length; i++) {
-            if (levels[i] == engine.fillTolerance) tolerance.setSelection(i);
-        }
-        raster.addView(tolerance);
+        int[] pixels = {0, 1, 2, 4};
+        Spinner tolerance = levelSpinner(flood, R.string.fill_tolerance, R.id.fill_tolerance, levels,
+            R.string.fill_exact, engine.fillTolerance);
+        Spinner gap = levelSpinner(flood, R.string.fill_gap, R.id.fill_gap, pixels, R.string.fill_off, engine.fillGap);
+        Spinner expand = levelSpinner(flood, R.string.fill_expand, R.id.fill_expand, pixels, R.string.fill_off,
+            engine.fillExpand);
+        raster.addView(flood);
         LinearLayout mix = new LinearLayout(this);
         mix.setOrientation(LinearLayout.VERTICAL);
         SeekBar mixStrength = percentSlider(mix, getString(R.string.smudge_power),
@@ -604,8 +669,7 @@ public class MainActivity extends Activity {
                 raster.setVisibility(smudge || kind == InkEngine.Tool.INK ? View.GONE : View.VISIBLE);
                 mix.setVisibility(smudge ? View.VISIBLE : View.GONE);
                 boolean fill = kind == InkEngine.Tool.FILL || kind == InkEngine.Tool.FILL_VISIBLE;
-                toleranceLabel.setVisibility(saved == null && fill ? View.VISIBLE : View.GONE);
-                tolerance.setVisibility(toleranceLabel.getVisibility());
+                flood.setVisibility(saved == null && fill ? View.VISIBLE : View.GONE);
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         };
@@ -649,6 +713,8 @@ public class MainActivity extends Activity {
                     if (!applyBrush(mode, rgb, size.getProgress(), edge, opacity, alphaLock)) return;
                     if (mode == InkEngine.Tool.FILL || mode == InkEngine.Tool.FILL_VISIBLE) {
                         engine.fillTolerance = levels[tolerance.getSelectedItemPosition()];
+                        engine.fillGap = pixels[gap.getSelectedItemPosition()];
+                        engine.fillExpand = pixels[expand.getSelectedItemPosition()];
                     }
                 } else {
                     String title = name.getText().toString().trim();
@@ -1144,6 +1210,10 @@ public class MainActivity extends Activity {
 
     private void leave() {
         if (surface.hasInput()) return;
+        if (surface.lasso != null) {
+            surface.lasso.cancel();
+            return;
+        }
         if (layers.close()) {
             saveViewport();
             return;
@@ -1166,6 +1236,10 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && surface.lasso != null) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) surface.lasso.cancel();
+            return true;
+        }
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && layers.isOpen()) {
             if (surface.hasInput()) return true;
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
@@ -1199,6 +1273,12 @@ public class MainActivity extends Activity {
             if (key >= KeyEvent.KEYCODE_A && key <= KeyEvent.KEYCODE_Z) {
                 int letter = (event.isShiftPressed() ? 'A' : 'a') + key - KeyEvent.KEYCODE_A;
                 action = (settings == null ? ToolSettings.DEFAULT_KEYS : settings.keys()).indexOf(letter);
+            }
+            if (surface.lasso != null) {
+                if (action == 0 && event.getAction() == KeyEvent.ACTION_DOWN && !surface.hasInput()) {
+                    surface.lasso.removePoint();
+                }
+                return true;
             }
             if (action >= 0 || key == KeyEvent.KEYCODE_S || key == KeyEvent.KEYCODE_O) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -1234,6 +1314,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (progress != null) progress.dismiss();
+        if (surface.lasso != null) surface.lasso.dismissDialog();
         if (!isChangingConfigurations()) engine.close();
         super.onDestroy();
     }

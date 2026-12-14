@@ -220,6 +220,9 @@
     <string name="fill_visible">Rellenar visible</string>
     <string name="fill_tolerance">Tolerancia de relleno · esta sesión</string>
     <string name="fill_exact">0 · Coincidencia exacta</string>
+    <string name="fill_gap">Cerrar huecos (px) · esta sesión</string>
+    <string name="fill_expand">Expandir relleno (px) · esta sesión</string>
+    <string name="fill_off">0 · Desactivado</string>
     <string name="fill_visible_selected">Rellenar la capa seleccionada con los límites de las capas visibles</string>
     <string name="smudge_power">Intensidad del difuminado</string>
     <string name="edit_lettering">Editar texto en una copia…</string>
@@ -240,4 +243,18 @@
     <string name="format_apng">APNG · Animación</string>
     <string name="export_apng">Animación.apng</string>
     <string name="preparing_apng">Preparando animación…</string>
+    <string name="lasso">Lazo poligonal</string>
+    <string name="lasso_prompt">Toca al menos tres puntos · %1$d</string>
+    <string name="lasso_points">Puntos · %1$d</string>
+    <string name="lasso_add">Añadir punto</string>
+    <string name="lasso_limit">El lazo admite hasta 2048 puntos.</string>
+    <string name="lasso_remove">Quitar punto</string>
+    <string name="lasso_cut">Cortar</string>
+    <string name="lasso_copy">Copiar</string>
+    <string name="lasso_move">Mover</string>
+    <string name="lasso_layer">Selección pegada</string>
+    <string name="lasso_copied">Usa Pegar selección en el menú de herramientas para añadir una capa.</string>
+    <string name="paste_lasso">Pegar selección como capa nueva</string>
+    <string name="lasso_locked">" · Alfa bloqueado"</string>
+    <string name="lasso_lifted">Recortado. Usa Pegar selección en el menú de herramientas para añadir una capa.</string>
 </resources>

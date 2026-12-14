@@ -137,7 +137,7 @@ final class RasterProbe {
                 editor.setBrush(0xff0000, 8);
                 byte[] original = editor.png();
                 for (int tolerance : new int[]{0, 24, 64}) {
-                    if (tolerance > 0) editor.fillWithin(layer, 2, 3, tolerance, visible, 1, false);
+                    if (tolerance > 0) editor.fillWithin(layer, 2, 3, tolerance, 0, 0, visible, 1, false);
                     else if (visible) editor.fillVisible(layer, 2, 3, 1, false);
                     else editor.fillRaster(layer, 2, 3, 1, false);
                     checkTolerance(editor, tolerance);
@@ -155,12 +155,12 @@ final class RasterProbe {
                     editor.undo();
                 }
                 if (visible) {
-                    editor.fillWithin(layer, 2, 3, 24, true, 1, true);
+                    editor.fillWithin(layer, 2, 3, 24, 0, 0, true, 1, true);
                     check(Arrays.equals(original, editor.png()), "Visible tolerance ignored alpha lock");
                 }
                 for (int invalid : new int[]{-1, 256}) {
                     try {
-                        editor.fillWithin(layer, 2, 3, invalid, visible, 1, false);
+                        editor.fillWithin(layer, 2, 3, invalid, 0, 0, visible, 1, false);
                         throw new AssertionError("Invalid tolerance accepted");
                     } catch (IOException rejected) {
                         check(Arrays.equals(original, editor.png()), "Rejected fill changed source");
@@ -179,7 +179,7 @@ final class RasterProbe {
             editor.setBrush(0xff0000, 8);
             ByteBuffer rgba = ByteBuffer.allocateDirect(64 * 48 * 4);
             int center = (24 * 64 + 32) * 4;
-            editor.fillWithin(layer, 0, 0, 24, true, 1, false);
+            editor.fillWithin(layer, 0, 0, 24, 0, 0, true, 1, false);
             editor.render(rgba);
             check(rgba.getInt(0) == 0xff0000ff && rgba.getInt(center) == 0xffffffff, "Tolerant fill covered white ink");
             editor.undo();
@@ -189,7 +189,64 @@ final class RasterProbe {
         }
     }
 
+    static byte[] wall() {
+        byte[] data = flatPsd();
+        // The four-pixel wall has a two-pixel breach, so one-pixel closing must still leak.
+        for (int y = 0; y < 48; y++) if (y != 11 && y != 12) {
+            for (int x = 20; x < 24; x++) data[40 + y * 64 + x] = (byte) 0xd0;
+        }
+        return data;
+    }
+
+    static void checkWall(InkEngine editor, int gap, int expand) {
+        ByteBuffer pixels = ByteBuffer.allocateDirect(64 * 48 * 4);
+        editor.render(pixels);
+        for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) {
+            boolean wall = x >= 20 && x < 24 && y != 11 && y != 12;
+            boolean painted = gap < 2 ? !wall : x < 20 + expand;
+            int color = painted ? 0xff0000ff : wall ? 0xd0c45aff : 0x25c45aff;
+            check(pixels.getInt(4 * (64 * y + x)) == color, "Gap or growth mismatch at " + x + "," + y);
+        }
+    }
+
+    private static void wallFill() throws IOException {
+        for (boolean visible : new boolean[]{false, true}) {
+            try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
+                editor.decode(wall());
+                int layer = visible ? editor.newRaster() : 0;
+                editor.setBrush(0xff0000, 8);
+                byte[] original = editor.png();
+                for (int[] pair : new int[][]{{1, 0}, {2, 0}, {2, 1}, {2, 2}, {4, 4}}) {
+                    long before = editor.revision();
+                    editor.fillWithin(layer, 2, 3, 0, pair[0], pair[1], visible, 1, false);
+                    check(editor.revision() == before + 1, "Gap fill not one edit");
+                    checkWall(editor, pair[0], pair[1]);
+                    editor.undo();
+                    check(Arrays.equals(original, editor.png()), "Gap Undo");
+                    editor.redo();
+                    reopened.decode(editor.encode());
+                    checkWall(reopened, pair[0], pair[1]);
+                    if (visible) {
+                        reopened.toggleLayer(layer);
+                        check(Arrays.equals(original, reopened.png()), "Growth destroyed sampled layer");
+                    }
+                    editor.undo();
+                }
+                for (int[] invalid : new int[][]{{-1, 0}, {256, 0}, {1, -1}, {1, 256}}) {
+                    long before = editor.revision();
+                    try {
+                        editor.fillWithin(layer, 2, 3, 24, invalid[0], invalid[1], visible, 1, false);
+                        throw new AssertionError("Invalid fill option accepted");
+                    } catch (IOException expected) {
+                        check(editor.revision() == before, "Rejected fill changed history");
+                    }
+                }
+            }
+        }
+    }
+
     static void run(Path scratch) throws IOException {
+        wallFill();
         tolerance();
         fillVisible();
         smudge(scratch);

@@ -50,4 +50,13 @@
     <item name="smudge_softness" type="id" />
     <item name="smudge_alpha" type="id" />
     <item name="fill_tolerance" type="id" />
+    <item name="fill_gap" type="id" />
+    <item name="fill_expand" type="id" />
+    <item name="lasso_add" type="id" />
+    <item name="lasso_cancel" type="id" />
+    <item name="lasso_copy" type="id" />
+    <item name="lasso_cut" type="id" />
+    <item name="lasso_move" type="id" />
+    <item name="lasso_remove" type="id" />
+    <item name="lasso_points" type="id" />
 </resources>

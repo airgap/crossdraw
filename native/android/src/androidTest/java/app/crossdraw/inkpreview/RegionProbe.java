@@ -104,7 +104,116 @@ final class RegionProbe {
         }
     }
 
+    private static boolean inside(int x, int y) {
+        return x >= 4 && y >= 6 && 2 * (2 * x - 7) + 3 * (2 * y - 11) < 48;
+    }
+
+    private static void lasso(Path scratch) throws IOException {
+        float[] xy = {4, 6, 16, 6, 4, 14};
+        byte[] psd = RasterProbe.flatPsd();
+        for (int y = 6; y < 14; y++) for (int x = 4; x < 16; x++) psd[40 + y * 64 + x] = (byte) 0xd0;
+        Path dir = Files.createTempDirectory(scratch, "lasso-");
+        ByteBuffer pixels = ByteBuffer.allocateDirect(64 * 48 * 4);
+        byte[] moved;
+        try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
+            editor.decode(psd);
+            check(!editor.openRecovery(dir.toString()) && !editor.hasLasso(), "Unexpected clipboard or draft");
+            byte[] original = editor.png();
+            long before = editor.revision();
+            editor.copyLasso(0, xy, false, true);
+            check(editor.hasLasso() && editor.revision() == before && Arrays.equals(original, editor.png()),
+                "Copy mutated pixels or history");
+            for (float[] invalid : new float[][]{{0, 0, 8, 8}, {1, 0, 2, 2, 3, 1, 0}, new float[4098],
+                    {-1, 1, 2, 2, 3, 3}, {Float.NaN, 1, 2, 2, 3, 3}, {1, 1, 2, 2, 3, 3}}) {
+                try {
+                    editor.copyLasso(0, invalid, true, false);
+                    throw new AssertionError("Invalid polygon accepted");
+                } catch (IOException expected) {
+                    check(editor.hasLasso() && editor.revision() == before, "Rejected cut changed history");
+                }
+            }
+            try {
+                editor.copyLasso(0, new float[]{1, 1, 7, 1, 1, 7}, true, true);
+                throw new AssertionError("Cut ignored alpha lock");
+            } catch (IOException expected) {
+                check(Arrays.equals(original, editor.png()), "Failed cut damaged pixels");
+            }
+            for (boolean lock : new boolean[]{false, true}) {
+                try {
+                    editor.moveLasso(0, xy, lock ? 20 : Integer.MAX_VALUE, 6, lock);
+                    throw new AssertionError("Move ignored alpha lock or bounds");
+                } catch (IOException expected) {
+                    check(editor.revision() == before && Arrays.equals(original, editor.png()), "Rejected move mutated");
+                }
+            }
+            int pasted = editor.pasteLasso("Triángulo");
+            check(pasted == 1 && editor.revision() == before + 1 && editor.isRaster(pasted), "Paste history");
+            String id = editor.layerId(pasted);
+            editor.undo();
+            check(editor.layerCount() == 1 && editor.hasLasso(), "Undo paste lost clip or layer");
+            editor.redo();
+            check(editor.layerId(1).equals(id), "Redo paste lost identity");
+            reopened.decode(editor.encode());
+            check(!reopened.hasLasso() && reopened.layerName(1).equals("Triángulo"), "Copied layer metadata");
+            reopened.toggleLayer(0);
+            reopened.render(pixels);
+            for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) {
+                check(pixels.getInt((y * 64 + x) * 4) == (inside(x, y) ? 0xd0c45aff : 0xffffffff),
+                    "Paste used a bounding rectangle or lost its offset");
+            }
+            editor.undo();
+            editor.copyLasso(0, xy, true, false);
+            byte[] cut = editor.png();
+            editor.render(pixels);
+            for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) {
+                int expected = (psd[40 + y * 64 + x] << 24) | 0xc45aff;
+                check(pixels.getInt((y * 64 + x) * 4) == (inside(x, y) ? 0xffffffff : expected), "Cut mask");
+            }
+            editor.undo();
+            check(Arrays.equals(original, editor.png()), "Cut Undo");
+            editor.redo();
+            check(Arrays.equals(cut, editor.png()), "Cut Redo");
+            editor.pasteLasso("Cut pixels");
+            check(Arrays.equals(original, editor.png()), "Pasting cut pixels lost color or coverage");
+            editor.undo();
+            editor.undo();
+            editor.moveLasso(0, xy, 20, 6, false);
+            moved = editor.png();
+            editor.render(pixels);
+            for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) {
+                int expected = (psd[40 + y * 64 + x] << 24) | 0xc45aff;
+                if (inside(x, y)) expected = 0xffffffff;
+                if (inside(x - 20, y - 6)) expected = 0xd0c45aff;
+                check(pixels.getInt((y * 64 + x) * 4) == expected, "Wrong lasso move");
+            }
+            editor.undo();
+            check(Arrays.equals(original, editor.png()), "Move Undo");
+            editor.checkpoint();
+            editor.toggleLayer(0);
+            editor.addShape(0, 1, 1, 9, 9);
+            for (int layer : new int[]{0, 1}) {
+                try {
+                    editor.copyLasso(layer, xy, false, false);
+                    throw new AssertionError("Copied hidden or vector layer");
+                } catch (IOException expected) {
+                    check(editor.hasLasso(), "Clipboard lost after rejection");
+                }
+            }
+            editor.decode(psd);
+            check(!editor.hasLasso(), "Clipboard leaked into a reopened drawing");
+        }
+        try (InkEngine restored = new InkEngine(); InkEngine reopened = new InkEngine()) {
+            check(restored.openRecovery(dir.toString()) && restored.canRedo() && !restored.hasLasso(), "Draft lost Redo");
+            restored.redo();
+            check(Arrays.equals(moved, restored.png()), "Recovered move changed");
+            reopened.decode(restored.encode());
+            check(Arrays.equals(moved, reopened.png()), "Reopening moved pixels drifted");
+            restored.clearRecovery();
+        }
+    }
+
     static void run(Path scratch) throws IOException {
+        lasso(scratch);
         transforms();
         try (InkEngine shapes = new InkEngine(); InkEngine reopened = new InkEngine()) {
             shapes.setBrush(0xb051f2, 12);

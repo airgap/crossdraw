@@ -91,6 +91,9 @@ public final class InputProbe extends Instrumentation {
                 .getStringExtra(Intent.EXTRA_TITLE).equals("Animación.apng"), "Wrong Spanish APNG filename");
             check(es.getString(R.string.fill_tolerance).equals("Tolerancia de relleno · esta sesión")
                 && es.getString(R.string.fill_exact).equals("0 · Coincidencia exacta"), "Missing Spanish fill labels");
+            check(es.getString(R.string.lasso).equals("Lazo poligonal")
+                && es.getString(R.string.fill_gap).equals("Cerrar huecos (px) · esta sesión")
+                && es.getString(R.string.fill_expand).equals("Expandir relleno (px) · esta sesión"), "Missing Spanish selection or fill labels");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
             check(es.getString(R.string.rotate_counterclockwise).equals("Girar región 90° a la izquierda")
                 && es.getString(R.string.copy_region).equals("Copiar región a una capa nueva"), "Missing Spanish region labels");
@@ -151,6 +154,7 @@ public final class InputProbe extends Instrumentation {
                 celTools();
                 rasterTools();
                 fillTolerance();
+                lassoTools();
                 smudgeTools();
                 lightAndColor();
                 animationTools();
@@ -824,6 +828,12 @@ public final class InputProbe extends Instrumentation {
             check(tolerance.isShown() && tolerance.isFocusable() && tolerance.getSelectedItemPosition() == 0
                 && activity.getString(R.string.fill_exact).equals(tolerance.getSelectedItem()), "Missing default exact fill");
             tolerance.setSelection(2);
+            for (int id : new int[]{R.id.fill_gap, R.id.fill_expand}) {
+                Spinner spinner = dialog.findViewById(id);
+                check(spinner.isShown() && spinner.isFocusable() && spinner.getSelectedItemPosition() == 0,
+                    "Missing default gap or growth control");
+                spinner.setSelection(3);
+            }
             control(dialog, android.R.id.button2).performClick();
         });
         for (int i = 1; i <= 2; i++) {
@@ -837,6 +847,11 @@ public final class InputProbe extends Instrumentation {
                 View dialog = dialogWith(R.id.fill_tolerance);
                 Spinner tolerance = dialog.findViewById(R.id.fill_tolerance);
                 check(tolerance.isShown() && tolerance.getSelectedItemPosition() == choice - 1, "Lost tolerance or applied cancel");
+                for (int id : new int[]{R.id.fill_gap, R.id.fill_expand}) {
+                    Spinner spinner = dialog.findViewById(id);
+                    check(spinner.getSelectedItemPosition() == choice - 1, "Applied cancel or lost fill settings");
+                    spinner.setSelection(choice);
+                }
                 tolerance.setSelection(choice);
                 check((choice == 1 ? "24" : "64").equals(tolerance.getSelectedItem()), "Wrong tolerance choice");
                 control(dialog, android.R.id.button1).performClick();
@@ -859,11 +874,145 @@ public final class InputProbe extends Instrumentation {
             View dialog = dialogWith(R.id.fill_tolerance);
             Spinner tolerance = dialog.findViewById(R.id.fill_tolerance);
             check(tolerance.getSelectedItemPosition() == 2, "Visible fill tolerance lost");
+            for (int id : new int[]{R.id.fill_gap, R.id.fill_expand}) {
+                Spinner spinner = dialog.findViewById(id);
+                check(spinner.getSelectedItemPosition() == 2, "Visible fill options lost");
+                spinner.setSelection(0);
+            }
             tolerance.setSelection(0);
             control(dialog, android.R.id.button1).performClick();
         });
         onUi(() -> control(root, R.id.save).performClick());
+        for (boolean visible : new boolean[]{false, true}) {
+            try (InkEngine editor = new InkEngine()) {
+                editor.decode(RasterProbe.wall());
+                editor.paintLayer = visible ? editor.newRaster() : 0;
+                editor.tool = visible ? InkEngine.Tool.FILL_VISIBLE : InkEngine.Tool.FILL;
+                editor.setBrush(0xff0000, 8);
+                editor.fillGap = 2;
+                editor.fillExpand = 1;
+                onUi(() -> {
+                    InkView canvas = new InkView(activity, editor, ink -> {}, () -> {});
+                    canvas.layout(0, 0, 64, 48);
+                    long time = SystemClock.uptimeMillis();
+                    for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                        MotionEvent tap = MotionEvent.obtain(time, time, action, 2, 3, 0);
+                        try { check(canvas.dispatchTouchEvent(tap), "Advanced fill tap ignored"); }
+                        finally { tap.recycle(); }
+                    }
+                    RasterProbe.checkWall(editor, 2, 1);
+                });
+            }
+        }
+        report.putString("gap", "PASS default, cancel, gap closing, growth, both tools, tap pixels and reset");
         report.putString("tolerance", "PASS default, cancel, fill and visible tap, shared 24/64, Undo/Redo and reset");
+    }
+
+    private void lassoTools() throws Throwable {
+        File saved = new File(scratch, "preview.crow");
+        byte[] before = Files.readAllBytes(saved.toPath());
+        for (int action : new int[]{R.id.lasso_cancel, R.id.lasso_copy, R.id.lasso_cut, R.id.lasso_move}) {
+            onUi(() -> control(activity.findViewById(android.R.id.content), R.id.drawing_tool).performClick());
+            onUi(() -> choose(activity.getString(R.string.lasso)));
+            onUi(() -> {
+                View root = activity.findViewById(android.R.id.content);
+                layoutLayers(root);
+                measureCanvas();
+                blank = draw();
+                check(!control(root, R.id.lasso_move).isEnabled(), "Empty move enabled");
+                send(pen(MotionEvent.ACTION_DOWN, 35, -140, 1, 0));
+                send(pen(MotionEvent.ACTION_CANCEL, 35, -140, 1, 0));
+                check(!control(root, R.id.lasso_remove).isEnabled(), "Cancelled tap committed");
+                for (int[] point : new int[][]{{-90, -235}, {160, -235}, {-90, -65}}) {
+                    send(pen(MotionEvent.ACTION_DOWN, point[0], point[1], 1, 0));
+                    send(pen(MotionEvent.ACTION_UP, point[0], point[1], 0, 0));
+                }
+                check(changed() > 0 && control(root, R.id.lasso_copy).isEnabled(), "Missing outline or actions");
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(!control(root, R.id.lasso_copy).isEnabled(), "Undo failed to remove vertex");
+                control(root, R.id.lasso_add).performClick();
+            });
+            onUi(() -> {
+                View dialog = dialogWith(R.id.region_x);
+                EditText x = dialog.findViewById(R.id.region_x);
+                x.setText("1025");
+                control(dialog, android.R.id.button1).performClick();
+                check(x.getError() != null, "Off-page point accepted");
+                x.setText("422");
+                ((EditText) dialog.findViewById(R.id.region_y)).setText("319");
+                control(dialog, android.R.id.button1).performClick();
+            });
+            if (action == R.id.lasso_copy) {
+                Activity previous = activity;
+                onUi(previous::recreate);
+                for (int i = 0; i < 80 && latest == previous; i++) SystemClock.sleep(50);
+                check(latest != previous, "Lasso recreation failed");
+                activity = latest;
+                waitForIdleSync();
+                onUi(() -> view = find(activity.findViewById(android.R.id.content), InkView.class));
+            }
+            View root = activity.findViewById(android.R.id.content);
+            onUi(() -> {
+                Button button = control(root, action);
+                check(button.isEnabled() && button.requestFocusFromTouch(), "Lost polygon or action focus");
+                button.performClick();
+            });
+            if (action == R.id.lasso_move) {
+                onUi(() -> {
+                    View dialog = dialogWith(R.id.region_dx);
+                    EditText dx = dialog.findViewById(R.id.region_dx);
+                    dx.setText("2048");
+                    control(dialog, android.R.id.button1).performClick();
+                    check(view.lasso != null && !control(root, R.id.save).isEnabled(), "Off-page move committed");
+                    dx.setText("130");
+                    ((EditText) dialog.findViewById(R.id.region_dy)).setText("120");
+                    control(dialog, android.R.id.button1).performClick();
+                });
+            }
+            boolean paste = action == R.id.lasso_copy;
+            if (paste) {
+                onUi(() -> {
+                    check(!control(root, R.id.save).isEnabled(), "Copy marked drawing dirty");
+                    control(root, R.id.drawing_tool).performClick();
+                });
+                onUi(() -> choose(activity.getString(R.string.paste_lasso)));
+            }
+            onUi(() -> {
+                layoutLayers(root);
+                measureCanvas();
+                check(view.lasso == null && find(root, ListView.class).isShown(), "Lasso left the panel hidden");
+                if (action == R.id.lasso_cancel) {
+                    check(!control(root, R.id.save).isEnabled(), "Cancel changed drawing");
+                    return;
+                }
+                check(control(root, R.id.save).isEnabled(), "No lasso edit");
+                blank = draw();
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(changed() > 0, "Lasso Undo left drawing unchanged");
+                ctrl(KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON);
+                check(changed() == 0, "Lasso Redo changed pixels");
+                control(root, R.id.save).performClick();
+            });
+            if (action == R.id.lasso_cancel) continue;
+            try (InkEngine reference = new InkEngine(); InkEngine reopened = new InkEngine()) {
+                reference.decode(before);
+                int layer = reference.layerCount() - 1;
+                float[] xy = {422, 149, 672, 149, 422, 319};
+                if (action == R.id.lasso_move) reference.moveLasso(layer, xy, 130, 120, false);
+                else {
+                    reference.copyLasso(layer, xy, !paste, false);
+                    if (paste) reference.pasteLasso(activity.getString(R.string.lasso_layer));
+                }
+                reopened.decode(Files.readAllBytes(saved.toPath()));
+                check(reference.layerCount() == reopened.layerCount() && Arrays.equals(reference.png(), reopened.png()),
+                    "Lasso action saved the wrong pixels");
+            }
+            onUi(() -> {
+                ctrl(KeyEvent.KEYCODE_Z);
+                control(root, R.id.save).performClick();
+            });
+        }
+        report.putString("lasso", "PASS pen, coordinates, cancellation, focus, recreation, copy/paste, cut, move, bounds, Undo/Redo and reopen");
     }
 
     private void smudgeTools() throws Throwable {
