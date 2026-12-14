@@ -1,4 +1,7 @@
-use crossdraw_engine::{Adjustment, Blend, Drawing, Pages, PaintOptions, SelectionTransform};
+use crossdraw_engine::{
+    Adjustment, Blend, Drawing, FloodOptions, Handle, Pages, PaintOptions, SelectionTransform,
+};
+use js_sys::{Array, ArrayBuffer, Float32Array, Float64Array, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 // Passing a JS number directly to a Wasm integer parameter silently turns
@@ -27,6 +30,27 @@ fn unit(value: &JsValue, name: &str) -> Result<f32, String> {
         .filter(|n| (0.0..=1.0).contains(n))
         .map(|n| n as f32)
         .ok_or_else(|| format!("Expected {name} to be a number from 0 to 1"))
+}
+
+// A u8 parameter would wrap 256 to 0 and truncate 0.5, silently changing the filled region.
+fn byte(value: &JsValue, name: &str) -> Result<u8, String> {
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (0.0..=255.0).contains(n))
+        .map(|n| n as u8)
+        .ok_or_else(|| format!("Expected {name} to be an integer from 0 to 255"))
+}
+
+fn flood_options(
+    tolerance: &JsValue,
+    gap: &JsValue,
+    expand: &JsValue,
+) -> Result<FloodOptions, String> {
+    Ok(FloodOptions {
+        tolerance: byte(tolerance, "tolerance")?,
+        gap: byte(gap, "gap")?,
+        expand: byte(expand, "expand")?,
+    })
 }
 
 // bool parameters use truthiness, so the string "false" would erase.
@@ -84,6 +108,62 @@ fn levels(value: &JsValue) -> Result<u16, String> {
         .ok_or_else(|| "Expected posterize levels to be an integer".to_owned())
 }
 
+// f64 parameters would turn null into 0 and numeric strings into numbers.
+fn number(value: &JsValue, name: &str) -> Result<f64, String> {
+    value
+        .as_f64()
+        .ok_or_else(|| format!("Expected {name} to be a number"))
+}
+
+// The document stores lowercase #rrggbb, so any other spelling would be saved
+// as a string the caller never passed.
+fn hex_color(value: &JsValue) -> Result<u32, String> {
+    value
+        .as_string()
+        .as_deref()
+        .and_then(|text| text.strip_prefix('#'))
+        .filter(|d| d.len() == 6 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .and_then(|d| u32::from_str_radix(d, 16).ok())
+        .ok_or_else(|| "Expected color to be lowercase #rrggbb".to_owned())
+}
+
+const MAX_FILE_BYTES: u32 = 16 << 20;
+
+// A &[u8] parameter let the glue copy base into Wasm memory before reading remote, so a
+// missing remote threw in JS and that copy was never freed. Both inputs are checked here
+// before either is copied. isView reads an internal slot, so proxies and look-alike objects
+// fail without running caller code that could throw past the borrowed Ink.
+fn file_view<'a>(value: &'a JsValue, name: &str) -> Result<&'a Uint8Array, String> {
+    if ArrayBuffer::is_view(value) && value.is_instance_of::<Uint8Array>() {
+        let bytes = value.unchecked_ref::<Uint8Array>();
+        if bytes.length() <= MAX_FILE_BYTES {
+            return Ok(bytes);
+        }
+    }
+    Err(format!(
+        "Expected {name} to be a Uint8Array of at most 16 MiB"
+    ))
+}
+
+// A detached buffer reports length 0, but copying from it throws in JS.
+fn file_bytes(bytes: &Uint8Array) -> Vec<u8> {
+    if bytes.length() == 0 {
+        Vec::new()
+    } else {
+        bytes.to_vec()
+    }
+}
+
+// Reflect.get is imported with catch, so a throwing getter or proxy trap becomes an
+// error instead of unwinding past the borrowed Ink and leaving it locked.
+fn list_length(value: &JsValue) -> Option<u32> {
+    Reflect::get(value, &JsValue::from_str("length"))
+        .ok()?
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (0.0..=u32::MAX as f64).contains(n))
+        .map(|n| n as u32)
+}
+
 const ADJUSTMENT_KINDS: &str =
     "Expected kind to be invert, desaturate, posterize, threshold, vibrance, exposure or brightness-contrast";
 
@@ -93,10 +173,6 @@ fn adjustment(
     second: &JsValue,
     gamma: &JsValue,
 ) -> Result<Adjustment, String> {
-    let number = |v: &JsValue, name: &str| {
-        v.as_f64()
-            .ok_or_else(|| format!("Expected {name} to be a number"))
-    };
     let (adjustment, used) = match kind.as_string().as_deref() {
         Some("invert") => (Adjustment::Invert, 0),
         Some("desaturate") => (Adjustment::Desaturate, 0),
@@ -307,6 +383,31 @@ impl Ink {
         }
     }
 
+    // Only a decision leaves here: the drawing and its history are borrowed, nothing is
+    // written or uploaded, and replacing either copy stays the caller's explicit choice.
+    #[wasm_bindgen(unchecked_return_type = "'same' | 'keep-local' | 'take-remote' | 'conflict'")]
+    pub fn reconcile(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] base: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] remote: &JsValue,
+    ) -> Result<String, String> {
+        use crossdraw_engine::Reconciliation;
+        // A page set file would be compared against the selected page alone.
+        let Canvas::Single(drawing) = &self.0 else {
+            return Err("Offline comparison needs a single drawing, not a page set".into());
+        };
+        let (base, remote) = (file_view(base, "base")?, file_view(remote, "remote")?);
+        let (base, remote) = (file_bytes(base), file_bytes(remote));
+        let decision = match crossdraw_engine::reconcile(&base, drawing, &remote)? {
+            Reconciliation::Same => "same",
+            Reconciliation::KeepLocal => "keep-local",
+            // Opening the remote bytes yields this drawing, so it need not cross into JS.
+            Reconciliation::TakeRemote(_) => "take-remote",
+            Reconciliation::Conflict => "conflict",
+        };
+        Ok(decision.to_owned())
+    }
+
     pub fn pdf(&self) -> Result<Vec<u8>, String> {
         match &self.0 {
             Canvas::Single(drawing) => drawing.pdf(),
@@ -515,6 +616,71 @@ impl Ink {
         let options = paint_options(erase, softness, opacity, alpha_lock)?;
         self.0.fill_visible(index, x, y, options)
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_raster_within(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] tolerance: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] erase: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let (x, y) = (pixel_coordinate(x)?, pixel_coordinate(y)?);
+        let tolerance = byte(tolerance, "tolerance")?;
+        let options = paint_options(erase, softness, opacity, alpha_lock)?;
+        self.0.fill_raster_within(index, x, y, tolerance, options)
+    }
+
+    // Unlike fill_visible, this samples over a transparent board, so white ink is a boundary.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_visible_within(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] tolerance: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] erase: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let (x, y) = (pixel_coordinate(x)?, pixel_coordinate(y)?);
+        let tolerance = byte(tolerance, "tolerance")?;
+        let options = paint_options(erase, softness, opacity, alpha_lock)?;
+        self.0.fill_visible_within(index, x, y, tolerance, options)
+    }
+
+    // The web bucket: `visible` samples the visible layers over a transparent board,
+    // otherwise the layer samples itself. Gap and expand are pixel counts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_region(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] visible: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] tolerance: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] gap: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] expand: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] erase: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let (x, y) = (pixel_coordinate(x)?, pixel_coordinate(y)?);
+        let visible = flag(visible, "visible")?;
+        let flood = flood_options(tolerance, gap, expand)?;
+        let options = paint_options(erase, softness, opacity, alpha_lock)?;
+        self.0.fill_region(index, x, y, visible, flood, options)
+    }
+
     pub fn svg(&self) -> Result<Vec<u8>, String> {
         self.0.svg()
     }
@@ -587,6 +753,37 @@ impl Ink {
         let index = layer_index(index)?;
         self.0
             .add_adjustment(index, adjustment(kind, value, second, gamma)?)
+    }
+
+    // Ranges are left to the engine so both stay in step with color-adjust.ts.
+    pub fn add_shadow_highlight(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] shadows: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] highlights: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let adjustment = Adjustment::ShadowHighlight {
+            shadows: number(shadows, "shadows")?,
+            highlights: number(highlights, "highlights")?,
+        };
+        self.0.add_adjustment(index, adjustment)
+    }
+
+    pub fn add_photo_filter(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] color: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] density: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] preserve_luminosity: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let adjustment = Adjustment::PhotoFilter {
+            color: hex_color(color)?,
+            density: number(density, "density")?,
+            preserve_luminosity: flag(preserve_luminosity, "preserve_luminosity")?,
+        };
+        self.0.add_adjustment(index, adjustment)
     }
 
     pub fn clear_adjustments(
@@ -678,6 +875,10 @@ impl Ink {
 
     pub fn animated_gif(&self) -> Result<Vec<u8>, String> {
         self.0.animated_gif()
+    }
+
+    pub fn animated_png(&self) -> Result<Vec<u8>, String> {
+        self.0.animated_png()
     }
 
     pub fn clear_frames(&mut self) -> Result<(), String> {
@@ -794,6 +995,121 @@ fn rect(x: &JsValue, y: &JsValue, w: &JsValue, h: &JsValue) -> Result<[u32; 4], 
         pixel_coordinate(w)?,
         pixel_coordinate(h)?,
     ])
+}
+
+// Same coercion hazard as layer_index: 2 ** 31 would wrap to a far negative offset.
+fn pixel_offset(value: &JsValue) -> Result<i32, String> {
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n))
+        .map(|n| n as i32)
+        .ok_or_else(|| "Expected an integer pixel offset".to_owned())
+}
+
+// Mirrors MAX_LASSO_POINTS in the engine's selection.rs, which reports the same message.
+const MAX_LASSO_POINTS: u32 = 2048;
+
+// A typed f32 array parameter would let JS turn '8' into 8 and null into 0, and a
+// Vec<JsValue> one makes the glue allocate for every element before the count is seen.
+// Checking the range in f64 also stops rounding from pulling a point just off the canvas
+// onto its edge.
+fn lasso_points(values: &JsValue, width: u32, height: u32) -> Result<Vec<[f32; 2]>, String> {
+    let list = Array::<JsValue>::is_array(values)
+        || (ArrayBuffer::is_view(values)
+            && (values.is_instance_of::<Float64Array>()
+                || values.is_instance_of::<Float32Array>()));
+    let len = list
+        .then(|| list_length(values))
+        .flatten()
+        .filter(|n| n.is_multiple_of(2))
+        .ok_or_else(|| "Expected a flat list of x, y lasso coordinates".to_owned())?;
+    if len > 2 * MAX_LASSO_POINTS {
+        return Err(format!("Draw a lasso with 3 to {MAX_LASSO_POINTS} points"));
+    }
+    let on = |i: u32, size: u32| {
+        Reflect::get_u32(values, i)
+            .ok()?
+            .as_f64()
+            .filter(|n| (0.0..=f64::from(size)).contains(n))
+    };
+    (0..len)
+        .step_by(2)
+        .map(|i| match (on(i, width), on(i + 1, height)) {
+            (Some(x), Some(y)) => Ok([x as f32, y as f32]),
+            _ => Err("Expected every lasso coordinate to be a number on the canvas".to_owned()),
+        })
+        .collect()
+}
+
+// A cut cannot be repeated to fetch its bounds separately, so they travel with the pixels.
+#[wasm_bindgen]
+pub struct LassoClip {
+    rect: [u32; 4],
+    rgba: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl LassoClip {
+    #[wasm_bindgen(getter)]
+    pub fn rect(&self) -> Vec<u32> {
+        self.rect.to_vec()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn rgba(&self) -> Vec<u8> {
+        self.rgba.clone()
+    }
+}
+
+impl From<([u32; 4], Vec<u8>)> for LassoClip {
+    fn from((rect, rgba): ([u32; 4], Vec<u8>)) -> Self {
+        Self { rect, rgba }
+    }
+}
+
+#[wasm_bindgen]
+impl Ink {
+    pub fn copy_lasso(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array | Float32Array")]
+        points: JsValue,
+    ) -> Result<LassoClip, String> {
+        let index = layer_index(&index)?;
+        let points = lasso_points(&points, self.0.width(), self.0.height())?;
+        self.0.copy_lasso(index, &points).map(LassoClip::from)
+    }
+
+    pub fn cut_lasso(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array | Float32Array")]
+        points: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: JsValue,
+    ) -> Result<LassoClip, String> {
+        let index = layer_index(&index)?;
+        let points = lasso_points(&points, self.0.width(), self.0.height())?;
+        let alpha_lock = flag(&alpha_lock, "alpha_lock")?;
+        self.0
+            .cut_lasso(index, &points, alpha_lock)
+            .map(LassoClip::from)
+    }
+
+    pub fn move_lasso(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array | Float32Array")]
+        points: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] dx: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] dy: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(&index)?;
+        let points = lasso_points(&points, self.0.width(), self.0.height())?;
+        let (dx, dy) = (pixel_offset(&dx)?, pixel_offset(&dy)?);
+        let alpha_lock = flag(&alpha_lock, "alpha_lock")?;
+        self.0.move_lasso(index, &points, dx, dy, alpha_lock)
+    }
 }
 
 #[wasm_bindgen]
@@ -915,6 +1231,96 @@ impl MaskCopy {
         Ok(self
             .0
             .set_enabled(enabled.as_bool().ok_or("Expected a boolean")?))
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.0.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.0.redo()
+    }
+
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        self.0.save()
+    }
+}
+
+// A misspelled or non-string name must be refused, not mapped to some point.
+fn handle(value: &JsValue) -> Result<Handle, String> {
+    match value.as_string().as_deref() {
+        Some("control1") => Ok(Handle::Control1),
+        Some("control2") => Ok(Handle::Control2),
+        Some("anchor") => Ok(Handle::Anchor),
+        _ => Err("Expected handle to be control1, control2 or anchor".to_owned()),
+    }
+}
+
+// f64 parameters turn undefined into NaN and numeric strings into numbers. The engine
+// owns the range check so it matches what it will splice.
+fn coordinate(value: &JsValue, name: &str) -> Result<f64, String> {
+    value
+        .as_f64()
+        .ok_or_else(|| format!("Expected {name} to be a number"))
+}
+
+#[wasm_bindgen]
+pub struct CubicHandles(crossdraw_engine::CubicHandles);
+
+#[wasm_bindgen]
+impl CubicHandles {
+    // One entry per editable segment; path and segment tell apart curves on one layer.
+    pub fn layers(file: &[u8]) -> Result<Vec<JsValue>, String> {
+        Ok(crossdraw_engine::list_cubic_segments(file)?
+            .into_iter()
+            .map(|s| {
+                JsValue::from_str(&format!(
+                    "{} · {} · {} segment {}",
+                    s.name, s.board_name, s.path_id, s.segment
+                ))
+            })
+            .collect())
+    }
+
+    #[wasm_bindgen(constructor)]
+    pub fn open(
+        file: &[u8],
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<CubicHandles, String> {
+        let segments = crossdraw_engine::list_cubic_segments(file)?;
+        let target = segments
+            .get(layer_index(index)?)
+            .ok_or("Choose an editable cubic segment")?;
+        crossdraw_engine::CubicHandles::open(
+            file,
+            &target.board_id,
+            &target.layer_id,
+            &target.path_id,
+            target.segment,
+        )
+        .map(CubicHandles)
+    }
+
+    pub fn point(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] which: &JsValue,
+    ) -> Result<Vec<f64>, String> {
+        Ok(self.0.point(handle(which)?).to_vec())
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn modified(&self) -> bool {
+        self.0.is_modified()
+    }
+
+    pub fn set(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "string")] which: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+    ) -> Result<bool, String> {
+        let which = handle(which)?;
+        self.0.set(which, coordinate(x, "x")?, coordinate(y, "y")?)
     }
 
     pub fn undo(&mut self) -> bool {

@@ -154,6 +154,7 @@ name = "crossdraw-wasm"
 version = "0.1.0"
 dependencies = [
  "crossdraw-engine",
+ "js-sys",
  "time",
  "uuid",
  "wasm-bindgen",

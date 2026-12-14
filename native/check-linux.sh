@@ -34,6 +34,13 @@ done
     bun check-lettering.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-pages.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-illustration.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-apng.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-curve.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-fill.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-lasso.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-photo.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-region.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-sync-edges.mjs "$output/pkg/crossdraw_wasm.js"
 )
 cd ..
 bun test tests/native-ink.test.ts

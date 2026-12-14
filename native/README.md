@@ -18,7 +18,9 @@ Use Smudge on a visible paint layer to drag its existing colors. Brush pressure 
 
 On a visible paint layer, select a rectangle to flip it horizontally or vertically, turn it 90° in either direction or copy the region to its own layer. A turn keeps the top left fixed and swaps width and height. Paint extending past the original rectangle covers nearby pixels according to its alpha. Turns that extend beyond the canvas are refused. A copy keeps the original adjustments and blend mode and uses a full canvas of the raster budget. Each change takes one Undo step.
 
-Fill follows matching pixels on the selected paint layer. Fill Visible follows matching pixels in the composite on white paper, so a closed ink outline can bound a fill on a separate layer. Both tools use four connected neighbors and exact color matching. Gaps in a visible outline can let the fill through.
+Fill follows four connected neighbors on the selected paint layer. Fill Visible samples all visible layers. At tolerance 0 the visible reference includes white paper. At 24 or 64 it preserves transparency, so a white outline on clear pixels can stop the fill. The comparison weights each color channel by alpha. The engine and WASM `fill_region` also accept gap closing and expansion in pixels. These two controls are separate from host tolerance presets.
+
+The Rust and WASM lasso tools accept 3 to 2,048 on-canvas vertices. A pixel belongs to the selection when its center is inside the polygon by the even-odd rule. Cut and move edit raster layers. Copy can also sample vector ink. These polygon operations are available through the engine API.
 
 Insert a static 8-bit PNG to place a paint layer at the upper left. The editor rejects clipping and embedded profiles or orientation metadata. Android uses its document picker. On Linux use Ctrl+C for the composite and Ctrl+V to paste PNG. On Windows paste PNG with Ctrl+V or place a file with Ctrl+Shift+O.
 
@@ -26,7 +28,7 @@ Stack up to four adjustments per layer. Invert, Desaturate, Threshold, Posterize
 
 Try the [animation fixture](fixtures/animation.crow). The first frame holds for 120 ms and the second for 230 ms. Prepare all layers, capture a frame, change layer visibility or opacity, then capture again. Frames sharing a drawing also share its stacking order and effects. New layers appear in those frames according to their current settings. Removing a layer removes its artwork from all frames that share that drawing.
 
-Capture accepts 20 to 600,000 ms. GIF export rounds to 10 ms and uses white paper. The timeline allows 512 frames and 8,192 overrides. Each capture uses two overrides per layer. Undo retains at most 2 MiB of timeline data. GIF export caps the total area at 268,435,456 pixels.
+Capture accepts 20 to 600,000 ms. GIF export rounds to 10 ms and uses white paper. Animated PNG exports each rendered frame with its exact delay and loop setting. A delay that cannot fit the APNG fraction fails before export. Android providers may report a generic MIME type for .apng files. The timeline allows 512 frames and 8,192 overrides. Each capture uses two overrides per layer. Undo retains at most 2 MiB of timeline data. GIF export caps the total area at 268,435,456 pixels.
 
 Timeline PDF exports each frame as a separate page in playback order, including the captured visibility and opacity. The ordinary PDF command exports the current source drawing. Each page uses the project resolution or 72 dpi when unspecified.
 
@@ -64,7 +66,7 @@ cargo run --manifest-path native/engine/Cargo.toml --frozen --release --features
 
 In WASM, `proof_artboard(file, index, regular, bold)` takes three byte arrays and a zero-based index. It returns an opaque, full-size PNG tagged with the project's sRGB or Display P3 profile. Compare nominal pixel values separately from monitor rendering. Use the same fonts for comparisons. Font metrics, shaping, wrapping and antialiasing can differ from a browser export.
 
-The renderer handles translated groups, panel masks made from vector paths, solid vector fills and strokes, embedded pattern tiles and horizontal sans-serif text. Use plain text without added letter spacing. Custom profiles, visible effects, non-normal blends, rotated layers and unsupported content can prevent proofing. An artboard is limited to 8,192 pixels per side and 8,388,608 pixels in total. Complex paths, many isolated groups or large text runs can exhaust the drawing budget. This read-only path leaves the project unchanged.
+The renderer handles translated groups, panel masks made from vector paths, solid vector fills and strokes, embedded pattern tiles, translated raster layers and horizontal sans-serif text with letter spacing and justification. Custom profiles, visible effects, non-normal blends, rotated layers and unsupported content can prevent proofing. An artboard is limited to 8,192 pixels per side and 8,388,608 pixels in total. Complex paths, many isolated groups or large text runs can exhaust the drawing budget. This read-only path leaves the project unchanged.
 
 The `illustration` command can also list, enable or disable existing vector masks. Select an entry by its one-based position in the list for that file. The new copy differs only at the visibility flag. To undo an edit after saving, switch that entry back in another new file.
 
@@ -75,6 +77,12 @@ The `illustration` command can also list, enable or disable existing vector mask
 ```
 
 The Rust and WASM `MaskCopy` editors use the same layer order. In WASM use the zero-based index from `MaskCopy.layers(file)`. Rust takes the board and layer IDs from `list_mask_layers`. In-memory Undo and Redo track each change. Edits require a static board, unambiguous IDs and unlocked ancestors, layer and mask. Only masks on groups and vector layers are listed.
+
+Use `CubicHandles.layers(file)` in WASM to find editable cubic segments. Open a segment by its list index and adjust either control point or the end anchor. Saving retains the surrounding project bytes. The host mask tools operate separately on existing vector masks in static projects. Try [the mask sample](fixtures/masks.crow) and save a new copy.
+
+## Offline comparison
+
+Run `cargo run --manifest-path native/engine/Cargo.toml --frozen --example reconcile -- base.crow local.crow remote.crow` with copies of the same drawing. The result is `same`, `keep-local`, `take-remote` or `conflict`. The WASM equivalent is `ink.reconcile(base, remote)`. Both compare saved drawing state, ignoring the modification timestamp. Switching the active frame can count as an edit. Neither operation transfers data or replaces files.
 
 ## Text and color tools
 
