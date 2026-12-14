@@ -2,9 +2,11 @@ import { historyLabel } from '@/i18n/history'
 import { toolLabel } from './toolbar'
 import {
   draftKey,
-  exportDraft,
+  linkWarningNeeded,
   listDrafts,
+  prepareDraftExport,
   restoreLastDocument,
+  type DraftExport,
   type DraftInfo,
   type RecoveryStatus,
 } from '@/io/session-persist'
@@ -128,6 +130,76 @@ function SettingsMigration() {
   )
 }
 
+type ExportReview = { draftId: string; previous: boolean; time: number; plan: DraftExport }
+
+/** CROW-284: shown before a draft with linked images is exported, for exactly the revision in `plan`. */
+function LinkedExportReview({
+  review,
+  saving,
+  onExport,
+  onCancel,
+}: {
+  review: ExportReview
+  saving: boolean
+  onExport: () => void
+  onCancel: () => void
+}) {
+  const tr = useLabel()
+  const locale = useLanguage((s) => s.locale)
+  const { assets, file } = review.plan
+  const headingId = `export-review-${review.previous ? 'previous' : 'current'}`
+  return (
+    <section
+      role="group"
+      aria-labelledby={headingId}
+      style={{ margin: '8px 0', padding: 8, border: '1px solid var(--warning)', borderRadius: 6 }}
+    >
+      <h3 id={headingId} style={{ margin: '0 0 4px', fontSize: 'var(--font-size-base)' }}>
+        {tr('Check linked images before exporting')}
+      </h3>
+      <p>
+        {formatLabel(tr('File: {name} · Saved {time}'), {
+          name: file.name,
+          time: new Date(review.time).toLocaleString(locale),
+        })}
+      </p>
+      <p style={{ marginBottom: 0 }}>{tr('Saved inside this file')}</p>
+      <ul style={{ marginTop: 0 }}>
+        <li>{formatLabel(tr('Pixel images: {n}'), { n: assets.pixelImages })}</li>
+        <li>{formatLabel(tr('Embedded images: {n}'), { n: assets.embeddedImages })}</li>
+        <li>
+          {formatLabel(tr('Copies of linked images: {n}'), { n: assets.linkedImages - assets.linkedWithoutCopy })}
+        </li>
+        {assets.colorProfile && <li>{tr('Color profile: included')}</li>}
+      </ul>
+      <p style={{ marginBottom: 0 }}>{tr('Not saved in this file')}</p>
+      <ul style={{ marginTop: 0 }}>
+        <li>{formatLabel(tr('Links to original image files: {n}'), { n: assets.linkedImages })}</li>
+        <li>{formatLabel(tr('File access remembered on this device: {n}'), { n: assets.heldAccess })}</li>
+      </ul>
+      {assets.linkedWithoutCopy > 0 && (
+        <p style={{ color: 'var(--warning)' }}>
+          {formatLabel(tr('Linked images without a saved copy: {n}. They will look empty until you relink them.'), {
+            n: assets.linkedWithoutCopy,
+          })}
+        </p>
+      )}
+      <p>
+        {tr(
+          'Linked images in the exported file will not update from their original files. To update them, relink each image after you open the file. The file keeps the name of each original file, but not access to it.',
+        )}
+      </p>
+      <p>{tr('Crossdraw does not upload this file. This draft and its links stay unchanged on this device.')}</p>
+      <button type="button" disabled={saving} onClick={onExport}>
+        {tr('Export without links')}
+      </button>
+      <button type="button" disabled={saving} onClick={onCancel} autoFocus>
+        {tr('Cancel')}
+      </button>
+    </section>
+  )
+}
+
 function Drafts({ status }: { status: RecoveryStatus }) {
   const locale = useLanguage((s) => s.locale)
   const t = useMessages()
@@ -140,11 +212,21 @@ function Drafts({ status }: { status: RecoveryStatus }) {
   }
   const [drafts, setDrafts] = useState<DraftInfo[]>([])
   const [opened, setOpened] = useState(0)
+  const [review, setReview] = useState<ExportReview | null>(null)
+  const [savingReview, setSavingReview] = useState(false)
+  // Each request, cancel or reopen invalidates any summary still being prepared.
+  const exportRequest = useRef(0)
   const dialog = useRef<HTMLDialogElement>(null)
   const connected = useEditorStore((s) => !!s.collabProvider || s.readOnlyMode)
   const current = draftKey(useEditorStore.getState().document)
 
+  function dismissReview() {
+    exportRequest.current++
+    setReview(null)
+  }
+
   async function show() {
+    dismissReview()
     try {
       setDrafts(await listDrafts())
       setOpened((n) => n + 1)
@@ -164,12 +246,21 @@ function Drafts({ status }: { status: RecoveryStatus }) {
     }
   }
 
+  async function saveExport(file: File) {
+    if (Capacitor.getPlatform() !== 'android') return await downloadBlob(file, file.name)
+    await writeArtwork(await file.arrayBuffer(), file.name)
+  }
+
   async function exportRevision(draft: DraftInfo, previous = false) {
+    const request = ++exportRequest.current
+    setReview(null)
     try {
-      const file = await exportDraft(draft, previous)
-      if (file) {
-        if (Capacitor.getPlatform() !== 'android') return await downloadBlob(file, file.name)
-        await writeArtwork(await file.arrayBuffer(), file.name)
+      const plan = await prepareDraftExport(draft, previous)
+      if (plan) {
+        // Drafts without links export exactly as before.
+        if (!linkWarningNeeded(plan.assets)) return await saveExport(plan.file)
+        if (request !== exportRequest.current) return
+        setReview({ draftId: draft.id, previous, time: previous ? draft.previousTime! : draft.time, plan })
         return
       }
       dialog.current!.close()
@@ -178,6 +269,38 @@ function Drafts({ status }: { status: RecoveryStatus }) {
       dialog.current!.close()
       addToast(`${t.exportError} ${String(error)}`, 'error')
     }
+  }
+
+  async function confirmReviewedExport() {
+    const shown = review
+    if (!shown) return
+    // Save the reviewed file itself; re-reading storage could pick up a newer revision.
+    const { file } = shown.plan
+    exportRequest.current++
+    setSavingReview(true)
+    const close = () => setReview((now) => (now === shown ? null : now))
+    try {
+      await saveExport(file)
+      close()
+    } catch (error) {
+      close()
+      dialog.current!.close()
+      addToast(`${t.exportError} ${String(error)}`, 'error')
+    } finally {
+      setSavingReview(false)
+    }
+  }
+
+  function reviewFor(draft: DraftInfo, previous: boolean) {
+    if (review?.draftId !== draft.id || review.previous !== previous) return null
+    return (
+      <LinkedExportReview
+        review={review}
+        saving={savingReview}
+        onExport={confirmReviewedExport}
+        onCancel={dismissReview}
+      />
+    )
   }
 
   return (
@@ -233,6 +356,7 @@ function Drafts({ status }: { status: RecoveryStatus }) {
             >
               {t.export}
             </button>
+            {reviewFor(draft, false)}
             {draft.journal?.length ? (
               <details>
                 <summary>{t.recent}</summary>
@@ -265,6 +389,7 @@ function Drafts({ status }: { status: RecoveryStatus }) {
                 >
                   {t.exportPrevious}
                 </button>
+                {reviewFor(draft, true)}
               </>
             )}
           </div>

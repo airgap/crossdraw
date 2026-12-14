@@ -192,8 +192,110 @@ async function previousRevision(id: string) {
   return previous
 }
 
+/**
+ * CROW-284: what one stored revision carries. Counts only, so a summary can never reveal
+ * artwork, layer IDs, file names, hashes or file handles.
+ */
+export type DraftAssets = {
+  /** Pixel buffers stored in the file (raster layers, warp sources, pattern images). */
+  pixelImages: number
+  /** Smart objects whose content lives entirely inside the file. */
+  embeddedImages: number
+  /** Smart objects linked to an outside file. The link itself never travels with a .crow. */
+  linkedImages: number
+  /** Linked smart objects with no stored copy: they look empty until relinked. */
+  linkedWithoutCopy: number
+  /** File access grants this device holds for exactly this revision. They stay on this device. */
+  heldAccess: number
+  colorProfile: boolean
+}
+
+export type DraftExport = Readonly<{ file: File; assets: Readonly<DraftAssets> }>
+
+type Walkable = {
+  type?: unknown
+  id?: unknown
+  sourceType?: unknown
+  embeddedData?: { data?: unknown }
+  linkedHash?: unknown
+  linkedPath?: unknown
+  mask?: unknown
+  children?: unknown
+  slotDefaultContent?: unknown
+  slotContent?: unknown
+}
+
+/** Reads the inventory from stored bytes only; never opens a file, asks for permission or uses the network. */
+export function inventoryDraft(bytes: ArrayBuffer, sources?: unknown): DraftAssets {
+  // parseDocument validates and migrates older formats without touching the open drawing's pixels.
+  const { document, chunks } = parseDocument(bytes)
+  const doc = document as unknown as {
+    artboards: { layers?: unknown; animation?: { cels?: unknown } }[]
+    symbols?: unknown
+    metadata: { iccProfile?: { data?: unknown } }
+  }
+  const embedded = new Set<string>()
+  const linked = new Map<string, Walkable>()
+  const visited = new Set<object>()
+  function list(layers: unknown) {
+    if (Array.isArray(layers)) for (const layer of layers) visit(layer)
+  }
+  function visit(value: unknown) {
+    if (!value || typeof value !== 'object' || visited.has(value)) return
+    visited.add(value)
+    const layer = value as Walkable
+    if (layer.type === 'smart-object' && typeof layer.id === 'string') {
+      if (layer.sourceType === 'linked') linked.set(layer.id, layer)
+      else embedded.add(layer.id)
+    }
+    visit(layer.mask)
+    list(layer.children)
+    list(layer.slotDefaultContent)
+    if (layer.slotContent && typeof layer.slotContent === 'object')
+      for (const content of Object.values(layer.slotContent)) list(content)
+  }
+  for (const board of doc.artboards) {
+    list(board.layers)
+    const cels = board.animation?.cels
+    if (cels && typeof cels === 'object') for (const layers of Object.values(cels)) list(layers)
+  }
+  if (Array.isArray(doc.symbols))
+    for (const symbol of doc.symbols) list((symbol as { layers?: unknown } | undefined)?.layers)
+
+  let linkedWithoutCopy = 0
+  let heldAccess = 0
+  for (const [id, layer] of linked) {
+    const data = layer.embeddedData?.data
+    if (typeof data !== 'string' || !data.length) linkedWithoutCopy++
+    // Older drafts have no source record; a damaged one must not count as access.
+    const binding: { file?: { name?: unknown }; hash?: unknown } | undefined =
+      sources instanceof Map ? sources.get(id) : undefined
+    if (
+      binding &&
+      typeof binding.hash === 'string' &&
+      binding.hash === layer.linkedHash &&
+      binding.file?.name === layer.linkedPath
+    )
+      heldAccess++
+  }
+  const profile = doc.metadata.iccProfile?.data
+  return {
+    pixelImages: Object.keys(chunks).length,
+    embeddedImages: embedded.size,
+    linkedImages: linked.size,
+    linkedWithoutCopy,
+    heldAccess,
+    colorProfile: profile instanceof Uint8Array && profile.byteLength > 0,
+  }
+}
+
+/** A draft without links keeps the one-click export; anything linked must be reviewed first. */
+export function linkWarningNeeded(assets: DraftAssets) {
+  return assets.linkedImages > 0 || assets.heldAccess > 0
+}
+
 // Recovery may fall back to a backup, but an export must match the selected revision.
-export async function exportDraft(draft: DraftInfo, previous = false): Promise<File | undefined> {
+export async function prepareDraftExport(draft: DraftInfo, previous = false): Promise<DraftExport | undefined> {
   let revision: Revision | undefined
   if (previous && !draft.memoryOnly)
     revision = await read<Revision | undefined>((store) => store.get(['previous', draft.id]))
@@ -204,11 +306,13 @@ export async function exportDraft(draft: DraftInfo, previous = false): Promise<F
       const store = db.transaction(STORE).objectStore(STORE)
       const current = store.get(['draft', draft.id])
       const metadata = store.get(['info', draft.id])
+      // Same transaction: the grants belong to these bytes, not to a later checkpoint.
+      const links = store.get(['sources', draft.id])
       await new Promise<void>((resolve, reject) => {
         store.transaction.oncomplete = () => resolve()
         store.transaction.onabort = () => reject(store.transaction.error)
       })
-      if (metadata.result) revision = { bytes: current.result, info: metadata.result }
+      if (metadata.result) revision = { bytes: current.result, info: metadata.result, sources: links.result }
     } finally {
       db.close()
     }
@@ -219,8 +323,15 @@ export async function exportDraft(draft: DraftInfo, previous = false): Promise<F
   if (expected !== undefined && expected !== revision.info.checksum) return
   if ((revision.info.documentId ?? revision.info.id) !== (draft.documentId ?? draft.id)) return
   checkRevision(revision)
+  const { bytes } = revision
   const title = revision.info.title.replace(/[\\/:*?"<>|\u202a-\u202e\u2066-\u2069]/gu, '_')
-  return new File([revision.bytes], `${title}.crow`, { type: 'application/x-crossdraw' })
+  // The summary and the file come from the same verified buffer, so a confirmation cannot apply to other bytes.
+  const file = new File([bytes], `${title}.crow`, { type: 'application/x-crossdraw' })
+  return Object.freeze({ file, assets: Object.freeze(inventoryDraft(bytes, revision.sources)) })
+}
+
+export async function exportDraft(draft: DraftInfo, previous = false): Promise<File | undefined> {
+  return (await prepareDraftExport(draft, previous))?.file
 }
 
 export async function restoreLastDocument(id?: string, previous = false): Promise<boolean> {
