@@ -117,6 +117,9 @@ impl Stamps {
     }
 
     fn pattern(&mut self, size: f32) -> &[f32] {
+        if self.dynamics.texture_depth == 0. {
+            return &[];
+        }
         let Some(kind) = self.dynamics.texture else {
             return &[];
         };
@@ -189,7 +192,8 @@ impl Stamps {
         if length < 0.5 {
             return false;
         }
-        let spacing = (f64::from(p.width) * f64::from(self.dynamics.spacing)).max(1.);
+        // Widen after the product so a decimal step like 20 × 0.2 lands at 4.
+        let spacing = f64::from(p.width * self.dynamics.spacing).max(1.);
         let mut distance = (spacing - self.remainder).max(0.);
         while distance <= length {
             let t = (distance / length) as f32;

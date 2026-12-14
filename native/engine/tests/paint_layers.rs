@@ -437,3 +437,42 @@ fn starting_off_the_page_does_not_pull_transparency_into_uniform_ink() {
         "An edge should not contribute transparent black"
     );
 }
+
+#[test]
+fn decimal_spacing_includes_contact_at_exact_step_and_zero_depth_leaves_no_texture() {
+    use crossdraw_engine::{Calibration, Dynamics, Texture};
+    let trail = |texture: Option<Texture>, depth: f32, dx: f32| {
+        let mut d = Drawing::new(48, 48).unwrap();
+        let layer = d.new_raster().unwrap();
+        d.set_brush(0x1a2543, 20.).unwrap();
+        let preset = Dynamics {
+            spacing: 0.2,
+            smoothing: 0.,
+            calibration: Calibration::Linear,
+            tilt_boost: 0.,
+            texture,
+            texture_scale: 100.,
+            texture_depth: depth,
+        };
+        d.begin_preset(
+            layer,
+            [20.5 + dx, 20.5, 1., 0., 0.],
+            PaintOptions::default(),
+            preset,
+        )
+        .unwrap();
+        d.push(24.5 + dx, 20.5, 1.);
+        assert!(d.end());
+        let result = d.layer_pixels(layer);
+        assert!(d.undo());
+        assert!(d.layer_pixels(layer).iter().all(|&c| c == 0));
+        assert!(d.redo());
+        assert_eq!(result, d.layer_pixels(layer));
+        result
+    };
+    for texture in [None, Some(Texture::Canvas)] {
+        let pixels = trail(texture, 100., 0.);
+        assert!(pixels[(20 * 48 + 33) * 4 + 3] > 0);
+    }
+    assert_eq!(trail(None, 0., 0.25), trail(Some(Texture::Brick), 0., 0.25));
+}
