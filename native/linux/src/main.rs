@@ -12,6 +12,7 @@ mod layer_copy;
 mod layers;
 mod lettering;
 mod mask;
+mod mixer;
 mod preferences;
 mod raster;
 mod tablet;
@@ -932,6 +933,14 @@ impl Widget for Shortcuts {
             }
             if !cancelled
                 && !self.editor.busy.peek()
+                && self.editor.tools.peek() == Some(transform::Mode::Mixer)
+            {
+                self.editor.tools.set(Some(transform::Mode::Adjustments));
+                self.editor.focus_paper.set(true);
+                return true;
+            }
+            if !cancelled
+                && !self.editor.busy.peek()
                 && matches!(
                     self.editor.tools.peek(),
                     Some(transform::Mode::RemoveFrames(_) | transform::Mode::FrameSettings)
@@ -1216,7 +1225,12 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
         let area = gravitas_ui::reactive::derived(move || {
             matches!(
                 tools.get(),
-                Some(transform::Mode::Area | transform::Mode::Lasso | transform::Mode::Hand)
+                Some(
+                    transform::Mode::Area
+                        | transform::Mode::Lasso
+                        | transform::Mode::Hand
+                        | transform::Mode::Mixer
+                )
             )
         });
         dynamic(move || {

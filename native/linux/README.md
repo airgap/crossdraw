@@ -45,6 +45,8 @@ Copy PNG or Ctrl+C puts the visible artwork on the Wayland clipboard with transp
 
 Choose FX to apply Invert, Desaturate, Threshold, Posterize, Brightness / contrast, Vibrance +50%, Exposure (±1 EV), Shadows / highlights or Photo filter to the selected layer. Vibrance boosts muted colors. Exposure raises or lowers brightness by one stop. In Shadows / highlights, enter a number from -100 to 100 for each percentage. Positive amounts lift shadows and darken highlights. Photo filter takes a six-digit hex color and a density from 0 to 100. Turn off Preserve luminosity to blend without correcting luminosity. Add effect appends one adjustment. Clear effects removes the stack. Each layer holds up to four adjustments. Save a .crow copy to retain them. PSD export renders the adjustments into each pixel layer.
 
+In FX, choose Channel mixer. The RGB mixer has one row per output channel. Each row gives the contributions of red, green and blue, in that order. A weight of 1 keeps the full input. The gray mixer sends a single weighted sum to all three channels. Black and white adjusts six hues from −200% to 300%. Choose Add effect to append a mixer. To change an existing RGB or gray mix in place, choose its effect number in the mixer menu and use Update mixer. Escape returns to FX without applying the fields.
+
 ## Frames
 
 Create the layers first. In Frames, enter a duration in milliseconds and choose Capture to append the current layer visibility and opacity. Edit visibility or opacity, then capture again. Capture shares artwork with the current frame. Changes to the underlying pixels, points and effects apply to every frame sharing the drawing. New layers use their own visibility and opacity on these frames.

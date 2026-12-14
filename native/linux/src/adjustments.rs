@@ -195,6 +195,7 @@ pub(super) fn controls(editor: Rc<Editor>, name: Element, count: usize) -> Eleme
         }
     });
     let apply = editor.clone();
+    let mix = editor.tools.clone();
     row((
         name,
         super::Spoken(
@@ -210,6 +211,8 @@ pub(super) fn controls(editor: Rc<Editor>, name: Element, count: usize) -> Eleme
         button(tr!("Add effect")).on_click(move || {
             apply.transform(|d, i| d.add_adjustment(i, apply.adjustments.adjustment()?))
         }),
+        button(tr!("Channel mixer…"))
+            .on_click(move || mix.set(Some(super::transform::Mode::Mixer))),
         button(tr!("Clear effects"))
             .disabled(count == 0)
             .on_click(move || editor.transform(|d, i| d.clear_adjustments(i))),

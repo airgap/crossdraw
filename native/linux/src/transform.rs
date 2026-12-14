@@ -20,6 +20,7 @@ pub(super) enum Mode {
     Lasso,
     Rename,
     Adjustments,
+    Mixer,
     Frames(Option<Rc<super::frames::Preview>>),
     FrameSettings,
     RemoveFrames(Option<usize>),
@@ -198,6 +199,9 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
         .single_line(true)
         .into_element()
         .style(|s| s.size.width = taffy::Dimension::length(110.));
+        if mode == Mode::Mixer {
+            return vec![super::mixer::controls(editor.clone(), name, &d, i)];
+        }
         if mode == Mode::Adjustments {
             return vec![super::adjustments::controls(
                 editor.clone(),

@@ -70,6 +70,9 @@ pub(super) fn edit_error(message: &str) -> &str {
         "This preview supports four adjustments per layer" => {
             "Esta versión admite cuatro ajustes por capa"
         }
+        "Choose black and white hue values from -200 to 300" => {
+            "Elige valores de blanco y negro de −200 a 300"
+        }
         _ => message,
     }
 }
@@ -96,6 +99,26 @@ macro_rules! translated {
 }
 
 macro_rules! es {
+    ("New RGB mixer") => {"Nueva mezcla RGB"};
+    ("New gray mixer") => {"Nueva mezcla gris"};
+    ("New black and white") => {"Nuevo blanco y negro"};
+    ("Channel mixer…") => {"Mezclar canales…"};
+    ("Red") => {"Rojo"};
+    ("Green") => {"Verde"};
+    ("Blue") => {"Azul"};
+    ("Gray") => {"Gris"};
+    ("Reds") => {"Rojos"};
+    ("Greens") => {"Verdes"};
+    ("Blues") => {"Azules"};
+    ("Cyans") => {"Cianes"};
+    ("Magentas") => {"Magentas"};
+    ("Yellows") => {"Amarillos"};
+    ("Input weights · Red / Green / Blue") => {"Pesos de entrada · Rojo / Verde / Azul"};
+    ("Hue adjustments · −200 to 300%") => {"Ajuste de tonos · de −200 a 300 %"};
+    ("Update mixer") => {"Actualizar mezcla"};
+    ("Choose the mixer again for this layer") => {"Vuelve a elegir la mezcla para esta capa"};
+    ("Enter finite numbers in the mixer") => {"Introduce números finitos en el mezclador"};
+    ("Back to FX") => {"Volver a efectos"};
     ("Hand and zoom (H)") => {"Mano y zoom (H)"};
     ("Zoom to selection") => {"Zoom a selección"};
     ("Zoom as a percentage of fit") => {"Zoom como porcentaje del ajuste"};

@@ -3091,3 +3091,138 @@ fn layer_opacity_reformatted_as_the_same_percentage_preserves_its_exact_value() 
     assert!(e.layer_copy.peek().is_none());
     assert!(std::fs::read(source).unwrap() == original);
 }
+
+fn choose_mixer(h: &mut Harness, n: usize, name: &str) {
+    click(h, "Channel mixer…");
+    click(h, "New RGB mixer");
+    for _ in 0..n {
+        h.key(Key::Named(NamedKey::Down), Modifiers::default());
+        h.frame();
+    }
+    h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+    h.frame();
+    assert_eq!(h.popup_count(), 0);
+    assert!(!disabled(h, name));
+}
+
+#[test]
+fn channel_mixer_edits_keep_other_effects_and_exact_history_on_reopen() {
+    use crossdraw_engine::Adjustment;
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "FX");
+    click(&mut h, "Add effect");
+    choose_mixer(&mut h, 1, "New RGB mixer");
+    replace_field(&mut h, "Red from Red", "NaN");
+    click(&mut h, "Add effect");
+    assert!(e.message.peek().contains("finite numbers"));
+    assert_eq!(e.drawing.borrow().adjustment_count(1), 1);
+    replace_field(&mut h, "Red from Red", "0");
+    replace_field(&mut h, "Red from Green", "0,25");
+    replace_field(&mut h, "Red from Blue", "0.75");
+    replace_field(&mut h, "Green from Red", "-0.1");
+    replace_field(&mut h, "Blue from Blue", "1.1");
+    click(&mut h, "Add effect");
+    let rgb = Adjustment::ChannelMatrix {
+        rows: [[0., 0.25, 0.75], [-0.1, 1., 0.], [0., 0., 1.1]],
+    };
+    assert_eq!(e.drawing.borrow().adjustment(1, 1), Some(rgb));
+    choose_mixer(&mut h, 2, "New gray mixer");
+    replace_field(&mut h, "Gray from Green", "0.4");
+    click(&mut h, "Add effect");
+    let gray = Adjustment::ChannelGray {
+        weights: [0.2126, 0.4, 0.0722],
+    };
+    assert_eq!(e.drawing.borrow().adjustment(1, 2), Some(gray));
+    let before = e.drawing.borrow().pixels().to_vec();
+    let depth = e.drawing.borrow().undo_len();
+    choose_mixer(&mut h, 4, "Edit RGB mixer 2");
+    click(&mut h, "Update mixer");
+    assert_eq!(e.drawing.borrow().undo_len(), depth);
+    choose_mixer(&mut h, 4, "Edit RGB mixer 2");
+    replace_field(&mut h, "Blue from Green", "-0.5");
+    click(&mut h, "Update mixer");
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    let changed = e.drawing.borrow().pixels().to_vec();
+    assert!(changed != before);
+    let rgb2 = Adjustment::ChannelMatrix {
+        rows: [[0., 0.25, 0.75], [-0.1, 1., 0.], [0., -0.5, 1.1]],
+    };
+    assert_eq!(e.drawing.borrow().adjustment(1, 1), Some(rgb2));
+    assert_eq!(e.drawing.borrow().adjustment(1, 2), Some(gray));
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().pixels() == before);
+    assert_eq!(e.drawing.borrow().adjustment(1, 1), Some(rgb));
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().pixels() == changed);
+    choose_mixer(&mut h, 5, "Edit gray mixer 3");
+    replace_field(&mut h, "Gray from Red", "0.28");
+    click(&mut h, "Update mixer");
+    assert_eq!(e.drawing.borrow().undo_len(), depth + 2);
+    let file = dir.path().join("Mixed.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(file.clone())));
+    assert!(!e.dirty.get());
+    let d = crate::open(&file).unwrap();
+    assert!(d.matches_project(&e.drawing.borrow()));
+    assert_eq!(d.adjustment_count(1), 3);
+    assert_eq!(d.adjustment(1, 0), Some(Adjustment::Invert));
+    assert_eq!(d.adjustment(1, 1), Some(rgb2));
+    assert_eq!(
+        d.adjustment(1, 2),
+        Some(Adjustment::ChannelGray {
+            weights: [0.28, 0.4, 0.0722]
+        })
+    );
+    assert_eq!(d.layer_rgb(1), Some(0x265ba0));
+    assert_eq!(d.adjustment_count(0), 0);
+}
+
+#[test]
+fn channel_mixer_hue_bounds_cancel_and_draft_recovery() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    let blank = e.drawing.borrow().pixels().to_vec();
+    click(&mut h, "FX");
+    choose_mixer(&mut h, 3, "New black and white");
+    replace_field(&mut h, "Yellows (%)", "301");
+    click(&mut h, "Add effect");
+    assert!(e.message.peek().contains("-200 to 300"));
+    assert!(!e.dirty.get());
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    choose_mixer(&mut h, 3, "New black and white");
+    for (label, value) in [
+        ("Reds", "-200"),
+        ("Yellows", "20"),
+        ("Greens", "300"),
+        ("Cyans", "-5"),
+        ("Blues", "25"),
+        ("Magentas", "15.25"),
+    ] {
+        replace_field(&mut h, &format!("{label} (%)"), value);
+    }
+    click(&mut h, "Add effect");
+    let bw = crossdraw_engine::Adjustment::BlackWhite {
+        reds: -200.,
+        yellows: 20.,
+        greens: 300.,
+        cyans: -5.,
+        blues: 25.,
+        magentas: 15.25,
+    };
+    assert_eq!(e.drawing.borrow().adjustment(1, 0), Some(bw));
+    let changed = e.drawing.borrow().pixels().to_vec();
+    assert!(changed != blank);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    assert_eq!(e.drawing.borrow().adjustment(1, 0), Some(bw));
+    assert!(e.drawing.borrow().pixels() == changed);
+    let mut h = mount(&e);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().pixels() == blank);
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(e.drawing.borrow().adjustment(1, 0), Some(bw));
+    assert!(e.drawing.borrow().pixels() == changed);
+}
