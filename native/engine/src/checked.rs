@@ -121,6 +121,7 @@ struct Budget {
 enum Keys {
     #[default]
     Fields,
+    Text,
     Overrides,
     Cels,
 }
@@ -168,7 +169,12 @@ impl<'de> Visitor<'de> for &mut Budget {
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
-        if value.len() > 128 {
+        let limit = if matches!(self.keys, Keys::Text) {
+            crossdraw_text::MAX_BYTES
+        } else {
+            128
+        };
+        if value.len() > limit {
             return Err(Error::custom("Unsupported project string"));
         }
         Ok(value.into())
@@ -188,7 +194,7 @@ impl<'de> Visitor<'de> for &mut Budget {
         let mut values = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             let left = match keys {
-                Keys::Fields => None,
+                Keys::Fields | Keys::Text => None,
                 Keys::Overrides => Some(&mut self.overrides),
                 Keys::Cels => Some(&mut self.cels),
             };
@@ -208,6 +214,7 @@ impl<'de> Visitor<'de> for &mut Budget {
             self.keys = match key.as_str() {
                 "layerVisibility" | "layerOpacity" => Keys::Overrides,
                 "cels" => Keys::Cels,
+                "text" => Keys::Text,
                 _ => Keys::Fields,
             };
             let value = map.next_value_seed(&mut *self)?;

@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-const HEADER: &[u8] = b"DESIGN\x03\0\0\0\0\0";
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const HEADER: &[u8] = b"DESIGN\x03\0\0\0\0\0";
+pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const UNSUPPORTED: &str = "This preview supports ink and full-canvas raster layers only";
 
 pub(super) fn now() -> Result<String, String> {

@@ -8,6 +8,8 @@ use effects::Effect;
 mod export;
 mod images;
 mod layers;
+mod lettering;
+pub use lettering::{list_text_layers, Lettering, TextLayerInfo};
 mod paint;
 mod psd;
 pub use paint::PaintOptions;

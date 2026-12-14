@@ -50,6 +50,10 @@ The [GPU compositor](gpu/README.md) runs independently of the host windows. The 
 
 ## Text and color tools
 
+Use [lettering.crow](fixtures/lettering.crow) to try text editing on a separate project copy. The engine and WebAssembly reader list unlocked text layers in uncompressed v3 files, including nested groups and multiple artboards. Select a layer by its board and layer IDs. Editing supports grapheme selection, replacement, Backspace, Undo and Redo. Export replaces only the selected string and payload length, then checks every decoded field and raster chunk against the expected edit. A fully undone copy retains the original bytes.
+
+The file limit is 16 MiB, with 8 MiB of uncompressed raster data and 64 KiB per text string. Locked layers, duplicate identifiers, separate animation cels, per-character styles and per-character transforms are excluded. Existing font, axis, alignment and text box settings stay in the project. Verify text fit and shaping in the full editor.
+
 The standalone text library shapes supplied fonts and edits grapheme selections. The example prints glyph positions. Pass font files in fallback order. Add --vertical to set vertical text. The drawing windows cannot insert text layers yet.
 
 ```sh

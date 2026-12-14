@@ -29,6 +29,7 @@ done
     printf '%s\n' '{"type":"module"}' > "$output/pkg/package.json"
     node check.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-effects.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-lettering.mjs "$output/pkg/crossdraw_wasm.js"
 )
 cd ..
 bun test tests/native-ink.test.ts

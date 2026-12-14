@@ -723,3 +723,47 @@ fn rect(x: &JsValue, y: &JsValue, w: &JsValue, h: &JsValue) -> Result<[u32; 4], 
         pixel_coordinate(h)?,
     ])
 }
+
+#[wasm_bindgen]
+pub struct LetteringCopy(crossdraw_engine::Lettering);
+
+#[wasm_bindgen]
+impl LetteringCopy {
+    pub fn layers(file: &[u8]) -> Result<Vec<JsValue>, String> {
+        Ok(crossdraw_engine::list_text_layers(file)?
+            .into_iter()
+            .map(|layer| JsValue::from_str(&format!("{} · {}", layer.name, layer.board_id)))
+            .collect())
+    }
+
+    #[wasm_bindgen(constructor)]
+    pub fn open(file: &[u8], index: &JsValue) -> Result<LetteringCopy, String> {
+        let layers = crossdraw_engine::list_text_layers(file)?;
+        let target = layers
+            .get(layer_index(index)?)
+            .ok_or("Choose an editable text layer")?;
+        crossdraw_engine::Lettering::open(file, &target.board_id, &target.layer_id)
+            .map(LetteringCopy)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn text(&self) -> String {
+        self.0.text().to_owned()
+    }
+
+    pub fn replace(&mut self, text: &JsValue) -> Result<bool, String> {
+        let text = text.as_string().ok_or("Expected text")?;
+        self.0.select(0..self.0.text().len())?;
+        self.0.replace_selection(&text)
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.0.undo()
+    }
+    pub fn redo(&mut self) -> bool {
+        self.0.redo()
+    }
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        self.0.export()
+    }
+}
