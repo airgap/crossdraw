@@ -166,6 +166,17 @@ impl LayerVisibility {
         !self.redo.is_empty()
     }
 
+    /// A host can restore selection to the layer affected by the next history step.
+    pub fn history_target(&self, redo: bool) -> Option<&VisibilityLayerInfo> {
+        let change = if redo {
+            self.redo.last()
+        } else {
+            self.undo.back()
+        }?;
+        let (Change::Visibility(index) | Change::Opacity(index, _)) = *change;
+        Some(&self.entries[index].info)
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(change) = self.undo.pop_back() else {
             return false;
@@ -952,6 +963,8 @@ mod tests {
         assert_eq!(cold.opacity("board", &p(LEAF)).unwrap(), Some(0.));
         assert_eq!(cold.save().unwrap(), saved);
         assert!(edit.undo());
+        assert_eq!(edit.history_target(false).unwrap().path, p(HIDDEN));
+        assert_eq!(edit.history_target(true).unwrap().path, p(LEAF));
         assert_eq!(edit.opacity("board", &p(LEAF)).unwrap(), Some(0.25));
         assert!(edit.visible("board", &p(HIDDEN)).unwrap());
         for bad in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
@@ -963,6 +976,8 @@ mod tests {
         assert!(edit.redo());
         assert_eq!(edit.save().unwrap(), saved);
         assert!(edit.undo() && edit.undo() && edit.undo());
+        assert!(edit.history_target(false).is_none());
+        assert_eq!(edit.history_target(true).unwrap().path, p(&["panel"]));
         assert!(!edit.is_modified());
         assert_eq!(edit.save().unwrap(), bytes);
     }
