@@ -101,7 +101,7 @@ fn run(dest: Option<&Path>, files: &[PathBuf]) -> bool {
         Ok(leftovers) => {
             for path in leftovers {
                 eprintln!(
-                    "An earlier interrupted import was left untouched: {}",
+                    "Possible interrupted import left untouched: {}",
                     path.display()
                 );
             }
@@ -239,8 +239,8 @@ fn absent(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Returns staging folders that earlier interrupted imports left for the same
-/// destination. They are reported and never modified.
+/// Volumes may fold case, so names can match more than one candidate
+/// destination. Report each candidate and leave it untouched.
 fn import(entries: &[Entry], dest: &Path) -> Result<Vec<PathBuf>, String> {
     let mut names = HashSet::new();
     for entry in entries {
@@ -325,12 +325,15 @@ fn import(entries: &[Entry], dest: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn interrupted(parent: &Path, prefix: &str) -> Result<Vec<PathBuf>, String> {
+    // Windows and default macOS volumes treat Out and out as one destination, so an
+    // earlier run under either spelling left copies for this one.
+    let prefix = prefix.to_lowercase();
     let mut found = Vec::new();
     for item in fs::read_dir(parent).map_err(|e| format!("{}: {e}", parent.display()))? {
         let item = item.map_err(|e| format!("{}: {e}", parent.display()))?;
         let name = item.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(prefix) && name.ends_with(".partial") {
+        let name = name.to_string_lossy().to_lowercase();
+        if name.starts_with(&prefix) && name.ends_with(".partial") {
             found.push(item.path());
         }
     }
@@ -642,6 +645,134 @@ mod tests {
         assert!(inventory(&folder)
             .unwrap_err()
             .contains("not a regular file"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn legacy_drafts_are_published_byte_for_byte() {
+        let root = scratch();
+        let mut sources = Vec::new();
+        for (version, paint) in [(1u8, false), (2, true)] {
+            let mut bytes = project(paint);
+            bytes[6] = version;
+            let path = root.join(format!("drafts/v{version}.crow"));
+            write(&path, &bytes);
+            let entry = inventory(&path).unwrap();
+            assert!(entry.verdict.is_ok(), "{:?}", entry.verdict);
+            sources.push((path, bytes));
+        }
+        let paths: Vec<_> = sources.iter().map(|(p, _)| p.clone()).collect();
+        let dest = root.join("out");
+
+        assert!(run(Some(&dest), &paths));
+        assert_eq!(listing(&dest), ["v1.crow", "v2.crow"]);
+        for (path, bytes) in &sources {
+            // A re-encoded copy would silently upgrade the draft's header to v3.
+            assert_eq!(
+                fs::read(dest.join(path.file_name().unwrap())).unwrap(),
+                *bytes
+            );
+            assert_eq!(fs::read(path).unwrap(), *bytes);
+        }
+        assert_eq!(listing(&root), ["drafts", "out"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn refuses_one_file_listed_under_two_spellings() {
+        let root = scratch();
+        let a = root.join("in/a.crow");
+        let bytes = project(false);
+        write(&a, &bytes);
+        let alias = root.join("in/../in/./a.crow");
+
+        let entries = [inventory(&a).unwrap(), inventory(&alias).unwrap()];
+        let err = import(&entries, &root.join("out")).unwrap_err();
+        assert!(err.contains("named a.crow"), "{err}");
+        assert!(!run(Some(&root.join("out")), &[a.clone(), alias]));
+        assert_eq!(listing(&root), ["in"]);
+        assert_eq!(listing(&root.join("in")), ["a.crow"]);
+        assert_eq!(fs::read(&a).unwrap(), bytes);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_import_under_other_case_is_reported() {
+        let root = scratch();
+        let a = root.join("in/a.crow");
+        write(&a, &project(false));
+        let earlier = root.join(".Out.crow-import-earlier.partial");
+        write(&earlier.join("a.crow"), b"partial");
+        let unrelated = root.join(".other.crow-import-earlier.partial");
+        write(&unrelated.join("a.crow"), b"other");
+
+        let leftovers = import(&[inventory(&a).unwrap()], &root.join("out")).unwrap();
+        assert_eq!(leftovers, [earlier.clone()]);
+        assert_eq!(fs::read(earlier.join("a.crow")).unwrap(), b"partial");
+        assert_eq!(fs::read(unrelated.join("a.crow")).unwrap(), b"other");
+        assert_eq!(
+            listing(&root),
+            [
+                ".Out.crow-import-earlier.partial",
+                ".other.crow-import-earlier.partial",
+                "in",
+                "out"
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn failed_import_leaves_earlier_interrupted_copies() {
+        let root = scratch();
+        let a = root.join("in/a.crow");
+        write(&a, &project(false));
+        let entries = [inventory(&a).unwrap()];
+        let changed = project(true);
+        write(&a, &changed);
+        let earlier = root.join(".out.crow-import-earlier.partial");
+        write(&earlier.join("a.crow"), b"partial");
+
+        let err = import(&entries, &root.join("out")).unwrap_err();
+        assert!(err.contains("changed after it was inventoried"), "{err}");
+        assert!(err.contains("Nothing was published"), "{err}");
+        assert_eq!(fs::read(earlier.join("a.crow")).unwrap(), b"partial");
+        assert_eq!(listing(&earlier), ["a.crow"]);
+        assert_eq!(listing(&root), [".out.crow-import-earlier.partial", "in"]);
+        assert_eq!(fs::read(&a).unwrap(), changed);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn oversized_file_is_hashed_whole_but_never_eligible() {
+        let root = scratch();
+        let big = root.join("big.crow");
+        // Past READ_LIMIT plus a read chunk, so only a truncated prefix is kept in memory.
+        let len = READ_LIMIT as usize + 200_000;
+        let mut bytes = b"DESIGN\x03\0\0\0\0\0".to_vec();
+        bytes.extend(((len - 16) as u32).to_le_bytes());
+        bytes.resize(len, 7);
+        write(&big, &bytes);
+
+        let (kept, read, _) = read_regular(&big).unwrap();
+        assert_eq!(read, len as u64);
+        assert!(
+            kept.len() as u64 <= READ_LIMIT + 64 * 1024,
+            "{}",
+            kept.len()
+        );
+
+        let entry = inventory(&big).unwrap();
+        assert_eq!(entry.len, len as u64);
+        let expected: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(entry.sha256, expected);
+        assert!(entry.verdict.is_err());
+        assert!(!run(Some(&root.join("out")), &[big.clone()]));
+        assert_eq!(listing(&root), ["big.crow"]);
+        assert_eq!(fs::read(&big).unwrap(), bytes);
         fs::remove_dir_all(&root).unwrap();
     }
 }
