@@ -11,7 +11,101 @@ final class RegionProbe {
         if (!condition) throw new AssertionError(message);
     }
 
+    private static void transforms() throws IOException {
+        int ox = 5, oy = 7;
+        // Distinct channels per pixel so swapped channels fail as well as misplaced pixels.
+        int[] colors = {0xd01020, 0x30e040, 0x5060f0, 0xf0a070, 0x80b0c0, 0x2090a0};
+        // Permuted by hand per Transform ordinal so the oracle cannot share a bug with the native mapping.
+        int[][] tables = {{2, 1, 0, 5, 4, 3}, {3, 4, 5, 0, 1, 2}, {3, 0, 4, 1, 5, 2}, {2, 5, 1, 4, 0, 3}};
+        byte[] psd = RasterProbe.flatPsd();
+        for (int i = 0; i < 6; i++) for (int c = 0; c < 3; c++) {
+            psd[40 + c * 64 * 48 + 64 * (oy + i / 3) + ox + i % 3] = (byte) (colors[i] >> (16 - 8 * c));
+        }
+        ByteBuffer rgba = ByteBuffer.allocateDirect(64 * 48 * 4);
+        try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
+            editor.decode(psd);
+            byte[] original = editor.png();
+            for (InkEngine.Transform t : InkEngine.Transform.values()) {
+                int op = t.ordinal();
+                boolean rotate = t == InkEngine.Transform.ROTATE_CLOCKWISE
+                    || t == InkEngine.Transform.ROTATE_COUNTERCLOCKWISE;
+                int ow = rotate ? 2 : 3, oh = rotate ? 3 : 2;
+                long before = editor.revision();
+                editor.transformRegion(0, ox, oy, 3, 2, op);
+                check(editor.revision() == before + 1, t + " was not a single edit");
+                editor.render(rgba);
+                for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) {
+                    int dx = x - ox, dy = y - oy, expected = 0x25c45aff;
+                    if (dx >= 0 && dy >= 0) {
+                        if (dx < ow && dy < oh) expected = colors[tables[op][dy * ow + dx]] << 8 | 0xff;
+                        else if (dx < 3 && dy < 2) expected = 0xffffffff;
+                    }
+                    check(rgba.getInt(4 * (64 * y + x)) == expected, t + " wrong at " + x + "," + y);
+                }
+                byte[] transformed = editor.png();
+                editor.undo();
+                check(Arrays.equals(original, editor.png()), t + " Undo failed");
+                editor.redo();
+                check(Arrays.equals(transformed, editor.png()), t + " Redo failed");
+                reopened.decode(editor.encode());
+                check(Arrays.equals(transformed, reopened.png()), t + " lost on reopen");
+                editor.undo();
+            }
+            String sourceId = editor.layerId(0);
+            int copy = editor.duplicateRegion(0, ox, oy, 3, 2);
+            check(editor.layerCount() == 2 && editor.isRaster(copy) && !sourceId.equals(editor.layerId(copy))
+                && Arrays.equals(original, editor.png()), "Region duplicate failed");
+            String copyId = editor.layerId(copy);
+            editor.undo();
+            check(editor.layerCount() == 1 && sourceId.equals(editor.layerId(0))
+                && Arrays.equals(original, editor.png()), "Region copy Undo lost source");
+            editor.redo();
+            check(editor.layerCount() == 2 && copyId.equals(editor.layerId(copy)), "Region copy Redo changed identity");
+            editor.toggleLayer(editor.layerIndex(sourceId));
+            editor.render(rgba);
+            for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) {
+                int dx = x - ox, dy = y - oy, expected = dx >= 0 && dx < 3 && dy >= 0 && dy < 2
+                    ? colors[3 * dy + dx] << 8 | 0xff : 0xffffffff;
+                check(rgba.getInt(4 * (64 * y + x)) == expected, "Duplicated region wrong at " + x + "," + y);
+            }
+            byte[] isolated = editor.png();
+            reopened.decode(editor.encode());
+            check(copyId.equals(reopened.layerId(copy)) && Arrays.equals(isolated, reopened.png()),
+                "Region copy lost isolation on reopen");
+            editor.addShape(InkEngine.Shape.LINE.ordinal(), 1, 1, 30, 20);
+            long revision = editor.revision();
+            byte[] prior = editor.png();
+            for (int layer : new int[]{0, 2}) {
+                try {
+                    editor.duplicateRegion(layer, ox, oy, 3, 2);
+                    throw new AssertionError("Copied a hidden or vector region");
+                } catch (IOException expected) {
+                    check(editor.layerCount() == 3 && editor.revision() == revision, "Rejected copy changed layers");
+                }
+                try {
+                    editor.transformRegion(layer, ox, oy, 3, 2, InkEngine.Transform.FLIP_HORIZONTAL.ordinal());
+                    throw new AssertionError("Transformed a hidden or vector region");
+                } catch (IOException expected) {
+                    check(editor.revision() == revision, "Rejected transform changed history");
+                }
+            }
+            try {
+                editor.transformRegion(copy, 4, 46, 3, 2, InkEngine.Transform.ROTATE_CLOCKWISE.ordinal());
+                throw new AssertionError("Off-page rotation accepted");
+            } catch (IOException expected) {
+                check(editor.revision() == revision && Arrays.equals(prior, editor.png()), "Rejected rotation changed pixels");
+            }
+            try {
+                editor.transformRegion(copy, ox, oy, 3, 2, -1);
+                throw new AssertionError("Unknown transform accepted");
+            } catch (IOException expected) {
+                check(editor.revision() == revision && Arrays.equals(prior, editor.png()), "Invalid op changed pixels");
+            }
+        }
+    }
+
     static void run(Path scratch) throws IOException {
+        transforms();
         try (InkEngine shapes = new InkEngine(); InkEngine reopened = new InkEngine()) {
             shapes.setBrush(0xb051f2, 12);
             for (int kind = 0; kind < 3; kind++) shapes.addShape(kind, 400, 350, 190, 220);

@@ -281,12 +281,28 @@ final class LayerPanel {
         }
     }
 
+    private enum Region {
+        MOVE(R.string.move_region, null), CLEAR(R.string.clear_region, null), COPY(R.string.copy_region, null),
+        FLIP_HORIZONTAL(R.string.flip_horizontal, InkEngine.Transform.FLIP_HORIZONTAL),
+        FLIP_VERTICAL(R.string.flip_vertical, InkEngine.Transform.FLIP_VERTICAL),
+        ROTATE_CLOCKWISE(R.string.rotate_clockwise, InkEngine.Transform.ROTATE_CLOCKWISE),
+        ROTATE_COUNTERCLOCKWISE(R.string.rotate_counterclockwise, InkEngine.Transform.ROTATE_COUNTERCLOCKWISE);
+
+        final int title;
+        final InkEngine.Transform transform;
+
+        Region(int title, InkEngine.Transform transform) {
+            this.title = title;
+            this.transform = transform;
+        }
+    }
+
     private void layerActions() {
-        boolean raster = engine.paintLayer >= 0 && engine.layerVisible(index);
-        String[] choices = raster
-            ? new String[]{activity.getString(R.string.rename), activity.getString(R.string.duplicate),
-                activity.getString(R.string.move_region), activity.getString(R.string.clear_region)}
-            : new String[]{activity.getString(R.string.rename), activity.getString(R.string.duplicate)};
+        Region[] regions = engine.paintLayer >= 0 && engine.layerVisible(index) ? Region.values() : new Region[0];
+        String[] choices = new String[2 + regions.length];
+        choices[0] = activity.getString(R.string.rename);
+        choices[1] = activity.getString(R.string.duplicate);
+        for (int i = 0; i < regions.length; i++) choices[i + 2] = activity.getString(regions[i].title);
         String layer = selected;
         new AlertDialog.Builder(activity).setTitle(R.string.layer_actions)
             .setNegativeButton(R.string.cancel, null)
@@ -300,7 +316,7 @@ final class LayerPanel {
                     } catch (IOException error) {
                         Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
                     }
-                } else regionDialog(layer, action == 2);
+                } else regionDialog(layer, regions[action - 2]);
             }).show();
     }
 
@@ -327,17 +343,23 @@ final class LayerPanel {
         });
     }
 
-    private void regionDialog(String layer, boolean move) {
+    private void regionDialog(String layer, Region action) {
+        boolean rotate = action == Region.ROTATE_CLOCKWISE || action == Region.ROTATE_COUNTERCLOCKWISE;
         int[] labels = {R.string.region_x, R.string.region_y, R.string.region_width,
             R.string.region_height, R.string.region_dx, R.string.region_dy};
         int[] ids = {R.id.region_x, R.id.region_y, R.id.region_width, R.id.region_height,
             R.id.region_dx, R.id.region_dy};
-        EditText[] fields = new EditText[move ? 6 : 4];
+        EditText[] fields = new EditText[action == Region.MOVE ? 6 : 4];
         LinearLayout form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
         TextView bounds = new TextView(activity);
         bounds.setText(activity.getString(R.string.region_bounds, engine.width(), engine.height()));
         form.addView(bounds);
+        if (rotate) {
+            TextView anchor = new TextView(activity);
+            anchor.setText(R.string.rotate_anchor);
+            form.addView(anchor);
+        }
         for (int i = 0; i < fields.length; i++) {
             LinearLayout row = new LinearLayout(activity);
             TextView label = new TextView(activity);
@@ -356,7 +378,7 @@ final class LayerPanel {
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(activity)
-            .setTitle(move ? R.string.move_region : R.string.clear_region)
+            .setTitle(action.title)
             .setView(scroll).setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.apply, null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -372,10 +394,27 @@ final class LayerPanel {
                 }
             }
             int x = values[0], y = values[1], width = values[2], height = values[3];
+            int roomX = engine.width() - x, roomY = engine.height() - y;
+            if (x < 0 || y < 0 || width <= 0 || height <= 0 || width > roomX || height > roomY) {
+                int invalid = x < 0 || roomX <= 0 ? 0 : y < 0 || roomY <= 0 ? 1 : width <= 0 || width > roomX ? 2 : 3;
+                fields[invalid].setError(activity.getString(R.string.region_invalid));
+                fields[invalid].requestFocus();
+                return;
+            }
+            if (rotate && (height > roomX || width > roomY)) {
+                EditText invalid = fields[height > roomX ? 3 : 2];
+                invalid.setError(activity.getString(R.string.rotation_invalid));
+                invalid.requestFocus();
+                return;
+            }
             try {
                 long revision = engine.revision();
-                if (move) engine.moveRegion(index, x, y, width, height, values[4], values[5]);
-                else engine.clearRegion(index, x, y, width, height);
+                switch (action) {
+                    case MOVE -> engine.moveRegion(index, x, y, width, height, values[4], values[5]);
+                    case CLEAR -> engine.clearRegion(index, x, y, width, height);
+                    case COPY -> selected = engine.layerId(engine.duplicateRegion(index, x, y, width, height));
+                    default -> engine.transformRegion(index, x, y, width, height, action.transform.ordinal());
+                }
                 if (engine.revision() != revision) changed.run();
                 dialog.dismiss();
             } catch (IOException error) {

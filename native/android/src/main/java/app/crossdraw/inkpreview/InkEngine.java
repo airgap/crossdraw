@@ -15,6 +15,7 @@ final class InkEngine implements AutoCloseable {
     private long handle;
     private long recovery;
     enum Tool { INK, PAINT, FILL, FILL_VISIBLE, SMUDGE }
+    enum Transform { FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE_CLOCKWISE, ROTATE_COUNTERCLOCKWISE }
     enum Shape { LINE, RECTANGLE, ELLIPSE }
     Shape shape;
     Tool tool = Tool.INK;
@@ -66,6 +67,8 @@ final class InkEngine implements AutoCloseable {
     native int duplicateLayer(int index) throws IOException;
     native void moveRegion(int index, int x, int y, int width, int height, int dx, int dy) throws IOException;
     native void clearRegion(int index, int x, int y, int width, int height) throws IOException;
+    native void transformRegion(int index, int x, int y, int width, int height, int op) throws IOException;
+    native int duplicateRegion(int index, int x, int y, int width, int height) throws IOException;
     native int pastePng(byte[] bytes) throws IOException;
     native int adjustmentCount(int index);
     native void addAdjustment(int index, int kind, int value, int contrast) throws IOException;

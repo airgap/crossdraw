@@ -1,4 +1,4 @@
-use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions};
+use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, SelectionTransform};
 use wasm_bindgen::prelude::*;
 
 // Passing a JS number directly to a Wasm integer parameter silently turns
@@ -558,6 +558,40 @@ impl Ink {
 
     pub fn duplicate_layer(&mut self, index: &JsValue) -> Result<usize, String> {
         self.0.duplicate_layer(layer_index(index)?)
+    }
+
+    pub fn duplicate_selection(
+        &mut self,
+        index: &JsValue,
+        x: &JsValue,
+        y: &JsValue,
+        w: &JsValue,
+        h: &JsValue,
+    ) -> Result<usize, String> {
+        self.0
+            .duplicate_selection(layer_index(index)?, rect(x, y, w, h)?)
+    }
+
+    pub fn transform_selection(
+        &mut self,
+        index: &JsValue,
+        x: &JsValue,
+        y: &JsValue,
+        w: &JsValue,
+        h: &JsValue,
+        op: &JsValue,
+    ) -> Result<Vec<u32>, String> {
+        let op = match op.as_string().as_deref() {
+            Some("flip-horizontal") => SelectionTransform::FlipHorizontal,
+            Some("flip-vertical") => SelectionTransform::FlipVertical,
+            Some("clockwise") => SelectionTransform::RotateClockwise,
+            Some("counterclockwise") => SelectionTransform::RotateCounterclockwise,
+            _ => return Err("Choose a selection flip or quarter turn".into()),
+        };
+        Ok(self
+            .0
+            .transform_selection(layer_index(index)?, rect(x, y, w, h)?, op)?
+            .to_vec())
     }
 
     pub fn copy_selection_png(

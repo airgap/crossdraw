@@ -1,5 +1,5 @@
 use crate::view::View;
-use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery};
+use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery, SelectionTransform};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 #[cfg(windows)]
@@ -214,6 +214,12 @@ pub enum Shape {
     Rectangle,
     Ellipse,
     Bezier,
+}
+
+#[derive(Clone, Copy)]
+pub enum SelectionAction {
+    Transform(SelectionTransform),
+    Copy,
 }
 
 pub struct Region {
@@ -474,6 +480,29 @@ impl Editor {
             self.drawing.cut_selection(i, region.rect)?;
         }
         self.dirty |= before != self.drawing.revision();
+        Ok(())
+    }
+
+    pub fn edit_selection(
+        &mut self,
+        rect: [u32; 4],
+        action: SelectionAction,
+    ) -> Result<(), String> {
+        if self.in_contact() {
+            return Err("Finish the current stroke first.".into());
+        }
+        let i = self.paint_target().ok_or("Select a visible paint layer.")?;
+        match action {
+            SelectionAction::Transform(op) => {
+                let before = self.drawing.revision();
+                self.drawing.transform_selection(i, rect, op)?;
+                self.dirty |= self.drawing.revision() != before;
+            }
+            SelectionAction::Copy => {
+                let copy = self.drawing.duplicate_selection(i, rect)?;
+                self.select_paint(copy);
+            }
+        }
         Ok(())
     }
 
@@ -1489,6 +1518,206 @@ mod tests {
         let copy = dir.0.join("layers.crow");
         s.save_copy(&copy)?;
         assert!(Editor::read(&copy)?.drawing.matches_project(&restored));
+        Ok(())
+    }
+
+    #[test]
+    fn selection_transforms_move_exact_pixels_clear_old_area_and_undo() -> Result<(), String> {
+        use SelectionAction::Transform;
+        use SelectionTransform::*;
+        let mut e = editor();
+        assert!(e
+            .edit_selection([0, 0, 3, 2], Transform(FlipHorizontal))
+            .is_err());
+        assert!(!e.dirty);
+        let original: Vec<u8> = (0..64 * 32u32)
+            .flat_map(|i| {
+                [
+                    (i % 64 * 3) as u8,
+                    (i / 64 * 7) as u8,
+                    90,
+                    (i % 64 + 100) as u8,
+                ]
+            })
+            .collect();
+        e.drawing.add_raster("Grid".into(), original.clone())?;
+        fn at(p: &[u8], x: u32, y: u32) -> [u8; 4] {
+            p[(y * 64 + x) as usize * 4..][..4].try_into().unwrap()
+        }
+        // The extra rows of a quarter turn land over existing ink.
+        fn over(src: [u8; 4], dst: [u8; 4]) -> [u8; 4] {
+            let s = u32::from(src[3]) * 255;
+            let d = u32::from(dst[3]) * (255 - u32::from(src[3]));
+            let a = s + d;
+            let channel =
+                |i: usize| ((u32::from(src[i]) * s + u32::from(dst[i]) * d + a / 2) / a) as u8;
+            [channel(0), channel(1), channel(2), ((a + 127) / 255) as u8]
+        }
+        type Source = fn(u32, u32) -> (u32, u32);
+        let cases: [(_, [u32; 2], Source); 4] = [
+            (FlipHorizontal, [4, 2], |c, r| (3 - c, r)),
+            (FlipVertical, [4, 2], |c, r| (c, 1 - r)),
+            (RotateClockwise, [2, 4], |c, r| (r, 1 - c)),
+            (RotateCounterclockwise, [2, 4], |c, r| (3 - r, c)),
+        ];
+        for (t, [w, h], source) in cases {
+            e.edit_selection([2, 3, 4, 2], Transform(t))?;
+            assert!(e.dirty);
+            let out = e.drawing.layer_pixels(0);
+            for y in 0..32 {
+                for x in 0..64 {
+                    let expected = if (2..2 + w).contains(&x) && (3..3 + h).contains(&y) {
+                        let (sx, sy) = source(x - 2, y - 3);
+                        let moved = at(&original, 2 + sx, 3 + sy);
+                        if y >= 5 {
+                            over(moved, at(&original, x, y))
+                        } else {
+                            moved
+                        }
+                    } else if (2..6).contains(&x) && (3..5).contains(&y) {
+                        [0; 4]
+                    } else {
+                        at(&original, x, y)
+                    };
+                    assert_eq!(at(&out, x, y), expected, "{x},{y}");
+                }
+            }
+            e.history(false);
+            assert_eq!(e.drawing.layer_pixels(0), original);
+            e.history(true);
+            assert_eq!(e.drawing.layer_pixels(0), out);
+            e.history(false);
+        }
+        let revision = e.drawing.revision();
+        assert!(e
+            .edit_selection([0, 28, 8, 2], Transform(RotateClockwise))
+            .is_err());
+        assert!(e
+            .edit_selection([60, 0, 2, 8], Transform(RotateCounterclockwise))
+            .is_err());
+        assert!(e
+            .edit_selection([62, 0, 4, 1], Transform(FlipHorizontal))
+            .is_err());
+        assert_eq!(e.drawing.revision(), revision);
+        assert_eq!(e.drawing.layer_pixels(0), original);
+        assert!(e.drawing.can_redo());
+        Ok(())
+    }
+
+    #[test]
+    fn selection_checkpoint_skips_identical_and_interrupted_edits() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let mut original = vec![0; 64 * 32 * 4];
+        original[..4].copy_from_slice(&[20, 40, 90, 255]);
+        s.editor
+            .drawing
+            .add_raster("Dot".into(), original.clone())?;
+        s.save_copy(&dir.0.join("dot.crow"))?;
+        let rotate = SelectionAction::Transform(SelectionTransform::RotateClockwise);
+        let before = s.editor.drawing.revision();
+        s.edit(|e| e.edit_selection([0, 0, 1, 1], rotate))?;
+        let page = s.editor.page(64, 64);
+        s.editor
+            .pointer(1, true, false, &page, &[sample(20, 1024)])?;
+        for action in [rotate, SelectionAction::Copy] {
+            assert!(s.edit(|e| e.edit_selection([0, 0, 1, 2], action)).is_err());
+        }
+        assert!(s.editor.in_contact());
+        s.editor.cancel();
+        assert_eq!(s.editor.drawing.revision(), before);
+        assert!(!s.editor.dirty && s.recovery.restore()?.is_none());
+        s.edit(|e| e.edit_selection([0, 0, 1, 2], rotate))?;
+        drop(s);
+        let (mut restored, _) = Session::launch(&dir.0, std::iter::empty())?;
+        assert!(restored.recovered);
+        let rotated = restored.editor.drawing.layer_pixels(0);
+        assert_eq!(&rotated[..8], &[0, 0, 0, 0, 20, 40, 90, 255]);
+        restored.editor.history(false);
+        assert_eq!(restored.editor.drawing.layer_pixels(0), original);
+        restored.editor.history(true);
+        let path = dir.0.join("rotated.crow");
+        restored.save_copy(&path)?;
+        assert_eq!(Editor::read(&path)?.drawing.layer_pixels(0), rotated);
+        Ok(())
+    }
+
+    #[test]
+    fn copied_selection_becomes_transparent_layer_that_recovers_and_saves() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let source: Vec<u8> = (0..64 * 32u32)
+            .flat_map(|i| {
+                [
+                    (i % 64 * 3) as u8,
+                    40,
+                    (i / 64 * 7) as u8,
+                    (i % 64 + 100) as u8,
+                ]
+            })
+            .collect();
+        s.editor
+            .drawing
+            .add_raster("Source".into(), source.clone())?;
+        s.save_copy(&dir.0.join("source.crow"))?;
+        for bad in [[62, 0, 3, 1], [0, 0, 0, 4], [0, 31, 1, 2]] {
+            assert!(s
+                .edit(|e| e.edit_selection(bad, SelectionAction::Copy))
+                .is_err());
+        }
+        assert_eq!(s.editor.drawing.layer_count(), 1);
+        assert!(!s.editor.dirty && s.recovery.restore()?.is_none());
+        s.edit(|e| e.edit_selection([5, 7, 3, 2], SelectionAction::Copy))?;
+        assert_eq!(s.editor.drawing.layer_count(), 2);
+        assert_eq!(
+            (s.editor.selected_layer(), s.editor.tool),
+            (Some(1), Tool::Paint)
+        );
+        assert!(s.editor.dirty);
+        assert_eq!(s.editor.drawing.layer_pixels(0), source);
+        let copy = s.editor.drawing.layer_pixels(1);
+        assert_eq!(copy[(7 * 64 + 5) * 4 + 3], 105);
+        for (i, (a, b)) in copy.chunks_exact(4).zip(source.chunks_exact(4)).enumerate() {
+            let inside = (5..8).contains(&(i % 64)) && (7..9).contains(&(i / 64));
+            assert_eq!(a, if inside { b } else { &[0; 4][..] }, "{i}");
+        }
+        let mut restored = s.recovery.restore()?.unwrap();
+        assert!(restored.matches_project(&s.editor.drawing));
+        assert!(restored.undo());
+        assert_eq!(restored.layer_count(), 1);
+        assert!(restored.redo());
+        assert_eq!(restored.layer_pixels(1), copy);
+        for (redo, count) in [(false, 1), (true, 2)] {
+            s.edit(|e| {
+                e.history(redo);
+                Ok(())
+            })?;
+            assert_eq!(s.editor.drawing.layer_count(), count);
+            assert_eq!(s.editor.drawing.layer_pixels(0), source);
+        }
+        assert_eq!(s.editor.drawing.layer_pixels(1), copy);
+        assert_eq!(s.editor.selected_layer(), Some(1));
+        s.edit(|e| e.layer(LayerAction::Pick(0)))?;
+        s.edit(|e| e.layer(LayerAction::Toggle))?;
+        let revision = s.editor.drawing.revision();
+        assert!(s
+            .edit(|e| e.edit_selection([5, 7, 3, 2], SelectionAction::Copy))
+            .is_err());
+        assert!(s
+            .edit(|e| e.edit_selection(
+                [5, 7, 3, 2],
+                SelectionAction::Transform(SelectionTransform::FlipVertical)
+            ))
+            .is_err());
+        assert_eq!(s.editor.drawing.revision(), revision);
+        assert_eq!(s.editor.drawing.layer_count(), 2);
+        let path = dir.0.join("copied.crow");
+        s.save_copy(&path)?;
+        assert!(!s.editor.dirty && s.recovery.restore()?.is_none());
+        let reopened = Editor::read(&path)?;
+        assert!(reopened.drawing.matches_project(&s.editor.drawing));
+        assert_eq!(reopened.drawing.layer_pixels(1), copy);
+        assert_eq!(reopened.drawing.layer_visible(0), Some(false));
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery};
+use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery, SelectionTransform};
 use jni::objects::{JByteBuffer, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
@@ -736,6 +736,15 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_framePixels(
     });
 }
 
+fn region(x: jint, y: jint, width: jint, height: jint) -> Result<[u32; 4]> {
+    Ok([
+        x.try_into()?,
+        y.try_into()?,
+        width.try_into()?,
+        height.try_into()?,
+    ])
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_moveRegion(
     env: JNIEnv,
@@ -749,17 +758,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_moveRegion(
     dy: jint,
 ) {
     with_drawing(&env, owner, |d| {
-        d.move_selection(
-            index as usize,
-            [
-                x.try_into()?,
-                y.try_into()?,
-                width.try_into()?,
-                height.try_into()?,
-            ],
-            dx,
-            dy,
-        )?;
+        d.move_selection(index as usize, region(x, y, width, height)?, dx, dy)?;
         Ok(())
     });
 }
@@ -775,17 +774,51 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_clearRegion(
     height: jint,
 ) {
     with_drawing(&env, owner, |d| {
-        d.cut_selection(
-            index as usize,
-            [
-                x.try_into()?,
-                y.try_into()?,
-                width.try_into()?,
-                height.try_into()?,
-            ],
-        )?;
+        d.cut_selection(index as usize, region(x, y, width, height)?)?;
         Ok(())
     });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_transformRegion(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+    op: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        let transform = match op {
+            0 => SelectionTransform::FlipHorizontal,
+            1 => SelectionTransform::FlipVertical,
+            2 => SelectionTransform::RotateClockwise,
+            3 => SelectionTransform::RotateCounterclockwise,
+            _ => return Err("Invalid selection transform".into()),
+        };
+        d.transform_selection(index.try_into()?, region(x, y, width, height)?, transform)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_duplicateRegion(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        Ok(
+            d.duplicate_selection(index.try_into()?, region(x, y, width, height)?)?
+                .try_into()?,
+        )
+    })
 }
 
 #[no_mangle]

@@ -360,12 +360,24 @@ impl Editor {
             self.drawing.borrow_mut().undo()
         };
         if changed {
-            self.checkpoint(selected);
+            let selected = if self.tools.peek() == Some(transform::Mode::Area) {
+                self.geometry
+                    .restore(&self.drawing.borrow(), redo)
+                    .or(selected)
+            } else {
+                selected
+            };
+            self.persist(selected);
             self.refresh();
         }
     }
 
     fn checkpoint(&self, selected: Option<String>) {
+        self.record_other_edit();
+        self.persist(selected);
+    }
+
+    fn persist(&self, selected: Option<String>) {
         // A signal update can immediately re-read the drawing through the mounted list.
         let drawing = self.drawing.borrow();
         if matches!(
@@ -784,44 +796,23 @@ fn toolbar_style(s: &mut taffy::Style) {
     s.flex_shrink = 0.;
 }
 
-fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 'static) -> Element {
-    let history = |redo: bool| {
-        let inspect = editor.clone();
-        let action = editor.clone();
-        button(if redo { "Redo" } else { "Undo" })
-            .disabled(Prop::compute(move || {
-                inspect.revision.get();
-                let d = inspect.drawing.borrow();
-                inspect.busy.get() || if redo { !d.can_redo() } else { !d.can_undo() }
-            }))
-            .on_click(move || action.history(redo))
-    };
-    let disabled = || {
-        let state = editor.clone();
-        Prop::compute(move || {
-            state.revision.get();
-            state.busy.get() || state.owner.get().is_some()
-        })
-    };
-    let file_button = |action| {
-        let state = editor.clone();
-        let choose = choose.clone();
-        move || state.choose(action, true, &*choose)
-    };
-    let closing = editor.clone();
-    let opening = editor.discard.clone();
-    let discard = editor.discard.clone();
+fn history_button(editor: &Rc<Editor>, redo: bool) -> Element {
+    let inspect = editor.clone();
+    let action = editor.clone();
+    button(if redo { "Redo" } else { "Undo" })
+        .disabled(Prop::compute(move || {
+            inspect.revision.get();
+            let d = inspect.drawing.borrow();
+            inspect.busy.get() || if redo { !d.can_redo() } else { !d.can_undo() }
+        }))
+        .on_click(move || action.history(redo))
+        .into_element()
+}
+
+fn brush_controls(editor: &Rc<Editor>) -> Element {
     let color = editor.color.clone();
     let diameter = editor.diameter.clone();
-    use gravitas_ui::widgets::{MenuItem, menu};
-    let open = signal(false);
-    let trigger = open.clone();
-    let rename = editor.clone();
-    let duplicate = editor.clone();
-    let presets = editor.tools.clone();
-    let shapes = editor.clone();
-    let area = editor.clone();
-    let brush = row((
+    row((
         label("Ink"),
         text_field(editor.color.clone())
             .label("Ink hex color")
@@ -855,10 +846,49 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         toggle("Erase whole strokes", editor.eraser.clone())
             .into_element()
             .tooltip("Erase pixels on a paint layer or whole strokes in vector mode (E)"),
-        history(false),
-        history(true),
+        history_button(editor, false),
+        history_button(editor, true),
     ))
-    .style(toolbar_style);
+    .style(toolbar_style)
+}
+
+fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 'static) -> Element {
+    let disabled = || {
+        let state = editor.clone();
+        Prop::compute(move || {
+            state.revision.get();
+            state.busy.get() || state.owner.get().is_some()
+        })
+    };
+    let file_button = |action| {
+        let state = editor.clone();
+        let choose = choose.clone();
+        move || state.choose(action, true, &*choose)
+    };
+    let closing = editor.clone();
+    let opening = editor.discard.clone();
+    let discard = editor.discard.clone();
+    use gravitas_ui::widgets::{MenuItem, menu};
+    let open = signal(false);
+    let trigger = open.clone();
+    let rename = editor.clone();
+    let duplicate = editor.clone();
+    let presets = editor.tools.clone();
+    let shapes = editor.clone();
+    let area = editor.clone();
+    let brush = {
+        let editor = editor.clone();
+        let tools = editor.tools.clone();
+        let area =
+            gravitas_ui::reactive::derived(move || tools.get() == Some(transform::Mode::Area));
+        dynamic(move || {
+            if area.get() {
+                vec![]
+            } else {
+                vec![brush_controls(&editor)]
+            }
+        })
+    };
     let requested = editor.clone();
     let add = editor.clone();
     let copy = editor.clone();
@@ -1028,7 +1058,7 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         } else if mode == Some(transform::Mode::Frames(None)) {
             format!("{message} · Preview uses captured visibility and opacity · Editing uses the original layers")
         } else if mode == Some(transform::Mode::Area) {
-            format!("{message} · Move shifts paint pixels inside the fixed selection · Clear and move require visible paint")
+            format!("{message} · Drag a box on visible paint · Move keeps the box fixed · Rotate keeps its top-left corner")
         } else if mode == Some(transform::Mode::Shape) {
             format!("{message} · Drag a box then choose a shape to add an ink layer")
         } else if mode.is_some() {

@@ -280,6 +280,12 @@ impl Drawing {
 
     pub fn duplicate_layer(&mut self, index: usize) -> Result<usize, String> {
         self.check_layer(index)?;
+        let copy = self.duplicate_of(index)?;
+        self.apply_layer_edit(Edit::Restore(vec![(index + 1, copy)]));
+        Ok(index + 1)
+    }
+
+    pub(super) fn duplicate_of(&self, index: usize) -> Result<Stroke, String> {
         let source = &self.strokes[index];
         let (count, points, travel) = super::timeline::usage(
             self.strokes[..=index]
@@ -312,8 +318,7 @@ impl Drawing {
         } else {
             self.next_name("Copy")
         };
-        self.apply_layer_edit(Edit::Restore(vec![(index + 1, copy)]));
-        Ok(index + 1)
+        Ok(copy)
     }
 
     pub fn new_raster(&mut self) -> Result<usize, String> {

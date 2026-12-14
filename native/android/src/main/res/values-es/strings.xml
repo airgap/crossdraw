@@ -153,6 +153,14 @@
     <string name="duplicate">Duplicar capa</string>
     <string name="move_region">Mover región</string>
     <string name="clear_region">Borrar región</string>
+    <string name="copy_region">Copiar región a una capa nueva</string>
+    <string name="flip_horizontal">Voltear región horizontalmente</string>
+    <string name="flip_vertical">Voltear región verticalmente</string>
+    <string name="rotate_clockwise">Girar región 90° a la derecha</string>
+    <string name="rotate_counterclockwise">Girar región 90° a la izquierda</string>
+    <string name="rotate_anchor">La esquina superior izquierda queda fija. El ancho y el alto se intercambian.</string>
+    <string name="region_invalid">Indica una región no vacía dentro del lienzo.</string>
+    <string name="rotation_invalid">La región girada debe caber en el lienzo.</string>
     <string name="region_x">Izquierda (px)</string>
     <string name="region_y">Arriba (px)</string>
     <string name="region_width">Ancho (px)</string>

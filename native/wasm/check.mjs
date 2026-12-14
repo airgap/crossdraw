@@ -781,6 +781,47 @@ assert.ok(reel.redo())
 assert.equal(reel.frame_count(), 0)
 reel.free()
 
+const parts = new Ink(pastedProject)
+for (const value of invalid) {
+  assert.throws(() => parts.duplicate_selection(value, 0, 0, 1, 1))
+  assert.throws(() => parts.transform_selection(top, 0, value, 1, 1, 'clockwise'))
+}
+assert.throws(() => parts.transform_selection(top, 0, 0, 2, 1, 'unknown'))
+assert.throws(() => parts.transform_selection(top, 0, parts.height - 1, 2, 1, 'clockwise'))
+assert.deepEqual(parts.layer_pixels(top), swatchLayer)
+const part = parts.duplicate_selection(top, 0, 0, 1, 1)
+const isolated = blank.slice()
+isolated.set(swatch.slice(0, 4))
+assert.equal(part, top + 1)
+assert.deepEqual(parts.layer_pixels(part), isolated)
+assert.ok(parts.undo())
+assert.equal(parts.layer_count(), part)
+assert.ok(parts.redo())
+assert.deepEqual(parts.layer_pixels(part), isolated)
+for (const [op, first, second, w, h] of [
+  ['flip-horizontal', 4, 0, 2, 1],
+  ['flip-vertical', 4 * parts.width, 4 * parts.width + 4, 2, 2],
+  ['clockwise', 0, 4 * parts.width, 1, 2],
+  ['counterclockwise', 4 * parts.width, 0, 1, 2],
+]) {
+  const before = parts.layer_pixels(top)
+  const expected = blank.slice()
+  expected.set(swatch.slice(0, 4), first)
+  expected.set(swatch.slice(4), second)
+  assert.deepEqual([...parts.transform_selection(top, 0, 0, 2, op === 'flip-vertical' ? 2 : 1, op)], [0, 0, w, h])
+  assert.deepEqual(parts.layer_pixels(top), expected)
+  assert.ok(parts.undo())
+  assert.deepEqual(parts.layer_pixels(top), before)
+  assert.ok(parts.redo())
+  const reopened = new Ink(parts.save())
+  assert.deepEqual(reopened.layer_pixels(top), expected)
+  assert.deepEqual(reopened.layer_pixels(part), isolated)
+  reopened.free()
+  assert.ok(parts.undo())
+}
+parts.free()
+console.log('Selection transforms, isolated copy, exact RGBA, history and reopen passed')
+
 const shapes = new Ink(pastedProject)
 for (const [kind, points] of [
   ['line', [10, 10, 34, 45]],

@@ -1,10 +1,11 @@
 mod dialog;
 mod presets;
 use crate::editor::{
-    Editor, Format, FrameAction, LayerAction, Page, Region, Sample, Session, Shape, Tool,
+    Editor, Format, FrameAction, LayerAction, Page, Region, Sample, SelectionAction, Session,
+    Shape, Tool,
 };
 use crate::transform::Transform;
-use crossdraw_engine::{Adjustment, Blend, Drawing};
+use crossdraw_engine::{Adjustment, Blend, Drawing, SelectionTransform};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::OsString,
@@ -53,6 +54,27 @@ const DUPLICATE: usize = 20;
 const REGION_MOVE: usize = 21;
 const REGION_CLEAR: usize = 22;
 const REGION_PNG: usize = 23;
+const REGION_FIRST: usize = 24;
+const REGION_LAST: usize = 28;
+const REGION_ACTIONS: [(SelectionAction, &str); REGION_LAST - REGION_FIRST + 1] = [
+    (
+        SelectionAction::Transform(SelectionTransform::FlipHorizontal),
+        "Flip &horizontally",
+    ),
+    (
+        SelectionAction::Transform(SelectionTransform::FlipVertical),
+        "Flip &vertically",
+    ),
+    (
+        SelectionAction::Transform(SelectionTransform::RotateClockwise),
+        "Rotate 90° &clockwise",
+    ),
+    (
+        SelectionAction::Transform(SelectionTransform::RotateCounterclockwise),
+        "Rotate 90° countercloc&kwise",
+    ),
+    (SelectionAction::Copy, "Copy to &new layer"),
+];
 const NEW_RASTER: usize = 30;
 const PAINT: usize = 31;
 const PIXEL_ERASE: usize = 32;
@@ -819,6 +841,15 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
     ] {
         menu_text(menu, if enabled { MF_STRING } else { MF_GRAYED }, id, label)?;
     }
+    let rectangle = "&Transform or copy rectangle";
+    if raster {
+        let actions = submenu(menu, rectangle)?;
+        for (i, (_, label)) in REGION_ACTIONS.iter().enumerate() {
+            menu_text(actions, MF_STRING, REGION_FIRST + i, &format!("{label}…"))?;
+        }
+    } else {
+        menu_text(menu, MF_GRAYED, 0, rectangle)?;
+    }
     for (id, enabled, label) in commands {
         let mut flags = if enabled { MF_ENABLED } else { MF_GRAYED };
         if id == VISIBILITY && visible {
@@ -1320,6 +1351,26 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         })?,
         NEW_RASTER => edit(Editor::new_raster)?,
         DUPLICATE => edit(|e| e.layer(LayerAction::Duplicate))?,
+        REGION_FIRST..=REGION_LAST => {
+            if with_editor(|e| e.in_contact()) {
+                return Ok(());
+            }
+            let (action, title) = REGION_ACTIONS[id - REGION_FIRST];
+            let (w, h) = with_editor(|e| (e.drawing.width(), e.drawing.height()));
+            let hint = match action {
+                SelectionAction::Transform(
+                    SelectionTransform::RotateClockwise
+                    | SelectionTransform::RotateCounterclockwise,
+                ) => "Keep top left. Swap width and height.",
+                SelectionAction::Copy => "Keep the same position.",
+                _ => "Measure from the top left.",
+            };
+            let label = format!("x, y, width, height in pixels ({w} × {h}). {hint}");
+            dialog::edit_prompt(hwnd, &title.replace('&', ""), &label, "", |input| {
+                let region = Region::parse(input, false)?;
+                edit(|e| e.edit_selection(region.rect, action))
+            })?;
+        }
         RENAME | REGION_MOVE | REGION_CLEAR | REGION_PNG => {
             if with_editor(|e| e.in_contact()) {
                 return Ok(());

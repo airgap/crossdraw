@@ -970,6 +970,141 @@ fn rectangular_clipboard_clear_and_shift_undo_exactly() {
 }
 
 #[test]
+fn select_area_tracks_transformed_pixels_box_and_copy_through_history_and_reopen() {
+    let mut d = Drawing::new(128, 96).unwrap();
+    let marker = [12, 56, 78, 129];
+    let pixels = |x: usize, y: usize, outside| {
+        let mut p = vec![0; 128 * 96 * 4];
+        let offset = 4 * (128 * y + x);
+        p[offset..offset + 4].copy_from_slice(&marker);
+        if outside {
+            p[..4].copy_from_slice(&[224, 35, 74, 255]);
+        }
+        p
+    };
+    let original = pixels(35, 29, true);
+    d.add_raster("Pattern".into(), original.clone()).unwrap();
+    let (dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    tool(&mut h, 3);
+    let rect = || e.geometry.selection(&e.drawing.borrow()).unwrap();
+    let before = [32, 24, 64, 48];
+    let rotated = [32, 24, 48, 64];
+    assert_eq!(rect(), before);
+    for (name, x, y, bounds) in [
+        ("Flip horizontal", 92, 29, before),
+        ("Flip vertical", 35, 66, before),
+        ("90° right", 74, 27, rotated),
+        ("90° left", 37, 84, rotated),
+    ] {
+        assert!(!disabled(&mut h, name));
+        click(&mut h, name);
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        assert_eq!(rect(), bounds);
+        let target = pixels(x, y, true);
+        assert!(e.drawing.borrow().layer_pixels(0) == target, "{name}");
+        ctrl(&mut h, Key::Char('z'));
+        assert_eq!(rect(), before);
+        assert!(e.drawing.borrow().layer_pixels(0) == original);
+        ctrl(&mut h, Key::Char('y'));
+        assert_eq!(rect(), bounds);
+        assert!(e.drawing.borrow().layer_pixels(0) == target);
+        ctrl(&mut h, Key::Char('z'));
+    }
+    click(&mut h, "90° left");
+    click(&mut h, "Copy to layer");
+    let selected = || e.layers.index(&e.drawing.borrow());
+    assert_eq!(selected(), Some(1));
+    let copied = e.layers.selected_id(&e.drawing.borrow()).unwrap();
+    assert!(e.drawing.borrow().layer_pixels(0) == pixels(37, 84, true));
+    assert!(e.drawing.borrow().layer_pixels(1) == pixels(37, 84, false));
+    assert!(h.find("Hide").y + h.find("Hide").h <= h.find("Drawing").h);
+    click(&mut h, "Hide");
+    assert_eq!(e.drawing.borrow().layer_visible(1), Some(false));
+    assert!(disabled(&mut h, "Copy to layer"));
+    ctrl(&mut h, Key::Char('z'));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(selected(), Some(0));
+    assert_eq!(rect(), rotated);
+    assert_eq!(e.drawing.borrow().layer_count(), 1);
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(rect(), before);
+    assert!(e.drawing.borrow().layer_pixels(0) == original);
+    ctrl(&mut h, Key::Char('y'));
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(rect(), rotated);
+    assert_eq!(e.layers.selected_id(&e.drawing.borrow()), Some(copied));
+    click(&mut h, "Flip vertical");
+    assert!(!e.drawing.borrow().can_redo());
+    assert!(e.drawing.borrow().layer_pixels(0) == pixels(37, 84, true));
+    assert!(e.drawing.borrow().layer_pixels(1) == pixels(37, 27, false));
+    let path = dir.path().join("selected.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    assert!(!e.dirty.get());
+    let reopened = crate::open(&path).unwrap();
+    assert!(reopened.matches_project(&e.drawing.borrow()));
+    assert!(reopened.layer_pixels(1) == pixels(37, 27, false));
+}
+
+#[test]
+fn select_area_requires_visible_paint_and_refuses_invalid_boxes_without_edits() {
+    let (_dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    tool(&mut h, 3);
+    let actions = [
+        "Flip horizontal",
+        "Flip vertical",
+        "90° left",
+        "90° right",
+        "Copy to layer",
+    ];
+    assert!(!disabled(&mut h, "Copy area"));
+    for name in actions {
+        assert!(disabled(&mut h, name));
+    }
+    click(&mut h, "+ Paint");
+    tool(&mut h, 3);
+    click(&mut h, "Hide");
+    for name in actions {
+        assert!(disabled(&mut h, name));
+    }
+    click(&mut h, "Show");
+    e.busy.set(true);
+    h.frame();
+    for name in actions {
+        assert!(disabled(&mut h, name));
+    }
+    e.busy.set(false);
+    h.frame();
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "90° right");
+    assert_eq!(
+        e.geometry.selection(&e.drawing.borrow()).unwrap(),
+        [32, 24, 48, 64]
+    );
+    click(&mut h, "90° left");
+    assert_eq!(
+        e.geometry.selection(&e.drawing.borrow()).unwrap(),
+        [32, 24, 64, 48]
+    );
+    replace_field(&mut h, "End X", "32");
+    click(&mut h, "Copy to layer");
+    assert!(e.message.peek().contains("nonempty"));
+    replace_field(&mut h, "End X", "97.5");
+    click(&mut h, "Flip horizontal");
+    assert!(e.message.peek().contains("whole pixel"));
+    replace_field(&mut h, "End X", "128");
+    click(&mut h, "90° right");
+    assert!(e.message.peek().contains("rotated selection"));
+    assert_eq!(
+        e.geometry.selection(&e.drawing.borrow()).unwrap(),
+        [32, 24, 96, 48]
+    );
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert_eq!(e.drawing.borrow().layer_count(), 3);
+}
+
+#[test]
 fn editable_ink_frames_copy_select_recover_and_reopen_independently() {
     let (dir, e) = test_editor(overlap());
     let mut h = mount(&e);

@@ -16,6 +16,7 @@ mod selection;
 mod timeline;
 mod transform;
 pub use recovery::Recovery;
+pub use selection::SelectionTransform;
 pub use timeline::Timeline;
 
 use serde::{Deserialize, Serialize};
@@ -792,6 +793,10 @@ impl Drawing {
     /// Local change counter, valid only for the lifetime of this drawing.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
     }
 
     pub fn can_undo(&self) -> bool {

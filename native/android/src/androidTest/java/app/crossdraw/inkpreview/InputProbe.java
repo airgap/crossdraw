@@ -85,6 +85,8 @@ public final class InputProbe extends Instrumentation {
             check(MainActivity.documentIntent(es, MainActivity.PNG + MainActivity.Output.PAGES.ordinal())
                 .getStringExtra(Intent.EXTRA_TITLE).equals("Cuadros.pdf"), "Wrong Spanish timeline PDF filename");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
+            check(es.getString(R.string.rotate_counterclockwise).equals("Girar región 90° a la izquierda")
+                && es.getString(R.string.copy_region).equals("Copiar región a una capa nueva"), "Missing Spanish region labels");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -140,6 +142,7 @@ public final class InputProbe extends Instrumentation {
                 brushPresets();
                 keyBindings();
                 layerActions();
+                transformTools();
                 shapeTools();
                 offPageShape();
                 navigation();
@@ -1160,6 +1163,79 @@ public final class InputProbe extends Instrumentation {
             });
         }
         report.putString("regions", "PASS rename, duplicate, move, clear, Undo, bounds, checkpoint and reopen");
+    }
+
+    private void transformTools() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        Button more = control(root, R.id.more);
+        ListView layers = find(root, ListView.class);
+        onUi(() -> {
+            check(more.requestFocusFromTouch() && activity.getString(R.string.layer_actions)
+                .contentEquals(more.getContentDescription()), "Cannot focus or identify layer actions");
+            blank = draw();
+            control(root, R.id.save).performClick();
+        });
+        File project = new File(scratch, "preview.crow");
+        byte[] before = Files.readAllBytes(project.toPath());
+        int[] labels = {R.string.flip_horizontal, R.string.flip_vertical, R.string.rotate_clockwise,
+            R.string.rotate_counterclockwise, R.string.copy_region};
+        for (int i = 0; i < labels.length; i++) {
+            int label = labels[i];
+            onUi(() -> more.performClick());
+            onUi(() -> choose(activity.getString(label)));
+            onUi(() -> {
+                View dialog = dialogWith(R.id.region_width);
+                EditText width = dialog.findViewById(R.id.region_width);
+                ((EditText) dialog.findViewById(R.id.region_x)).setText("33");
+                ((EditText) dialog.findViewById(R.id.region_y)).setText("50");
+                ((EditText) dialog.findViewById(R.id.region_height)).setText("530");
+                Button apply = control(dialog, android.R.id.button1);
+                if (label == R.string.rotate_clockwise) {
+                    width.setText("900");
+                    apply.performClick();
+                    check(width.getError() != null && width.hasFocus() && !control(root, R.id.save).isEnabled()
+                        && changed() == 0, "Off-page rotation changed the document or hid the error");
+                }
+                width.setText("700");
+                apply.performClick();
+            });
+            onUi(() -> {
+                String name = activity.getString(label);
+                check(more.hasFocus() && layers.getCheckedItemPosition() == 0, name + " lost focus or selection");
+                check(changed() > 0 && control(root, R.id.save).isEnabled(), name + " did not change the image");
+                int[] after = draw();
+                int count = layers.getCount();
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(changed() == 0 && layers.getCount() == count - (label == R.string.copy_region ? 1 : 0),
+                    name + " Undo lost the original");
+                ctrl(KeyEvent.KEYCODE_Y);
+                check(Arrays.equals(draw(), after) && layers.getCount() == count, name + " Redo lost the edit");
+                control(root, R.id.save).performClick();
+                if (label == R.string.copy_region) {
+                    control(root, R.id.reopen).performClick();
+                    check(layers.getCount() == count && Arrays.equals(draw(), after), "Reopen lost region copy");
+                }
+            });
+            try (InkEngine source = new InkEngine(); InkEngine saved = new InkEngine()) {
+                source.decode(before);
+                saved.decode(Files.readAllBytes(project.toPath()));
+                int original = source.layerCount() - 1;
+                if (label == R.string.copy_region) {
+                    int copy = source.duplicateRegion(original, 33, 50, 700, 530);
+                    check(saved.layerCount() == source.layerCount() && saved.isRaster(copy)
+                        && saved.layerOpacity(copy) == source.layerOpacity(original)
+                        && saved.layerBlend(copy) == source.layerBlend(original), "Saved region copy lost layer style");
+                } else {
+                    source.transformRegion(original, 33, 50, 700, 530, i);
+                    onUi(() -> {
+                        ctrl(KeyEvent.KEYCODE_Z);
+                        control(root, R.id.save).performClick();
+                    });
+                }
+                check(Arrays.equals(saved.png(), source.png()), "Wrong operation for " + activity.getString(label));
+            }
+        }
+        report.putString("transforms", "PASS flips, 90° turns, rejected overflow, copy to layer, focus, Undo/Redo and reopen");
     }
 
     private void shapeTools() throws Throwable {

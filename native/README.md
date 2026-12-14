@@ -16,6 +16,8 @@ Add a paint layer for pressure brushes, soft edges, pixel erasing and connected 
 
 Use Smudge on a visible paint layer to drag its existing colors. Brush pressure changes the contact area. Opacity controls mixing strength and Lock alpha preserves each pixel’s transparency. The selected ink color has no effect on Smudge. A tap leaves the image unchanged.
 
+On a visible paint layer, select a rectangle to flip it horizontally or vertically, turn it 90° in either direction or copy the region to its own layer. A turn keeps the top left fixed and swaps width and height. Paint extending past the original rectangle covers nearby pixels according to its alpha. Turns that extend beyond the canvas are refused. A copy keeps the original adjustments and blend mode and uses a full canvas of the raster budget. Each change takes one Undo step.
+
 Fill follows matching pixels on the selected paint layer. Fill Visible follows matching pixels in the composite on white paper, so a closed ink outline can bound a fill on a separate layer. Both tools use four connected neighbors and exact color matching. Gaps in a visible outline can let the fill through.
 
 Insert a static 8-bit PNG to place a paint layer at the upper left. The editor rejects clipping and embedded profiles or orientation metadata. Android uses its document picker. On Linux use Ctrl+C for the composite and Ctrl+V to paste PNG. On Windows paste PNG with Ctrl+V or place a file with Ctrl+Shift+O.

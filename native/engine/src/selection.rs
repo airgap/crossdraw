@@ -1,5 +1,36 @@
-//! Rectangle copy, cut and move on one layer's straight-alpha RGBA raster.
+//! Rectangle copy, cut, move, transform and duplicate on one layer's straight-alpha RGBA raster.
 use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionTransform {
+    FlipHorizontal,
+    FlipVertical,
+    RotateClockwise,
+    RotateCounterclockwise,
+}
+
+impl SelectionTransform {
+    fn rotates(self) -> bool {
+        matches!(self, Self::RotateClockwise | Self::RotateCounterclockwise)
+    }
+
+    fn apply(self, src: &[u8], w: usize, h: usize) -> Vec<u8> {
+        let (out_w, out_h) = if self.rotates() { (h, w) } else { (w, h) };
+        let mut out = Vec::with_capacity(src.len());
+        for row in 0..out_h {
+            for col in 0..out_w {
+                let (r, c) = match self {
+                    Self::FlipHorizontal => (row, w - 1 - col),
+                    Self::FlipVertical => (h - 1 - row, col),
+                    Self::RotateClockwise => (h - 1 - col, row),
+                    Self::RotateCounterclockwise => (col, w - 1 - row),
+                };
+                out.extend_from_slice(&src[4 * (r * w + c)..][..4]);
+            }
+        }
+        out
+    }
+}
 
 impl Drawing {
     /// Straight RGBA of `[x, y, w, h]` as the layer displays it, without opacity or blend.
@@ -54,22 +85,57 @@ impl Drawing {
         {
             return Err("Keep the moved selection inside the canvas".into());
         }
-        let stride = self.width as usize * 4;
-        let span = rect[2] as usize * 4;
         let mut layer = self.strokes[index].clone();
         let rgba = layer.raster.as_mut().unwrap();
         // Lifting first makes overlapping source and destination behave like a separate floating copy.
         let floating = lift(rgba, self.width, rect);
-        for (row, source) in floating.chunks_exact(span).enumerate() {
-            let start = (ty as usize + row) * stride + tx as usize * 4;
-            for (dst, src) in rgba[start..start + span]
-                .chunks_exact_mut(4)
-                .zip(source.chunks_exact(4))
-            {
-                over(dst, src);
+        place(
+            rgba,
+            self.width,
+            [tx as u32, ty as u32, rect[2], rect[3]],
+            &floating,
+        );
+        self.replace_layer(index, layer)
+    }
+
+    pub fn transform_selection(
+        &mut self,
+        index: usize,
+        rect: [u32; 4],
+        op: SelectionTransform,
+    ) -> Result<[u32; 4], String> {
+        self.check_editable(index)?;
+        self.check_selection(rect)?;
+        let [x, y, w, h] = rect;
+        let target = if op.rotates() { [x, y, h, w] } else { rect };
+        self.check_selection(target)
+            .map_err(|_| "Keep the rotated selection inside the canvas".to_string())?;
+        let mut layer = self.strokes[index].clone();
+        let rgba = layer.raster.as_mut().unwrap();
+        // Effects are display-only, so the raw pixels travel and stay adjustable afterwards.
+        let floating = lift(rgba, self.width, rect);
+        let turned = op.apply(&floating, w as usize, h as usize);
+        place(rgba, self.width, target, &turned);
+        self.replace_layer(index, layer)?;
+        Ok(target)
+    }
+
+    pub fn duplicate_selection(&mut self, index: usize, rect: [u32; 4]) -> Result<usize, String> {
+        self.check_editable(index)?;
+        self.check_selection(rect)?;
+        let mut copy = self.duplicate_of(index)?;
+        let rgba = copy.raster.as_mut().unwrap();
+        let [x, y, w, h] = rect.map(|v| v as usize);
+        for (r, row) in rgba.chunks_exact_mut(self.width as usize * 4).enumerate() {
+            if (y..y + h).contains(&r) {
+                row[..x * 4].fill(0);
+                row[(x + w) * 4..].fill(0);
+            } else {
+                row.fill(0);
             }
         }
-        self.replace_layer(index, layer)
+        self.apply_layer_edit(Edit::Restore(vec![(index + 1, copy)]));
+        Ok(index + 1)
     }
 
     fn check_editable(&self, index: usize) -> Result<(), String> {
@@ -105,6 +171,20 @@ fn lift(rgba: &mut [u8], width: u32, [x, y, w, h]: [u32; 4]) -> Vec<u8> {
         rgba[start..start + span].fill(0);
     }
     lifted
+}
+
+fn place(rgba: &mut [u8], width: u32, [x, y, w, _]: [u32; 4], floating: &[u8]) {
+    let stride = width as usize * 4;
+    let span = w as usize * 4;
+    for (row, source) in floating.chunks_exact(span).enumerate() {
+        let start = (y as usize + row) * stride + x as usize * 4;
+        for (dst, src) in rgba[start..start + span]
+            .chunks_exact_mut(4)
+            .zip(source.chunks_exact(4))
+        {
+            over(dst, src);
+        }
+    }
 }
 
 // Straight values pass through bit for bit unless partial coverage overlaps existing ink.

@@ -2,19 +2,32 @@ use super::{
     Drawing, Editor, Input, parse_color, toolbar_style,
     transform::{Mode, field, number},
 };
+use crossdraw_engine::SelectionTransform;
 use gravitas_ui::{
-    element::Element,
+    element::{Element, IntoElement, Prop},
     geometry::{Color, Point, Rect},
     paint::PaintCx,
     reactive::{Signal, signal},
     widgets::{button, column, label, row},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
+
+#[derive(Clone, Copy)]
+struct Area {
+    layer: usize,
+    rect: [u32; 4],
+}
 
 pub(super) struct Geometry {
     corners: [Signal<String>; 4],
     handles: [Signal<String>; 4],
     prior: RefCell<Option<[String; 4]>>,
+    edits: RefCell<VecDeque<Option<[Area; 2]>>>,
+    position: Cell<(usize, u64)>,
 }
 
 impl Geometry {
@@ -23,6 +36,8 @@ impl Geometry {
             corners: std::array::from_fn(|_| signal(String::new())),
             handles: std::array::from_fn(|_| signal(String::new())),
             prior: RefCell::default(),
+            edits: RefCell::default(),
+            position: Cell::default(),
         }
     }
 
@@ -42,6 +57,46 @@ impl Geometry {
         }
         let [x, y, u, v] = corners.map(|v| v as u32);
         Ok([x.min(u), y.min(v), x.abs_diff(u), y.abs_diff(v)])
+    }
+
+    fn show_area(&self, [x, y, w, h]: [u32; 4]) {
+        for (field, n) in self.corners.iter().zip([x, y, x + w, y + h]) {
+            field.set(n.to_string());
+        }
+    }
+
+    // The engine may evict several old edits for one large patch. Keep the box
+    // and target layer aligned with its surviving history during this selection.
+    fn record(&self, d: &Drawing, edit: Option<[Area; 2]>) {
+        let (cursor, revision) = self.position.replace((d.undo_len(), d.revision()));
+        let pushes = (d.revision() - revision) as usize;
+        if pushes == 0 {
+            return;
+        }
+        let mut edits = self.edits.borrow_mut();
+        edits.resize(cursor, None);
+        edits.resize(cursor + pushes - 1, None);
+        edits.push_back(edit);
+        let expired = edits.len() - d.undo_len();
+        edits.drain(..expired);
+    }
+
+    pub fn restore(&self, d: &Drawing, redo: bool) -> Option<String> {
+        let depth = d.undo_len();
+        self.position.set((depth, d.revision()));
+        let pair = self
+            .edits
+            .borrow()
+            .get(depth - usize::from(redo))
+            .copied()
+            .flatten()?;
+        let area = pair[usize::from(redo)];
+        self.show_area(area.rect);
+        Some(
+            d.layer_id(area.layer)
+                .expect("restored selection layer")
+                .to_owned(),
+        )
     }
 
     pub fn finish(&self, cancel: bool, area: bool) -> bool {
@@ -122,6 +177,8 @@ impl Editor {
             return;
         }
         let d = self.drawing.borrow();
+        self.geometry.edits.borrow_mut().clear();
+        self.geometry.position.set((d.undo_len(), d.revision()));
         let (w, h) = (d.width(), d.height());
         for (field, n) in self
             .geometry
@@ -172,6 +229,46 @@ impl Editor {
         self.refresh();
     }
 
+    fn edit_area(&self, apply: impl FnOnce(&mut Drawing, Area) -> Result<Area, String>) {
+        if self.busy.peek() || self.owner.get().is_some() || self.tools.peek() != Some(Mode::Area) {
+            return;
+        }
+        self.focus_paper.set(true);
+        let mut d = self.drawing.borrow_mut();
+        let revision = d.revision();
+        let result = (|| {
+            let before = Area {
+                layer: self.layers.index(&d).ok_or("Select a layer")?,
+                rect: self.geometry.selection(&d)?,
+            };
+            let after = apply(&mut d, before)?;
+            Ok::<_, String>([before, after])
+        })();
+        match result {
+            Err(e) => self.notice(&e),
+            Ok([before, after]) if d.revision() != revision => {
+                let id = d.layer_id(after.layer).expect("edited layer").to_owned();
+                self.geometry.record(&d, Some([before, after]));
+                drop(d);
+                self.geometry.show_area(after.rect);
+                self.persist(Some(id));
+                self.refresh();
+            }
+            Ok([before, after]) => {
+                drop(d);
+                if before.rect != after.rect {
+                    self.geometry.show_area(after.rect);
+                }
+            }
+        }
+    }
+
+    pub fn record_other_edit(&self) {
+        if self.tools.peek() == Some(Mode::Area) {
+            self.geometry.record(&self.drawing.borrow(), None);
+        }
+    }
+
     pub fn insert_layer(&self, apply: impl FnOnce(&mut Drawing) -> Result<usize, String>) {
         if self.busy.peek() || self.owner.get().is_some() {
             return;
@@ -192,12 +289,24 @@ impl Editor {
 
 pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
     let [x, y, u, v] = &editor.geometry.corners;
-    let wrap = |s: &mut taffy::Style| {
+    let wrap = move |s: &mut taffy::Style| {
         toolbar_style(s);
+        if selection {
+            s.padding.top = taffy::LengthPercentage::length(3.);
+            s.padding.bottom = taffy::LengthPercentage::length(3.);
+        }
         s.flex_wrap = taffy::FlexWrap::Wrap;
     };
     let corners = row((
-        label("Drag or enter corners"),
+        if selection {
+            row((
+                super::history_button(&editor, false),
+                super::history_button(&editor, true),
+            ))
+            .style(|s| s.gap = taffy::Size::length(8.))
+        } else {
+            label("Drag or enter corners").into_element()
+        },
         label("X"),
         field("Start X", x),
         label("Y"),
@@ -214,6 +323,33 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
         let clear = editor.clone();
         let shift = editor.clone();
         let copy = editor.clone();
+        let duplicate = editor.clone();
+        let disabled = || {
+            let e = editor.clone();
+            Prop::compute(move || {
+                e.revision.get();
+                let d = e.drawing.borrow();
+                e.busy.get()
+                    || e.owner.get().is_some()
+                    || !e
+                        .layers
+                        .index(&d)
+                        .is_some_and(|i| d.is_raster(i) && d.layer_visible(i) == Some(true))
+            })
+        };
+        let transform = |name: &str, op, tip: &'static str| {
+            let e = editor.clone();
+            button(name)
+                .disabled(disabled())
+                .on_click(move || {
+                    e.edit_area(|d, area| {
+                        let rect = d.transform_selection(area.layer, area.rect, op)?;
+                        Ok(Area { rect, ..area })
+                    })
+                })
+                .into_element()
+                .tooltip(tip)
+        };
         let offset = |s: &Signal<String>| {
             s.peek()
                 .trim()
@@ -224,22 +360,55 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
             corners,
             row((
                 button("Copy area").on_click(move || copy.copy_png()),
-                button("Clear area").on_click(move || {
-                    clear.transform(|d, i| {
-                        d.cut_selection(i, clear.geometry.selection(d)?).map(drop)
+                button("Clear area").disabled(disabled()).on_click(move || {
+                    clear.edit_area(|d, area| {
+                        d.cut_selection(area.layer, area.rect)?;
+                        Ok(area)
                     })
                 }),
                 label("ΔX"),
                 field("Area offset X", &dx),
                 label("ΔY"),
                 field("Area offset Y", &dy),
-                button("Move area").on_click(move || {
-                    shift.transform(|d, i| {
-                        let rect = shift.geometry.selection(d)?;
-                        let (dx, dy) = (offset(&dx)?, offset(&dy)?);
-                        d.move_selection(i, rect, dx, dy)
+                button("Move area").disabled(disabled()).on_click(move || {
+                    shift.edit_area(|d, area| {
+                        d.move_selection(area.layer, area.rect, offset(&dx)?, offset(&dy)?)?;
+                        Ok(area)
                     })
                 }),
+            ))
+            .style(wrap),
+            row((
+                transform(
+                    "Flip horizontal",
+                    SelectionTransform::FlipHorizontal,
+                    "Mirror the selected pixels left to right",
+                ),
+                transform(
+                    "Flip vertical",
+                    SelectionTransform::FlipVertical,
+                    "Mirror the selected pixels top to bottom",
+                ),
+                transform(
+                    "90° left",
+                    SelectionTransform::RotateCounterclockwise,
+                    "Rotate counterclockwise, keeping the top-left corner fixed",
+                ),
+                transform(
+                    "90° right",
+                    SelectionTransform::RotateClockwise,
+                    "Rotate clockwise, keeping the top-left corner fixed",
+                ),
+                button("Copy to layer")
+                    .disabled(disabled())
+                    .on_click(move || {
+                        duplicate.edit_area(|d, area| {
+                            let layer = d.duplicate_selection(area.layer, area.rect)?;
+                            Ok(Area { layer, ..area })
+                        })
+                    })
+                    .into_element()
+                    .tooltip("Copy the selected pixels in place to a new paint layer"),
             ))
             .style(wrap),
         ));

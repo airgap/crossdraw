@@ -153,6 +153,14 @@
     <string name="duplicate">Duplicate layer</string>
     <string name="move_region">Move region</string>
     <string name="clear_region">Clear region</string>
+    <string name="copy_region">Copy region to new layer</string>
+    <string name="flip_horizontal">Flip region horizontally</string>
+    <string name="flip_vertical">Flip region vertically</string>
+    <string name="rotate_clockwise">Rotate region 90° clockwise</string>
+    <string name="rotate_counterclockwise">Rotate region 90° counterclockwise</string>
+    <string name="rotate_anchor">The top left corner stays in place. Width and height swap.</string>
+    <string name="region_invalid">Enter a nonempty region inside the canvas.</string>
+    <string name="rotation_invalid">The rotated region must fit inside the canvas.</string>
     <string name="region_x">Left (px)</string>
     <string name="region_y">Top (px)</string>
     <string name="region_width">Width (px)</string>
