@@ -349,7 +349,12 @@ impl Editor {
     fn checkpoint(&self, selected: Option<String>) {
         // A signal update can immediately re-read the drawing through the mounted list.
         let drawing = self.drawing.borrow();
-        if matches!(self.tools.peek(), Some(transform::Mode::Frames(Some(_)))) {
+        if matches!(
+            self.tools.peek(),
+            Some(transform::Mode::Frames(Some(_)) | transform::Mode::RemoveFrames(_))
+        ) || (drawing.frame_count() == 0
+            && self.tools.peek() == Some(transform::Mode::FrameSettings))
+        {
             self.tools.set(Some(transform::Mode::Frames(None)));
         }
         self.layers.sync(&drawing, selected);
@@ -358,6 +363,7 @@ impl Editor {
                 self.tools.peek(),
                 Some(
                     transform::Mode::Frames(_)
+                        | transform::Mode::FrameSettings
                         | transform::Mode::Preferences
                         | transform::Mode::Shape
                 )
@@ -638,6 +644,28 @@ impl Widget for Shortcuts {
             if self.editor.discard.peek().is_some() {
                 self.editor.discard.set(None);
                 self.editor.message.set("Unsaved edits".into());
+                return true;
+            }
+            if !cancelled
+                && !self.editor.busy.peek()
+                && matches!(
+                    self.editor.tools.peek(),
+                    Some(transform::Mode::RemoveFrames(_) | transform::Mode::FrameSettings)
+                )
+            {
+                self.editor.tools.set(Some(transform::Mode::Frames(None)));
+                self.editor.focus_paper.set(true);
+                return true;
+            }
+            if !cancelled
+                && !self.editor.busy.peek()
+                && matches!(
+                    self.editor.tools.peek(),
+                    Some(transform::Mode::Frames(Some(_)))
+                )
+            {
+                self.editor.tools.set(None);
+                self.editor.focus_paper.set(true);
                 return true;
             }
             return cancelled;
@@ -964,19 +992,28 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     let status_message = editor.message.clone();
     let tools = editor.tools.clone();
     let viewport = editor.viewport.current.clone();
+    let active_frame = editor.clone();
     let status = label(Prop::compute(move || {
         let mut message = status_message.get();
+        let mode = tools.get();
+        if matches!(mode, Some(transform::Mode::Frames(Some(_)))) {
+            message = format!("{message} · Frame preview · Esc returns to active artwork · Still exports use active artwork");
+        } else {
+            message = format!("{}{}", active_frame.frame_status(), message);
+        }
         let zoom = viewport.get().zoom;
         if zoom > 1. {
             message = format!("{zoom:.2}× · Middle drag pans · Ctrl+0 fits · {message}");
         }
-        if matches!(tools.get(), Some(transform::Mode::Frames(Some(_)))) {
-            format!("{message} · Frame preview · Still exports use the artwork")
-        } else if tools.get() == Some(transform::Mode::Area) {
+        if matches!(mode, Some(transform::Mode::Frames(Some(_)) | transform::Mode::RemoveFrames(_))) {
+            message
+        } else if mode == Some(transform::Mode::Frames(None)) {
+            format!("{message} · Preview uses captured visibility and opacity · Editing uses the original layers")
+        } else if mode == Some(transform::Mode::Area) {
             format!("{message} · Move shifts paint pixels inside the fixed selection · Clear and move require visible paint")
-        } else if tools.get() == Some(transform::Mode::Shape) {
+        } else if mode == Some(transform::Mode::Shape) {
             format!("{message} · Drag a box then choose a shape to add an ink layer")
-        } else if tools.get().is_some() {
+        } else if mode.is_some() {
             format!("{message} · Choose Done to resume drawing")
         } else {
             message
@@ -999,7 +1036,10 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     Element::new(Shortcuts { editor, choose }).children((column((
         workspace, raster, transforms, brush, toolbar, status,
     ))
-    .style(|s| s.flex_grow = 1.),))
+    .style(|s| {
+        s.flex_grow = 1.;
+        s.min_size.width = taffy::LengthPercentageAuto::length(0.);
+    }),))
 }
 
 fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {

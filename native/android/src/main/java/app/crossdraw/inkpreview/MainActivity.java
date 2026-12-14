@@ -104,7 +104,7 @@ public class MainActivity extends Activity {
     private AlertDialog progress;
     private InkView surface;
     private LayerPanel layers;
-    private Button undo, redo, save, reopen, brush, mode;
+    private Button undo, redo, save, reopen, brush, mode, frames;
     private ToggleButton eraser;
     private File preview;
 
@@ -181,9 +181,11 @@ public class MainActivity extends Activity {
         button(toolbar, getString(R.string.open), () -> pick(OPEN));
         button(toolbar, getString(R.string.save_copy), () -> pick(COPY));
         button(toolbar, getString(R.string.export), this::exportDialog);
-        button(toolbar, getString(R.string.frames), () -> {
+        frames = button(toolbar, getString(R.string.frames), () -> {
             if (!surface.hasInput()) FrameDialog.show(this, engine, this::changed);
-        }).setId(R.id.frames);
+        });
+        frames.setId(R.id.frames);
+        frames.setSingleLine();
         surface = new InkView(this, engine, addedInk -> {
             if (addedInk) layers.resetSelection();
             changed();
@@ -290,6 +292,10 @@ public class MainActivity extends Activity {
             }
             if (choice == tools.length - 3) {
                 shapeDialog();
+                return;
+            }
+            if ((choice == 1 || choice == tools.length - 4) && !engine.activeCel().isEmpty()) {
+                Toast.makeText(this, R.string.cel_ink_only, Toast.LENGTH_LONG).show();
                 return;
             }
             if (choice == tools.length - 4) {
@@ -413,6 +419,13 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(R.string.export_drawing).setItems(labels, (dialog, choice) -> {
             if (outputs[choice] == Output.ANIMATION && engine.frameCount() == 0) {
                 Toast.makeText(this, R.string.capture_first, Toast.LENGTH_LONG).show();
+            } else if (outputs[choice] == Output.ANIMATION) {
+                try {
+                    engine.checkAnimatedGif();
+                    pick(PNG + choice);
+                } catch (IOException error) {
+                    Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
+                }
             } else if (outputs[choice] == Output.PSD) {
                 new AlertDialog.Builder(this).setTitle(R.string.export_psd_title)
                     .setMessage(R.string.export_psd_warning)
@@ -724,6 +737,10 @@ public class MainActivity extends Activity {
         redo.setEnabled(engine.canRedo());
         save.setEnabled(modified && (!engine.loadFailed || session.source != null));
         reopen.setEnabled(preview.exists());
+        int frame = engine.currentFrame();
+        frames.setText(frame < 0 ? getString(R.string.frames) : getString(R.string.frame_label, frame + 1));
+        frames.setContentDescription(frame < 0 ? getString(R.string.frames)
+            : getString(R.string.active_frame, frame + 1, engine.frameCount()));
         surface.refresh();
         layers.refresh();
     }

@@ -38,4 +38,12 @@
     <item name="region_dx" type="id" />
     <item name="region_dy" type="id" />
     <item name="bezier_points" type="id" />
+    <item name="edit_frame" type="id" />
+    <item name="copy_frame" type="id" />
+    <item name="frame_earlier" type="id" />
+    <item name="frame_later" type="id" />
+    <item name="delete_frame" type="id" />
+    <item name="set_duration" type="id" />
+    <item name="recapture_frame" type="id" />
+    <item name="preview_duration" type="id" />
 </resources>

@@ -33,9 +33,13 @@ Choose FX to apply Invert, Desaturate, Threshold, Posterize or Brightness / cont
 
 ## Frames
 
-Create the layers first. In Frames, enter a duration in milliseconds and choose Capture to append the current layer visibility and opacity. Edit visibility or opacity, then capture again. A frame shares artwork with the other frames. Changes to the underlying pixels, points and effects apply across frames. Layers added later use their ordinary visibility and opacity in earlier frames.
+Create the layers first. In Frames, enter a duration in milliseconds and choose Capture to append the current layer visibility and opacity. Edit visibility or opacity, then capture again. Capture shares artwork with the current frame. Changes to the underlying pixels, points and effects apply to every frame sharing the drawing. New layers use their own visibility and opacity on these frames.
 
-Preview steps through the frames without editing the project. Back to artwork returns to the live layer settings. Clear frames removes the timeline and supports undo. Save Copy keeps the timeline in .crow. Export GIF in Frames writes the animation on white paper. Durations range from 20 to 600000 ms and GIF rounds them to 10 ms. The toolbar’s Export menu writes the ordinary artwork even during a frame preview.
+For an ink-only animation, choose Copy ink to insert an independent copy after the current frame and return to drawing. In Preview, Copy ink copies the displayed frame. Edit frame opens that frame’s source drawing, so edits affect every frame that shares it. Check the status bar for the active frame and sharing. Preview applies captured visibility and opacity. The editor shows the underlying layers while drawing. Copy ink requires a project without paint layers.
+
+Choose Manage to change the active frame. Set time accepts milliseconds from 0 through 600000. Zero uses the timeline’s frame rate. Recapture replaces the frame’s stored visibility and opacity with the current layer settings. Earlier and Later move the active frame and its timing together. Delete frame asks before removing that frame and any ink used only by it. Keep at least one frame or choose Clear frames to remove the timeline. Press Escape to leave Manage or dismiss a confirmation.
+
+Preview steps through the frames without editing the project. Back to artwork returns to the live layer settings. Escape exits Preview and resumes drawing on the active artwork. Clear frames keeps the active artwork and removes the animation and other drawings. Undo restores the timeline and its drawings. Save Copy keeps the timeline in .crow. Export GIF in Frames writes the animation on white paper. Capture accepts 20 to 600000 ms. GIF rounds to the nearest 10 ms and requires each rounded duration to be at least 20 ms. The toolbar’s Export menu writes the ordinary artwork even during a frame preview.
 
 ## Files and export
 

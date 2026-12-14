@@ -119,10 +119,7 @@
     <string name="contrast">Contraste</string>
     <string name="clear_all">Borrar todo</string>
     <string name="frames">Cuadros</string>
-    <string name="frame_count">Cuadros (%1$d)</string>
-    <string name="frame_position">Cuadro %1$d de %2$d</string>
     <string name="preview_frame">Vista previa del cuadro</string>
-    <string name="frame_help">Captura la visibilidad y la opacidad actuales de las capas. Al editar el dibujo cambian todos los cuadros. Guarda un GIF animado desde Exportar.</string>
     <string name="duration">Duración del nuevo cuadro (ms)</string>
     <string name="invalid_duration">Elige entre 20 y 600000 ms.</string>
     <string name="capture">Capturar</string>
@@ -183,4 +180,21 @@
     <string name="surface_zoom">Área de dibujo · %1$d%% del tamaño ajustado</string>
     <string name="fit_page">Ajustar página · Ctrl+0</string>
     <string name="viewport_failed">No se pudo guardar el espacio de trabajo. %1$s</string>
+    <string name="active_frame">Editando el cuadro %1$d de %2$d</string>
+    <string name="frame_label">Cuadro %1$d</string>
+    <string name="frame_position">Vista previa %1$d de %2$d · Dibujo %3$d</string>
+    <string name="edit_frame">Editar cuadro</string>
+    <string name="copy_frame">Copia independiente</string>
+    <string name="frame_help">Capturar guarda la visibilidad y la opacidad actuales de las capas. Los cuadros con el mismo dibujo comparten los cambios. Crea una copia independiente para dibujar por separado. Al editar se abren las capas originales.</string>
+    <string name="frame_raster_help">Capturar guarda la visibilidad y la opacidad de las capas. Estos cuadros comparten el dibujo. Las copias independientes solo admiten capas de tinta.</string>
+    <string name="cel_ink_only">Los dibujos independientes solo admiten capas de tinta.</string>
+    <string name="clear_frames_prompt">¿Borrar la animación? Solo quedará el dibujo original del cuadro %1$d. Se eliminarán los otros dibujos y los ajustes de los cuadros.</string>
+    <string name="frame_earlier">Adelantar</string>
+    <string name="frame_later">Retrasar</string>
+    <string name="delete_frame">Eliminar cuadro</string>
+    <string name="set_duration">Fijar duración</string>
+    <string name="recapture_frame">Actualizar ajustes de capas</string>
+    <string name="delete_frame_prompt">¿Eliminar el cuadro %1$d? Si ningún otro cuadro usa este dibujo, también se eliminará el dibujo.</string>
+    <string name="frame_overrides">La vista previa usa ajustes guardados. Actualizar guarda la visibilidad y la opacidad de las capas originales del dibujo en vista previa. Capturar añade un cuadro del dibujo abierto en el lienzo.</string>
+    <string name="frame_duration">Duración del cuadro en vista previa (ms)</string>
 </resources>

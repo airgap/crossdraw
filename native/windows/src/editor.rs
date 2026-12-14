@@ -173,6 +173,17 @@ pub enum Format {
     Psd,
 }
 
+pub enum FrameAction {
+    Capture(u32),
+    Copy,
+    Select(usize),
+    Duration(f64),
+    Recapture,
+    Move(usize),
+    Delete,
+    Clear,
+}
+
 #[derive(Clone, Copy)]
 pub enum LayerAction {
     Pick(usize),
@@ -323,17 +334,67 @@ impl Editor {
         Ok(())
     }
 
-    pub fn capture(&mut self, duration_ms: Option<u32>) -> Result<(), String> {
+    pub fn frame_label(&self) -> Option<String> {
+        let timeline = self.drawing.animation()?;
+        let current = timeline.current();
+        let count = timeline.frame_count();
+        let id = timeline.cel_id(current);
+        let shared = (0..count).filter(|&i| timeline.cel_id(i) == id).count();
+        let drawing = if shared > 1 {
+            format!("Shared by {shared} frames")
+        } else if id.is_some() {
+            "Independent cel".to_owned()
+        } else {
+            "Base drawing".to_owned()
+        };
+        let ms = timeline.duration(current)?;
+        Some(format!(
+            "Frame {}/{count} · {drawing} · {ms:.1} ms",
+            current + 1
+        ))
+    }
+
+    pub fn frame(&mut self, action: FrameAction) -> Result<(), String> {
         if self.in_contact() {
             return Ok(());
         }
         let before = self.drawing.revision();
-        if let Some(duration) = duration_ms {
-            self.drawing.capture_frame(duration)?;
-        } else {
-            self.drawing.clear_frames()?;
+        match action {
+            FrameAction::Capture(duration) => {
+                self.drawing.capture_frame(duration)?;
+            }
+            FrameAction::Copy => {
+                let current = self
+                    .drawing
+                    .animation()
+                    .ok_or("Capture a frame before copying it.")?
+                    .current();
+                self.drawing.copy_frame(current)?;
+            }
+            FrameAction::Select(index) => self.drawing.select_frame(index)?,
+            FrameAction::Clear => self.drawing.clear_frames()?,
+            change => {
+                let mut timeline = self
+                    .drawing
+                    .animation()
+                    .ok_or("Select an existing frame.")?
+                    .clone();
+                let i = timeline.current();
+                match change {
+                    FrameAction::Duration(ms) => timeline.set_duration(i, ms)?,
+                    FrameAction::Recapture => timeline.capture(i, &self.drawing)?,
+                    FrameAction::Move(to) => timeline.reorder(i, to)?,
+                    FrameAction::Delete => timeline.delete(i)?,
+                    _ => unreachable!(),
+                }
+                self.drawing.set_animation(Some(timeline))?;
+            }
         }
-        self.dirty |= self.drawing.revision() != before;
+        if self.drawing.revision() != before {
+            // Copied paths keep their IDs, but the same point can belong to a different cel.
+            self.point = None;
+            self.dirty = true;
+        }
         Ok(())
     }
 
@@ -619,11 +680,17 @@ impl Editor {
             }
             return;
         }
+        // Deleting a frame can replace its cel without moving the selected index.
+        let frame = |drawing: &Drawing| drawing.animation().map(|t| (t.current(), t.frame_count()));
+        let before = frame(&self.drawing);
         self.dirty |= if redo {
             self.drawing.redo()
         } else {
             self.drawing.undo()
         };
+        if before != frame(&self.drawing) {
+            self.point = None;
+        }
     }
     fn read(path: &Path) -> Result<Self, String> {
         let mut data = Vec::new();
@@ -870,6 +937,210 @@ mod tests {
     }
 
     #[test]
+    fn independent_cels_and_current_frame_survive_restart_history_and_reopen() -> Result<(), String>
+    {
+        use FrameAction::*;
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        s.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(10, 1024)]))?;
+        let first = s.editor.drawing.pixels().to_vec();
+        s.edit(|e| e.frame(Capture(250)))?;
+        s.edit(|e| e.frame(Copy))?;
+        assert_eq!(s.editor.drawing.animation().unwrap().current(), 1);
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, first);
+        assert_eq!(
+            s.editor.frame_label().as_deref(),
+            Some("Frame 2/2 · Independent cel · 250.0 ms")
+        );
+        s.edit(|e| e.pointer(2, true, true, &e.page(64, 64), &[sample(46, 1024)]))?;
+        let second = s.editor.drawing.pixels().to_vec();
+        assert_ne!(first, second);
+        assert_eq!(s.editor.drawing.frame_pixels(0)?, first);
+        s.edit(|e| e.frame(Select(0)))?;
+        assert_eq!(s.editor.drawing.pixels(), first);
+        drop(s);
+        let (mut s, _) = Session::launch(&dir.0, std::iter::empty())?;
+        assert!(s.recovered && s.editor.dirty);
+        assert_eq!(s.editor.drawing.pixels(), first);
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, second);
+        for (redo, index, count, pixels) in [
+            (false, 1, 2, &second),
+            (false, 1, 2, &first),
+            (false, 0, 1, &first),
+            (true, 1, 2, &first),
+            (true, 1, 2, &second),
+            (true, 0, 2, &first),
+        ] {
+            s.edit(|e| {
+                e.history(redo);
+                Ok(())
+            })?;
+            let t = s.editor.drawing.animation().unwrap();
+            assert_eq!((t.current(), t.frame_count()), (index, count));
+            assert_eq!(s.editor.drawing.pixels(), pixels);
+        }
+        s.edit(|e| e.frame(Clear))?;
+        assert_eq!(s.editor.frame_label(), None);
+        assert_eq!(s.editor.drawing.pixels(), first);
+        s.edit(|e| {
+            e.history(false);
+            Ok(())
+        })?;
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, second);
+        let project = dir.0.join("cels.crow");
+        s.save_copy(&project)?;
+        assert!(!s.editor.dirty);
+        let mut opened = Editor::read(&project)?;
+        assert!(opened.drawing.matches_project(&s.editor.drawing));
+        assert_eq!(opened.drawing.frame_pixels(0)?, first);
+        assert_eq!(opened.drawing.frame_pixels(1)?, second);
+        opened.frame(Select(0))?;
+        assert!(!opened.dirty);
+        opened.frame(Select(1))?;
+        assert!(opened.dirty);
+        assert_eq!(opened.drawing.pixels(), second);
+        opened.frame(Capture(100))?;
+        assert_eq!(
+            opened.frame_label().as_deref(),
+            Some("Frame 3/3 · Shared by 2 frames · 100.0 ms")
+        );
+        assert_eq!(opened.selected_layer(), Some(0));
+        opened.layer(LayerAction::Pick(1))?;
+        opened.layer(LayerAction::Toggle)?;
+        assert_eq!(opened.drawing.pixels(), first);
+        assert_eq!(opened.drawing.frame_pixels(2)?, second);
+        Ok(())
+    }
+
+    #[test]
+    fn timing_recapture_reorder_and_delete_follow_the_selected_cel() -> Result<(), String> {
+        use FrameAction::*;
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        s.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(14, 1024)]))?;
+        let first = s.editor.drawing.pixels().to_vec();
+        s.edit(|e| e.frame(Capture(250)))?;
+        assert!(s.edit(|e| e.frame(Delete)).is_err());
+        s.edit(|e| e.frame(Copy))?;
+        s.edit(|e| e.frame(Duration(540.)))?;
+        assert!(s.edit(|e| e.frame(Duration(f64::NAN))).is_err());
+        assert!(s.edit(|e| e.frame(Move(2))).is_err());
+        assert_eq!(
+            s.editor.drawing.animation().unwrap().duration(1),
+            Some(540.)
+        );
+        s.edit(|e| e.style(-10, None))?;
+        let faded = s.editor.drawing.pixels().to_vec();
+        assert_ne!(first, faded);
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, first);
+        s.edit(|e| e.frame(Recapture))?;
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, faded);
+        s.edit(|e| e.layer(LayerAction::Toggle))?;
+        let blank = s.editor.drawing.pixels().to_vec();
+        assert_ne!(faded, blank);
+        s.edit(|e| e.frame(Recapture))?;
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, blank);
+        s.edit(|e| {
+            e.history(false);
+            Ok(())
+        })?;
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, faded);
+        s.edit(|e| e.frame(Move(0)))?;
+        assert_eq!(s.editor.drawing.frame_pixels(0)?, faded);
+        assert_eq!(s.editor.drawing.frame_pixels(1)?, first);
+        assert_eq!(s.editor.drawing.animation().unwrap().current(), 0);
+        s.edit(|e| e.frame(Delete))?;
+        assert_eq!(s.editor.drawing.pixels(), first);
+        drop(s);
+        let (mut s, _) = Session::launch(&dir.0, std::iter::empty())?;
+        assert_eq!(s.editor.drawing.frame_count(), 1);
+        s.edit(|e| {
+            e.history(false);
+            Ok(())
+        })?;
+        assert_eq!(s.editor.drawing.pixels(), blank);
+        assert_eq!(s.editor.drawing.frame_pixels(0)?, faded);
+        s.edit(|e| {
+            e.history(false);
+            Ok(())
+        })?;
+        assert_eq!(s.editor.drawing.animation().unwrap().current(), 1);
+        s.edit(|e| {
+            e.history(true);
+            Ok(())
+        })?;
+        let project = dir.0.join("timed.crow");
+        s.save_copy(&project)?;
+        let reopened = Editor::read(&project)?;
+        let t = reopened.drawing.animation().unwrap();
+        assert_eq!(
+            (t.current(), t.duration(0), t.duration(1)),
+            (0, Some(540.), Some(250.))
+        );
+        assert_eq!(reopened.drawing.frame_pixels(0)?, faded);
+        assert_eq!(reopened.drawing.frame_pixels(1)?, first);
+        Ok(())
+    }
+
+    #[test]
+    fn history_does_not_target_another_cels_same_path_point() -> Result<(), String> {
+        use crate::transform::Transform::Points;
+        let mut e = editor();
+        e.pointer(1, true, true, &e.page(64, 64), &[sample(15, 1024)])?;
+        e.frame(FrameAction::Capture(100))?;
+        e.frame(FrameAction::Copy)?;
+        for redo in [false, true] {
+            e.transform(Points)?;
+            assert_eq!(e.selected_point(), Some(0));
+            e.history(redo);
+            assert_eq!(e.selected_point(), None);
+        }
+        e.frame(FrameAction::Select(0))?;
+        e.frame(FrameAction::Delete)?;
+        for redo in [false, true] {
+            e.transform(Points)?;
+            assert_eq!(e.selected_point(), Some(0));
+            e.history(redo);
+            assert_eq!(e.drawing.animation().unwrap().current(), 0);
+            assert_eq!(e.selected_point(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cel_commands_preserve_contact_and_reject_invalid_or_raster_copies() -> Result<(), String> {
+        use FrameAction::*;
+        let mut e = editor();
+        e.frame(Capture(100))?;
+        e.frame(Capture(100))?;
+        let before = e.drawing.revision();
+        assert!(e.frame(Select(2)).is_err());
+        e.pointer(1, true, false, &e.page(64, 64), &[sample(26, 1024)])?;
+        for action in [
+            Select(0),
+            Copy,
+            Duration(500.),
+            Recapture,
+            Move(0),
+            Delete,
+            Clear,
+        ] {
+            e.frame(action)?;
+            assert!(e.in_contact());
+            assert_eq!(e.drawing.revision(), before);
+        }
+        e.finish()?;
+        assert_eq!(e.drawing.layer_count(), 1);
+        assert_eq!(e.drawing.animation().unwrap().current(), 1);
+        e.new_raster()?;
+        let before = e.drawing.revision();
+        assert!(e.frame(Copy).is_err());
+        assert_eq!(e.drawing.revision(), before);
+        assert_eq!(e.drawing.frame_count(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn captured_frames_remain_separate_from_base_page_and_recover() -> Result<(), String> {
         let dir = Sandbox::new();
         let mut s = dir.session();
@@ -878,11 +1149,11 @@ mod tests {
         assert!(!gif.exists());
         s.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(24, 1024)]))?;
         let ink = s.editor.drawing.pixels().to_vec();
-        s.edit(|e| e.capture(Some(100)))?;
+        s.edit(|e| e.frame(FrameAction::Capture(100)))?;
         s.edit(|e| e.layer(LayerAction::Toggle))?;
         let paper = s.editor.drawing.pixels().to_vec();
         assert_ne!(ink, paper);
-        s.edit(|e| e.capture(Some(250)))?;
+        s.edit(|e| e.frame(FrameAction::Capture(250)))?;
         let mut recovered = s.recovery.restore()?.unwrap();
         assert_eq!(recovered.frame_pixels(0)?, ink);
         assert_eq!(recovered.frame_pixels(1)?, paper);
@@ -900,7 +1171,7 @@ mod tests {
         assert_eq!(reopened.drawing.frame_count(), 2);
         assert_eq!(reopened.drawing.frame_pixels(0)?, ink);
         assert_eq!(reopened.drawing.pixels(), paper);
-        s.edit(|e| e.capture(None))?;
+        s.edit(|e| e.frame(FrameAction::Clear))?;
         assert_eq!(s.editor.drawing.frame_count(), 0);
         s.editor.history(false);
         assert_eq!(s.editor.drawing.frame_count(), 2);
@@ -912,7 +1183,7 @@ mod tests {
         let dir = Sandbox::new();
         let mut s = dir.session();
         s.edit(Editor::new_raster)?;
-        s.edit(|e| e.capture(Some(100)))?;
+        s.edit(|e| e.frame(FrameAction::Capture(100)))?;
         for (name, magic) in [("oversize.crow", b"CROW"), ("oversize.psd", b"8BPS")] {
             let path = dir.0.join(name);
             let mut file = File::create_new(&path).unwrap();
@@ -935,7 +1206,7 @@ mod tests {
         e.new_raster()?;
         let png = e.drawing.transparent_png()?;
         e.pointer(3, true, false, &e.page(64, 64), &[sample(24, 1024)])?;
-        e.capture(Some(100))?;
+        e.frame(FrameAction::Capture(100))?;
         e.adjustment(Some(Adjustment::Invert))?;
         e.paste(&png)?;
         assert!(e.in_contact());

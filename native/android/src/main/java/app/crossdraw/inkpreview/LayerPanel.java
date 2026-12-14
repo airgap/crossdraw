@@ -32,6 +32,7 @@ final class LayerPanel {
     private final ListView list;
     private final LinearLayout panel;
     private String selected;
+    private String activeCel;
     private int index = -1;
 
     LayerPanel(MainActivity activity, InkEngine engine, InkView surface, Runnable changed,
@@ -172,6 +173,11 @@ final class LayerPanel {
     }
 
     void refresh() {
+        // Copies deliberately share layer IDs but can have different layer orders.
+        String cel = engine.activeCel();
+        if (activeCel != null && !cel.equals(activeCel)) resetSelection();
+        activeCel = cel;
+        addPaint.setEnabled(cel.isEmpty());
         int count = engine.layerCount();
         heading.setText(count == 0 ? activity.getString(R.string.no_layers) : panel.getResources().getString(R.string.layer_count, count));
         ((BaseAdapter) list.getAdapter()).notifyDataSetChanged();

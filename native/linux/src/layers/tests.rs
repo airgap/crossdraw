@@ -967,3 +967,279 @@ fn rectangular_clipboard_clear_and_shift_undo_exactly() {
         &[12, 56, 78, 129]
     );
 }
+
+#[test]
+fn editable_ink_frames_copy_select_recover_and_reopen_independently() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    let current = || e.drawing.borrow().animation().unwrap().current();
+    let first = e.drawing.borrow().pixels().to_vec();
+    click(&mut h, "Frames");
+    assert!(disabled(&mut h, "Copy ink"));
+    click(&mut h, "Capture");
+    click(&mut h, "Copy ink");
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert_eq!(current(), 1);
+    assert!(e.frame_status().contains("Independent ink"));
+    {
+        let d = e.drawing.borrow();
+        let t = d.animation().unwrap();
+        assert_ne!(t.cel_id(0), t.cel_id(1));
+        assert_eq!(t.duration(0), t.duration(1));
+        assert!(d.pixels() == first);
+    }
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().frame_count(), 1);
+    assert_eq!(e.drawing.borrow().animation().unwrap().cel_id(0), None);
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(current(), 1);
+    let paper = e.paper.get();
+    h.click(Point {
+        x: paper.x + paper.w * 0.2,
+        y: paper.y + paper.h * 0.2,
+    });
+    h.frame();
+    let second = e.drawing.borrow().pixels().to_vec();
+    assert!(first != second);
+    assert!(e.drawing.borrow().frame_pixels(0).unwrap() == first);
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == second);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == first);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == second);
+    click(&mut h, "Frames");
+    click(&mut h, "Preview");
+    assert_eq!(current(), 1);
+    click(&mut h, "Edit frame");
+    assert_eq!(current(), 0);
+    assert!(e.drawing.borrow().pixels() == first);
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(current(), 1);
+    assert!(e.drawing.borrow().pixels() == second);
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(current(), 0);
+    click(&mut h, "Frames");
+    click(&mut h, "Capture");
+    assert_eq!(current(), 2);
+    assert!(e.frame_status().contains("shared by 2"));
+    click(&mut h, "Done");
+    let paper = e.paper.get();
+    h.click(Point {
+        x: paper.x + paper.w * 0.7,
+        y: paper.y + paper.h * 0.4,
+    });
+    h.frame();
+    let linked = e.drawing.borrow().pixels().to_vec();
+    assert!(linked != first);
+    assert!(e.drawing.borrow().frame_pixels(0).unwrap() == linked);
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == second);
+    assert!(e.drawing.borrow().frame_pixels(2).unwrap() == linked);
+    ctrl(&mut h, Key::Char('z'));
+    click(&mut h, "Frames");
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "Clear frames");
+    click(&mut h, "Cancel");
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert_eq!(e.drawing.borrow().frame_count(), 3);
+    click(&mut h, "Clear frames");
+    click(&mut h, "Confirm clear");
+    assert_eq!(e.drawing.borrow().frame_count(), 0);
+    assert!(e.drawing.borrow().pixels() == first);
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().frame_count(), 3);
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == second);
+    click(&mut h, "Preview");
+    click(&mut h, "Next frame");
+    click(&mut h, "Copy ink");
+    assert_eq!(current(), 2);
+    assert_eq!(e.drawing.borrow().frame_count(), 4);
+    assert!(e.drawing.borrow().pixels() == second);
+    assert!(e.frame_status().contains("Independent ink"));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().frame_count(), 3);
+    let saved = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+    drop(h);
+    drop(e);
+    let recovered = Editor::launch(dir.path(), None).unwrap();
+    assert!(recovered.drawing.borrow().matches_project(&saved));
+    recovered.history(true);
+    assert_eq!(recovered.drawing.borrow().frame_count(), 4);
+    recovered.history(false);
+    let path = dir.path().join("Ink animation.crow");
+    recovered.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    let reopened = crate::open(&path).unwrap();
+    assert!(reopened.matches_project(&saved));
+    assert!(reopened.frame_pixels(0).unwrap() == first);
+    assert!(reopened.frame_pixels(1).unwrap() == second);
+    assert!(reopened.frame_pixels(2).unwrap() == first);
+    assert!(reopened.animated_gif().unwrap() == saved.animated_gif().unwrap());
+}
+
+#[test]
+fn paint_can_preview_shared_frames_but_cannot_duplicate_as_ink() {
+    let mut d = overlap();
+    d.new_raster().unwrap();
+    let (_dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    click(&mut h, "Frames");
+    click(&mut h, "Capture");
+    let revision = e.drawing.borrow().revision();
+    assert!(disabled(&mut h, "Copy ink"));
+    click(&mut h, "Preview");
+    assert!(disabled(&mut h, "Copy ink"));
+    click(&mut h, "Copy ink");
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    click(&mut h, "Edit frame");
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.tools.peek().is_none());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+}
+
+#[test]
+fn frame_labels_follow_selected_art_and_preview_retains_overrides() {
+    let (_dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    let status = |h: &mut Harness, label: &str| {
+        assert!(
+            h.access_tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|s| s.starts_with(label))),
+            "Missing status {label}"
+        );
+    };
+    let visible = e.drawing.borrow().pixels().to_vec();
+    click(&mut h, "Frames");
+    click(&mut h, "Capture");
+    status(&mut h, "Frame 1 of 1");
+    click(&mut h, "Hide");
+    let hidden = e.drawing.borrow().pixels().to_vec();
+    assert!(visible != hidden);
+    click(&mut h, "Capture");
+    status(&mut h, "Frame 2 of 2 · Art shared by 2 frames");
+    click(&mut h, "Preview");
+    click(&mut h, "Edit frame");
+    status(&mut h, "Frame 1 of 2 · Art shared by 2 frames");
+    assert!(e.drawing.borrow().pixels() == hidden);
+    assert!(e.drawing.borrow().frame_pixels(0).unwrap() == visible);
+    click(&mut h, "Frames");
+    click(&mut h, "Preview");
+    click(&mut h, "Copy ink");
+    status(&mut h, "Frame 2 of 3 · Independent ink");
+    assert!(e.drawing.borrow().pixels() == hidden);
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == visible);
+    assert!(e.drawing.borrow().frame_pixels(2).unwrap() == hidden);
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "Frames");
+    click(&mut h, "Preview");
+    let paper = e.paper.get();
+    let p = Point {
+        x: paper.x + paper.w * 0.6,
+        y: paper.y + paper.h * 0.5,
+    };
+    let before = h.frame().data().to_vec();
+    h.pointer_move(p);
+    assert!(h.frame().data() == before);
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert!(e.tools.peek().is_none());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert_eq!(revision, e.drawing.borrow().revision());
+}
+
+#[test]
+fn frame_manager_updates_exposure_order_and_timing_without_losing_deleted_ink() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "Frames");
+    click(&mut h, "Capture");
+    click(&mut h, "Copy ink");
+    click(&mut h, "Hide");
+    let hidden = e.drawing.borrow().pixels().to_vec();
+    let visible = e.drawing.borrow().frame_pixels(0).unwrap();
+    assert!(hidden != visible);
+    let duration = |index| e.drawing.borrow().animation().unwrap().duration(index);
+    let selected = || e.drawing.borrow().animation().unwrap().current();
+    click(&mut h, "Frames");
+    click(&mut h, "Manage");
+    let previous = duration(1);
+    replace_field(&mut h, "Active duration", "240");
+    click(&mut h, "Set time");
+    assert_eq!(duration(1), Some(240.));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(duration(1), previous);
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(duration(1), Some(240.));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == visible);
+    click(&mut h, "Recapture");
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == hidden);
+    assert!(e.drawing.borrow().frame_pixels(0).unwrap() == visible);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == visible);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == hidden);
+    assert!(disabled(&mut h, "Later"));
+    click(&mut h, "Earlier");
+    assert_eq!(selected(), 0);
+    assert_eq!(duration(0), Some(240.));
+    assert!(e.drawing.borrow().frame_pixels(0).unwrap() == hidden);
+    assert!(disabled(&mut h, "Earlier"));
+    click(&mut h, "Later");
+    assert_eq!(selected(), 1);
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(selected(), 0);
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "Delete frame");
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    click(&mut h, "Manage");
+    click(&mut h, "Delete frame");
+    click(&mut h, "Confirm delete");
+    assert_eq!(e.drawing.borrow().frame_count(), 1);
+    assert!(e.drawing.borrow().pixels() == visible);
+    click(&mut h, "Manage");
+    assert!(disabled(&mut h, "Delete frame"));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().frame_count(), 2);
+    assert!(e.drawing.borrow().pixels() == hidden);
+    assert_eq!(duration(0), Some(240.));
+    let path = dir.path().join("Edited.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    let reopened = crate::open(&path).unwrap();
+    assert!(reopened.matches_project(&e.drawing.borrow()));
+    assert!(reopened.frame_pixels(0).unwrap() == hidden);
+    assert!(reopened.frame_pixels(1).unwrap() == visible);
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(e.drawing.borrow().frame_count(), 1);
+    assert!(e.drawing.borrow().pixels() == visible);
+}
+
+#[test]
+fn blank_frame_timing_can_be_fixed_before_opening_a_gif_export_dialog() {
+    let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+    let mut h = mount(&e);
+    click(&mut h, "Frames");
+    click(&mut h, "Capture");
+    click(&mut h, "Manage");
+    replace_field(&mut h, "Active duration", "9");
+    click(&mut h, "Set time");
+    click(&mut h, "Back");
+    click(&mut h, "Export GIF…");
+    assert!(
+        e.message
+            .peek()
+            .contains("GIF frames must last at least 20 ms")
+    );
+    assert!(!e.busy.peek());
+    click(&mut h, "Manage");
+    replace_field(&mut h, "Active duration", "0");
+    click(&mut h, "Set time");
+    assert!(e.drawing.borrow().check_animated_gif().is_ok());
+    ctrl(&mut h, Key::Char('z'));
+    ctrl(&mut h, Key::Char('z'));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().frame_count(), 0);
+    assert!(disabled(&mut h, "Manage"));
+}

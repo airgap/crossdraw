@@ -18,6 +18,8 @@ pub(super) enum Mode {
     Rename,
     Adjustments,
     Frames(Option<Rc<super::frames::Preview>>),
+    FrameSettings,
+    RemoveFrames(Option<usize>),
     Point(usize),
 }
 
@@ -137,6 +139,12 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
             return vec![super::preferences::controls(editor.clone())];
         }
         editor.layers.changed.get();
+        if mode == Mode::FrameSettings {
+            return vec![super::frames::settings(editor.clone())];
+        }
+        if let Mode::RemoveFrames(index) = mode {
+            return vec![super::frames::confirm(editor.clone(), index)];
+        }
         if let Mode::Frames(preview) = mode {
             return vec![super::frames::controls(
                 editor.clone(),

@@ -1,6 +1,8 @@
 mod dialog;
 mod presets;
-use crate::editor::{Editor, Format, LayerAction, Page, Region, Sample, Session, Shape, Tool};
+use crate::editor::{
+    Editor, Format, FrameAction, LayerAction, Page, Region, Sample, Session, Shape, Tool,
+};
 use crate::transform::Transform;
 use crossdraw_engine::{Adjustment, Blend, Drawing};
 use std::{
@@ -75,6 +77,15 @@ const ANIMATED_GIF: usize = 108;
 const PLAY: usize = 310;
 const CLEAR_FRAMES: usize = 311;
 const CLEAR_EFFECTS: usize = 312;
+const PREVIOUS_FRAME: usize = 313;
+const NEXT_FRAME: usize = 314;
+const GO_FRAME: usize = 315;
+const COPY_FRAME: usize = 316;
+const DURATION: usize = 317;
+const RECAPTURE: usize = 318;
+const EARLIER: usize = 319;
+const LATER: usize = 320;
+const DELETE_FRAME: usize = 321;
 const TIMER: usize = 7;
 const VIEW_TIMER: usize = 8;
 const CAPTURES: [(usize, u32, &str); 4] = [
@@ -426,13 +437,34 @@ pub fn run() -> Result<(), String> {
             animation,
             MF_GRAYED,
             0,
-            "Frames store visibility and opacity only",
+            "Capture shares artwork. Playback uses saved visibility and opacity.",
         )?;
         for (id, _, label) in CAPTURES {
             menu_text(animation, MF_STRING, id, label)?;
         }
+        menu_text(animation, MF_SEPARATOR, 0, "")?;
+        menu_text(
+            animation,
+            MF_STRING,
+            COPY_FRAME,
+            "Make &independent copy (vector layers only)\tF8",
+        )?;
+        menu_text(animation, MF_STRING, PREVIOUS_FRAME, "Pre&vious frame\tF6")?;
+        menu_text(animation, MF_STRING, NEXT_FRAME, "&Next frame\tF7")?;
+        menu_text(animation, MF_STRING, GO_FRAME, "Edit &frame by number…")?;
+        menu_text(animation, MF_STRING, DURATION, "Frame &duration…")?;
+        menu_text(
+            animation,
+            MF_STRING,
+            RECAPTURE,
+            "&Update frame visibility and opacity from layers",
+        )?;
+        menu_text(animation, MF_STRING, EARLIER, "Move frame &earlier")?;
+        menu_text(animation, MF_STRING, LATER, "Move frame &later")?;
+        menu_text(animation, MF_STRING, DELETE_FRAME, "Dele&te current frame…")?;
+        menu_text(animation, MF_SEPARATOR, 0, "")?;
         menu_text(animation, MF_STRING, PLAY, "&Play / stop\tSpace")?;
-        menu_text(animation, MF_STRING, CLEAR_FRAMES, "&Remove all frames")?;
+        menu_text(animation, MF_STRING, CLEAR_FRAMES, "&Remove all frames…")?;
         let presets = submenu(menu, "&Presets")?;
         menu_text(presets, MF_GRAYED, 0, "Brush and shortcut settings")?;
         let shapes = submenu(menu, "&Shapes")?;
@@ -844,8 +876,8 @@ unsafe fn refresh(hwnd: HWND) {
     if count > 0 {
         if let Some(index) = PREVIEW.with_borrow(|p| p.as_ref().map(|v| v.index)) {
             layer = format!("Playback {}/{count} · Space to stop", index + 1);
-        } else {
-            layer.push_str(&format!(" · Frames {count}"));
+        } else if let Some(frame) = with_editor(|e| e.frame_label()) {
+            layer = format!("{frame} · {layer}");
         }
     }
     let view = with_editor(|e| e.view);
@@ -957,12 +989,18 @@ unsafe fn stop_preview(hwnd: HWND) -> bool {
 
 unsafe fn advance_preview(hwnd: HWND) -> Result<(), String> {
     let changed = PREVIEW.with_borrow_mut(|state| {
-        let Some(preview) = state else {
-            return Ok(false);
-        };
         with_editor(|e| {
+            let Some(preview) = state else {
+                return Ok(false);
+            };
             let timeline = e.drawing.animation().ok_or("No animation")?;
-            let index = timeline.frame_at(preview.started.elapsed().as_secs_f64() * 1000.)?;
+            let elapsed = preview.started.elapsed().as_secs_f64() * 1000.;
+            if !timeline.looping() && elapsed >= timeline.total_time() {
+                KillTimer(hwnd, TIMER);
+                *state = None;
+                return Ok(true);
+            }
+            let index = timeline.frame_at(elapsed)?;
             if index == preview.index {
                 return Ok(false);
             }
@@ -1028,6 +1066,89 @@ unsafe fn finish_pan(hwnd: HWND) {
     refresh(hwnd);
 }
 
+unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
+    let Some((index, count, duration)) = with_editor(|e| {
+        let t = e.drawing.animation()?;
+        Some((t.current(), t.frame_count(), t.duration(t.current())?))
+    }) else {
+        return Ok(());
+    };
+    let action = match id {
+        COPY_FRAME
+            if with_editor(|e| (0..e.drawing.layer_count()).any(|i| e.drawing.is_raster(i))) =>
+        {
+            return Ok(())
+        }
+        COPY_FRAME => FrameAction::Copy,
+        PREVIOUS_FRAME if index > 0 => FrameAction::Select(index - 1),
+        NEXT_FRAME if index + 1 < count => FrameAction::Select(index + 1),
+        EARLIER if index > 0 => FrameAction::Move(index - 1),
+        LATER if index + 1 < count => FrameAction::Move(index + 1),
+        RECAPTURE => FrameAction::Recapture,
+        GO_FRAME => {
+            let label =
+                format!("Frame 1 to {count}. Edits affect every frame that shares this drawing.");
+            return dialog::edit_prompt(
+                hwnd,
+                "Edit frame",
+                &label,
+                &(index + 1).to_string(),
+                |value| {
+                    let number = value
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=count).contains(n))
+                        .ok_or_else(|| format!("Enter a frame number from 1 to {count}."))?;
+                    edit(|e| e.frame(FrameAction::Select(number - 1)))
+                },
+            );
+        }
+        DURATION => {
+            let label = "Milliseconds (0 uses the frame rate). GIF export needs at least 20 ms.";
+            return dialog::edit_prompt(
+                hwnd,
+                "Frame duration",
+                label,
+                &duration.to_string(),
+                |value| {
+                    let ms = value
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|_| "Enter milliseconds between 0 and 600000.")?;
+                    // Leaving the effective duration alone preserves an inherited frame rate.
+                    if ms == duration {
+                        return Ok(());
+                    }
+                    edit(|e| e.frame(FrameAction::Duration(ms)))
+                },
+            );
+        }
+        DELETE_FRAME if count > 1 => match MessageBoxW(
+            hwnd,
+            w!("Delete this frame? A drawing used only by this frame will also be removed."),
+            w!("Delete frame"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) {
+            IDYES => FrameAction::Delete,
+            IDNO => return Ok(()),
+            _ => return Err(last_error()),
+        },
+        CLEAR_FRAMES => match MessageBoxW(
+            hwnd,
+            w!("Remove all frames? Only the current drawing will remain."),
+            w!("Remove all frames"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) {
+            IDYES => FrameAction::Clear,
+            IDNO => return Ok(()),
+            _ => return Err(last_error()),
+        },
+        _ => return Ok(()),
+    };
+    edit(|e| e.frame(action))
+}
+
 unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     finish_pan(hwnd);
     if matches!(id, ZOOM_IN..=PAN_DOWN) {
@@ -1046,10 +1167,11 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         refresh(hwnd);
         return Ok(());
     }
-    if stop_preview(hwnd) && id == PLAY {
+    // The playback frame can differ from the edit target, even when their paths share IDs.
+    if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|300..=303|400..=411)
+    if matches!(id,PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=411)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1107,9 +1229,9 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             }));
             hover(hwnd, None);
         }
-        CLEAR_FRAMES => edit(|e| e.capture(None))?,
+        PREVIOUS_FRAME..=DELETE_FRAME | CLEAR_FRAMES => change_frame(hwnd, id)?,
         CLEAR_EFFECTS => edit(|e| e.adjustment(None))?,
-        300..=303 => edit(|e| e.capture(Some(CAPTURES[id - 300].1)))?,
+        300..=303 => edit(|e| e.frame(FrameAction::Capture(CAPTURES[id - 300].1)))?,
         400..=411 => edit(|e| e.adjustment(Some(EFFECTS[id - 400].1)))?,
         SAVE => {
             save_copy(hwnd)?;
@@ -1125,6 +1247,9 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         }
         _ if export.is_some() => {
             let format = export.unwrap().1;
+            if format == Format::AnimatedGif {
+                with_editor(|e| e.drawing.check_animated_gif())?;
+            }
             if format == Format::Psd
                 && with_editor(|e| {
                     e.drawing.frame_count() > 0
@@ -1432,6 +1557,9 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
         (true, VK_I) => Some(400),
         (true, VK_K) => Some(300),
         (false, VK_SPACE) => Some(PLAY),
+        (false, VK_F6) if !shift => Some(PREVIOUS_FRAME),
+        (false, VK_F7) if !shift => Some(NEXT_FRAME),
+        (false, VK_F8) if !shift => Some(COPY_FRAME),
         (false, VK_LEFT) => Some(200),
         (false, VK_RIGHT) => Some(201),
         (false, VK_UP) => Some(202),
@@ -1678,7 +1806,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     !e.in_contact(),
                     i.is_some_and(|i| e.drawing.adjustment_count(i) < 4),
                     i.is_some_and(|i| e.drawing.adjustment_count(i) > 0),
-                    e.drawing.frame_count() > 0,
+                    e.drawing
+                        .animation()
+                        .map(|t| (t.current(), t.frame_count())),
                 )
             });
             let enable = |id: usize, allowed: bool| {
@@ -1708,9 +1838,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             for (id, _, _) in CAPTURES {
                 enable(id, true);
             }
-            for id in [PLAY, CLEAR_FRAMES, ANIMATED_GIF] {
-                enable(id, frames);
+            for id in [
+                PLAY,
+                CLEAR_FRAMES,
+                ANIMATED_GIF,
+                GO_FRAME,
+                DURATION,
+                RECAPTURE,
+            ] {
+                enable(id, frames.is_some());
             }
+            for id in [PREVIOUS_FRAME, EARLIER] {
+                enable(id, frames.is_some_and(|(i, _)| i > 0));
+            }
+            for id in [NEXT_FRAME, LATER] {
+                enable(id, frames.is_some_and(|(i, n)| i + 1 < n));
+            }
+            enable(DELETE_FRAME, frames.is_some_and(|(_, n)| n > 1));
+            enable(
+                COPY_FRAME,
+                frames.is_some()
+                    && with_editor(|e| {
+                        !(0..e.drawing.layer_count()).any(|i| e.drawing.is_raster(i))
+                    }),
+            );
             enable(CLEAR_EFFECTS, adjusted);
             enable(PLACE, true);
             let png = RegisterClipboardFormatW(w!("PNG"));
@@ -1863,6 +2014,9 @@ mod tests {
             (VK_I, true, 400),
             (VK_K, true, 300),
             (VK_SPACE, false, PLAY),
+            (VK_F6, false, PREVIOUS_FRAME),
+            (VK_F7, false, NEXT_FRAME),
+            (VK_F8, false, COPY_FRAME),
             (VK_V, true, PASTE),
             (VK_P, false, PAINT),
             (VK_X, false, PIXEL_ERASE),

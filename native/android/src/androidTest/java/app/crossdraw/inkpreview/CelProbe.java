@@ -1,0 +1,200 @@
+package app.crossdraw.inkpreview;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+
+final class CelProbe {
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private static int sample(InkEngine engine, int frame, int x, int y) throws IOException {
+        ByteBuffer pixels = ByteBuffer.allocateDirect(engine.width() * engine.height() * 4);
+        engine.framePixels(frame, pixels);
+        return pixels.getInt(4 * (y * engine.width() + x));
+    }
+
+    private static void line(InkEngine engine, int color, int y) throws IOException {
+        engine.setBrush(color, 24);
+        engine.begin(60, y, 1);
+        engine.push(220, y, 1);
+        check(engine.end(), "Cel stroke rejected");
+    }
+
+    static byte[] run(Path scratch, byte[] browser) throws IOException {
+        Path draft = Files.createTempDirectory(scratch, "cels-");
+        byte[] first, second;
+        try (InkEngine editor = new InkEngine()) {
+            check(!editor.openRecovery(draft.toString()), "Unexpected cel draft");
+            check(editor.currentFrame() == -1 && editor.activeCel().isEmpty(), "Fresh project has frames");
+            line(editor, 0x2144cc, 90);
+            String firstName = editor.layerName(0);
+            String id = editor.layerId(0);
+            first = editor.png();
+            editor.captureFrame(100);
+            editor.toggleLayer(0);
+            editor.captureFrame(220);
+            editor.toggleLayer(0);
+            check(editor.copyFrame(0) == 1 && editor.frameCount() == 3
+                && editor.currentFrame() == 1, "Independent frame order or selection");
+            String copiedCel = editor.activeCel();
+            check(!copiedCel.isEmpty() && editor.frameSource(0) == 0 && editor.frameSource(1) == 1
+                && editor.frameSource(2) == 0, "Copy split linked frames");
+            editor.undo();
+            check(editor.activeCel().isEmpty() && editor.frameCount() == 2 && editor.currentFrame() == 1,
+                "Copy required more than one Undo");
+            editor.redo();
+            check(copiedCel.equals(editor.activeCel()) && editor.layerId(0).equals(id)
+                && Arrays.equals(first, editor.png()), "Copy Redo lost source layers");
+            try {
+                editor.newRaster();
+                throw new AssertionError("Added a raster to an ink-only animation");
+            } catch (IOException expected) {
+                check(!editor.hasRaster() && editor.layerCount() == 1, "Failed raster add changed cel");
+            }
+
+            editor.toggleLayer(0);
+            check(sample(editor, 1, 120, 90) == 0x2144ccff, "Lost captured visibility before refresh");
+            editor.recaptureFrame(1);
+            check(sample(editor, 1, 120, 90) == 0xffffffff && sample(editor, 0, 120, 90) == 0x2144ccff,
+                "Refresh changed a different frame");
+            editor.undo();
+            check(!editor.layerVisible(0) && sample(editor, 1, 120, 90) == 0x2144ccff, "Refresh Undo changed source ink");
+            editor.redo();
+            check(sample(editor, 1, 120, 90) == 0xffffffff, "Refresh Redo lost hidden state");
+            editor.undo();
+            editor.undo();
+            editor.setLayerStyle(0, .5f, editor.layerBlend(0));
+            editor.recaptureFrame(1);
+            int translucent = sample(editor, 1, 120, 90);
+            check(translucent == 0x90a2e6ff && sample(editor, 0, 120, 90) == 0x2144ccff,
+                "Refresh lost opacity or changed first frame");
+            editor.undo();
+            check(editor.layerOpacity(0) == .5f && sample(editor, 1, 120, 90) == 0x2144ccff, "Refresh Undo lost opacity");
+            editor.undo();
+
+            editor.renameLayer(0, "Base ✎");
+            line(editor, 0xec6044, 180);
+            second = editor.png();
+            check(!Arrays.equals(first, second) && editor.layerCount() == 2, "Second drawing unchanged");
+            check(sample(editor, 0, 120, 90) == 0x2144ccff && sample(editor, 0, 120, 180) == 0xffffffff
+                && sample(editor, 1, 120, 180) == 0xec6044ff && sample(editor, 2, 120, 90) == 0xffffffff,
+                "Inking on a copy changed other frame pixels");
+            editor.deleteFrame(0);
+            check(editor.currentFrame() == 0 && copiedCel.equals(editor.activeCel()) && Arrays.equals(editor.png(), second),
+                "Deleting an earlier preview switched the drawing being edited");
+            editor.undo();
+            check(editor.frameCount() == 3 && editor.currentFrame() == 1 && copiedCel.equals(editor.activeCel()),
+                "Undo did not restore earlier preview and selection together");
+            editor.setFrameDuration(1, 370);
+            editor.moveFrame(1, 0);
+            check(editor.currentFrame() == 0 && editor.frameDuration(0) == 370 && editor.frameDuration(1) == 100
+                && editor.frameSource(2) == 1 && copiedCel.equals(editor.activeCel()), "Move lost selection or timing");
+            editor.deleteFrame(0);
+            check(editor.frameCount() == 2 && editor.frameSource(1) == 0 && Arrays.equals(editor.png(), first),
+                "Deletion retained orphan cel");
+            editor.undo();
+            check(editor.frameDuration(0) == 370 && Arrays.equals(editor.png(), second), "Deletion Undo lost cel");
+            editor.redo();
+            check(editor.frameCount() == 2 && Arrays.equals(editor.png(), first), "Deletion Redo failed");
+            editor.undo();
+            try (InkEngine saved = new InkEngine()) {
+                saved.decode(editor.encode());
+                check(saved.frameDuration(0) == 370 && Arrays.equals(saved.png(), second)
+                    && saved.frameSource(2) == 1, "Reopen lost reordered drawings or timing");
+            }
+            editor.undo();
+            check(editor.currentFrame() == 1 && editor.frameDuration(1) == 370, "Move Undo lost timing");
+            editor.undo();
+            check(editor.frameDuration(1) == 100, "Duration Undo failed");
+            editor.checkAnimatedGif();
+            editor.selectFrame(0);
+            check(!editor.activeCel().equals(copiedCel) && editor.layerCount() == 1
+                && editor.layerName(0).equals(firstName) && Arrays.equals(editor.png(), first),
+                "Source cel changed");
+            editor.undo();
+            check(copiedCel.equals(editor.activeCel()) && Arrays.equals(editor.png(), second),
+                "Frame selection Undo lost drawing");
+            editor.redo();
+            editor.selectFrame(2);
+            check(Arrays.equals(editor.png(), first) && sample(editor, 2, 120, 90) == 0xffffffff,
+                "Frame selection baked the captured visibility into source ink");
+            editor.clearFrames();
+            check(editor.currentFrame() == -1 && Arrays.equals(editor.png(), first), "Clear lost active drawing");
+            editor.undo();
+            check(editor.currentFrame() == 2, "Undo lost inactive drawings");
+            editor.checkpoint();
+        }
+        byte[] gif;
+        try (InkEngine restored = new InkEngine(); InkEngine copy = new InkEngine()) {
+            check(restored.openRecovery(draft.toString()) && restored.currentFrame() == 2 && restored.canRedo(),
+                "Recovery lost selected frame or history");
+            restored.redo();
+            check(restored.frameCount() == 0, "Recovered Redo failed");
+            restored.undo();
+            gif = restored.exportImage("animation");
+            copy.decode(restored.encode());
+            check(copy.currentFrame() == 2 && copy.frameCount() == 3
+                && Arrays.equals(gif, copy.exportImage("animation")), "Reopen changed frame selection or export");
+            check(copy.copyFrame(1) == 2 && copy.currentFrame() == 2
+                && Arrays.equals(copy.png(), second), "Copy used active page instead of selected frame");
+            copy.deleteLayer(1);
+            copy.selectFrame(1);
+            check(copy.layerCount() == 2 && copy.layerName(0).equals("Base ✎")
+                && Arrays.equals(copy.png(), second), "Editing a second copy changed its source");
+            copy.selectFrame(0);
+            check(Arrays.equals(copy.png(), first), "Reopen changed first drawing");
+            restored.clearRecovery();
+        }
+        try (InkEngine editor = new InkEngine()) {
+            try {
+                editor.checkAnimatedGif();
+                throw new AssertionError("Missing timeline passed GIF preflight");
+            } catch (IOException expected) {
+                check(editor.frameCount() == 0, "Preflight changed empty drawing");
+            }
+            editor.newRaster();
+            editor.captureFrame(120);
+            long before = editor.revision();
+            try {
+                editor.setFrameDuration(0, 19);
+                throw new AssertionError("Accepted unsafe GIF duration");
+            } catch (IOException expected) {
+                check(editor.frameDuration(0) == 120 && editor.revision() == before, "Rejected timing changed frame");
+            }
+            try {
+                editor.deleteFrame(0);
+                throw new AssertionError("Deleted last frame");
+            } catch (IOException expected) {
+                check(editor.frameCount() == 1 && editor.revision() == before, "Rejected deletion changed frame");
+            }
+            try {
+                editor.copyFrame(0);
+                throw new AssertionError("Raster converted to ink cel");
+            } catch (IOException expected) {
+                check(editor.hasRaster() && editor.frameCount() == 1 && editor.activeCel().isEmpty()
+                    && editor.revision() == before, "Rejected conversion changed raster animation");
+            }
+        }
+        try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
+            editor.decode(browser);
+            check(editor.frameCount() == 2 && editor.frameSource(0) != editor.frameSource(1), "Web cels linked");
+            int original = editor.currentFrame();
+            byte[] source = editor.png();
+            editor.selectFrame(1 - original);
+            // The browser fixture starts with identical drawings and matching layer IDs.
+            check(Arrays.equals(source, editor.png()), "Browser copy differs before editing");
+            editor.toggleLayer(0);
+            byte[] other = editor.png();
+            check(!Arrays.equals(source, other), "Hiding copied web ink did not change its pixels");
+            reopened.decode(editor.encode());
+            check(Arrays.equals(other, reopened.png()), "Web cel selection lost");
+            reopened.selectFrame(original);
+            check(Arrays.equals(source, reopened.png()), "Web cel source lost");
+        }
+        return gif;
+    }
+}

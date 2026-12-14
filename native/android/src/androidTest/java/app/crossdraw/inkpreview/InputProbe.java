@@ -91,6 +91,10 @@ public final class InputProbe extends Instrumentation {
             AnimationProbe.run(scratch.toPath());
             SettingsProbe.run(scratch.toPath());
             RegionProbe.run(scratch.toPath());
+            try (InputStream input = getContext().getAssets().open("web-cels.crow")) {
+                CelProbe.run(scratch.toPath(), ProjectFiles.read(input));
+            }
+            report.putString("cels", "PASS browser and native cels, shared overrides, selection, independent edits, raster rejection, draft and reopen");
             report.putString("frames", "PASS five adjustments, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
             report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
@@ -126,6 +130,7 @@ public final class InputProbe extends Instrumentation {
             }
             layers();
             if (android.os.Build.VERSION.SDK_INT >= 29) {
+                celTools();
                 rasterTools();
                 animationTools();
                 brushPresets();
@@ -484,6 +489,193 @@ public final class InputProbe extends Instrumentation {
         });
     }
 
+    private void celTools() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> {
+            control(root, R.id.layers).performClick();
+            layoutLayers(root);
+            measureCanvas();
+            ListView layers = find(root, ListView.class);
+            check(layers.getCount() == 2, "Expected existing ink layers for cel test");
+            layers.performItemClick(layers.getAdapter().getView(1, null, layers), 1, layers.getItemIdAtPosition(1));
+            check(layers.getCheckedItemPosition() == 1, "Existing ink selection missing");
+            blank = draw();
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> control(frameWindow(), android.R.id.button1).performClick());
+        onUi(() -> control(root, R.id.frames).performClick());
+        onUi(() -> {
+            View window = frameWindow();
+            check(!control(window, R.id.edit_frame).isEnabled() && control(window, R.id.copy_frame).isEnabled(),
+                "Wrong ink frame actions");
+            control(window, R.id.copy_frame).performClick();
+        });
+        onUi(() -> {
+            ListView layers = find(root, ListView.class);
+            check(layers.getCount() == 2 && layers.getCheckedItemPosition() == 0
+                && !control(root, R.id.add_paint).isEnabled() && changed() == 0,
+                "Cel copy leaked a layer selection or changed ink");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(control(root, R.id.add_paint).isEnabled()
+                && activity.getString(R.string.frame_label, 1).contentEquals(control(root, R.id.frames).getText()),
+                "Cel copy was not a single Undo");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(!control(root, R.id.add_paint).isEnabled()
+                && activity.getString(R.string.frame_label, 2).contentEquals(control(root, R.id.frames).getText()),
+                "Cel copy Redo did not select its drawing");
+            send(pen(MotionEvent.ACTION_DOWN, -200, 240, .65f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, 200, 240, .95f, 0));
+            send(pen(MotionEvent.ACTION_UP, 200, 240, 0, 0));
+            check(changed() > 0 && layers.getCount() == 3, "New ink was not added to copied drawing");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View window = frameWindow();
+            SeekBar scrub = window.findViewById(R.id.scrub);
+            check(scrub.getProgress() == 1 && scrub.getMax() == 1, "Wrong current frame");
+            scrub.setProgress(0);
+            check(changed() > 0 && control(window, R.id.edit_frame).isEnabled(), "Preview changed current drawing");
+            control(window, R.id.edit_frame).performClick();
+        });
+        onUi(() -> {
+            ListView layers = find(root, ListView.class);
+            check(changed() == 0 && layers.getCount() == 2, "Editing the copy changed original layers");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() > 0 && layers.getCount() == 3, "Selection Undo failed");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(changed() == 0 && layers.getCount() == 2, "Selection Redo failed");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(!control(root, R.id.save).isEnabled() && changed() == 0, "Cel project did not reopen");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View window = frameWindow();
+            SeekBar scrub = window.findViewById(R.id.scrub);
+            check(scrub.getProgress() == 0 && scrub.getMax() == 1, "Reopen changed current frame");
+            control(window, R.id.set_duration).performClick();
+        });
+        onUi(() -> {
+            check(!control(root, R.id.save).isEnabled(), "Accepting displayed duration modified the drawing");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View window = frameWindow();
+            SeekBar scrub = window.findViewById(R.id.scrub);
+            scrub.setProgress(1);
+            control(window, R.id.edit_frame).performClick();
+        });
+        onUi(() -> {
+            check(changed() > 0 && find(root, ListView.class).getCount() == 3, "Inactive drawing was not saved");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Original drawing did not return");
+            control(root, R.id.frames).performClick();
+        });
+        frameEdits(root);
+        onUi(() -> control(frameWindow(), android.R.id.button3).performClick());
+        onUi(() -> {
+            check(!control(root, R.id.add_paint).isEnabled(), "Clear removed cels before confirmation");
+            control(dialogWith(android.R.id.button1), android.R.id.button1).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0 && control(root, R.id.add_paint).isEnabled(), "Clear removed active drawing");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(!control(root, R.id.add_paint).isEnabled(), "Undo lost independent drawing");
+            ctrl(KeyEvent.KEYCODE_Y);
+            control(root, R.id.layers).performClick();
+        });
+        report.putString("celTools", "PASS copy existing layers, independent pen, preview and edit, layer selection, Undo/Redo, Save, Reopen and clear confirmation");
+    }
+
+    private static Bitmap previewBitmap(View window) {
+        android.widget.ImageView preview = window.findViewById(R.id.frame_preview);
+        return ((android.graphics.drawable.BitmapDrawable) preview.getDrawable()).getBitmap();
+    }
+
+    private void frameEdits(View root) throws Throwable {
+        onUi(() -> {
+            View window = frameWindow();
+            check(!control(window, R.id.frame_earlier).isEnabled() && control(window, R.id.frame_later).isEnabled(),
+                "Invalid first-frame movement");
+            android.widget.EditText duration = window.findViewById(R.id.preview_duration);
+            duration.setText("19");
+            control(window, R.id.set_duration).performClick();
+            check(duration.getError() != null, "Accepted short duration on existing frame");
+            duration.setText("370");
+            control(window, R.id.set_duration).performClick();
+        });
+        onUi(() -> control(root, R.id.frames).performClick());
+        onUi(() -> {
+            check("370".contentEquals(((android.widget.EditText) frameWindow().findViewById(R.id.preview_duration)).getText()),
+                "Duration edit lost");
+            check("100".contentEquals(((android.widget.EditText) frameWindow().findViewById(R.id.duration)).getText()),
+                "Previewed timing changed new capture duration");
+            control(frameWindow(), R.id.frame_later).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0 && activity.getString(R.string.frame_label, 2)
+                .contentEquals(control(root, R.id.frames).getText()), "Moving frame lost active drawing");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View window = frameWindow();
+            check(!control(window, R.id.frame_later).isEnabled() && control(window, R.id.frame_earlier).isEnabled(),
+                "Invalid last-frame movement");
+            check("370".contentEquals(((android.widget.EditText) window.findViewById(R.id.preview_duration)).getText()),
+                "Move lost duration");
+            control(window, R.id.delete_frame).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0, "Deletion happened before confirmation");
+            control(dialogWith(android.R.id.button2), android.R.id.button2).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0, "Cancelled deletion removed artwork");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> control(frameWindow(), R.id.delete_frame).performClick());
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> {
+            check(changed() > 0 && find(root, ListView.class).getCount() == 3, "Confirmed deletion left stale drawing");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0 && find(root, ListView.class).getCount() == 2, "Deletion Undo lost active drawing");
+            ctrl(KeyEvent.KEYCODE_Z);
+            ctrl(KeyEvent.KEYCODE_Z);
+            control(root, R.id.visibility).performClick();
+            check(changed() > 0, "Could not hide layer on original drawing");
+            control(root, R.id.frames).performClick();
+        });
+        Bitmap[] before = new Bitmap[1];
+        onUi(() -> {
+            View window = frameWindow();
+            check(((SeekBar) window.findViewById(R.id.scrub)).getProgress() == 0
+                && "100".contentEquals(((android.widget.EditText) window.findViewById(R.id.preview_duration)).getText()),
+                "Move and duration Undo failed");
+            before[0] = previewBitmap(window).copy(Bitmap.Config.ARGB_8888, false);
+            control(window, R.id.recapture_frame).performClick();
+        });
+        onUi(() -> control(root, R.id.frames).performClick());
+        onUi(() -> {
+            check(!before[0].sameAs(previewBitmap(frameWindow())), "Refresh did not capture hidden layer");
+            control(frameWindow(), android.R.id.button2).performClick();
+        });
+        onUi(() -> {
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() > 0, "Refresh Undo changed source layers");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            check(before[0].sameAs(previewBitmap(frameWindow())), "Refresh Undo lost captured visibility");
+            control(frameWindow(), android.R.id.button2).performClick();
+        });
+        onUi(() -> {
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Source visibility did not restore");
+            control(root, R.id.frames).performClick();
+        });
+        report.putString("frameEdits", "PASS existing duration, reorder, guarded delete, refresh, source layers and Undo");
+    }
+
     private void rasterTools() throws Throwable {
         View root = activity.findViewById(android.R.id.content);
         onUi(() -> {
@@ -621,6 +813,7 @@ public final class InputProbe extends Instrumentation {
             View dialog = frameWindow();
             SeekBar scrub = dialog.findViewById(R.id.scrub);
             check(scrub != null && scrub.getMax() == 0, "First frame missing");
+            check(!control(dialog, R.id.copy_frame).isEnabled(), "Raster cel copy enabled");
             control(dialog, android.R.id.button1).performClick();
         });
         onUi(() -> {

@@ -811,3 +811,171 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_documentId(
         Ok(env.new_string(d.document_id())?.into_inner())
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_currentFrame(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        Ok(d.animation().map_or(-1, |t| t.current() as jint))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_activeCel(
+    env: JNIEnv,
+    owner: JObject,
+) -> jstring {
+    with_drawing(&env, owner, |d| {
+        let id = d
+            .animation()
+            .and_then(|t| t.cel_id(t.current()))
+            .unwrap_or("");
+        Ok(env.new_string(id)?.into_inner())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_frameSource(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        let t = d.animation().ok_or("No frames")?;
+        let frame = usize::try_from(index)?;
+        if frame >= t.frame_count() {
+            return Err("Invalid frame".into());
+        }
+        let first = (0..=frame)
+            .find(|&i| t.cel_id(i) == t.cel_id(frame))
+            .ok_or("Missing drawing")?;
+        Ok(first as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_hasRaster(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_drawing(&env, owner, |d| {
+        Ok((0..d.layer_count()).any(|i| d.is_raster(i)).into())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_selectFrame(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.select_frame(index.try_into()?)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_copyFrame(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jint {
+    with_drawing(
+        &env,
+        owner,
+        |d| Ok(d.copy_frame(index.try_into()?)? as jint),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_frameDuration(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jni::sys::jdouble {
+    with_drawing(&env, owner, |d| {
+        let t = d.animation().ok_or("No frames")?;
+        Ok(t.duration(index.try_into()?).ok_or("Invalid frame")?)
+    })
+}
+
+fn edit_timeline(
+    drawing: &mut Drawing,
+    edit: impl FnOnce(&mut crossdraw_engine::Timeline, &Drawing) -> Result<()>,
+) -> Result<()> {
+    let mut timeline = drawing.animation().ok_or("No frames")?.clone();
+    edit(&mut timeline, drawing)?;
+    drawing.set_animation(Some(timeline))?;
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_setFrameDuration(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    duration: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        if !(20..=600_000).contains(&duration) {
+            return Err("Choose a duration from 20 to 600000 ms".into());
+        }
+        edit_timeline(d, |t, _| {
+            Ok(t.set_duration(index.try_into()?, duration.into())?)
+        })
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_recaptureFrame(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        edit_timeline(d, |t, source| Ok(t.capture(index.try_into()?, source)?))
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_moveFrame(
+    env: JNIEnv,
+    owner: JObject,
+    from: jint,
+    to: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        edit_timeline(d, |t, _| Ok(t.reorder(from.try_into()?, to.try_into()?)?))
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_deleteFrame(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        let index = usize::try_from(index)?;
+        edit_timeline(d, |t, _| {
+            // Android can delete a scrubbed preview without switching the drawing being edited.
+            let current = t.current();
+            t.delete(index)?;
+            if index < current {
+                t.set_current(current - 1)?;
+            }
+            Ok(())
+        })
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_checkAnimatedGif(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    with_drawing(&env, owner, |d| Ok(d.check_animated_gif()?));
+}

@@ -119,10 +119,7 @@
     <string name="contrast">Contrast</string>
     <string name="clear_all">Clear all</string>
     <string name="frames">Frames</string>
-    <string name="frame_count">Frames (%1$d)</string>
-    <string name="frame_position">Frame %1$d of %2$d</string>
     <string name="preview_frame">Preview frame</string>
-    <string name="frame_help">Capture the current visibility and opacity of your layers. Editing the artwork changes all frames. Export an animated GIF from Export.</string>
     <string name="duration">New frame duration (ms)</string>
     <string name="invalid_duration">Choose 20 to 600000 ms.</string>
     <string name="capture">Capture</string>
@@ -183,4 +180,21 @@
     <string name="surface_zoom">Drawing surface · %1$d%% of fit</string>
     <string name="fit_page">Fit page · Ctrl+0</string>
     <string name="viewport_failed">Could not save the workspace. %1$s</string>
+    <string name="active_frame">Editing frame %1$d of %2$d</string>
+    <string name="frame_label">Frame %1$d</string>
+    <string name="frame_position">Preview %1$d of %2$d · Drawing %3$d</string>
+    <string name="edit_frame">Edit frame</string>
+    <string name="copy_frame">Independent copy</string>
+    <string name="frame_help">Capture saves the current layer visibility and opacity. Frames with the same drawing share edits. Make an independent copy to draw separately. Editing opens the source layers.</string>
+    <string name="frame_raster_help">Capture saves layer visibility and opacity. These frames share your drawing. Independent copies require ink layers only.</string>
+    <string name="cel_ink_only">Independent drawings support ink layers only.</string>
+    <string name="clear_frames_prompt">Clear the animation? Keep only the source drawing of frame %1$d. Other drawings and frame settings will be removed.</string>
+    <string name="frame_earlier">Move earlier</string>
+    <string name="frame_later">Move later</string>
+    <string name="delete_frame">Delete frame</string>
+    <string name="set_duration">Set duration</string>
+    <string name="recapture_frame">Refresh layer settings</string>
+    <string name="delete_frame_prompt">Delete frame %1$d? If no other frame uses this drawing, the drawing will also be removed.</string>
+    <string name="frame_overrides">Preview uses saved layer settings. Refresh saves visibility and opacity from the previewed drawing’s source layers. Capture adds a frame from the drawing open on the canvas.</string>
+    <string name="frame_duration">Previewed frame duration (ms)</string>
 </resources>
