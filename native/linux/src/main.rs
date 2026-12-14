@@ -552,7 +552,7 @@ impl Editor {
     }
 }
 
-struct Paper(Rc<Editor>);
+struct Paper(Rc<Editor>, Signal<bool>);
 
 impl Widget for Paper {
     fn role(&self) -> accesskit::Role {
@@ -593,6 +593,25 @@ impl Widget for Paper {
             cx.pop_clip();
         }
     }
+    fn paint_over(&mut self, cx: &mut PaintCx<'_>) {
+        // Moving between the canvas and the layer scroller otherwise paints no frame
+        // for Gravitas to publish the new focus to assistive technology.
+        let Paper(editor, focused) = self;
+        if editor.layers.open.get() && focused.get() {
+            let Size { w, h } = cx.size();
+            cx.stroke_rounded_rect(
+                Rect {
+                    x: 1.,
+                    y: 1.,
+                    w: w - 2.,
+                    h: h - 2.,
+                },
+                0.,
+                2.,
+                cx.skin().colors.accent,
+            );
+        }
+    }
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) {
         let position = cx.widget_rect();
         self.0.origin.set(Point {
@@ -601,6 +620,7 @@ impl Widget for Paper {
         });
         match *event {
             Event::FocusIn => {
+                self.1.set(true);
                 self.0.clipboard.handle.get_or_init(|| cx.clipboard());
             }
             Event::Scroll { pos, delta, .. } if delta.y != 0. => self
@@ -661,6 +681,7 @@ impl Widget for Paper {
                 cx.release_pointer();
             }
             Event::FocusOut => {
+                self.1.set(false);
                 self.0.paint.hover.set(None);
                 self.0.focus_paper.set(false);
                 self.0.cancel();
@@ -1150,7 +1171,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
     .single_line(true)
     .live(accesskit::Live::Polite);
     // Window decorations can change the surface-relative origin at focus time.
-    let paper = Element::new(Paper(editor.clone()))
+    let paper = Element::new(Paper(editor.clone(), signal(false)))
         .autofocus()
         .focus_when(editor.focus_paper.clone())
         .style(|s| s.flex_grow = 1.);
@@ -1517,6 +1538,48 @@ mod tests {
             );
             h.key(Key::Named(NamedKey::Tab), Modifiers::default());
             h.frame();
+        }
+    }
+
+    #[test]
+    fn tab_between_canvas_and_layer_scroller_changes_visible_focus() {
+        for (size, scale) in [(MIN_WINDOW, 2.), (Size { w: 1040., h: 844. }, 1.)] {
+            let (_dir, editor) = test_editor(Drawing::new(320, 240).unwrap());
+            let mount = editor.clone();
+            let mut h = Harness::new(size, scale, move || {
+                view(mount, Rc::new(|_| panic!("unexpected chooser")), || {
+                    panic!("unexpected close")
+                })
+            });
+            h.frame();
+            editor.add_paint();
+            h.frame();
+            h.key(Key::Char('l'), Modifiers::default());
+            h.frame();
+            assert_eq!(h.focused_name().as_deref(), Some("Ink layers"));
+            if scale == 1. {
+                assert!(h.find("Ink layers").h > 200.);
+            }
+            let tab = |h: &mut Harness, shift, label| {
+                h.key(
+                    Key::Named(NamedKey::Tab),
+                    Modifiers {
+                        shift,
+                        ..Modifiers::default()
+                    },
+                );
+                h.frame();
+                assert_eq!(h.focused_name().as_deref(), Some(label));
+            };
+            tab(&mut h, true, "Style");
+            tab(&mut h, true, "Layer controls");
+            let outside = h.frame().pixel(20, 1).unwrap();
+            tab(&mut h, true, "Drawing");
+            assert_ne!(outside, h.frame().pixel(20, 1).unwrap());
+            tab(&mut h, false, "Layer controls");
+            assert_eq!(outside, h.frame().pixel(20, 1).unwrap());
+            tab(&mut h, false, "Style");
+            tab(&mut h, false, "Ink layers");
         }
     }
 
