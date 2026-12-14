@@ -972,3 +972,113 @@ fn unknown_fill_rules_refuse_the_proof_and_svg() {
         }
     }
 }
+
+#[test]
+fn shared_symbol_edits_repaint_nested_and_direct_instances() -> Result<(), String> {
+    use crossdraw_engine::SymbolFill;
+    let instance = |id: &str, symbol: &str, x: i32| {
+        json!({
+            "type":"symbol-instance","id":id,"name":id,"visible":true,"locked":false,"opacity":1,
+            "blendMode":"normal","symbolId":symbol,
+            "transform":{"x":x,"y":1,"scaleX":1,"scaleY":1,"rotation":0}
+        })
+    };
+    let mut doc = document(instance("direct", "swatch", 1));
+    doc["artboards"][0]["layers"]
+        .as_array_mut()
+        .unwrap()
+        .push(instance("nested", "badge", 7));
+    doc["symbols"] = json!([
+        {"id":"swatch","name":"Accent","layers":[rectangle(3,3,"#ff0000")]},
+        {"id":"badge","name":"Badge","layers":[instance("inner","swatch",2)]}
+    ]);
+    let source = file(&doc);
+    let mut edit = SymbolFill::open(&source, "swatch", "ink")?;
+    let proof = |bytes: &[u8]| Image::decode(&render(bytes, 0, &[], &[])?);
+    let original = proof(&source)?;
+    assert!(edit.set_rgb(0x1234ef)?);
+    let copy = edit.save()?;
+    let changed = proof(&copy)?;
+    for x in [2, 10] {
+        assert_eq!(original.sample(x, 2), Some(&[255, 0, 0, 255][..]));
+        assert_eq!(changed.sample(x, 2), Some(&[18, 52, 239, 255][..]));
+    }
+    assert_eq!(original.sample(7, 2), changed.sample(7, 2));
+    assert!(edit.undo());
+    assert_eq!(edit.save()?, source);
+    assert!(edit.redo());
+    assert_eq!(edit.save()?, copy);
+    let reject = |doc: &Value| assert!(render(&file(doc), 0, &[], &[]).is_err());
+    for (key, value) in [
+        ("activeVariant", json!("Hover")),
+        ("overrides", json!({"ink":{"visible":false}})),
+        ("symbolId", json!("missing")),
+    ] {
+        let mut bad = doc.clone();
+        bad["artboards"][0]["layers"][0][key] = value;
+        reject(&bad);
+    }
+    let mut duplicate = doc.clone();
+    duplicate["symbols"][1]["id"] = json!("swatch");
+    reject(&duplicate);
+    doc["symbols"][1]["layers"][0]["symbolId"] = json!("badge");
+    reject(&doc);
+    Ok(())
+}
+
+#[test]
+fn embedded_rgba_is_proofed_after_replacement_and_undo() -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use crossdraw_engine::SmartPng;
+    let data = STANDARD.encode([0, 255, 0, 255].repeat(40));
+    let smart = json!({
+        "type":"smart-object","id":"logo","name":"Logo","visible":true,"locked":false,"opacity":1,
+        "blendMode":"normal","sourceType":"embedded","cachedWidth":8,"cachedHeight":5,"smartFilters":[],
+        "transform":{"x":2,"y":3,"scaleX":1,"scaleY":1,"rotation":0},
+        "embeddedData":{"format":"png","data":data,"originalWidth":8,"originalHeight":5}
+    });
+    let mut doc = document(smart.clone());
+    assert!(SmartPng::open(&file(&doc), "logo").is_err());
+    doc["metadata"]["colorspace"] = json!("srgb");
+    let source = file(&doc);
+    let proof = |bytes: &[u8]| Image::decode(&render(bytes, 0, &[], &[])?);
+    let original = proof(&source)?;
+    let mut edit = SmartPng::open(&source, "logo")?;
+    let mut replacement = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut replacement, 8, 5);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer
+            .write_image_data(&[255, 0, 0, 128].repeat(40))
+            .map_err(|e| e.to_string())?;
+    }
+    assert!(edit.replace_png(&replacement)?);
+    let copy = edit.export()?;
+    let changed = proof(&copy)?;
+    assert_eq!(original.sample(2, 3), Some(&[0, 255, 0, 255][..]));
+    assert_eq!(changed.sample(2, 3), Some(&[255, 127, 127, 255][..]));
+    assert_eq!(original.sample(1, 2), changed.sample(1, 2));
+    assert!(edit.undo());
+    assert_eq!(edit.export()?, source);
+    assert!(edit.redo());
+    assert_eq!(edit.export()?, copy);
+    for (k, v) in [
+        ("sourceType", json!("linked")),
+        ("cachedWidth", json!(7)),
+        ("sourceWarp", json!({})),
+        ("smartFilters", json!([{"type":"blur"}])),
+    ] {
+        let mut bad = smart.clone();
+        bad[k] = v;
+        assert!(proof(&file(&document(bad))).is_err());
+    }
+    let mut bad = smart;
+    bad["embeddedData"]["data"] = json!("!".repeat(data.len()));
+    assert!(proof(&file(&document(bad))).is_err());
+    let mut other = document(rectangle(1, 1, "#ffffff"));
+    other["metadata"]["data"] = json!(data);
+    assert!(proof(&file(&other)).is_err());
+    Ok(())
+}

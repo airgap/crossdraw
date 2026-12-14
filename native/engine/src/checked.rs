@@ -122,6 +122,8 @@ enum Keys {
     #[default]
     Fields,
     Text,
+    Embedded,
+    Pixels,
     OpenTypeFeatures,
     Overrides,
     Cels,
@@ -170,10 +172,11 @@ impl<'de> Visitor<'de> for &mut Budget {
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
-        let limit = if matches!(self.keys, Keys::Text) {
-            crossdraw_text::MAX_BYTES
-        } else {
-            128
+        let limit = match self.keys {
+            Keys::Text => crossdraw_text::MAX_BYTES,
+            // Only embeddedData.data carries the raw RGBA bytes in base64.
+            Keys::Pixels => crate::crow::MAX_BYTES,
+            _ => 128,
         };
         if value.len() > limit {
             return Err(Error::custom("Unsupported project string"));
@@ -195,7 +198,11 @@ impl<'de> Visitor<'de> for &mut Budget {
         let mut values = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             let left = match keys {
-                Keys::Fields | Keys::Text | Keys::OpenTypeFeatures => None,
+                Keys::Fields
+                | Keys::Text
+                | Keys::Embedded
+                | Keys::Pixels
+                | Keys::OpenTypeFeatures => None,
                 Keys::Overrides => Some(&mut self.overrides),
                 Keys::Cels => Some(&mut self.cels),
             };
@@ -220,6 +227,8 @@ impl<'de> Visitor<'de> for &mut Budget {
                 "layerVisibility" | "layerOpacity" => Keys::Overrides,
                 "cels" => Keys::Cels,
                 "text" => Keys::Text,
+                "embeddedData" => Keys::Embedded,
+                "data" if matches!(keys, Keys::Embedded) => Keys::Pixels,
                 "openTypeFeatures" => Keys::OpenTypeFeatures,
                 _ => Keys::Fields,
             };

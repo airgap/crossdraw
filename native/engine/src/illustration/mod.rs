@@ -7,6 +7,7 @@ mod type_draw;
 pub use svg::export_svg;
 
 use crate::checked::Chunk;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use crossdraw_color::{Image, Profile};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -16,7 +17,7 @@ use tiny_skia::{
 };
 
 const UNSUPPORTED: &str =
-    "This proof supports translated vector, group, raster, pattern fill and text layers only";
+    "This proof supports translated vector, group, symbol, raster, embedded image, pattern fill and text layers only";
 const COMPLEX: &str = "Artboard exceeds the proof's layer, path or compositing limits";
 const TOO_LARGE: &str = "Artboard exceeds the proof's size limit";
 const MAX_SIDE: u64 = 8192;
@@ -103,6 +104,7 @@ pub fn render(bytes: &[u8], index: usize, regular: &[u8], bold: &[u8]) -> Result
         width,
         height,
         tiles,
+        symbols: &doc["symbols"],
         regular,
         bold,
         layers: MAX_LAYERS,
@@ -122,6 +124,7 @@ struct Proof<'a> {
     width: u32,
     height: u32,
     tiles: BTreeMap<&'a str, Pixmap>,
+    symbols: &'a Value,
     regular: &'a [u8],
     bold: &'a [u8],
     layers: usize,
@@ -190,7 +193,8 @@ impl Proof<'_> {
             Value::Null => None,
             m => m["visible"].as_bool().ok_or(UNSUPPORTED)?.then_some(m),
         };
-        let group = layer["type"] == "group";
+        let instance = layer["type"] == "symbol-instance";
+        let group = instance || layer["type"] == "group";
         if !group && mask.is_none() && run.is_empty() {
             return self.leaf(target, layer, origin, opacity);
         }
@@ -205,10 +209,14 @@ impl Proof<'_> {
         let mut buffer = Pixmap::new(self.width, self.height).ok_or(TOO_LARGE)?;
         let mut placement = origin;
         if group {
-            fields(layer, &["children", "comicFrame"])?;
             let (x, y) = offset(layer)?;
             let inner = (origin.0 + x, origin.1 + y);
-            let children = layer["children"].as_array().ok_or(UNSUPPORTED)?;
+            let children = if instance {
+                symbol_layers(self.symbols, layer)?
+            } else {
+                fields(layer, &["children", "comicFrame"])?;
+                layer["children"].as_array().ok_or(UNSUPPORTED)?
+            };
             self.stack(&mut buffer, children, inner, depth + 1)?;
             // The browser places a comic frame's mask inside the frame's own transform.
             match layer["comicFrame"] {
@@ -282,7 +290,7 @@ impl Proof<'_> {
         match layer["type"].as_str() {
             Some("vector") => self.vector(target, layer, origin, alpha),
             Some("fill") => self.pattern(target, layer, origin, alpha),
-            Some("raster") => self.raster(target, layer, origin, alpha),
+            Some("raster" | "smart-object") => self.raster(target, layer, origin, alpha),
             Some("text") => {
                 // Text on a path takes its placement from the guide layer instead.
                 if !layer["pathReference"].is_null() {
@@ -408,24 +416,31 @@ impl Proof<'_> {
         origin: Origin,
         alpha: f32,
     ) -> Result<(), String> {
-        // Crops and mesh warps change which pixels show. Alpha lock only affects painting.
-        fields(layer, &["imageChunkId", "width", "height", "alphaLock"])?;
-        if !matches!(layer["alphaLock"], Value::Null | Value::Bool(_)) {
-            return Err(UNSUPPORTED.into());
-        }
         let (x, y) = offset(layer)?;
         let (x, y) = (origin.0 + x, origin.1 + y);
         // The browser resamples at fractional offsets, so nominal colors would not survive.
         if x.fract() != 0. || y.fract() != 0. {
             return Err("Raster layers must sit on whole pixels".into());
         }
-        let id = layer["imageChunkId"].as_str().ok_or(UNSUPPORTED)?;
-        let tile = self.tiles.get(id).ok_or("Missing raster data")?;
-        if layer["width"].as_u64() != Some(tile.width().into())
-            || layer["height"].as_u64() != Some(tile.height().into())
-        {
-            return Err("Raster chunk dimensions differ from the layer".into());
-        }
+        let image;
+        let tile = if layer["type"] == "smart-object" {
+            image = embedded(layer, &mut self.vector_area)?;
+            &image
+        } else {
+            // Crops and mesh warps change which pixels show. Alpha lock only affects painting.
+            fields(layer, &["imageChunkId", "width", "height", "alphaLock"])?;
+            if !matches!(layer["alphaLock"], Value::Null | Value::Bool(_)) {
+                return Err(UNSUPPORTED.into());
+            }
+            let id = layer["imageChunkId"].as_str().ok_or(UNSUPPORTED)?;
+            let tile = self.tiles.get(id).ok_or("Missing raster data")?;
+            if layer["width"].as_u64() != Some(tile.width().into())
+                || layer["height"].as_u64() != Some(tile.height().into())
+            {
+                return Err("Raster chunk dimensions differ from the layer".into());
+            }
+            tile
+        };
         let (x, y) = (x as i64, y as i64);
         let visible = |at: i64, len: u32, side: u32| {
             (at + i64::from(len)).clamp(0, side.into()) - at.clamp(0, side.into())
@@ -593,6 +608,83 @@ fn stroke(s: &Value, alpha: f32) -> Result<(Paint<'static>, Stroke), String> {
 }
 
 // Chunks hold straight RGBA, as the browser's ImageData.
+// Resolve definitions by reference. Each occurrence still consumes the same
+// compositing, depth and layer budgets as a group, including recursive links.
+fn symbol_layers<'a>(symbols: &'a Value, layer: &Value) -> Result<&'a [Value], String> {
+    fields(
+        layer,
+        &["symbolId", "overrides", "slotContent", "propertyValues"],
+    )?;
+    for k in ["overrides", "slotContent", "propertyValues"] {
+        if !layer[k].is_null() && !layer[k].as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err("Custom symbol instances are unsupported".into());
+        }
+    }
+    let id = layer["symbolId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(UNSUPPORTED)?;
+    let mut matches = symbols
+        .as_array()
+        .ok_or("Missing symbol library")?
+        .iter()
+        .filter(|d| d["id"] == id);
+    let definition = matches.next().ok_or("Missing symbol definition")?;
+    if matches.next().is_some() {
+        return Err("Ambiguous symbol definition".into());
+    }
+    if !empty(&definition["componentProperties"]) {
+        return Err("Dynamic symbol properties are unsupported".into());
+    }
+    Ok(definition["layers"].as_array().ok_or(UNSUPPORTED)?)
+}
+
+fn embedded(layer: &Value, budget: &mut usize) -> Result<Pixmap, String> {
+    fields(
+        layer,
+        &[
+            "sourceType",
+            "embeddedData",
+            "cachedWidth",
+            "cachedHeight",
+            "smartFilters",
+        ],
+    )?;
+    let source = &layer["embeddedData"];
+    if layer["sourceType"] != "embedded"
+        || source["format"] != "png"
+        || !empty(&layer["smartFilters"])
+    {
+        return Err("Only unfiltered embedded PNG sources can be proofed".into());
+    }
+    keys(
+        source,
+        &["format", "originalWidth", "originalHeight", "data"],
+    )?;
+    let dimension = |cached: &str, original: &str| {
+        layer[cached]
+            .as_u64()
+            .filter(|n| (1..=MAX_SIDE).contains(n) && Some(*n) == source[original].as_u64())
+            .map(|v| v as u32)
+            .ok_or("Invalid embedded image dimensions")
+    };
+    let width = dimension("cachedWidth", "originalWidth")?;
+    let height = dimension("cachedHeight", "originalHeight")?;
+    let pixels = width as usize * height as usize;
+    // A symbol can reference the same off-page source many times.
+    spend(budget, pixels)?;
+    let data = source["data"]
+        .as_str()
+        .filter(|s| s.len() == (pixels * 4).div_ceil(3) * 4)
+        .ok_or("Incorrect embedded data length")?;
+    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+    tile(&Chunk {
+        width,
+        height,
+        data: &bytes,
+    })
+}
+
 fn tile(chunk: &Chunk) -> Result<Pixmap, String> {
     const INVALID: &str = "Invalid raster chunk";
     let size = IntSize::from_wh(chunk.width, chunk.height).ok_or(INVALID)?;
