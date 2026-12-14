@@ -1,7 +1,7 @@
 //! Tiled native ink composition. Frames use top-left, tightly packed RGBA8 over white.
 use std::{
     borrow::Cow,
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, OnceLock, PoisonError, RwLock, RwLockWriteGuard, mpsc},
     time::Duration,
 };
 
@@ -31,6 +31,17 @@ pub struct Frame<'a> {
     pub source: Source,
 }
 
+// Concurrent Vulkan device destruction has stalled adapter discovery and
+// crashed debug naming in the loader. Allow parallel frames between changes.
+static DEVICE_LIFETIME: RwLock<()> = RwLock::new(());
+
+fn exclusive() -> RwLockWriteGuard<'static, ()> {
+    // No protected data can be inconsistent. Drop must still run after a panic.
+    DEVICE_LIFETIME
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Renderer {
     state: Result<Compute, Source>,
 }
@@ -44,12 +55,18 @@ impl Renderer {
 
     /// Drop all device resources while the host is in the background.
     pub fn suspend(&mut self) {
-        self.state = Err(Source::Suspended);
+        self.release(Source::Suspended);
+    }
+
+    fn release(&mut self, status: Source) {
+        let _guard = self.state.is_ok().then(exclusive);
+        self.state = Err(status);
     }
 
     /// A fresh device also lets a host explicitly retry after a lost adapter.
     pub fn resume(&mut self) {
-        *self = Self::new();
+        self.suspend();
+        self.state = Compute::open().map_err(Source::CpuFallback);
     }
 
     /// Only committed layers can be recomposed. Live pressure and eraser hits
@@ -69,7 +86,7 @@ impl Renderer {
                     }
                     Err(error) => {
                         let fallback = Source::CpuFallback(error);
-                        self.state = Err(fallback.clone());
+                        self.release(fallback.clone());
                         fallback
                     }
                 },
@@ -79,6 +96,12 @@ impl Renderer {
             rgba: Cow::Borrowed(drawing.pixels()),
             source,
         }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.suspend();
     }
 }
 
@@ -102,6 +125,8 @@ struct Compute {
 
 impl Compute {
     fn open() -> Result<Self, String> {
+        // Declare first so partially initialized resources drop before the guard.
+        let _guard = exclusive();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| e.to_string())?;
@@ -185,6 +210,9 @@ impl Compute {
     }
 
     fn render(&mut self, d: &Drawing) -> Result<Vec<u8>, String> {
+        let _guard = DEVICE_LIFETIME
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         self.device
             .poll(wgpu::PollType::Poll)
             .map_err(|e| e.to_string())?;
@@ -347,7 +375,10 @@ mod tests {
         let mut renderer = Renderer::new();
         let d = Drawing::decode(include_bytes!("../../fixtures/layers.crow")).unwrap();
         let gpu = renderer.state.as_ref().expect("a native wgpu adapter");
-        gpu.device.destroy();
+        {
+            let _guard = exclusive();
+            gpu.device.destroy();
+        }
         let frame = renderer.render(&d);
         assert!(
             matches!(frame.source, Source::CpuFallback(_)),

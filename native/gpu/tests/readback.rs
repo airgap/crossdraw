@@ -132,6 +132,33 @@ fn blend_modes_apply_opacity_once() {
 }
 
 #[test]
+fn concurrent_renderers_keep_independent_devices_across_restarts() {
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for i in 0..4 {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                let mut d = Drawing::new(257, 59).unwrap();
+                d.begin(17., 11. + i as f32 * 10., 1.);
+                d.push(253., 42., 0.75);
+                assert!(d.end());
+                let mut r = Renderer::new();
+                let before = check(&mut r, &d);
+                r.resume();
+                assert!(before == check(&mut r, &d));
+                for _ in 0..2 {
+                    r.suspend();
+                    assert_eq!(r.render(&d).source, Source::Suspended);
+                    r.resume();
+                    assert!(before == check(&mut r, &d));
+                }
+            });
+        }
+    });
+}
+
+#[test]
 fn preview_cancel_commit_suspend_resume() {
     let mut r = Renderer::new();
     let mut d = Drawing::new(777, 257).unwrap();
