@@ -14,8 +14,12 @@ pub(super) const MAX_ENTRIES: usize = 8192;
 // GIF delays are 16-bit centiseconds.
 const MAX_DURATION: f64 = 600_000.;
 const FPS: RangeInclusive<f64> = 1.0..=240.0;
-// Quantizing every frame of a long full-size animation would stall export for minutes.
-const MAX_GIF_PIXELS: u64 = 1 << 28;
+// Rendering every frame of a long full-size animation would stall export for minutes.
+const MAX_ANIMATION_PIXELS: u64 = 1 << 28;
+// The whole file is held in memory. Drawings on paper compress far below this.
+const MAX_APNG_BYTES: usize = 1 << 27;
+const APNG_SIZE: &str = "Animation is too large for APNG export";
+const APNG_TIMING: &str = "Frame duration is outside the APNG timing range";
 // Project strings longer than this are rejected by the .crow reader.
 const MAX_TEXT: usize = 128;
 const INVALID: &str = "Invalid animation timeline";
@@ -99,6 +103,12 @@ impl Drawing {
     }
     pub fn animated_gif(&self) -> Result<Vec<u8>, String> {
         self.animation().ok_or(MISSING)?.gif(self)
+    }
+    pub fn check_animated_png(&self) -> Result<(), String> {
+        self.animation().ok_or(MISSING)?.apng_delays(self).map(drop)
+    }
+    pub fn animated_png(&self) -> Result<Vec<u8>, String> {
+        self.animation().ok_or(MISSING)?.apng(self)
     }
     /// With cels, the current frame's drawing stays on the board and the others
     /// move into history.
@@ -652,7 +662,9 @@ impl Timeline {
         if d.has_pending() {
             return Err(PENDING.into());
         }
-        if self.frames.len() as u64 * u64::from(d.width) * u64::from(d.height) > MAX_GIF_PIXELS {
+        if self.frames.len() as u64 * u64::from(d.width) * u64::from(d.height)
+            > MAX_ANIMATION_PIXELS
+        {
             return Err("Animation is too large for GIF export".into());
         }
         self.frames
@@ -690,6 +702,114 @@ impl Timeline {
         drop(encoder);
         Ok(out)
     }
+
+    /// Exact delays in seconds as (numerator, denominator), as animatedPng writes them.
+    fn apng_delays(&self, d: &Drawing) -> Result<Vec<(u16, u16)>, String> {
+        if d.has_pending() {
+            return Err(PENDING.into());
+        }
+        if self.frames.len() as u64 * u64::from(d.width) * u64::from(d.height)
+            > MAX_ANIMATION_PIXELS
+        {
+            return Err(APNG_SIZE.into());
+        }
+        fn gcd(a: u32, b: u32) -> u32 {
+            if b == 0 {
+                a
+            } else {
+                gcd(b, a % b)
+            }
+        }
+        self.frames
+            .iter()
+            .map(|f| {
+                let (num, den) = if f.duration > 0. {
+                    (f.duration, 1000.)
+                } else {
+                    (1., self.fps)
+                };
+                if num.fract() != 0. || den.fract() != 0. {
+                    return Err(APNG_TIMING.to_string());
+                }
+                let (num, den) = (num as u32, den as u32);
+                // Durations from 65536 ms are exact only in lowest terms, which the web rejects.
+                let common = if num > u32::from(u16::MAX) {
+                    gcd(num, den)
+                } else {
+                    1
+                };
+                match (u16::try_from(num / common), u16::try_from(den / common)) {
+                    (Ok(num), Ok(den)) => Ok((num, den)),
+                    _ => Err(APNG_TIMING.to_string()),
+                }
+            })
+            .collect()
+    }
+
+    /// Every frame as `render` draws it, in the chunk layout of the web's animatedPng.
+    pub fn apng(&self, d: &Drawing) -> Result<Vec<u8>, String> {
+        self.apng_within(d, MAX_APNG_BYTES)
+    }
+
+    fn apng_within(&self, d: &Drawing, limit: usize) -> Result<Vec<u8>, String> {
+        let delays = self.apng_delays(d)?;
+        let mut out = Capped {
+            bytes: Vec::new(),
+            limit,
+        };
+        let mut encoder = png::Encoder::new(&mut out, d.width, d.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        // The first frame doubles as the still image, as on the web. Zero plays means forever.
+        encoder
+            .set_animated(delays.len() as u32, if self.looping { 0 } else { 1 })
+            .map_err(|e| e.to_string())?;
+        // Full-canvas replacement keeps nothing of the previous frame.
+        encoder
+            .set_blend_op(png::BlendOp::Source)
+            .map_err(|e| e.to_string())?;
+        encoder
+            .set_dispose_op(png::DisposeOp::None)
+            .map_err(|e| e.to_string())?;
+        encoder.validate_sequence(true);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        for (index, (num, den)) in delays.into_iter().enumerate() {
+            writer
+                .set_frame_delay(num, den)
+                .map_err(|e| e.to_string())?;
+            // Only one rendered frame is alive at a time.
+            writer
+                .write_image_data(&self.render(d, index)?)
+                .map_err(|e| e.to_string())?;
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+        Ok(out.bytes)
+    }
+}
+
+// Vec doubling alone could reserve twice the largest allowed file.
+struct Capped {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let len = self.bytes.len() + buf.len();
+        if len > self.limit {
+            return Err(std::io::Error::other(APNG_SIZE));
+        }
+        if len > self.bytes.capacity() {
+            let target = (self.bytes.capacity() * 2).clamp(len, self.limit);
+            self.bytes.reserve_exact(target - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -701,7 +821,7 @@ mod tests {
     use image::codecs::gif::GifDecoder;
     use image::AnimationDecoder;
     use serde_json::json;
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
 
     fn black(d: &mut Drawing) -> usize {
         let rgba = [0, 0, 0, 255].repeat((d.width * d.height) as usize);
@@ -1025,6 +1145,188 @@ mod tests {
         assert!(t.gif(&d).is_err());
     }
 
+    // Every chunk's type and payload, after checking its CRC.
+    fn chunks(file: &[u8]) -> Vec<(String, &[u8])> {
+        assert_eq!(file[..8], *b"\x89PNG\r\n\x1a\n");
+        let mut rest = &file[8..];
+        let mut found = Vec::new();
+        while !rest.is_empty() {
+            let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            let crc = u32::from_be_bytes(rest[8 + len..12 + len].try_into().unwrap());
+            assert_eq!(crc32fast::hash(&rest[4..8 + len]), crc);
+            let kind = String::from_utf8(rest[4..8].to_vec()).unwrap();
+            found.push((kind, &rest[8..8 + len]));
+            rest = &rest[12 + len..];
+        }
+        found
+    }
+
+    // The 26-byte fcTL payload animatedPng writes for a full-canvas frame.
+    fn web_control(sequence: u32, size: u32, num: u16, den: u16) -> Vec<u8> {
+        let mut payload = Vec::new();
+        for field in [sequence, size, size, 0, 0] {
+            payload.extend(field.to_be_bytes());
+        }
+        for field in [num, den] {
+            payload.extend(field.to_be_bytes());
+        }
+        payload.extend([0, 0]);
+        payload
+    }
+
+    type Decoded = (png::AnimationControl, Vec<(png::FrameControl, Vec<u8>)>);
+
+    fn apng_frames(file: &[u8]) -> Decoded {
+        let mut reader = png::Decoder::new(Cursor::new(file)).read_info().unwrap();
+        let info = reader.info();
+        assert_eq!(
+            (info.color_type, info.bit_depth),
+            (png::ColorType::Rgba, png::BitDepth::Eight)
+        );
+        let control = info.animation_control.unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let mut frames = Vec::new();
+        for _ in 0..control.num_frames {
+            reader.next_frame(&mut buf).unwrap();
+            frames.push((reader.info().frame_control.unwrap(), buf.clone()));
+        }
+        assert!(reader.next_frame(&mut buf).is_err());
+        (control, frames)
+    }
+
+    fn first_delay(file: &[u8]) -> (u16, u16) {
+        let control = apng_frames(file).1[0].0;
+        (control.delay_num, control.delay_den)
+    }
+
+    #[test]
+    fn apng_matches_web_chunks_timing_and_pixels() {
+        let mut d = Drawing::new(4, 4).unwrap();
+        let layer = black(&mut d);
+        let mut t = Timeline::new(10.).unwrap();
+        t.capture(0, &d).unwrap();
+        d.set_layer_style(layer, 0.5, Blend::Normal).unwrap();
+        t.duplicate(0).unwrap();
+        t.capture(1, &d).unwrap();
+        t.set_duration(1, 125.).unwrap();
+        d.toggle_layer(layer).unwrap();
+        t.duplicate(1).unwrap();
+        t.capture(2, &d).unwrap();
+        t.set_duration(2, 120_000.).unwrap();
+
+        let file = t.apng(&d).unwrap();
+        let chunks = chunks(&file);
+        let kinds: Vec<&str> = chunks.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["IHDR", "acTL", "fcTL", "IDAT", "fcTL", "fdAT", "fcTL", "fdAT", "IEND"]
+        );
+        assert_eq!(chunks[0].1, [0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]);
+        assert_eq!(chunks[1].1, [0, 0, 0, 3, 0, 0, 0, 0]);
+        let payloads = |kind: &str| -> Vec<Vec<u8>> {
+            chunks
+                .iter()
+                .filter(|(k, _)| k == kind)
+                .map(|(_, c)| c.to_vec())
+                .collect()
+        };
+        assert_eq!(
+            payloads("fcTL"),
+            [
+                web_control(0, 4, 1, 10),
+                web_control(1, 4, 125, 1000),
+                web_control(3, 4, 120, 1)
+            ]
+        );
+        let data_sequence: Vec<_> = payloads("fdAT").iter().map(|c| c[..4].to_vec()).collect();
+        assert_eq!(data_sequence, [[0, 0, 0, 2], [0, 0, 0, 4]]);
+
+        let (control, frames) = apng_frames(&file);
+        assert_eq!((control.num_frames, control.num_plays), (3, 0));
+        for (index, (frame, rgba)) in frames.iter().enumerate() {
+            assert_eq!(
+                (frame.width, frame.height, frame.x_offset, frame.y_offset),
+                (4, 4, 0, 0)
+            );
+            assert_eq!(
+                (frame.dispose_op, frame.blend_op),
+                (png::DisposeOp::None, png::BlendOp::Source)
+            );
+            assert_eq!(*rgba, t.render(&d, index).unwrap());
+        }
+        // The translucent layer blends into the paper, so every exported pixel is opaque.
+        assert_eq!(frames[0].1, [0, 0, 0, 255].repeat(16));
+        assert_eq!(frames[1].1, [128, 128, 128, 255].repeat(16));
+        assert_eq!(frames[2].1, vec![255; 64]);
+
+        t.set_looping(false);
+        assert_eq!(apng_frames(&t.apng(&d).unwrap()).0.num_plays, 1);
+    }
+
+    #[test]
+    fn apng_delays_are_exact_or_rejected() {
+        let mut d = Drawing::new(4, 4).unwrap();
+        black(&mut d);
+        let mut t = Timeline::new(12.).unwrap();
+        assert_eq!(first_delay(&t.apng(&d).unwrap()), (1, 12));
+        for (ms, delay) in [
+            (20., Some((20, 1000))),
+            (65_535., Some((65_535, 1000))),
+            (65_536., Some((8192, 125))),
+            (600_000., Some((600, 1))),
+            (65_537., None),
+            (0.5, None),
+        ] {
+            t.set_duration(0, ms).unwrap();
+            match delay {
+                Some(delay) => assert_eq!(first_delay(&t.apng(&d).unwrap()), delay, "{ms}"),
+                None => assert_eq!(t.apng(&d).err().as_deref(), Some(APNG_TIMING), "{ms}"),
+            }
+        }
+        t.set_duration(0, 0.).unwrap();
+        t.set_fps(240.).unwrap();
+        assert_eq!(first_delay(&t.apng(&d).unwrap()), (1, 240));
+        t.set_fps(29.97).unwrap();
+        assert_eq!(t.apng(&d).err().as_deref(), Some(APNG_TIMING));
+
+        t.set_fps(12.).unwrap();
+        d.begin(1., 1., 1.);
+        assert_eq!(t.apng(&d).err().as_deref(), Some(PENDING));
+    }
+
+    #[test]
+    fn apng_holds_a_bounded_file() {
+        let mut d = Drawing::new(16, 16).unwrap();
+        let rgba: Vec<u8> = (0..16 * 16 * 4).map(|i| (i * 7 % 256) as u8).collect();
+        d.add_raster("Paint".into(), rgba).unwrap();
+        let mut t = Timeline::new(12.).unwrap();
+        t.duplicate(0).unwrap();
+        let file = t.apng(&d).unwrap();
+        assert_eq!(t.apng_within(&d, file.len()).unwrap(), file);
+        assert_eq!(
+            t.apng_within(&d, file.len() - 1).err().as_deref(),
+            Some(APNG_SIZE)
+        );
+
+        let mut out = Capped {
+            bytes: Vec::new(),
+            limit: 100,
+        };
+        for _ in 0..10 {
+            out.write_all(&[7; 9]).unwrap();
+        }
+        assert!(out.bytes.capacity() <= 100);
+        assert!(out.write_all(&[7; 11]).is_err());
+        assert_eq!(out.bytes, [7; 90]);
+
+        let big = Drawing::new(4096, 4096).unwrap();
+        let mut t = Timeline::new(12.).unwrap();
+        while t.frame_count() <= 16 {
+            t.duplicate(0).unwrap();
+        }
+        assert_eq!(t.apng(&big).err().as_deref(), Some(APNG_SIZE));
+    }
+
     type State = (Vec<Stroke>, BTreeMap<String, Vec<Stroke>>, Option<Timeline>);
 
     fn state(d: &Drawing) -> State {
@@ -1158,6 +1460,48 @@ mod tests {
         assert!(d.undo());
         assert!(state(&d) == before);
         shows_current_frame(&d);
+    }
+
+    #[test]
+    fn apng_exports_every_cel_without_touching_the_document() {
+        assert_eq!(
+            Drawing::new(4, 4).unwrap().animated_png().err().as_deref(),
+            Some(MISSING)
+        );
+        let mut d = animated();
+        let before = state(&d);
+        let (revision, undo, pixels) = (d.revision(), d.undo_len(), d.pixels().to_vec());
+        d.check_animated_png().unwrap();
+        let file = d.animated_png().unwrap();
+        assert!(state(&d) == before);
+        assert_eq!((d.revision(), d.undo_len()), (revision, undo));
+        assert_eq!(d.pixels(), pixels);
+        assert_eq!(d.animation().unwrap().current(), 0);
+
+        let (control, frames) = apng_frames(&file);
+        assert_eq!(control.num_frames, 2);
+        for (index, (frame, rgba)) in frames.iter().enumerate() {
+            assert_eq!((frame.delay_num, frame.delay_den), (100, 1000));
+            assert_eq!(*rgba, d.frame_pixels(index).unwrap());
+        }
+        assert_ne!(frames[0].1, frames[1].1);
+
+        // Which cel is on the board does not change the file.
+        select(&mut d, 1);
+        assert_eq!(d.animated_png().unwrap(), file);
+        d.begin(1., 1., 1.);
+        assert_eq!(d.check_animated_png().err().as_deref(), Some(PENDING));
+        d.cancel();
+
+        // An exposure of the copy's cel repeats its drawing.
+        let mut t = d.animation().unwrap().clone();
+        t.duplicate(1).unwrap();
+        d.set_animation(Some(t)).unwrap();
+        let (_, exposed) = apng_frames(&d.animated_png().unwrap());
+        assert_eq!(exposed.len(), 3);
+        assert_eq!(exposed[0].1, frames[0].1);
+        assert_eq!(exposed[1].1, frames[1].1);
+        assert_eq!(exposed[2].1, frames[1].1);
     }
 
     #[test]
