@@ -112,6 +112,16 @@ native/check-linux.sh
 
 The WebAssembly build is a standalone experiment. It reads the same preview subset, supports pressure and erasure, and copies the entire RGBA page to JavaScript on request. The deployed editor and its embed wrappers continue to use their existing renderer.
 
+### Check local preview packages
+
+Use Linux, JDK 21, Binutils and Android Build Tools 36.0.0 on PATH. Set `CROSSDRAW_PREVIEW_CERT_SHA256` to the 64-digit certificate digest from the trusted preview keystore. The command expects this project's debuggable APK, relocatable Linux archive and portable Windows ZIP. It reports hashes, identity, permissions, ELF alignment, JNI names, package contents and native imports as JSON.
+
+```sh
+python3 native/verify-artifacts.py preview.apk crossdraw-ink-preview-linux-x86_64.tar.gz windows.zip
+```
+
+The import list and runtime marker checks cover known dependencies. Dynamically loaded or embedded runtimes can escape those checks. Production signing and redistribution require separate review.
+
 ### Compare CPU and browser editing
 
 Run the optimized example to generate the pressure samples and native reference. It records wall time for each 96-sample stroke, commit, full RGBA copy, Undo, Redo, save and reopen. Each pass starts on a blank 2048 × 2048 page. The benchmark excludes system input and display latency.
