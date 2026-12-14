@@ -7,10 +7,11 @@
 //! The exporter walks layers like the PNG proof in the parent module, with the same checks and
 //! limits, and repeats its compositing model in vector form:
 //!
-//! - Vector paths stay paths: move, line, cubic and close segments, nonzero fills and plain
-//!   centered strokes with their cap, join and the canvas miter limit of 10.
+//! - Vector paths stay paths: move, line, cubic and close segments, fills with each path's own
+//!   nonzero or even-odd rule as in the editor viewport, and plain centered strokes with their
+//!   cap, join and the canvas miter limit of 10.
 //! - A group or masked layer becomes an isolated transparency group, drawn once with its opacity
-//!   and clipped by the intersection of its vector mask paths.
+//!   and clipped by the intersection of its vector mask paths, each with its own rule.
 //! - Pattern fills are tiling patterns over a lossless image of their raster chunk. Raster layers
 //!   are lossless images placed on whole pixels. Both keep the chunk's straight RGBA exactly,
 //!   with alpha as a soft mask.
@@ -424,7 +425,7 @@ impl Sheet<'_> {
             }
         };
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
-            let Some(path) = self.outline(path)? else {
+            let Some((path, odd)) = self.outline(path)? else {
                 continue;
             };
             let pad = 2. + stroke.as_ref().map_or(0., |(_, _, style)| style.width);
@@ -436,7 +437,7 @@ impl Sheet<'_> {
                 canvas.alpha(book, a)?;
                 canvas.fill_rgb(unit_rgb(color))?;
                 canvas.shape(&path, at)?;
-                canvas.raw("f\n");
+                canvas.raw(if odd { "f*\n" } else { "f\n" });
             }
             if let Some((color, a, style)) = &stroke {
                 canvas.alpha(book, *a)?;
@@ -594,24 +595,22 @@ impl Sheet<'_> {
             .iter()
             .map(|p| self.outline(p))
             .collect::<Result<Vec<_>, _>>()?;
-        // Each path narrows the clip, with the nonzero rule.
+        // Each path narrows the clip, with its own nonzero or even-odd rule.
         let mut clip = Vec::new();
         for path in &paths {
-            let Some(path) = path else {
+            let Some((path, odd)) = path else {
                 return Ok(None);
             };
             shape_ops(&mut clip, path, at)?;
-            clip.extend_from_slice(b"W n\n");
+            clip.extend_from_slice(if *odd { b"W* n\n" } else { b"W n\n" });
         }
         Ok(Some(clip))
     }
 
     /// The proof's path reading, kept identical so both outputs trace the same outline.
-    fn outline(&mut self, path: &Value) -> Result<Option<Path>, String> {
+    fn outline(&mut self, path: &Value) -> Result<Option<(Path, bool)>, String> {
         keys(path, &["id", "segments", "closed", "fillRule"])?;
-        if !(path["fillRule"].is_null() || path["fillRule"] == "nonzero") {
-            return Err("Even-odd paths are not supported".into());
-        }
+        let odd = super::even_odd(path)?;
         let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
         spend(&mut self.segments, segments.len())?;
         if !segments.first().is_some_and(|s| s["type"] == "move") {
@@ -653,7 +652,7 @@ impl Sheet<'_> {
         if path["closed"].as_bool() != Some(closed) {
             return Err(UNSUPPORTED.into());
         }
-        Ok(builder.finish())
+        Ok(builder.finish().map(|p| (p, odd)))
     }
 }
 

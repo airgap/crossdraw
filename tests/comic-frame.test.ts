@@ -226,3 +226,44 @@ test('linked type inherits its guide’s group chain exactly once through edits,
   const double = bounds(await read(reopened, 2), 2)
   for (const [i, coord] of bounds(moved).entries()) expect(Math.abs(coord * 2 - double[i]!)).toBeLessThanOrEqual(3)
 })
+
+test('raster export preserves the fill rule of each compound path after reopening', async () => {
+  const store = useEditorStore.getState()
+  store.newDocument({ width: 64, height: 32, dpi: 300 })
+  const doc = structuredClone(useEditorStore.getState().document)
+  const board = doc.artboards[0]!
+  const square = (x: number, y: number, side: number): VectorLayer['paths'][number]['segments'] => [
+    { type: 'move', x, y },
+    { type: 'line', x: x + side, y },
+    { type: 'line', x: x + side, y: y + side },
+    { type: 'line', x, y: y + side },
+    { type: 'close' },
+  ]
+  board.backgroundColor = '#ffffff'
+  board.layers = [
+    {
+      type: 'vector',
+      id: 'rings',
+      name: 'Rings',
+      visible: true,
+      locked: false,
+      opacity: 1,
+      blendMode: 'normal',
+      transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
+      effects: [],
+      fill: { type: 'solid', color: '#000000', opacity: 1 },
+      stroke: null,
+      paths: [
+        { id: 'left', closed: true, fillRule: 'evenodd', segments: [...square(2, 2, 28), ...square(8, 8, 16)] },
+        { id: 'right', closed: true, fillRule: 'nonzero', segments: [...square(34, 2, 28), ...square(40, 8, 16)] },
+      ],
+    },
+  ]
+  for (const page of [board, decodeDocument(encodeDocument(doc)).artboards[0]!]) {
+    const ctx = (await renderArtboardCanvas(page)).getContext('2d')!
+    const pixel = (x: number) => [...ctx.getImageData(x, 16, 1, 1).data]
+    expect(pixel(4)).toEqual([0, 0, 0, 255])
+    expect(pixel(16)).toEqual([255, 255, 255, 255])
+    expect(pixel(48)).toEqual([0, 0, 0, 255])
+  }
+})

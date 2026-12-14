@@ -230,7 +230,7 @@ impl Svg<'_> {
         spend(&mut self.passes, paths.len())?;
         let mut ids = Vec::new();
         for path in paths {
-            let (d, evenodd) = self.path(path, true)?;
+            let (d, evenodd) = self.path(path)?;
             let id = self.id("clip");
             let rule = if evenodd {
                 " clip-rule=\"evenodd\""
@@ -287,8 +287,13 @@ impl Svg<'_> {
             }
         };
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
-            let (d, _) = self.path(path, false)?;
-            self.line(depth, &format!("<path d=\"{d}\" {fill}{stroke}/>"));
+            let (d, evenodd) = self.path(path)?;
+            let rule = if evenodd {
+                " fill-rule=\"evenodd\""
+            } else {
+                ""
+            };
+            self.line(depth, &format!("<path d=\"{d}\" {fill}{rule}{stroke}/>"));
         }
         Ok(())
     }
@@ -396,15 +401,9 @@ impl Svg<'_> {
     }
 
     // Path data keeps every coordinate and handle exactly as saved.
-    fn path(&mut self, path: &Value, clip: bool) -> Result<(String, bool), String> {
+    fn path(&mut self, path: &Value) -> Result<(String, bool), String> {
         keys(path, &["id", "segments", "closed", "fillRule"])?;
-        // Clips honor the rule everywhere, but the browser export fills every path nonzero
-        // while its viewport honors the rule, so even-odd fills have no single look.
-        let evenodd = match (&path["fillRule"], path["fillRule"].as_str()) {
-            (Value::Null, _) | (_, Some("nonzero")) => false,
-            (_, Some("evenodd")) if clip => true,
-            _ => return Err("Even-odd paths are not supported".into()),
-        };
+        let evenodd = super::even_odd(path)?;
         let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
         spend(&mut self.segments, segments.len())?;
         if !segments.first().is_some_and(|s| s["type"] == "move") {

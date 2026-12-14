@@ -327,7 +327,7 @@ impl Proof<'_> {
             s => Some(stroke(s, alpha)?),
         };
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
-            let Some(path) = self.path(path)? else {
+            let Some((path, rule)) = self.path(path)? else {
                 continue;
             };
             // Repeated full-page fills can exhaust the renderer with very few segments.
@@ -337,7 +337,7 @@ impl Proof<'_> {
             let h = (bounds.height() + pad).ceil().min(self.height as f32) as usize;
             spend(&mut self.vector_area, w * h)?;
             if let Some(paint) = &fill {
-                target.fill_path(&path, paint, FillRule::Winding, at, None);
+                target.fill_path(&path, paint, rule, at, None);
             }
             if let Some((paint, style)) = &stroke {
                 target.stroke_path(&path, paint, style, at, None);
@@ -471,19 +471,20 @@ impl Proof<'_> {
         // Each path narrows the clip. An empty path clips everything away.
         if paths.iter().all(Option::is_some) {
             clip.data_mut().fill(255);
-            for path in paths.iter().flatten() {
-                clip.intersect_path(path, FillRule::Winding, true, at);
+            for (path, rule) in paths.iter().flatten() {
+                clip.intersect_path(path, *rule, true, at);
             }
         }
         Ok(clip)
     }
 
-    fn path(&mut self, path: &Value) -> Result<Option<Path>, String> {
+    fn path(&mut self, path: &Value) -> Result<Option<(Path, FillRule)>, String> {
         keys(path, &["id", "segments", "closed", "fillRule"])?;
-        // The editor viewport honors fillRule but export always fills nonzero.
-        if !(path["fillRule"].is_null() || path["fillRule"] == "nonzero") {
-            return Err("Even-odd paths are not supported".into());
-        }
+        let rule = if even_odd(path)? {
+            FillRule::EvenOdd
+        } else {
+            FillRule::Winding
+        };
         let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
         spend(&mut self.segments, segments.len())?;
         if !segments.first().is_some_and(|s| s["type"] == "move") {
@@ -526,7 +527,15 @@ impl Proof<'_> {
         if path["closed"].as_bool() != Some(closed) {
             return Err(UNSUPPORTED.into());
         }
-        Ok(builder.finish())
+        Ok(builder.finish().map(|path| (path, rule)))
+    }
+}
+
+fn even_odd(path: &Value) -> Result<bool, String> {
+    match (&path["fillRule"], path["fillRule"].as_str()) {
+        (Value::Null, _) | (_, Some("nonzero")) => Ok(false),
+        (_, Some("evenodd")) => Ok(true),
+        _ => Err("Invalid path fill rule".into()),
     }
 }
 

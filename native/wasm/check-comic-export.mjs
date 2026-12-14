@@ -184,6 +184,9 @@ function operands(content, prefix, operator) {
   return tokens.flatMap((t, i) => (tokens[i + 1] === operator && t.startsWith(prefix) ? [Number(t.slice(prefix.length))] : []))
 }
 const alphas = (objects, content) => operands(content, '/G', 'gs').map((id) => objects[id - 1].dict)
+const count = (haystack, needle) => haystack.split(needle).length - 1
+// Content of every form XObject, which excludes image and profile bytes.
+const forms = (objects) => objects.filter((o) => o.dict.includes('/Subtype /Form')).map(text)
 
 {
   const bytes = pdf(source, [0, 1, 2])
@@ -305,14 +308,20 @@ console.log('Multi-page comic PDF: vector, cubic, stroke, panel mask, pattern, r
 }
 console.log('Artboard SVG: paths, cubic, stroke, panel clip and exact pattern runs passed')
 
-// Mask paths: even-odd clips are kept by SVG but refused by the PDF, while a hidden mask is
-// dropped by the PDF but cannot be kept by plain SVG.
+// Mask paths: even-odd clips are kept by SVG as clip-rule and by the PDF as W* n, changing
+// nothing else, while a hidden mask is dropped by the PDF but cannot be kept by plain SVG.
 {
   const evenodd = design()
   evenodd.artboards[0].layers[1].mask.paths[0].fillRule = 'evenodd'
   const file = encode(evenodd)
   assert.ok(export_svg(file, 0).includes('transform="translate(20 4) translate(1 1)" clip-rule="evenodd"/>'))
-  fails(() => pdf(file, [0]), 'Even-odd paths are not supported')
+  assert.equal(export_svg(file, 0).replace(' clip-rule="evenodd"', ''), reference.svg)
+  const clipped = parse(pdf(file, [0]))
+  const clipPage = contents(clipped, pages(clipped)[0])
+  assert.ok(clipPage.includes('q\n21 5 m\n31 5 l\n31 13 l\n21 13 l\nh\nW* n\n/G'), clipPage)
+  const plain = parse(pdf(source, [0]))
+  assert.equal(clipPage.replace('W* n', 'W n'), contents(plain, pages(plain)[0]))
+  for (const inner of forms(clipped)) assert.ok(!inner.includes('f*'), inner)
 
   const hidden = design()
   hidden.artboards[0].layers[1].mask.visible = false
@@ -351,6 +360,148 @@ console.log('Artboard SVG: paths, cubic, stroke, panel clip and exact pattern ru
 }
 console.log('Mask paths, hidden masks, empty clips, scaled tones and hidden layers passed')
 
+// Fill rules, as in the editor viewport: each path fills or clips with its own rule, written as
+// SVG fill-rule or clip-rule and as PDF f* or W* n. Strokes have no rule, fill and clip rules
+// never leak into each other, and any value but nonzero or evenodd refuses the export.
+{
+  const ink = (d) => d.artboards[0].layers[0]
+  const mask = (d) => d.artboards[0].layers[1].mask
+  const plain = parse(pdf(source, [0]))
+  const plainPage = contents(plain, pages(plain)[0])
+  const edge = '3 5 m\n13 5 l\n15 5 17 7 17 10 c\nh\n'
+  const color = '/CS0 cs 0.2 0.4 0.6 sc\n'
+
+  // An explicit nonzero rule is the default, in fills and clips alike.
+  const nonzero = design()
+  ink(nonzero).paths[0].fillRule = 'nonzero'
+  mask(nonzero).paths[0].fillRule = 'nonzero'
+  const explicit = encode(nonzero)
+  assert.deepEqual(pdf(explicit, [0, 1, 2]), reference.pdf)
+  assert.equal(export_svg(explicit, 0), reference.svg)
+
+  // An even-odd fill changes that fill alone: its stroke and the panel's clip stay as they were.
+  const filled = design()
+  ink(filled).paths[0].fillRule = 'evenodd'
+  const fillFile = encode(filled)
+  const fillPdf = parse(pdf(fillFile, [0]))
+  const fillPage = contents(fillPdf, pages(fillPdf)[0])
+  assert.ok(fillPage.includes(`${color}${edge}f*\n`), fillPage)
+  assert.ok(fillPage.includes(`2 w 1 J 0 j 10 M\n${edge}S\n`), fillPage)
+  assert.equal(count(fillPage, 'f*'), 1, fillPage)
+  assert.ok(!fillPage.includes('W* n'), fillPage)
+  assert.equal(fillPage.replace(`${edge}f*\n`, `${edge}f\n`), plainPage)
+  for (const inner of forms(fillPdf)) assert.ok(!inner.includes('f*'), inner)
+  const fillSvg = export_svg(fillFile, 0)
+  const fillLine = fillSvg.split('\n').find((l) => l.includes('<path d="M2 3 L12 3 C14 3 16 5 16 8 Z" '))
+  assert.ok(fillLine.includes(' fill-rule="evenodd"'), fillLine)
+  assert.equal(count(fillSvg, 'fill-rule='), 1, fillSvg)
+  assert.ok(!fillSvg.includes('clip-rule'), fillSvg)
+  assert.equal(fillSvg.replace(' fill-rule="evenodd"', ''), reference.svg)
+
+  // Rules are per path: one even-odd path between nonzero ones changes only its own fill.
+  const mixed = design()
+  ink(mixed).paths = [
+    { ...box('lead', 4, 4), fillRule: 'nonzero' },
+    { ...ink(design()).paths[0], fillRule: 'evenodd' },
+    box('tail', 6, 2),
+  ]
+  const mixedFile = encode(mixed)
+  const mixedPdf = parse(pdf(mixedFile, [0]))
+  const mixedPage = contents(mixedPdf, pages(mixedPdf)[0])
+  const lead = '1 2 m\n5 2 l\n5 6 l\n1 6 l\nh\n'
+  const tail = '1 2 m\n7 2 l\n7 4 l\n1 4 l\nh\n'
+  const fills = [`${color}${lead}f\n`, `${color}${edge}f*\n`, `${color}${tail}f\n`]
+  const found = fills.map((op) => mixedPage.indexOf(op))
+  assert.ok(found.every((at) => at !== -1), mixedPage)
+  assert.deepEqual([...found].sort((a, b) => a - b), found, 'fills keep path order')
+  assert.equal(count(mixedPage, 'f*'), 1, mixedPage)
+  for (const shape of [lead, edge, tail]) assert.ok(mixedPage.includes(`${shape}S\n`), mixedPage)
+  const style =
+    'fill="#336699" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="miter" stroke-miterlimit="10"/>'
+  const shapes = export_svg(mixedFile, 0)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('<path ') && l.includes('fill="#336699"'))
+  assert.deepEqual(
+    shapes.map((l) => l.replace(' fill-rule="evenodd"', '')),
+    [
+      `<path d="M0 0 L4 0 L4 4 L0 4 Z" ${style}`,
+      `<path d="M2 3 L12 3 C14 3 16 5 16 8 Z" ${style}`,
+      `<path d="M0 0 L6 0 L6 2 L0 2 Z" ${style}`,
+    ],
+  )
+  assert.deepEqual(
+    shapes.map((l) => count(l, ' fill-rule="evenodd"')),
+    [0, 1, 0],
+  )
+
+  // Mask paths keep their own rules too, and never change a fill.
+  const masked = design()
+  mask(masked).paths = [{ ...box('window', 10, 8), fillRule: 'evenodd' }, box('inner', 6, 4)]
+  const maskFile = encode(masked)
+  const maskPdf = parse(pdf(maskFile, [0]))
+  const maskPage = contents(maskPdf, pages(maskPdf)[0])
+  assert.ok(
+    maskPage.includes('q\n21 5 m\n31 5 l\n31 13 l\n21 13 l\nh\nW* n\n21 5 m\n27 5 l\n27 9 l\n21 9 l\nh\nW n\n/G'),
+    maskPage,
+  )
+  assert.equal(count(maskPage, 'W* n'), 1, maskPage)
+  assert.ok(maskPage.includes(`${color}${edge}f\n`), maskPage)
+  assert.ok(!maskPage.includes('f*'), maskPage)
+  for (const inner of forms(maskPdf)) assert.ok(!inner.includes('f*'), inner)
+  const maskSvg = export_svg(maskFile, 0)
+  assert.ok(
+    maskSvg.includes(
+      '<defs><clipPath id="clip-1"><path d="M0 0 L10 0 L10 8 L0 8 Z" transform="translate(20 4) translate(1 1)" clip-rule="evenodd"/></clipPath></defs>',
+    ),
+    maskSvg,
+  )
+  assert.ok(
+    maskSvg.includes(
+      '<defs><clipPath id="clip-2"><path d="M0 0 L6 0 L6 4 L0 4 Z" transform="translate(20 4) translate(1 1)"/></clipPath></defs>',
+    ),
+    maskSvg,
+  )
+  assert.equal(count(maskSvg, 'clip-rule='), 1, maskSvg)
+  assert.ok(!maskSvg.includes('fill-rule'), maskSvg)
+
+  // A stroke has no fill rule, so an even-odd outline with no fill draws as a nonzero one.
+  const outline = (rule) => {
+    const doc = design()
+    ink(doc).fill = null
+    if (rule) ink(doc).paths[0].fillRule = rule
+    return encode(doc)
+  }
+  assert.deepEqual(pdf(outline('evenodd'), [0]), pdf(outline(), [0]))
+  assert.equal(export_svg(outline('evenodd'), 0).replace(' fill-rule="evenodd"', ''), export_svg(outline(), 0))
+
+  // Unknown rules are refused wherever a path is read, even with no fill or after a valid path.
+  const unknown = ['even-odd', 'EvenOdd', 'evenOdd', 'NONZERO', 'nonzero ', ' evenodd', 'winding', '', 0, 1, true, false, {}, [], ['evenodd']]
+  for (const rule of unknown) {
+    const places = [
+      (d) => (ink(d).paths[0].fillRule = rule),
+      (d) => {
+        ink(d).fill = null
+        ink(d).paths[0].fillRule = rule
+      },
+      (d) => (ink(d).paths = [{ ...ink(d).paths[0], fillRule: 'evenodd' }, { ...box('late', 4, 4), fillRule: rule }]),
+      (d) => (mask(d).paths[0].fillRule = rule),
+      (d) => (mask(d).paths = [{ ...mask(d).paths[0], fillRule: 'evenodd' }, { ...box('late', 4, 4), fillRule: rule }]),
+    ]
+    for (const mutate of places) {
+      const doc = design()
+      mutate(doc)
+      const file = encode(doc)
+      fails(() => pdf(file, [0]), 'Invalid path fill rule')
+      fails(() => export_svg(file, 0), 'Invalid path fill rule')
+    }
+  }
+  // Refused calls leave later exports unchanged.
+  assert.deepEqual(pdf(source, [0, 1, 2]), reference.pdf)
+  assert.equal(export_svg(source, 0), reference.svg)
+}
+console.log('Per-path nonzero and even-odd fills and clips passed; unknown rules are refused')
+
 {
   const ink = (d) => d.artboards[0].layers[0]
   const panel = (d) => d.artboards[0].layers[1]
@@ -376,7 +527,8 @@ console.log('Mask paths, hidden masks, empty clips, scaled tones and hidden laye
     ['effects', (d) => (ink(d).effects = [{ type: 'shadow' }]), both('Blend modes and layer effects are not supported')],
     ['rotation', (d) => (ink(d).transform.rotation = 30), both('Scaled, rotated or skewed layers are not supported')],
     ['scale', (d) => (ink(d).transform.scaleX = 2), both('Scaled, rotated or skewed layers are not supported')],
-    ['even-odd fill', (d) => (ink(d).paths[0].fillRule = 'evenodd'), both('Even-odd paths are not supported')],
+    ['unknown fill rule', (d) => (ink(d).paths[0].fillRule = 'even-odd'), both('Invalid path fill rule')],
+    ['unknown clip rule', (d) => (panel(d).mask.paths[0].fillRule = 'evenOdd'), both('Invalid path fill rule')],
     [
       'arc segment',
       (d) => (ink(d).paths[0].segments[1].type = 'arc'),

@@ -589,7 +589,7 @@ fn unsupported_content_refuses_the_whole_export() {
         // A lone `true` is an orphan run the proof skips; only non-boolean flags refuse.
         ("/artboards/0/layers/0/clipToBelow", json!("yes")),
         ("/artboards/0/layers/0/maskType", json!("alpha")),
-        ("/artboards/0/layers/0/paths/0/fillRule", json!("evenodd")),
+        ("/artboards/0/layers/0/paths/0/fillRule", json!("winding")),
         (
             "/artboards/0/layers/0/paths/0/segments/0/type",
             json!("arc"),
@@ -1107,4 +1107,136 @@ fn clipping_runs_stay_within_depth_and_pass_limits() -> Result<(), String> {
     faint["fill"]["opacity"] = json!(0.5);
     clip_pdf(runs(32, &faint), &[])?;
     Ok(())
+}
+
+// Fill rules, on the same 40 x 30 page and compound paths as the proof's fill rule tests in
+// tests/illustration.rs.
+
+// One path of two squares wound the same way, each [left, top, right, bottom]: nonzero fills
+// the inner square too, while even-odd leaves it a hole. `None` leaves fillRule unset.
+fn compound(id: &str, (outer, inner): ([u32; 4], [u32; 4]), rule: Option<&str>) -> Value {
+    let square = |[l, t, r, b]: [u32; 4]| {
+        [
+            json!({"type":"move","x":l,"y":t}),
+            json!({"type":"line","x":r,"y":t}),
+            json!({"type":"line","x":r,"y":b}),
+            json!({"type":"line","x":l,"y":b}),
+            json!({"type":"close"}),
+        ]
+    };
+    let segments: Vec<Value> = square(outer).into_iter().chain(square(inner)).collect();
+    let mut path = json!({"id":id,"closed":true,"segments":segments});
+    if let Some(rule) = rule {
+        path["fillRule"] = json!(rule);
+    }
+    path
+}
+
+const LEFT: ([u32; 4], [u32; 4]) = ([0, 0, 20, 30], [4, 4, 16, 26]);
+const RIGHT: ([u32; 4], [u32; 4]) = ([20, 0, 40, 30], [24, 4, 36, 26]);
+// The mask covers the page but for a hole across the seam of the two fills, inside both rings.
+const SEAM: ([u32; 4], [u32; 4]) = ([0, 0, 40, 30], [17, 11, 23, 19]);
+const RULES: [Option<&str>; 3] = [None, Some("nonzero"), Some("evenodd")];
+
+const LEFT_OPS: &str = "0 0 m\n20 0 l\n20 30 l\n0 30 l\nh\n4 4 m\n16 4 l\n16 26 l\n4 26 l\nh\n";
+const RIGHT_OPS: &str =
+    "20 0 m\n40 0 l\n40 30 l\n20 30 l\nh\n24 4 m\n36 4 l\n36 26 l\n24 26 l\nh\n";
+const SEAM_OPS: &str = "0 0 m\n40 0 l\n40 30 l\n0 30 l\nh\n17 11 m\n23 11 l\n23 19 l\n17 19 l\nh\n";
+
+fn evenodd(rule: Option<&str>) -> bool {
+    rule == Some("evenodd")
+}
+
+// A black layer covering the page with two compound paths, each with its own rule, clipped by
+// a compound mask path with a third.
+fn ruled(left: Option<&str>, right: Option<&str>, clip: Option<&str>) -> Value {
+    let mut mask = vector_box(40, 30, "#ffffff");
+    mask["id"] = json!("clip");
+    mask["paths"] = json!([compound("seam", SEAM, clip)]);
+    let mut layer = vector_box(40, 30, "#000000");
+    layer["paths"] = json!([
+        compound("left", LEFT, left),
+        compound("right", RIGHT, right)
+    ]);
+    layer["maskType"] = json!("vector");
+    layer["mask"] = mask;
+    layer
+}
+
+fn ruled_pdf(layer: Value) -> Result<Vec<u8>, String> {
+    let doc = json!({"id":"book","metadata":{"colorspace":"srgb"},"artboards":[
+      {"id":"page","name":"Page","x":0,"y":0,"width":40,"height":30,
+       "backgroundColor":"#ffffff","layers":[layer]}
+    ]});
+    comic_pdf(&crow_file(&doc, &[]), &[0], &[], &[])
+}
+
+#[test]
+fn compound_paths_fill_with_f_star_and_clip_with_w_star_per_path() -> Result<(), String> {
+    for left in RULES {
+        for right in RULES {
+            for clip in RULES {
+                let combo = format!("fill {left:?} {right:?}, clip {clip:?}");
+                let objects = parse(&ruled_pdf(ruled(left, right, clip))?);
+                let page = contents(&objects, pages(&objects)[0]);
+                // The mask clips on the page with its own path's rule.
+                let w = if evenodd(clip) { "W* n\n" } else { "W n\n" };
+                assert!(
+                    page.contains(&format!("q\n{SEAM_OPS}{w}/G")),
+                    "{combo}: {page}"
+                );
+                assert_eq!(
+                    page.matches("W* n\n").count(),
+                    usize::from(evenodd(clip)),
+                    "{combo}: {page}"
+                );
+                // Each fill inside the masked group keeps its own path's rule.
+                let form = text(only_form(&objects, &page));
+                for (ops, rule) in [(LEFT_OPS, left), (RIGHT_OPS, right)] {
+                    let f = if evenodd(rule) { "f*\n" } else { "f\n" };
+                    assert!(
+                        form.contains(&format!("/CS0 cs 0 0 0 sc\n{ops}{f}")),
+                        "{combo}: {form}"
+                    );
+                }
+                let even = [left, right].into_iter().filter(|r| evenodd(*r)).count();
+                assert_eq!(form.matches("\nf*\n").count(), even, "{combo}: {form}");
+                assert_eq!(form.matches("\nf\n").count(), 2 - even, "{combo}: {form}");
+                assert!(
+                    !form.contains("W n\n") && !form.contains("W* n\n"),
+                    "{combo}: {form}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_fill_rules_refuse_the_pdf() {
+    let named = [
+        "winding", "EvenOdd", "evenOdd", "even-odd", "nonZero", "non-zero", "", " evenodd",
+        "evenodd ",
+    ];
+    let other = [
+        json!(0),
+        json!(1),
+        json!(true),
+        json!({}),
+        json!(["evenodd"]),
+    ];
+    for target in ["/paths/0", "/paths/1", "/mask/paths/0"] {
+        for rule in named.map(|r| json!(r)).into_iter().chain(other.clone()) {
+            let mut layer = ruled(None, None, None);
+            layer.pointer_mut(target).unwrap()["fillRule"] = rule.clone();
+            let error = ruled_pdf(layer).unwrap_err();
+            if rule.is_string() {
+                assert!(
+                    error.contains("Invalid path fill rule"),
+                    "{target} {rule}: {error}"
+                );
+            }
+            assert!(!error.contains("Even-odd"), "{target} {rule}: {error}");
+        }
+    }
 }

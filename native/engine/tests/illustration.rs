@@ -613,7 +613,11 @@ fn svg_masks_intersect_each_path_in_the_browser_placement() -> Result<(), String
         ("/mask/type", json!("raster"), "vector clip masks"),
         ("/maskType", json!("alpha"), "vector clip masks"),
         ("/mask/transform/scaleX", json!(2), "Scaled"),
-        ("/paths/0/fillRule", json!("evenodd"), "Even-odd"),
+        (
+            "/paths/0/fillRule",
+            json!("winding"),
+            "Invalid path fill rule",
+        ),
     ] {
         let mut copy = doc.clone();
         let layer = &mut copy["artboards"][0]["layers"][0];
@@ -802,4 +806,169 @@ fn svg_writes_tiny_values_exactly_in_their_shortest_form() -> Result<(), String>
     let svg = export_svg(&file(&page(json!([layer]))), 0)?;
     assert!(svg.len() < 64 * 1000, "{} bytes", svg.len());
     Ok(())
+}
+
+// One path of two squares wound the same way, each [left, top, right, bottom]: nonzero fills
+// the inner square too, while even-odd leaves it a hole. `None` leaves fillRule unset.
+fn compound(id: &str, (outer, inner): ([u32; 4], [u32; 4]), rule: Option<&str>) -> Value {
+    let square = |[l, t, r, b]: [u32; 4]| {
+        [
+            json!({"type":"move","x":l,"y":t}),
+            json!({"type":"line","x":r,"y":t}),
+            json!({"type":"line","x":r,"y":b}),
+            json!({"type":"line","x":l,"y":b}),
+            json!({"type":"close"}),
+        ]
+    };
+    let segments: Vec<Value> = square(outer).into_iter().chain(square(inner)).collect();
+    let mut path = json!({"id":id,"closed":true,"segments":segments});
+    if let Some(rule) = rule {
+        path["fillRule"] = json!(rule);
+    }
+    path
+}
+
+const LEFT: ([u32; 4], [u32; 4]) = ([0, 0, 20, 30], [4, 4, 16, 26]);
+const RIGHT: ([u32; 4], [u32; 4]) = ([20, 0, 40, 30], [24, 4, 36, 26]);
+// The mask covers the page but for a hole across the seam of the two fills, inside both rings.
+const SEAM: ([u32; 4], [u32; 4]) = ([0, 0, 40, 30], [17, 11, 23, 19]);
+const RULES: [Option<&str>; 3] = [None, Some("nonzero"), Some("evenodd")];
+
+fn evenodd(rule: Option<&str>) -> bool {
+    rule == Some("evenodd")
+}
+
+// A black layer covering the 40 x 30 page with two compound paths, each with its own rule,
+// clipped by a compound mask path with a third.
+fn ruled(left: Option<&str>, right: Option<&str>, clip: Option<&str>) -> Value {
+    let mut mask = rectangle(40, 30, "#ffffff");
+    mask["id"] = json!("clip");
+    mask["paths"] = json!([compound("seam", SEAM, clip)]);
+    let mut layer = rectangle(40, 30, "#000000");
+    layer["paths"] = json!([
+        compound("left", LEFT, left),
+        compound("right", RIGHT, right)
+    ]);
+    layer["maskType"] = json!("vector");
+    layer["mask"] = mask;
+    layer
+}
+
+#[test]
+fn proof_fills_and_clips_compound_paths_with_each_paths_own_rule() -> Result<(), String> {
+    for left in RULES {
+        for right in RULES {
+            for clip in RULES {
+                let bytes = file(&page(json!([ruled(left, right, clip)])));
+                let proof = Image::decode(&render(&bytes, 0, &[], &[])?)?;
+                assert_eq!(proof.dimensions(), (40, 30));
+                // Rings are ink under every rule; a hole shows the page only under even-odd.
+                for (x, y, ink) in [
+                    (2, 2, true),
+                    (18, 5, true),
+                    (37, 27, true),
+                    (10, 15, !evenodd(left)),
+                    (30, 15, !evenodd(right)),
+                    (20, 15, !evenodd(clip)),
+                ] {
+                    let want: &[u8] = if ink { &[0, 0, 0, 255] } else { &[255; 4] };
+                    assert_eq!(
+                        proof.sample(x, y),
+                        Some(want),
+                        "{x},{y}: fill {left:?} {right:?}, clip {clip:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// The one line of `svg` drawing path data `d`.
+fn svg_line<'a>(svg: &'a str, d: &str) -> &'a str {
+    let attribute = format!(" d=\"{d}\"");
+    let lines: Vec<&str> = svg.lines().filter(|l| l.contains(&attribute)).collect();
+    assert_eq!(lines.len(), 1, "{d}: {svg}");
+    lines[0]
+}
+
+#[test]
+fn svg_writes_each_paths_fill_rule_apart_from_its_clip_rule() -> Result<(), String> {
+    const LEFT_D: &str = "M0 0 L20 0 L20 30 L0 30 Z M4 4 L16 4 L16 26 L4 26 Z";
+    const RIGHT_D: &str = "M20 0 L40 0 L40 30 L20 30 Z M24 4 L36 4 L36 26 L24 26 Z";
+    const SEAM_D: &str = "M0 0 L40 0 L40 30 L0 30 Z M17 11 L23 11 L23 19 L17 19 Z";
+    for left in RULES {
+        for right in RULES {
+            for clip in RULES {
+                let combo = format!("fill {left:?} {right:?}, clip {clip:?}");
+                let svg = export_svg(&file(&page(json!([ruled(left, right, clip)]))), 0)?;
+                for (d, rule) in [(LEFT_D, left), (RIGHT_D, right)] {
+                    let line = svg_line(&svg, d);
+                    assert!(line.trim_start().starts_with("<path "), "{combo}: {line}");
+                    assert_eq!(
+                        line.contains(" fill-rule=\"evenodd\""),
+                        evenodd(rule),
+                        "{combo}: {line}"
+                    );
+                    assert_eq!(line.contains("evenodd"), evenodd(rule), "{combo}: {line}");
+                    assert!(!line.contains("clip-rule"), "{combo}: {line}");
+                }
+                let line = svg_line(&svg, SEAM_D);
+                assert!(
+                    line.trim_start().starts_with("<defs><clipPath "),
+                    "{combo}: {line}"
+                );
+                assert_eq!(
+                    line.contains(" clip-rule=\"evenodd\""),
+                    evenodd(clip),
+                    "{combo}: {line}"
+                );
+                assert_eq!(line.contains("evenodd"), evenodd(clip), "{combo}: {line}");
+                assert!(!line.contains("fill-rule"), "{combo}: {line}");
+                let fills = [left, right].into_iter().filter(|r| evenodd(*r)).count();
+                assert_eq!(svg.matches("fill-rule=\"evenodd\"").count(), fills, "{svg}");
+                assert_eq!(
+                    svg.matches("clip-rule=\"evenodd\"").count(),
+                    usize::from(evenodd(clip)),
+                    "{svg}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_fill_rules_refuse_the_proof_and_svg() {
+    let named = [
+        "winding", "EvenOdd", "evenOdd", "even-odd", "nonZero", "non-zero", "", " evenodd",
+        "evenodd ",
+    ];
+    let other = [
+        json!(0),
+        json!(1),
+        json!(true),
+        json!({}),
+        json!(["evenodd"]),
+    ];
+    for target in ["/paths/0", "/paths/1", "/mask/paths/0"] {
+        for rule in named.map(|r| json!(r)).into_iter().chain(other.clone()) {
+            let mut layer = ruled(None, None, None);
+            layer.pointer_mut(target).unwrap()["fillRule"] = rule.clone();
+            let bytes = file(&page(json!([layer])));
+            let errors = [
+                render(&bytes, 0, &[], &[]).unwrap_err(),
+                export_svg(&bytes, 0).unwrap_err(),
+            ];
+            for error in errors {
+                if rule.is_string() {
+                    assert!(
+                        error.contains("Invalid path fill rule"),
+                        "{target} {rule}: {error}"
+                    );
+                }
+                assert!(!error.contains("Even-odd"), "{target} {rule}: {error}");
+            }
+        }
+    }
 }

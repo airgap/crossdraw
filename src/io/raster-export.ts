@@ -216,17 +216,18 @@ function renderVectorLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Vector
 
   for (const path of layer.paths) {
     const path2d = segmentsToPath2D(path.segments)
+    const fillRule = path.fillRule ?? 'nonzero'
 
     if (layer.fill) {
       ctx.globalAlpha = layer.opacity * layer.fill.opacity
       if (layer.fill.type === 'solid' && layer.fill.color) {
         ctx.fillStyle = layer.fill.color
-        ctx.fill(path2d)
+        ctx.fill(path2d, fillRule)
       } else if (layer.fill.type === 'gradient' && layer.fill.gradient) {
         const grad = layer.fill.gradient
         if (grad.type === 'mesh' && grad.mesh) {
           ctx.save()
-          ctx.clip(path2d)
+          ctx.clip(path2d, fillRule)
           renderMeshGradient(ctx as unknown as CanvasRenderingContext2D, grad.mesh, {
             x: bboxX,
             y: bboxY,
@@ -237,14 +238,14 @@ function renderVectorLayer(ctx: OffscreenCanvasRenderingContext2D, layer: Vector
         } else if (grad.type === 'box') {
           const boxCanvas = renderBoxGradient(ctx, grad, bboxW, bboxH)
           ctx.save()
-          ctx.clip(path2d)
+          ctx.clip(path2d, fillRule)
           ctx.drawImage(boxCanvas, 0, 0)
           ctx.restore()
         } else {
           const canvasGrad = createCanvasGradient(ctx, grad, bboxW, bboxH)
           if (canvasGrad) {
             ctx.fillStyle = canvasGrad
-            ctx.fill(path2d)
+            ctx.fill(path2d, fillRule)
           }
         }
       }
