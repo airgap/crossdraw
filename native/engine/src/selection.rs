@@ -152,6 +152,11 @@ impl Drawing {
         Ok((region.rect, self.copy_region(index, &region)?))
     }
 
+    pub fn copy_lasso_png(&self, index: usize, points: &[[f32; 2]]) -> Result<Vec<u8>, String> {
+        let (rect, rgba) = self.copy_lasso(index, points)?;
+        super::export::encode_png(rect[2], rect[3], png::ColorType::Rgba, &rgba)
+    }
+
     /// Returns what `copy_lasso` would have, then clears the enclosed pixels to transparent.
     pub fn cut_lasso(
         &mut self,
@@ -532,6 +537,25 @@ mod tests {
         assert_eq!((w, h), (4, 2));
         assert_eq!(rgba, d.copy_selection(r, [1, 1, 4, 2]).unwrap());
         assert_eq!(rgba[..4], [200, 101, 51, 4]);
+    }
+
+    #[test]
+    fn lasso_png_is_tightly_cropped_and_does_not_disturb_redo() {
+        let mut drawing = Drawing::new(7, 5).unwrap();
+        let index = layer(&mut drawing, |x, y| [201, x as u8, y as u8, 128]);
+        let points = [[1., 1.], [5., 1.], [1., 5.]];
+        let (rect, selected) = drawing.cut_lasso(index, &points, false).unwrap();
+        let cut = drawing.layer_pixels(index);
+        assert!(drawing.undo());
+        let bytes = drawing.copy_lasso_png(index, &points).unwrap();
+        let (width, height, pixels) = unpng(&bytes);
+        assert_eq!([width, height], [rect[2], rect[3]]);
+        assert_eq!(pixels, selected);
+        assert_eq!(pixels[..4], [201, 1, 1, 128]);
+        assert_eq!(pixels[pixels.len() - 4..], [0; 4]);
+        assert!(drawing.copy_lasso_png(index, &points[..2]).is_err());
+        assert!(drawing.redo());
+        assert_eq!(drawing.layer_pixels(index), cut);
     }
 
     #[test]
