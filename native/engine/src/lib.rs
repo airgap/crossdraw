@@ -323,6 +323,10 @@ impl Drawing {
         })
     }
 
+    pub fn document_id(&self) -> &str {
+        &self.id
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
