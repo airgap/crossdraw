@@ -4,6 +4,7 @@ mod clipboard;
 mod formats;
 mod frames;
 mod geometry;
+mod lasso;
 mod layers;
 mod lettering;
 mod mask;
@@ -104,6 +105,7 @@ struct Editor {
     clipboard: clipboard::Images,
     preferences: preferences::Preferences,
     geometry: geometry::Geometry,
+    lasso: lasso::Lasso,
     viewport: viewport::Viewport,
     tools: Signal<Option<transform::Mode>>,
     frame_duration: Signal<String>,
@@ -164,6 +166,7 @@ impl Editor {
             clipboard: clipboard::Images::default(),
             preferences: preferences::Preferences::new(dir),
             geometry: geometry::Geometry::new(),
+            lasso: lasso::Lasso::new(),
             viewport: viewport::Viewport::new(dir),
             tools: signal(None),
             frame_duration: signal("100".into()),
@@ -210,6 +213,12 @@ impl Editor {
         }
         if !self.viewport.contains(p) {
             self.finish(source, false);
+            return;
+        }
+        if self.tools.peek() == Some(transform::Mode::Lasso) {
+            if start && self.owner.get().is_none() {
+                self.lasso_point(p);
+            }
             return;
         }
         if matches!(
@@ -281,15 +290,27 @@ impl Editor {
                 if matches!(tool, Tool::Fill | Tool::FillVisible) && !erase {
                     self.owner.set(None);
                     drop(d);
-                    let tolerance = self.paint.tolerance.peek();
+                    let flood = crossdraw_engine::FloodOptions {
+                        tolerance: self.paint.tolerance.peek(),
+                        gap: self.paint.gap.peek(),
+                        expand: self.paint.expand.peek(),
+                    };
                     self.transform(|drawing, index| {
                         let (x, y) = (x as u32, y as u32);
-                        match (tool == Tool::FillVisible, tolerance) {
-                            (true, 0) => drawing.fill_visible(index, x, y, opts),
-                            (false, 0) => drawing.fill_raster(index, x, y, opts),
-                            (true, t) => drawing.fill_visible_within(index, x, y, t, opts),
-                            (false, t) => drawing.fill_raster_within(index, x, y, t, opts),
+                        let visible = tool == Tool::FillVisible;
+                        let revision = drawing.revision();
+                        // Preserve the original white-paper sampling for an exact visible fill.
+                        if flood != crossdraw_engine::FloodOptions::default() {
+                            drawing.fill_region(index, x, y, visible, flood, opts)?;
+                        } else if visible {
+                            drawing.fill_visible(index, x, y, opts)?;
+                        } else {
+                            drawing.fill_raster(index, x, y, opts)?;
                         }
+                        if drawing.revision() == revision {
+                            return Err("Fill left the pixels unchanged".into());
+                        }
+                        Ok(())
                     });
                     return;
                 }
@@ -382,9 +403,12 @@ impl Editor {
             self.drawing.borrow_mut().undo()
         };
         if changed {
-            let selected = if self.tools.peek() == Some(transform::Mode::Area) {
+            let selected = if matches!(
+                self.tools.peek(),
+                Some(transform::Mode::Area | transform::Mode::Lasso)
+            ) {
                 self.geometry
-                    .restore(&self.drawing.borrow(), redo)
+                    .restore(&self.drawing.borrow(), redo, &self.lasso)
                     .or(selected)
             } else {
                 selected
@@ -462,7 +486,7 @@ impl Editor {
         if self.busy.peek() {
             self.message.set(
                 if self.clipboard.reading() {
-                    "Wait for paste or press Escape to cancel it"
+                    "Wait for the clipboard or press Escape to cancel"
                 } else {
                     "Finish the file dialog first"
                 }
@@ -610,6 +634,8 @@ impl Widget for Paper {
                 self.0
                     .geometry
                     .marker(cx, &d, bounds, tool == Some(transform::Mode::Shape));
+            } else if tool == Some(transform::Mode::Lasso) {
+                self.0.lasso.marker(cx, &d, bounds);
             } else {
                 self.0.marker(cx, &d, bounds);
             }
@@ -680,7 +706,9 @@ impl Widget for Paper {
                 pressed: true,
             } => {
                 self.0.sample(Input::Pointer, pos, 0.5, true);
-                if self.0.owner.get() == Some(Input::Pointer) {
+                if self.0.tools.peek() == Some(transform::Mode::Lasso) {
+                    cx.request_focus();
+                } else if self.0.owner.get() == Some(Input::Pointer) {
                     cx.request_focus();
                     cx.capture_pointer();
                 }
@@ -777,7 +805,7 @@ impl Widget for Shortcuts {
             return true;
         }
         if e.key == Key::Named(NamedKey::Escape) {
-            if self.editor.cancel_paste() {
+            if self.editor.cancel_clipboard() {
                 return true;
             }
             let cancelled = self.editor.owner.get().is_some();
@@ -809,6 +837,14 @@ impl Widget for Shortcuts {
                 self.editor.focus_paper.set(true);
                 return true;
             }
+            if !cancelled
+                && !self.editor.busy.peek()
+                && self.editor.tools.peek() == Some(transform::Mode::Lasso)
+            {
+                self.editor.tools.set(None);
+                self.editor.focus_paper.set(true);
+                return true;
+            }
             return cancelled;
         }
         if self.editor.busy.peek()
@@ -831,6 +867,13 @@ impl Widget for Shortcuts {
         }
         if !m.ctrl {
             match e.key {
+                Key::Char('l' | 'L') if m.shift && !e.repeat => self.editor.start_lasso(),
+                Key::Named(NamedKey::Backspace)
+                    if focus == accesskit::Role::Canvas
+                        && self.editor.tools.peek() == Some(transform::Mode::Lasso) =>
+                {
+                    self.editor.undo_vertex()
+                }
                 Key::Char('l' | 'L') if !e.repeat => self.editor.toggle_layers(),
                 Key::Char('p' | 'P') if !e.repeat => self.editor.set_paint_tool(Tool::Brush),
                 Key::Char('g' | 'G') if !e.repeat => self.editor.set_paint_tool(Tool::Fill),
@@ -854,6 +897,14 @@ impl Widget for Shortcuts {
             return true;
         }
         match e.key {
+            Key::Char('x' | 'X')
+                if !m.shift
+                    && !e.repeat
+                    && focus != accesskit::Role::TextInput
+                    && self.editor.tools.peek() == Some(transform::Mode::Lasso) =>
+            {
+                self.editor.cut_lasso()
+            }
             Key::Char('c' | 'C' | 'v' | 'V')
                 if !m.shift && !e.repeat && focus != accesskit::Role::TextInput =>
             {
@@ -1016,11 +1067,16 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
     let presets = editor.tools.clone();
     let shapes = editor.clone();
     let area = editor.clone();
+    let lasso = editor.clone();
     let brush = {
         let editor = editor.clone();
         let tools = editor.tools.clone();
-        let area =
-            gravitas_ui::reactive::derived(move || tools.get() == Some(transform::Mode::Area));
+        let area = gravitas_ui::reactive::derived(move || {
+            matches!(
+                tools.get(),
+                Some(transform::Mode::Area | transform::Mode::Lasso)
+            )
+        });
         dynamic(move || {
             if area.get() {
                 vec![]
@@ -1145,6 +1201,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                     }),
                     MenuItem::new("Edit lettering in copy…", lettering),
                     MenuItem::new("Edit mask in copy…", file_button(FileAction::OpenMask)),
+                    MenuItem::new("Polygon lasso", move || lasso.start_lasso()),
                 ],
             ),
         )),
@@ -1200,6 +1257,8 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
             message
         } else if mode == Some(transform::Mode::Frames(None)) {
             format!("{message} · Preview uses captured visibility and opacity · Editing uses the original layers")
+        } else if mode == Some(transform::Mode::Lasso) {
+            format!("{message} · Click corners · Backspace removes the last · Ctrl+C copies · Ctrl+X cuts · Esc exits")
         } else if mode == Some(transform::Mode::Area) {
             format!("{message} · Drag a box on visible paint · Move keeps the box fixed · Rotate keeps its top-left corner")
         } else if mode == Some(transform::Mode::Shape) {

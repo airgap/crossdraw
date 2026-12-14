@@ -30,6 +30,10 @@ struct Preset {
     visible_fill: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     tolerance: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    gap: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    expand: u8,
     eraser: bool,
 }
 
@@ -113,6 +117,9 @@ impl Settings {
                 || p.visible_fill && !p.fill
                 || !matches!(p.tolerance, 0 | 24 | 64)
                 || p.tolerance != 0 && !p.fill
+                || !matches!(p.gap, 0 | 1 | 2 | 4)
+                || !matches!(p.expand, 0 | 1 | 2 | 4)
+                || (p.gap != 0 || p.expand != 0) && !p.fill
             {
                 return Err("Invalid brush settings".into());
             }
@@ -227,6 +234,7 @@ impl Editor {
             return Err("Select a paint layer to save this tool".into());
         }
         let smudge = tool == Tool::Smudge;
+        let fill = matches!(tool, Tool::Fill | Tool::FillVisible);
         let preset = Preset {
             rgb: if smudge {
                 drawing.brush().0
@@ -238,13 +246,11 @@ impl Editor {
             opacity: self.paint.opacity.peek().round() as u8,
             alpha_lock: self.paint.alpha_lock.peek(),
             paint,
-            fill: matches!(tool, Tool::Fill | Tool::FillVisible),
+            fill,
             visible_fill: tool == Tool::FillVisible,
-            tolerance: if matches!(tool, Tool::Fill | Tool::FillVisible) {
-                self.paint.tolerance.peek()
-            } else {
-                0
-            },
+            tolerance: if fill { self.paint.tolerance.peek() } else { 0 },
+            gap: if fill { self.paint.gap.peek() } else { 0 },
+            expand: if fill { self.paint.expand.peek() } else { 0 },
             smudge,
             eraser: self.eraser.peek(),
         };
@@ -270,6 +276,8 @@ impl Editor {
         self.paint.alpha_lock.set(p.alpha_lock);
         if p.fill {
             self.paint.tolerance.set(p.tolerance);
+            self.paint.gap.set(p.gap);
+            self.paint.expand.set(p.expand);
         }
         self.paint.tool.set(if p.smudge {
             Tool::Smudge
@@ -402,6 +410,41 @@ fn older_fill_presets_restore_exact_matching_and_invalid_tolerances_are_rejected
         json["presets"]["Wash"]["fill"] = fill.into();
         json["presets"]["Wash"]["tolerance"] = tolerance.into();
         let bad: Settings = serde_json::from_value(json.clone()).unwrap();
+        assert!(bad.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fill_presets_round_trip_gap_and_expand_and_reject_other_widths() {
+    let json = serde_json::json!({"presets":{"Ink":{
+        "rgb":0x1b273d,"diameter":8,"softness":0,"opacity":100,"alpha_lock":false,
+        "paint":true,"fill":true,"visible_fill":true,"tolerance":24,"gap":2,"expand":4,
+        "eraser":false
+    }},"undo":"","redo":""});
+    let settings: Settings = serde_json::from_value(json.clone()).unwrap();
+    settings.validate().unwrap();
+    assert_eq!(
+        (settings.presets["Ink"].gap, settings.presets["Ink"].expand),
+        (2, 4)
+    );
+    assert_eq!(serde_json::to_value(settings).unwrap(), json);
+    for (fill, key, width) in [
+        (true, "gap", 3),
+        (true, "expand", 8),
+        (false, "gap", 1),
+        (false, "expand", 2),
+    ] {
+        let mut bad = json.clone();
+        bad["presets"]["Ink"]["fill"] = fill.into();
+        bad["presets"]["Ink"]["visible_fill"] = fill.into();
+        bad["presets"]["Ink"]["tolerance"] = (if fill { 24 } else { 0 }).into();
+        bad["presets"]["Ink"]["gap"] = 0.into();
+        bad["presets"]["Ink"]["expand"] = 0.into();
+        let base: Settings = serde_json::from_value(bad.clone()).unwrap();
+        base.validate().unwrap();
+        bad["presets"]["Ink"][key] = width.into();
+        let bad: Settings = serde_json::from_value(bad).unwrap();
         assert!(bad.validate().is_err());
     }
 }

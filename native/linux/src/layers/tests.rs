@@ -2410,3 +2410,481 @@ fn visible_fill_keeps_exact_paper_matching_and_positive_tolerance_sees_white_ink
         ctrl(&mut h, Key::Char('z'));
     }
 }
+
+#[test]
+fn fill_gap_and_expand_menus_close_one_pixel_outline_gap_and_grow_into_ink() {
+    const CHOICES: [u8; 4] = [0, 1, 2, 4];
+    const INK: [u8; 4] = [17, 104, 202, 255];
+    fn choose(h: &mut Harness, e: &Editor, name: &str, get: fn(&Editor) -> u8, item: usize) {
+        click(h, &format!("{name} {}", get(e)));
+        assert_eq!(h.popup_count(), 1);
+        for _ in 0..=item {
+            h.key(Key::Named(NamedKey::Down), Modifiers::default());
+        }
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        assert_eq!(h.popup_count(), 0);
+        assert_eq!(get(e), CHOICES[item]);
+        h.find(&format!("{name} {}", CHOICES[item]));
+    }
+    let square = |x: usize, y: usize| (20..=60).contains(&x) && (20..=60).contains(&y);
+    let inside = |x: usize, y: usize| (21..=59).contains(&x) && (21..=59).contains(&y);
+    let wall = |x: usize, y: usize| square(x, y) && !inside(x, y) && (x, y) != (60, 40);
+    let outline: Vec<u8> = (0..128 * 96)
+        .flat_map(|i| {
+            if wall(i % 128, i / 128) {
+                [17, 17, 17, 255]
+            } else {
+                [0; 4]
+            }
+        })
+        .collect();
+    // Gap 0 leaks through (60, 40) to every non-wall pixel. Any positive gap only
+    // bridges (60, 40): every other pair of wall pixels on a row or column is either
+    // adjacent or 39 apart. Expand 1 adds the 4-adjacent ring including the bridge,
+    // expand 2 adds the four corners, and later rounds find only open pixels.
+    let expect = |gap: u8, expand: u8, under: &[u8]| -> Vec<u8> {
+        under
+            .chunks(4)
+            .enumerate()
+            .flat_map(|(i, p)| {
+                let (x, y) = (i % 128, i / 128);
+                let corner = (x == 20 || x == 60) && (y == 20 || y == 60);
+                let hit = if gap == 0 {
+                    assert_eq!(expand, 0);
+                    !wall(x, y)
+                } else {
+                    inside(x, y) || (square(x, y) && (expand >= 2 || (expand == 1 && !corner)))
+                };
+                if hit { INK } else { [p[0], p[1], p[2], p[3]] }
+            })
+            .collect()
+    };
+    let mut d = Drawing::new(128, 96).unwrap();
+    let line = d.add_raster("Outline".into(), outline.clone()).unwrap();
+    let (dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    e.color.set("#1168ca".into());
+    let px = |l: usize| e.drawing.borrow().layer_pixels(l);
+    for visible in [false, true] {
+        if visible {
+            click(&mut h, "+ Paint");
+        }
+        let layer = e.layers.index(&e.drawing.borrow()).unwrap();
+        assert_eq!(layer == line, !visible);
+        let under = if visible {
+            vec![0; outline.len()]
+        } else {
+            outline.clone()
+        };
+        assert!(px(layer) == under);
+        click(
+            &mut h,
+            if visible {
+                "Fill visible"
+            } else {
+                "Flood fill"
+            },
+        );
+        let tool = if visible {
+            Tool::FillVisible
+        } else {
+            Tool::Fill
+        };
+        assert_eq!(e.paint.tool.peek(), tool);
+        assert_eq!(
+            (
+                e.paint.tolerance.peek(),
+                e.paint.gap.peek(),
+                e.paint.expand.peek()
+            ),
+            (0, 0, 0)
+        );
+        let t = h.find("Tolerance 0");
+        let g = h.find("Gap 0");
+        let x = h.find("Expand 0");
+        assert!((g.y, g.x) > (t.y, t.x) && (x.y, x.x) > (g.y, g.x));
+        let steps = [(0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3)];
+        for (n, &(gi, xi)) in steps.iter().enumerate() {
+            choose(&mut h, &e, "Gap", |e| e.paint.gap.peek(), gi);
+            choose(&mut h, &e, "Expand", |e| e.paint.expand.peek(), xi);
+            let paper = e.paper.get();
+            let at = |x: f32| Point {
+                x: paper.x + paper.w * (x + 0.5) / 128.,
+                y: paper.y + paper.h * 40.5 / 96.,
+            };
+            if gi == 1 {
+                let before = e.drawing.borrow().revision();
+                h.click(at(60.));
+                h.frame();
+                assert!(e.message.peek().contains("Fill left the pixels unchanged"));
+                assert_eq!(e.drawing.borrow().revision(), before);
+                assert!(px(layer) == under);
+            }
+            h.click(at(40.));
+            h.frame();
+            let want = expect(CHOICES[gi], CHOICES[xi], &under);
+            let got = px(layer);
+            if gi == 1 {
+                let before = e.drawing.borrow().revision();
+                h.click(at(40.));
+                h.frame();
+                assert!(e.message.peek().contains("Fill left the pixels unchanged"));
+                assert_eq!(e.drawing.borrow().revision(), before);
+                assert!(px(layer) == want);
+            }
+            assert!(got == want, "visible={visible} gap={gi} expand={xi}");
+            let at_px = |x: usize, y: usize| &got[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4];
+            assert_eq!(at_px(0, 0) == INK, gi == 0);
+            assert_eq!(at_px(61, 40) == INK, gi == 0);
+            assert_eq!(at_px(60, 40) == INK, gi == 0 || xi >= 1);
+            assert_eq!(at_px(20, 40) == INK, gi > 0 && xi >= 1);
+            assert_eq!(at_px(20, 20) == INK, gi > 0 && xi >= 2);
+            assert!(
+                px(line)
+                    == if visible {
+                        outline.clone()
+                    } else {
+                        got.clone()
+                    }
+            );
+            assert_eq!(e.layers.index(&e.drawing.borrow()), Some(layer));
+            assert_eq!(e.paint.tool.peek(), tool);
+            ctrl(&mut h, Key::Char('z'));
+            assert!(px(layer) == under);
+            ctrl(&mut h, Key::Char('y'));
+            assert!(px(layer) == want);
+            if n + 1 == steps.len() {
+                let path = dir.path().join(format!("Gap{visible}.crow"));
+                e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+                let opened = crate::open(&path).unwrap();
+                assert!(opened.layer_pixels(layer) == want);
+                if visible {
+                    assert!(opened.layer_pixels(line) == outline);
+                }
+            }
+            ctrl(&mut h, Key::Char('z'));
+            assert!(px(layer) == under);
+        }
+        choose(&mut h, &e, "Gap", |e| e.paint.gap.peek(), 0);
+        choose(&mut h, &e, "Expand", |e| e.paint.expand.peek(), 0);
+    }
+}
+
+#[test]
+fn lasso_copies_cuts_and_moves_concave_polygon_exactly_through_history_and_reopen() {
+    use gravitas_ui::clipboard::Selection;
+    let px = |x: u32, y: u32| [(x * 2) as u8, (y * 2) as u8, 160u8, 255u8];
+    let inside = |x: u32, y: u32| {
+        (20..60).contains(&x)
+            && (20..60).contains(&y)
+            && !((32..48).contains(&x) && (32..60).contains(&y))
+    };
+    let polygon: Vec<[f32; 2]> = vec![
+        [20., 20.],
+        [60., 20.],
+        [60., 60.],
+        [48., 60.],
+        [48., 32.],
+        [32., 32.],
+        [32., 60.],
+        [20., 60.],
+    ];
+    let shifted: Vec<[f32; 2]> = polygon.iter().map(|&[x, y]| [x + 12., y - 8.]).collect();
+    let art: Vec<u8> = (0..96u32)
+        .flat_map(|y| (0..128u32).flat_map(move |x| px(x, y)))
+        .collect();
+    let clip: Vec<u8> = (20..60u32)
+        .flat_map(|y| (20..60u32).flat_map(move |x| if inside(x, y) { px(x, y) } else { [0; 4] }))
+        .collect();
+    let moved: Vec<u8> = (0..96u32)
+        .flat_map(|y| {
+            (0..128u32).flat_map(move |x| {
+                if x >= 12 && y + 8 < 96 && inside(x - 12, y + 8) {
+                    px(x - 12, y + 8)
+                } else if inside(x, y) {
+                    [0; 4]
+                } else {
+                    px(x, y)
+                }
+            })
+        })
+        .collect();
+    let cut: Vec<u8> = (0..96u32)
+        .flat_map(|y| (0..128u32).flat_map(move |x| if inside(x, y) { [0; 4] } else { px(x, y) }))
+        .collect();
+    let offer = |h: &mut Harness| {
+        let got = Rc::new(std::cell::RefCell::new(None));
+        let slot = got.clone();
+        h.clipboard()
+            .read_data(Selection::Clipboard, &["image/png"], move |data| {
+                *slot.borrow_mut() = data.map(|data| data.bytes);
+            });
+        let bytes = got
+            .borrow_mut()
+            .take()
+            .expect("memory clipboard answers at once with a PNG");
+        let rgba = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+        assert_eq!((rgba.width(), rgba.height()), (40, 40));
+        rgba.take()
+    };
+    let lasso_mode = |h: &mut Harness| {
+        h.access_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == accesskit::Role::Button && n.label() == Some("Cut lasso"))
+    };
+    let mut d = Drawing::new(128, 96).unwrap();
+    d.add_raster("Ink".into(), art.clone()).unwrap();
+    let (dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    let points = || e.lasso.points.peek();
+    assert!(!lasso_mode(&mut h));
+    tool(&mut h, 8);
+    assert!(lasso_mode(&mut h));
+    for name in ["Copy lasso", "Cut lasso", "Move lasso"] {
+        assert!(disabled(&mut h, name), "{name}");
+    }
+
+    let canvas = e.paper.get();
+    for &[x, y] in &polygon[..3] {
+        h.click(Point {
+            x: canvas.x + canvas.w * x / 128.,
+            y: canvas.y + canvas.h * y / 96.,
+        });
+        h.frame();
+    }
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert_eq!(points(), polygon[..3].to_vec());
+
+    replace_field(&mut h, "Vertex X", "48.5");
+    replace_field(&mut h, "Vertex Y", "60");
+    click(&mut h, "Add point");
+    assert!(e.message.peek().contains("whole pixel"));
+    assert_eq!(points().len(), 3);
+    replace_field(&mut h, "Vertex X", "129");
+    click(&mut h, "Add point");
+    assert_eq!(points().len(), 3);
+    for &[x, y] in &polygon[3..] {
+        replace_field(&mut h, "Vertex X", &x.to_string());
+        replace_field(&mut h, "Vertex Y", &y.to_string());
+        click(&mut h, "Add point");
+    }
+    assert_eq!(points(), polygon);
+    click(&mut h, "Add point");
+    assert_eq!(points(), polygon);
+
+    replace_field(&mut h, "Vertex X", "100");
+    replace_field(&mut h, "Vertex Y", "90");
+    click(&mut h, "Add point");
+    assert_eq!(points().len(), 9);
+    click(&mut h, "Vertex X");
+    h.key(Key::Named(NamedKey::Backspace), Modifiers::default());
+    h.frame();
+    assert_eq!(points().len(), 9);
+    replace_field(&mut h, "Vertex X", "100");
+    click(&mut h, "Add point");
+    assert_eq!(points().len(), 9);
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    h.key(Key::Named(NamedKey::Backspace), Modifiers::default());
+    h.frame();
+    assert_eq!(points(), polygon);
+    assert!(!e.dirty.get());
+
+    for name in ["Copy lasso", "Cut lasso", "Move lasso"] {
+        assert!(!disabled(&mut h, name), "{name}");
+    }
+    let revision = e.drawing.borrow().revision();
+    h.clipboard().set(Selection::Clipboard, "stale".into());
+    ctrl(&mut h, Key::Char('c'));
+    assert_eq!(
+        h.clipboard().offered_types(Selection::Clipboard),
+        ["image/png"]
+    );
+    let rgba = offer(&mut h);
+    assert!(rgba == clip);
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.drawing.borrow().layer_pixels(0) == art);
+    assert!(!e.dirty.get());
+
+    replace_field(&mut h, "Lasso offset X", "1.5");
+    click(&mut h, "Move lasso");
+    assert!(e.message.peek().contains("whole pixel lasso offset"));
+    replace_field(&mut h, "Lasso offset X", "69");
+    replace_field(&mut h, "Lasso offset Y", "0");
+    click(&mut h, "Move lasso");
+    assert!(e.message.peek().contains("within the canvas"));
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.drawing.borrow().layer_pixels(0) == art);
+    assert_eq!(points(), polygon);
+
+    replace_field(&mut h, "Lasso offset X", "12");
+    replace_field(&mut h, "Lasso offset Y", "-8");
+    click(&mut h, "Move lasso");
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert!(e.drawing.borrow().layer_pixels(0) == moved);
+    assert_eq!(points(), shifted);
+    assert!(e.dirty.get());
+    ctrl(&mut h, Key::Char('z'));
+    assert!(lasso_mode(&mut h));
+    assert!(e.drawing.borrow().layer_pixels(0) == art);
+    assert_eq!(points(), polygon);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(lasso_mode(&mut h));
+    assert!(e.drawing.borrow().layer_pixels(0) == moved);
+    assert_eq!(points(), shifted);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().layer_pixels(0) == art);
+    assert_eq!(points(), polygon);
+
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "Protect painted alpha");
+    assert!(e.paint.alpha_lock.peek());
+    assert_eq!(points(), polygon);
+    assert!(disabled(&mut h, "Cut lasso"));
+    assert!(!disabled(&mut h, "Copy lasso"));
+    h.clipboard().set(Selection::Clipboard, "stale".into());
+    ctrl(&mut h, Key::Char('x'));
+    assert_ne!(
+        h.clipboard().offered_types(Selection::Clipboard),
+        ["image/png"]
+    );
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.drawing.borrow().layer_pixels(0) == art);
+    click(&mut h, "Protect painted alpha");
+    assert!(!e.paint.alpha_lock.peek());
+    assert_eq!(points(), polygon);
+    assert!(!disabled(&mut h, "Cut lasso"));
+
+    ctrl(&mut h, Key::Char('x'));
+    assert_eq!(
+        h.clipboard().offered_types(Selection::Clipboard),
+        ["image/png"]
+    );
+    let rgba = offer(&mut h);
+    assert!(rgba == clip);
+    assert!(e.drawing.borrow().layer_pixels(0) == cut);
+    assert_eq!(points(), polygon);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().layer_pixels(0) == art);
+    assert_eq!(points(), polygon);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().layer_pixels(0) == cut);
+    assert!(lasso_mode(&mut h));
+
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert!(!lasso_mode(&mut h));
+    h.key(
+        Key::Char('L'),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    h.frame();
+    assert!(lasso_mode(&mut h));
+    assert!(e.drawing.borrow().layer_pixels(0) == cut);
+
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    assert!(e.drawing.borrow().layer_pixels(0) == cut);
+    let path = dir.path().join("lasso.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    assert!(!e.dirty.get());
+    let reopened = crate::open(&path).unwrap();
+    assert!(reopened.matches_project(&e.drawing.borrow()));
+    assert!(reopened.layer_pixels(0) == cut);
+    e.history(false);
+    assert!(e.drawing.borrow().layer_pixels(0) == art);
+}
+
+#[test]
+fn lasso_actions_need_three_points_on_visible_unlocked_paint_and_keys_follow_focus() {
+    let lasso_mode = |h: &mut Harness| {
+        h.access_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == accesskit::Role::Button && n.label() == Some("Cut lasso"))
+    };
+    let actions = ["Copy lasso", "Cut lasso", "Move lasso"];
+    let (_dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    tool(&mut h, 8);
+    assert!(!lasso_mode(&mut h));
+    assert!(e.message.peek().contains("visible paint layer"));
+    assert!(!e.dirty.get());
+    click(&mut h, "+ Paint");
+    tool(&mut h, 8);
+    assert!(lasso_mode(&mut h));
+    click(&mut h, "Clear");
+    assert!(e.lasso.points.peek().is_empty());
+    for (x, y) in [("30", "20"), ("90", "20"), ("60", "70")] {
+        replace_field(&mut h, "Vertex X", x);
+        replace_field(&mut h, "Vertex Y", y);
+        click(&mut h, "Add point");
+    }
+    assert_eq!(
+        e.lasso.points.peek(),
+        vec![[30., 20.], [90., 20.], [60., 70.]]
+    );
+    for name in actions {
+        assert!(!disabled(&mut h, name), "{name}");
+    }
+    e.paint.alpha_lock.set(true);
+    h.frame();
+    assert!(disabled(&mut h, "Cut lasso"));
+    assert!(!disabled(&mut h, "Copy lasso"));
+    assert!(!disabled(&mut h, "Move lasso"));
+    e.paint.alpha_lock.set(false);
+    h.frame();
+    click(&mut h, "Hide");
+    for name in actions {
+        assert!(disabled(&mut h, name), "{name}");
+    }
+    click(&mut h, "Show");
+    for name in actions {
+        assert!(!disabled(&mut h, name), "{name}");
+    }
+    e.busy.set(true);
+    h.frame();
+    for name in actions {
+        assert!(disabled(&mut h, name), "{name}");
+    }
+    e.busy.set(false);
+    h.frame();
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "Back");
+    assert_eq!(e.lasso.points.peek(), vec![[30., 20.], [90., 20.]]);
+    let selection = gravitas_ui::clipboard::Selection::Clipboard;
+    h.clipboard().set(selection, "previous".into());
+    let previous = h.clipboard().offered_types(selection);
+    for key in ['c', 'x'] {
+        ctrl(&mut h, Key::Char(key));
+        assert_eq!(h.clipboard().offered_types(selection), previous);
+        assert!(e.message.peek().contains("3 to 2048 points"));
+        assert_eq!(e.drawing.borrow().revision(), revision);
+    }
+    for name in actions {
+        assert!(disabled(&mut h, name), "{name}");
+    }
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    h.key(Key::Named(NamedKey::Backspace), Modifiers::default());
+    h.frame();
+    assert_eq!(e.lasso.points.peek(), vec![[30., 20.]]);
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert!(!lasso_mode(&mut h));
+    h.key(
+        Key::Char('L'),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    h.frame();
+    assert!(lasso_mode(&mut h));
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert_eq!(e.drawing.borrow().layer_count(), 3);
+}

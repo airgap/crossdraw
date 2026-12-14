@@ -25,6 +25,8 @@ pub(super) struct Paint {
     pub(super) opacity: Signal<f64>,
     pub(super) alpha_lock: Signal<bool>,
     pub(super) tolerance: Signal<u8>,
+    pub(super) gap: Signal<u8>,
+    pub(super) expand: Signal<u8>,
 }
 
 impl Paint {
@@ -36,6 +38,8 @@ impl Paint {
             opacity: signal(100.),
             alpha_lock: signal(false),
             tolerance: signal(0),
+            gap: signal(0),
+            expand: signal(0),
         }
     }
 
@@ -120,29 +124,31 @@ fn percent(name: &str, value: &Signal<f64>) -> Element {
     ))
 }
 
-fn tolerance(editor: &Rc<Editor>) -> Element {
+fn choice(
+    editor: &Rc<Editor>,
+    name: &'static str,
+    value: &Signal<u8>,
+    steps: &[u8],
+    hint: &'static str,
+) -> Element {
     let open = signal(false);
     let trigger = open.clone();
-    let value = editor.paint.tolerance.clone();
+    let text = value.clone();
     let inspect = editor.clone();
-    let hint = if editor.paint.tool.peek() == Tool::FillVisible {
-        "0 matches on white paper. 24 and 64 compare visible layers on a transparent background."
-    } else {
-        "Allow connected colors within this difference from the starting pixel."
-    };
-    let entries = [0, 24, 64]
-        .into_iter()
-        .map(|t| {
+    let entries = steps
+        .iter()
+        .map(|&t| {
             let editor = editor.clone();
-            MenuItem::new(format!("Tolerance {t}"), move || {
+            let value = value.clone();
+            MenuItem::new(format!("{name} {t}"), move || {
                 if editor.owner.get().is_none() && !editor.busy.peek() {
-                    editor.paint.tolerance.set(t);
+                    value.set(t);
                 }
             })
         })
         .collect();
     column((
-        button(Prop::compute(move || format!("Tolerance {}", value.get())))
+        button(Prop::compute(move || format!("{name} {}", text.get())))
             .disabled(Prop::compute(move || {
                 inspect.busy.get() || inspect.owner.get().is_some()
             }))
@@ -202,7 +208,43 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                     .into_element()
                     .tooltip("Drag existing paint along the stroke (M)"),
                 if fill {
-                    tolerance(&editor)
+                    let visible = current == Tool::FillVisible;
+                    row((
+                        choice(
+                            &editor,
+                            "Tolerance",
+                            &editor.paint.tolerance,
+                            &[0, 24, 64],
+                            if visible {
+                                "With Gap and Expand 0, Tolerance 0 matches on white paper. Other settings compare visible layers on a transparent background."
+                            } else {
+                                "Allow connected colors within this difference from the starting pixel."
+                            },
+                        ),
+                        choice(
+                            &editor,
+                            "Gap",
+                            &editor.paint.gap,
+                            &[0, 1, 2, 4],
+                            if visible {
+                                "Bridge horizontal or vertical gaps up to this many pixels. Above 0 compares visible layers on a transparent background."
+                            } else {
+                                "Bridge horizontal or vertical gaps up to this many pixels."
+                            },
+                        ),
+                        choice(
+                            &editor,
+                            "Expand",
+                            &editor.paint.expand,
+                            &[0, 1, 2, 4],
+                            if visible {
+                                "Grow the fill this many pixels under boundary lines. Above 0 compares visible layers on a transparent background."
+                            } else {
+                                "Grow the fill this many pixels under boundary lines."
+                            },
+                        ),
+                    ))
+                    .style(|s| {s.flex_wrap = taffy::FlexWrap::Wrap; s.gap = taffy::Size::length(5.);})
                 } else {
                     row((
                         label("Softness"),

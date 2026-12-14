@@ -22,11 +22,19 @@ struct Area {
     rect: [u32; 4],
 }
 
+enum SelectionEdit {
+    Area([Area; 2]),
+    Lasso {
+        layer: usize,
+        points: [Vec<[f32; 2]>; 2],
+    },
+}
+
 pub(super) struct Geometry {
     corners: [Signal<String>; 4],
     handles: [Signal<String>; 4],
     prior: RefCell<Option<[String; 4]>>,
-    edits: RefCell<VecDeque<Option<[Area; 2]>>>,
+    edits: RefCell<VecDeque<Option<SelectionEdit>>>,
     position: Cell<(usize, u64)>,
 }
 
@@ -67,33 +75,39 @@ impl Geometry {
 
     // The engine may evict several old edits for one large patch. Keep the box
     // and target layer aligned with its surviving history during this selection.
-    fn record(&self, d: &Drawing, edit: Option<[Area; 2]>) {
+    fn record(&self, d: &Drawing, edit: Option<SelectionEdit>) {
         let (cursor, revision) = self.position.replace((d.undo_len(), d.revision()));
         let pushes = (d.revision() - revision) as usize;
         if pushes == 0 {
             return;
         }
         let mut edits = self.edits.borrow_mut();
-        edits.resize(cursor, None);
-        edits.resize(cursor + pushes - 1, None);
+        edits.resize_with(cursor, || None);
+        edits.resize_with(cursor + pushes - 1, || None);
         edits.push_back(edit);
         let expired = edits.len() - d.undo_len();
         edits.drain(..expired);
     }
 
-    pub fn restore(&self, d: &Drawing, redo: bool) -> Option<String> {
+    pub fn restore(&self, d: &Drawing, redo: bool, lasso: &super::lasso::Lasso) -> Option<String> {
         let depth = d.undo_len();
         self.position.set((depth, d.revision()));
-        let pair = self
-            .edits
-            .borrow()
-            .get(depth - usize::from(redo))
-            .copied()
-            .flatten()?;
-        let area = pair[usize::from(redo)];
-        self.show_area(area.rect);
+        let edits = self.edits.borrow();
+        let edit = edits.get(depth - usize::from(redo))?.as_ref()?;
+        let step = usize::from(redo);
+        let layer = match edit {
+            SelectionEdit::Area(pair) => {
+                let area = pair[step];
+                self.show_area(area.rect);
+                area.layer
+            }
+            SelectionEdit::Lasso { layer, points } => {
+                lasso.points.set(points[step].clone());
+                *layer
+            }
+        };
         Some(
-            d.layer_id(area.layer)
+            d.layer_id(layer)
                 .expect("restored selection layer")
                 .to_owned(),
         )
@@ -248,7 +262,8 @@ impl Editor {
             Err(e) => self.notice(&e),
             Ok([before, after]) if d.revision() != revision => {
                 let id = d.layer_id(after.layer).expect("edited layer").to_owned();
-                self.geometry.record(&d, Some([before, after]));
+                self.geometry
+                    .record(&d, Some(SelectionEdit::Area([before, after])));
                 drop(d);
                 self.geometry.show_area(after.rect);
                 self.persist(Some(id));
@@ -263,8 +278,61 @@ impl Editor {
         }
     }
 
+    pub(super) fn apply_lasso(&self, offset: Option<[i32; 2]>) {
+        if !self.lasso_ready() {
+            return;
+        }
+        self.focus_paper.set(true);
+        let mut d = self.drawing.borrow_mut();
+        let Some(layer) = self.layers.index(&d) else {
+            drop(d);
+            self.notice("Select a paint layer");
+            return;
+        };
+        let revision = d.revision();
+        let before = self.lasso.points.peek();
+        let mut after = before.clone();
+        let locked = self.paint.alpha_lock.peek();
+        let result = if let Some([dx, dy]) = offset {
+            for [x, y] in &mut after {
+                *x += dx as f32;
+                *y += dy as f32;
+                if !(0.0..=d.width() as f32).contains(x) || !(0.0..=d.height() as f32).contains(y) {
+                    drop(d);
+                    self.notice("Keep all lasso corners within the canvas");
+                    return;
+                }
+            }
+            d.move_lasso(layer, &before, dx, dy, locked)
+        } else {
+            d.cut_lasso(layer, &before, locked).map(|_| ())
+        };
+        if let Err(error) = result {
+            drop(d);
+            self.notice(&error);
+            return;
+        }
+        if d.revision() != revision {
+            let selected = self.layers.selected_id(&d);
+            self.geometry.record(
+                &d,
+                Some(SelectionEdit::Lasso {
+                    layer,
+                    points: [before, after.clone()],
+                }),
+            );
+            drop(d);
+            self.lasso.points.set(after);
+            self.persist(selected);
+            self.refresh();
+        } else {
+            drop(d);
+            self.notice("No pixels changed");
+        }
+    }
+
     pub fn record_other_edit(&self) {
-        if self.tools.peek() == Some(Mode::Area) {
+        if matches!(self.tools.peek(), Some(Mode::Area | Mode::Lasso)) {
             self.geometry.record(&self.drawing.borrow(), None);
         }
     }

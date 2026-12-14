@@ -19,11 +19,13 @@ Choose Tools → Presets & shortcuts to name and save up to 12 brushes. A preset
 
 Choose Tools → Shapes. Drag between the two corners or type their coordinates, then select Line, Rectangle, Ellipse or Curve to add a full-pressure vector outline. The curve runs from the first to the second corner. Its C1 and C2 handles appear in gold. Choose Done to return to drawing.
 
+Choose Tools → Polygon lasso or press Shift+L on a visible paint layer. Click corners or enter Vertex X and Y and choose Add point. The outline closes automatically after three points. Backspace on the canvas removes the last point. Clear resets the polygon. Ctrl+C copies the enclosed pixels as a transparent PNG. Turn off Lock alpha in the lasso panel to cut. Ctrl+X waits for the exact PNG bytes before clearing the pixels. If a clipboard manager rewrites the PNG or you cancel with Esc, the pixels stay in place. The clipboard may already contain a copy. Move lasso shifts the pixels and outline by whole pixels using ΔX and ΔY. Undo and Redo restore both while the lasso stays open. Esc or Done exits. Save Copy keeps your pixel edits. The temporary outline is discarded when you leave the tool.
+
 Choose Tools → Select area. Drag or enter two opposite corners in whole canvas pixels. Copy area and Ctrl+C copy this region of the selected layer as a transparent PNG. Clear area removes pixels from a visible paint layer. Move area shifts those pixels by ΔX and ΔY and composites them over the destination. The box stays fixed when moving pixels. Flip horizontal and Flip vertical mirror the selection. Use 90° left or 90° right to turn the pixels and swap the box dimensions while keeping its top-left corner fixed. The entire destination must fit the page. Copy to layer selects a new full-size paint layer with transparent pixels outside the box. These edits require a visible paint layer. While Select area stays open, Undo and Redo also restore the box and layer for each area edit. Tools also contains Rename layer and Duplicate layer, which places a copy immediately above the original.
 
 Choose Layers or press L to show the stack, numbered from the bottom. New vector strokes appear at the top with color swatches. Paint layers have a checkerboard icon. Click a row or use Up and Down to select it. Home and End jump to the top and bottom. With the list focused, press Space to hide or show a layer, Ctrl+Up or Ctrl+Down to reorder it, or Delete to remove it. Press L again to return to the canvas.
 
-Choose + Paint or press Ctrl+Shift+N to add a transparent layer. P selects a visible paint layer. Adjust softness, opacity and Lock alpha to recolor existing pixels. Flood fill (G) uses connected pixels on the selected paint layer. Fill visible uses the combined image to find boundaries and writes only to the selected paint layer. Tolerance 0 matches the starting color exactly. For Fill visible, this includes the white paper. Tolerance 24 and 64 compare alpha and each color channel weighted by alpha against the starting pixel. Fill visible uses a transparent background at these settings, so white ink and empty paper stay distinct. Both fill tools save the tolerance in presets. Smudge (M) drags existing pixels on a visible paint layer. Set Strength, Softness and Size to adjust the stroke. Lock alpha preserves transparency. Brush (B) resumes painting. Choose Vector ink or press V for new vector strokes.
+Choose + Paint or press Ctrl+Shift+N to add a transparent layer. P selects a visible paint layer. Adjust softness, opacity and Lock alpha to recolor existing pixels. Flood fill (G) uses connected pixels on the selected paint layer. Fill visible uses the combined image to find boundaries and writes only to the selected paint layer. Tolerance 0 matches the starting color exactly. Tolerance 24 and 64 compare alpha and each color channel weighted by alpha against the starting pixel. Gap closes horizontal or vertical breaks up to 1, 2 or 4 pixels. Reduce it for narrow areas. Expand grows the fill into the boundary by up to 1, 2 or 4 pixels. Both default to 0. Fill visible includes white paper when all three settings are zero. Any positive setting makes it sample a transparent background so white ink and empty paper stay distinct. Fill presets remember all three settings. Smudge (M) drags existing pixels on a visible paint layer. Set Strength, Softness and Size to adjust the stroke. Lock alpha preserves transparency. Brush (B) resumes painting. Choose Vector ink or press V for new vector strokes.
 
 Choose Style in Layers to edit opacity and blend mode. Apply style commits both in one edit. Transform shifts a layer in pixels, rotates clockwise in degrees or scales by a percentage about the page center. Off-page raster pixels are cropped. Apply ink changes the selected vector stroke to the current color and size. Points shows the selected sample on the canvas. Use Prev and Next to navigate, edit X, Y and pressure (0 to 1), then choose Move, Insert or Remove. Choose Done to resume drawing.
 
@@ -68,6 +70,32 @@ One editor session at a time owns the draft in `$XDG_STATE_HOME/app.crossdraw.in
 If a draft is unreadable, keep the directory shown in the error window for inspection. Move that directory aside while the preview is closed to start a separate session.
 
 On restart a recovered draft opens as unsaved, with its history. If a file manager also supplied a project, Open requested lets you load it after saving or explicitly discarding the recovered edits. A verified project save or confirmed discard clears the draft. Cancelling an Open or a failed load preserves it.
+
+## Checking x86-64 runtime compatibility
+
+A build linked on a recent system may require newer math symbols than a target runtime provides. In our Linux check the host build needed GLIBC_2.43 for `acosf` and `atan2f`. Linking to the Freedesktop Platform 25.08 math library lowered the highest glibc import to GLIBC_2.39. Other build environments can produce different requirements.
+
+After fetching the locked dependencies, use the installed runtime directories for your machine. These examples use system-wide Flatpak paths. The temporary link selects a library at build time. Keep the runtime libraries out of the application archive.
+
+```sh
+set -eu
+runtimes=/var/lib/flatpak/runtime/org.freedesktop.Platform/x86_64
+old="$runtimes/25.08/active/files/lib/x86_64-linux-gnu"
+linkdir="$(mktemp -d)"
+test -r "$old/libm.so.6"
+ln -s "$old/libm.so.6" "$linkdir/libm.so"
+./linux-cargo rustc --bin crossdraw-linux --release --locked --offline -- -L "native=$linkdir"
+binary="${CARGO_TARGET_DIR:-target}/release/crossdraw-linux"
+readelf --version-info "$binary"
+for version in 25.08 26.08; do
+    lib="$runtimes/$version/active/files/lib/x86_64-linux-gnu"
+    "$lib/ld-linux-x86-64.so.2" --library-path "$lib" --list "$binary"
+done
+```
+
+The loader lists resolved libraries. Check the actual editor separately in an isolated Wayland session with a file chooser portal. Remove `--list` from the loader command to launch the editor with that runtime. Verify clipboard copy, cut, Undo, Redo and Save Copy, then reopen the saved file. Use a separate private state directory for each session. These checks cover the runtime libraries and leave Flatpak packaging and hardware graphics testing separate.
+
+The pinned Gravitas checkout carries a proprietary license. Keep builds private unless the copyright holder has authorized redistribution. Check third-party notices separately.
 
 ## Staging desktop integration
 

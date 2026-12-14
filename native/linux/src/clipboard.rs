@@ -1,4 +1,4 @@
-use super::Editor;
+use super::{Editor, transform::Mode};
 use gravitas_ui::clipboard::{Clipboard, Selection};
 use std::{
     cell::{OnceCell, RefCell},
@@ -7,11 +7,16 @@ use std::{
 
 const PNG: &str = "image/png";
 
+enum Transfer {
+    Paste,
+    Cut,
+}
+
 #[derive(Default)]
 pub(super) struct Images {
     // The focused canvas receives the seat handle before the first shortcut or toolbar click.
     pub handle: OnceCell<Clipboard>,
-    pending: RefCell<Option<Rc<()>>>,
+    pending: RefCell<Option<Rc<Transfer>>>,
 }
 
 impl Images {
@@ -39,8 +44,11 @@ impl Editor {
         self.discard.set(None);
         self.focus_paper.set(true);
         let drawing = self.drawing.borrow();
-        let area = self.tools.peek() == Some(super::transform::Mode::Area);
-        let png = if area {
+        let area = self.tools.peek() == Some(Mode::Area);
+        let lasso = self.tools.peek() == Some(Mode::Lasso);
+        let png = if lasso {
+            self.lasso_png()
+        } else if area {
             self.geometry.selection(&drawing).and_then(|rect| {
                 let i = self.layers.index(&drawing).ok_or("Select a layer")?;
                 drawing.copy_selection_png(i, rect)
@@ -56,7 +64,7 @@ impl Editor {
                     .iter()
                     .any(|mime| mime == PNG)
                 {
-                    self.notice(if area {
+                    self.notice(if area || lasso {
                         "Selected area copied as PNG"
                     } else {
                         "Visible artwork copied as PNG"
@@ -70,7 +78,37 @@ impl Editor {
         }
     }
 
+    fn lasso_png(&self) -> Result<Vec<u8>, String> {
+        let drawing = self.drawing.borrow();
+        let i = self
+            .layers
+            .index(&drawing)
+            .filter(|&i| drawing.is_raster(i) && drawing.layer_visible(i) == Some(true))
+            .ok_or("Select a visible paint layer")?;
+        drawing.copy_lasso_png(i, &self.lasso.points.peek())
+    }
+
+    pub(super) fn cut_lasso(self: &Rc<Self>) {
+        if !self.lasso_ready() {
+            return;
+        }
+        self.focus_paper.set(true);
+        if self.paint.alpha_lock.peek() {
+            self.notice("Turn off Lock alpha before cutting");
+            return;
+        }
+        match self.lasso_png() {
+            Ok(bytes) if bytes.len() <= 16 << 20 => self.read_png(Some(Rc::from(bytes))),
+            Ok(_) => self.notice("PNG exceeds the 16 MiB clipboard limit"),
+            Err(error) => self.notice(&format!("Cut failed — {error}")),
+        }
+    }
+
     pub(super) fn paste_png(self: &Rc<Self>) {
+        self.read_png(None);
+    }
+
+    fn read_png(self: &Rc<Self>, cut: Option<Rc<[u8]>>) {
         if self.busy.peek() || self.owner.get().is_some() {
             return;
         }
@@ -80,10 +118,29 @@ impl Editor {
         };
         self.discard.set(None);
         self.busy.set(true);
-        self.notice("Reading PNG · Escape cancels");
+        let source = cut.map(|bytes| {
+            // A seat without an input serial may ignore the offer. Confirm the exact
+            // PNG before removing any pixels, even if a previous offer was also PNG.
+            handle.set_data(Selection::Clipboard, vec![(PNG.into(), bytes.clone())]);
+            (
+                bytes,
+                self.layers.selected_id(&self.drawing.borrow()),
+                self.drawing.borrow().revision(),
+                self.lasso.points.peek(),
+            )
+        });
+        self.notice(if source.is_some() {
+            "Verifying cut · Escape cancels"
+        } else {
+            "Reading PNG · Escape cancels"
+        });
         // A sender can keep its pipe open indefinitely. A late reply after Escape or a
         // subsequent paste must never land on the document now in the window.
-        let token = Rc::new(());
+        let token = Rc::new(if source.is_some() {
+            Transfer::Cut
+        } else {
+            Transfer::Paste
+        });
         let pending = Rc::downgrade(&token);
         self.clipboard.pending.replace(Some(token));
         let target = Rc::downgrade(self);
@@ -93,12 +150,24 @@ impl Editor {
             };
             editor.clipboard.pending.take();
             editor.busy.set(false);
-            match data {
-                None => editor.notice("No readable PNG on the clipboard"),
-                Some(image) if image.truncated => {
+            match (data, source) {
+                (None, _) => editor.notice("No readable PNG on the clipboard"),
+                (Some(image), _) if image.truncated => {
                     editor.notice("PNG exceeds the 16 MiB clipboard limit");
                 }
-                Some(image) => {
+                (Some(image), Some((png, layer, revision, points))) => {
+                    if image.bytes.as_slice() == png.as_ref()
+                        && editor.layers.selected_id(&editor.drawing.borrow()) == layer
+                        && editor.drawing.borrow().revision() == revision
+                        && editor.lasso.points.peek() == points
+                        && !editor.paint.alpha_lock.peek()
+                    {
+                        editor.apply_lasso(None);
+                    } else {
+                        editor.notice("Clipboard or selection changed. No pixels were cut.");
+                    }
+                }
+                (Some(image), None) => {
                     let result = editor.drawing.borrow_mut().paste_png(&image.bytes);
                     editor.finish_paint_layer(result);
                 }
@@ -106,12 +175,15 @@ impl Editor {
         });
     }
 
-    pub(super) fn cancel_paste(&self) -> bool {
-        if self.clipboard.pending.take().is_none() {
+    pub(super) fn cancel_clipboard(&self) -> bool {
+        let Some(transfer) = self.clipboard.pending.take() else {
             return false;
-        }
+        };
         self.busy.set(false);
-        self.notice("Paste cancelled");
+        self.notice(match *transfer {
+            Transfer::Paste => "Paste cancelled",
+            Transfer::Cut => "Cut cancelled. Pixels kept. The clipboard may contain a copy.",
+        });
         true
     }
 }

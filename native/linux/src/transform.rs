@@ -15,6 +15,7 @@ pub(super) enum Mode {
     Preferences,
     Shape,
     Area,
+    Lasso,
     Rename,
     Adjustments,
     Frames(Option<Rc<super::frames::Preview>>),
@@ -134,6 +135,9 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
                 editor.clone(),
                 mode == Mode::Area,
             )];
+        }
+        if mode == Mode::Lasso {
+            return vec![super::lasso::controls(editor.clone())];
         }
         if mode == Mode::Preferences {
             return vec![super::preferences::controls(editor.clone())];
