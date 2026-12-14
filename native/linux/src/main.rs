@@ -1,3 +1,4 @@
+mod accessible;
 mod adjustments;
 mod clipboard;
 mod formats;
@@ -5,6 +6,7 @@ mod frames;
 mod geometry;
 mod layers;
 mod lettering;
+mod mask;
 mod preferences;
 mod raster;
 mod tablet;
@@ -58,9 +60,12 @@ enum FileAction {
     Open,
     OpenLettering,
     SaveLettering,
+    OpenMask,
+    SaveMask,
     Write(Format),
 }
 
+use accessible::Spoken;
 use formats::Format;
 use raster::Tool;
 
@@ -95,6 +100,7 @@ struct Editor {
     recovery: RefCell<Recovery>,
     layers: layers::Layers,
     lettering: Signal<Option<Rc<lettering::Session>>>,
+    mask: Signal<Option<Rc<mask::Session>>>,
     clipboard: clipboard::Images,
     preferences: preferences::Preferences,
     geometry: geometry::Geometry,
@@ -154,6 +160,7 @@ impl Editor {
         Rc::new(Self {
             layers: layers::Layers::new(&drawing),
             lettering: signal(None),
+            mask: signal(None),
             clipboard: clipboard::Images::default(),
             preferences: preferences::Preferences::new(dir),
             geometry: geometry::Geometry::new(),
@@ -193,8 +200,12 @@ impl Editor {
         self.revision.update(|n| n + 1);
     }
 
+    fn editing_copy(&self) -> bool {
+        self.lettering.peek().is_some() || self.mask.peek().is_some()
+    }
+
     fn sample(&self, source: Input, p: Point, pressure: f32, start: bool) {
-        if self.busy.peek() || self.lettering.peek().is_some() || pressure <= 0.0 {
+        if self.busy.peek() || self.editing_copy() || pressure <= 0.0 {
             return;
         }
         if !self.viewport.contains(p) {
@@ -270,11 +281,14 @@ impl Editor {
                 if matches!(tool, Tool::Fill | Tool::FillVisible) && !erase {
                     self.owner.set(None);
                     drop(d);
+                    let tolerance = self.paint.tolerance.peek();
                     self.transform(|drawing, index| {
-                        if tool == Tool::FillVisible {
-                            drawing.fill_visible(index, x as u32, y as u32, opts)
-                        } else {
-                            drawing.fill_raster(index, x as u32, y as u32, opts)
+                        let (x, y) = (x as u32, y as u32);
+                        match (tool == Tool::FillVisible, tolerance) {
+                            (true, 0) => drawing.fill_visible(index, x, y, opts),
+                            (false, 0) => drawing.fill_raster(index, x, y, opts),
+                            (true, t) => drawing.fill_visible_within(index, x, y, t, opts),
+                            (false, t) => drawing.fill_raster_within(index, x, y, t, opts),
                         }
                     });
                     return;
@@ -427,6 +441,10 @@ impl Editor {
             self.leave_lettering(false);
             return false;
         }
+        if self.mask.peek().is_some() {
+            self.leave_mask(false);
+            return false;
+        }
         if !self.may_discard(Discard::Close, button) {
             return false;
         }
@@ -475,7 +493,9 @@ impl Editor {
         if self.busy.peek() || self.owner.get().is_some() {
             return;
         }
-        if self.lettering.peek().is_some() != (action == FileAction::SaveLettering) {
+        if self.lettering.peek().is_some() != (action == FileAction::SaveLettering)
+            || self.mask.peek().is_some() != (action == FileAction::SaveMask)
+        {
             return;
         }
         if action == FileAction::Open && !self.may_discard(Discard::Open, button) {
@@ -492,6 +512,8 @@ impl Editor {
             FileAction::Open => "Open",
             FileAction::OpenLettering => "Open lettering",
             FileAction::SaveLettering => "Save lettering",
+            FileAction::OpenMask => "Open masks",
+            FileAction::SaveMask => "Save mask",
             FileAction::Write(Format::Crow) => "Save",
             FileAction::Write(_) => "Export",
         };
@@ -502,6 +524,8 @@ impl Editor {
             let message = match action {
                 FileAction::OpenLettering => return self.start_lettering(&path),
                 FileAction::SaveLettering => return self.save_lettering(&path),
+                FileAction::OpenMask => return self.start_mask(&path),
+                FileAction::SaveMask => return self.save_mask(&path),
                 FileAction::Open => {
                     let drawing = open(&path)?;
                     let message = format!("Opened {} × {}", drawing.width(), drawing.height());
@@ -544,7 +568,7 @@ impl Editor {
         });
         let status = result.unwrap_or_else(|e| format!("{verb} failed — {e}"));
         self.message
-            .set(if self.dirty.get() && self.lettering.peek().is_none() {
+            .set(if self.dirty.get() && !self.editing_copy() {
                 format!("Unsaved edits · {status}")
             } else {
                 status
@@ -706,6 +730,22 @@ impl Widget for Shortcuts {
             return false;
         }
         let m = e.modifiers;
+        if let Some(session) = self.editor.mask.peek() {
+            if self.editor.busy.peek() || m.alt || m.logo {
+                return false;
+            }
+            match e.key {
+                Key::Named(NamedKey::Escape) if !e.repeat => self.editor.leave_mask(false),
+                Key::Char('z' | 'Z' | 'y' | 'Y') if m.ctrl => {
+                    session.history(m.shift || matches!(e.key, Key::Char('y' | 'Y')));
+                }
+                Key::Char('s' | 'S') if m.ctrl && !e.repeat && session.modified() => self
+                    .editor
+                    .choose(FileAction::SaveMask, false, &*self.choose),
+                _ => return false,
+            }
+            return true;
+        }
         if let Some(session) = self.editor.lettering.peek() {
             if self.editor.busy.peek() || m.alt || m.logo {
                 return false;
@@ -935,11 +975,13 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         let editor = editor.clone();
         let choose = choose.clone();
         move || {
-            let session = editor.lettering.get();
-            // Ink and lettering own separate shortcuts, focus and native input fields.
-            vec![gravitas_ui::reactive::untrack(|| match session {
-                Some(session) => lettering::panel(editor.clone(), session, choose.clone()),
-                None => drawing_view(editor.clone(), choose.clone(), quit.clone()),
+            let lettering = editor.lettering.get();
+            let mask = editor.mask.get();
+            // Each view owns its shortcuts, focus and native input fields.
+            vec![gravitas_ui::reactive::untrack(|| match (lettering, mask) {
+                (Some(session), _) => lettering::panel(editor.clone(), session, choose.clone()),
+                (_, Some(session)) => mask::panel(editor.clone(), session, choose.clone()),
+                _ => drawing_view(editor.clone(), choose.clone(), quit.clone()),
             })]
         }
     })
@@ -1102,6 +1144,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                         })
                     }),
                     MenuItem::new("Edit lettering in copy…", lettering),
+                    MenuItem::new("Edit mask in copy…", file_button(FileAction::OpenMask)),
                 ],
             ),
         )),
@@ -1181,12 +1224,19 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
     });
     let raster = raster::controls(editor.clone());
     let transforms = transform::controls(editor.clone(), choose.clone());
-    column((workspace, raster, transforms, brush, toolbar, status))
-        .style(|s| {
-            s.flex_grow = 1.;
-            s.min_size = taffy::Size::length(0.);
-        })
-        .into_element()
+    column((
+        workspace,
+        raster,
+        transforms,
+        brush,
+        toolbar,
+        Spoken(status),
+    ))
+    .style(|s| {
+        s.flex_grow = 1.;
+        s.min_size = taffy::Size::length(0.);
+    })
+    .into_element()
 }
 
 fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
@@ -1201,6 +1251,7 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
         Format::Jpeg => d.jpeg()?,
         Format::Gif => d.gif()?,
         Format::AnimatedGif => d.animated_gif()?,
+        Format::AnimatedPng => d.animated_png()?,
         Format::WebP => d.webp()?,
         Format::Tiff => d.tiff()?,
     };
@@ -1228,6 +1279,25 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
             {
                 return Err("Reopened PSD did not match the exported layers".into());
             }
+        }
+        Ok(())
+    })
+}
+
+fn save_project_copy(
+    path: &Path,
+    export: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("crow"))
+    {
+        return Err("Choose a new filename ending in .crow".into());
+    }
+    let bytes = export()?;
+    publish_copy(path, &bytes, |temp| {
+        if read_project(temp)? != bytes {
+            return Err("Project copy failed verification".into());
         }
         Ok(())
     })
@@ -1368,11 +1438,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ..Default::default()
                     },
                 ),
-                FileAction::OpenLettering | FileAction::SaveLettering => (
-                    if action == FileAction::OpenLettering {
-                        "Choose an uncompressed Crossdraw v3 file"
-                    } else {
-                        "Save lettering in a new Crossdraw copy"
+                FileAction::OpenLettering
+                | FileAction::OpenMask
+                | FileAction::SaveLettering
+                | FileAction::SaveMask => (
+                    match action {
+                        FileAction::SaveLettering => "Save lettering in a new Crossdraw copy",
+                        FileAction::SaveMask => "Save a mask in a new Crossdraw copy",
+                        _ => "Choose an uncompressed Crossdraw v3 file",
                     },
                     FileFilter {
                         name: "Crossdraw".into(),
@@ -1393,7 +1466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window.get().expect("mounted window");
             let portal = FileChooser::session();
             match action {
-                FileAction::Open | FileAction::OpenLettering => {
+                FileAction::Open | FileAction::OpenLettering | FileAction::OpenMask => {
                     let options = OpenOptions {
                         title: title.into(),
                         filters,
@@ -1415,11 +1488,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         portal.open(&ui.loop_handle(), options, receive);
                     }
                 }
-                FileAction::Write(_) | FileAction::SaveLettering => {
+                FileAction::Write(_) | FileAction::SaveLettering | FileAction::SaveMask => {
                     let options = SaveOptions {
                         title: title.into(),
                         current_name: Some(if let FileAction::Write(format) = action {
                             format!("Drawing.{}", format.extension())
+                        } else if action == FileAction::SaveMask {
+                            "Mask.crow".into()
                         } else {
                             "Lettering.crow".into()
                         }),

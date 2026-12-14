@@ -24,6 +24,7 @@ pub(super) struct Paint {
     pub(super) softness: Signal<f64>,
     pub(super) opacity: Signal<f64>,
     pub(super) alpha_lock: Signal<bool>,
+    pub(super) tolerance: Signal<u8>,
 }
 
 impl Paint {
@@ -34,6 +35,7 @@ impl Paint {
             softness: signal(0.),
             opacity: signal(100.),
             alpha_lock: signal(false),
+            tolerance: signal(0),
         }
     }
 
@@ -118,6 +120,39 @@ fn percent(name: &str, value: &Signal<f64>) -> Element {
     ))
 }
 
+fn tolerance(editor: &Rc<Editor>) -> Element {
+    let open = signal(false);
+    let trigger = open.clone();
+    let value = editor.paint.tolerance.clone();
+    let inspect = editor.clone();
+    let hint = if editor.paint.tool.peek() == Tool::FillVisible {
+        "0 matches on white paper. 24 and 64 compare visible layers on a transparent background."
+    } else {
+        "Allow connected colors within this difference from the starting pixel."
+    };
+    let entries = [0, 24, 64]
+        .into_iter()
+        .map(|t| {
+            let editor = editor.clone();
+            MenuItem::new(format!("Tolerance {t}"), move || {
+                if editor.owner.get().is_none() && !editor.busy.peek() {
+                    editor.paint.tolerance.set(t);
+                }
+            })
+        })
+        .collect();
+    column((
+        button(Prop::compute(move || format!("Tolerance {}", value.get())))
+            .disabled(Prop::compute(move || {
+                inspect.busy.get() || inspect.owner.get().is_some()
+            }))
+            .on_click(move || trigger.set(true))
+            .into_element()
+            .tooltip(hint),
+        menu(open, entries),
+    ))
+}
+
 pub(super) fn controls(editor: Rc<Editor>) -> Element {
     dynamic(move || {
         editor.layers.changed.get();
@@ -150,6 +185,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                 .on_click(move || action.set_paint_tool(tool))
         };
         let smudge = current == Tool::Smudge && !editor.eraser.get();
+        let fill = matches!(current, Tool::Fill | Tool::FillVisible) && !editor.eraser.get();
         vec![
             row((
                 select("Vector ink", Tool::Vector).into_element().tooltip("Draw new vector strokes (V)"),
@@ -165,10 +201,14 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                 select("Smudge", Tool::Smudge)
                     .into_element()
                     .tooltip("Drag existing paint along the stroke (M)"),
-                row((
-                    label("Softness"),
-                    percent("Brush softness", &editor.paint.softness),
-                )),
+                if fill {
+                    tolerance(&editor)
+                } else {
+                    row((
+                        label("Softness"),
+                        percent("Brush softness", &editor.paint.softness),
+                    ))
+                },
                 row((
                     label(if smudge { "Strength" } else { "Opacity" }),
                     percent(

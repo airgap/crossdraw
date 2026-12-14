@@ -1811,3 +1811,602 @@ fn lettering_rejects_bad_sources_and_guards_unsaved_changes_by_revision() {
     assert!(e.lettering.peek().is_none());
     assert!(!e.dirty.get());
 }
+
+fn file_view(e: &Rc<Editor>) -> (Harness, Rc<std::cell::Cell<Option<FileAction>>>) {
+    let request = Rc::new(std::cell::Cell::new(None));
+    let mut h = Harness::new(crate::MIN_WINDOW, 2., {
+        let editor = e.clone();
+        let out = request.clone();
+        move || {
+            view(editor, Rc::new(move |action| out.set(Some(action))), || {
+                panic!("unexpected quit")
+            })
+        }
+    });
+    h.frame();
+    (h, request)
+}
+
+fn shown(h: &mut Harness, name: &str) -> bool {
+    h.access_tree()
+        .nodes
+        .iter()
+        .any(|(_, n)| n.role() == accesskit::Role::Button && n.label() == Some(name))
+}
+
+fn esc(h: &mut Harness) {
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+}
+
+const MASKS: &[u8] = include_bytes!("../../../fixtures/masks.crow");
+
+#[test]
+fn mask_toggle_history_and_verified_copy_change_one_byte_at_minimum_size() {
+    let (dir, e) = test_editor(overlap());
+    e.checkpoint(None);
+    let original = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+    let revision = e.drawing.borrow().revision();
+    let history = e.drawing.borrow().undo_len();
+    let draft = || std::fs::read(dir.path().join("draft-b")).unwrap();
+    let before = draft();
+    let source = dir.path().join("source.crow");
+    std::fs::write(&source, MASKS).unwrap();
+    let listed = crossdraw_engine::list_mask_layers(MASKS).unwrap();
+    assert_eq!(
+        listed.iter().map(|l| l.enabled).collect::<Vec<_>>(),
+        [true, false]
+    );
+    let (mut h, request) = file_view(&e);
+    tool(&mut h, 7);
+    assert!(request.take() == Some(FileAction::OpenMask));
+    e.chosen(FileAction::OpenMask, Ok(Some(source.clone())));
+    h.frame();
+    assert!(e.mask.peek().is_some());
+    assert_eq!(h.focused_name().as_deref(), Some("Disable mask"));
+    for control in ["Undo mask", "Redo mask", "Save Copy…", "Previous mask"] {
+        assert!(disabled(&mut h, control));
+    }
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take().is_none());
+
+    click(&mut h, "Disable mask");
+    click(&mut h, "Undo mask");
+    assert!(shown(&mut h, "Disable mask"));
+    assert!(!disabled(&mut h, "Redo mask"));
+    assert_eq!(h.focused_name().as_deref(), Some("Disable mask"));
+    h.key(
+        Key::Named(NamedKey::Tab),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Next mask"));
+    h.key(Key::Named(NamedKey::Space), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Enable mask"));
+    let board = h
+        .access_tree()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.label() == Some("2 of 2 · Page · Ink"))
+        .expect("board label")
+        .1;
+    assert_eq!(board.value(), Some("2 of 2 · Page · Ink"));
+    assert_eq!(board.live(), Some(accesskit::Live::Polite));
+    assert!(shown(&mut h, "Enable mask"));
+    assert!(disabled(&mut h, "Redo mask"));
+    assert!(disabled(&mut h, "Next mask"));
+
+    click(&mut h, "Enable mask");
+    ctrl(&mut h, Key::Char('z'));
+    assert!(shown(&mut h, "Enable mask"));
+    ctrl(&mut h, Key::Char('y'));
+    assert!(shown(&mut h, "Disable mask"));
+    click(&mut h, "Undo mask");
+    assert!(shown(&mut h, "Enable mask"));
+    click(&mut h, "Redo mask");
+    assert!(shown(&mut h, "Disable mask"));
+
+    esc(&mut h);
+    assert!(shown(&mut h, "Discard & Return"));
+    ctrl(&mut h, Key::Char('z'));
+    assert!(!shown(&mut h, "Discard & Return"));
+    assert!(!e.message.peek().contains("Discard & Return"));
+    ctrl(&mut h, Key::Char('y'));
+    assert!(!e.close(false));
+    h.frame();
+    assert!(shown(&mut h, "Discard & Return"));
+    click(&mut h, "Disable mask");
+    assert!(!shown(&mut h, "Discard & Return"));
+    assert!(!e.message.peek().contains("Discard & Return"));
+    click(&mut h, "Enable mask");
+
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveMask));
+    assert!(!e.close(false));
+    for control in ["Disable mask", "Undo mask", "Back to drawing", "Save Copy…"] {
+        assert!(disabled(&mut h, control));
+    }
+    ctrl(&mut h, Key::Char('z'));
+    e.chosen(FileAction::SaveMask, Ok(None));
+    h.frame();
+    assert!(e.mask.peek().is_some());
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveMask));
+    e.chosen(FileAction::SaveMask, Ok(Some(source.clone())));
+    h.frame();
+    assert!(e.message.peek().contains("already exists"));
+    assert!(e.mask.peek().is_some());
+    assert_eq!(std::fs::read(&source).unwrap(), MASKS);
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveMask));
+    let copy = dir.path().join("copy.crow");
+    e.chosen(FileAction::SaveMask, Ok(Some(copy.clone())));
+    h.frame();
+    assert!(e.mask.peek().is_none());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+
+    let saved = std::fs::read(copy).unwrap();
+    assert_eq!(saved.len(), MASKS.len());
+    assert_eq!(saved.iter().zip(MASKS).filter(|(a, b)| a != b).count(), 1);
+    let layers = crossdraw_engine::list_mask_layers(&saved).unwrap();
+    assert_eq!(
+        layers.iter().map(|l| l.enabled).collect::<Vec<_>>(),
+        [true, true]
+    );
+    assert_eq!(layers[0], listed[0]);
+    assert_eq!(std::fs::read(source).unwrap(), MASKS);
+    assert!(original.matches_project(&e.drawing.borrow()));
+    assert_eq!(original.pixels(), e.drawing.borrow().pixels());
+    assert_eq!(revision, e.drawing.borrow().revision());
+    assert_eq!(history, e.drawing.borrow().undo_len());
+    assert!(e.dirty.get());
+    assert_eq!(before, draft());
+}
+
+#[test]
+fn mask_rejects_bad_sources_and_discards_only_on_button_click() {
+    let (dir, e) = test_editor(overlap());
+    let revision = e.drawing.borrow().revision();
+    let pixels = e.drawing.borrow().pixels().to_vec();
+    let source = dir.path().join("source.crow");
+    for bytes in [b"invalid".to_vec(), e.drawing.borrow().encode().unwrap()] {
+        std::fs::write(&source, bytes).unwrap();
+        assert!(e.start_mask(&source).is_err());
+        assert!(e.mask.peek().is_none());
+    }
+    std::fs::write(&source, MASKS).unwrap();
+    let (mut h, request) = file_view(&e);
+    e.start_mask(&source).unwrap();
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Disable mask"));
+    click(&mut h, "Disable mask");
+    for name in ["wrong.png", "no-extension"] {
+        assert!(e.save_mask(&dir.path().join(name)).is_err());
+        assert!(!dir.path().join(name).exists());
+    }
+    assert!(!dir.path().join("no-extension.crow").exists());
+    assert!(e.mask.peek().is_some());
+
+    esc(&mut h);
+    assert!(shown(&mut h, "Discard & Return"));
+    esc(&mut h);
+    assert!(!e.close(false));
+    h.frame();
+    assert!(e.mask.peek().is_some());
+    assert!(shown(&mut h, "Discard & Return"));
+    click(&mut h, "Discard & Return");
+    assert!(e.mask.peek().is_none());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert!(request.take().is_none());
+    assert_eq!(std::fs::read(&source).unwrap(), MASKS);
+    assert_eq!(revision, e.drawing.borrow().revision());
+    assert_eq!(pixels, e.drawing.borrow().pixels());
+    assert!(!e.dirty.get());
+}
+
+#[test]
+fn apng_export_writes_every_frame_from_edit_and_preview_and_keeps_history() {
+    let (dir, e) = test_editor(overlap());
+    let (mut h, request) = file_view(&e);
+    let apng = FileAction::Write(Format::AnimatedPng);
+    click(&mut h, "Frames");
+    assert!(disabled(&mut h, "Export APNG…"));
+    click(&mut h, "Export APNG…");
+    assert!(request.take().is_none());
+    click(&mut h, "Capture");
+    click(&mut h, "Copy ink");
+    let paper = e.paper.get();
+    h.click(Point {
+        x: paper.x + paper.w * 0.3,
+        y: paper.y + paper.h * 0.7,
+    });
+    h.frame();
+    let original = e.drawing.borrow().frame_pixels(0).unwrap();
+    let copy = e.drawing.borrow().frame_pixels(1).unwrap();
+    assert!(original != copy);
+    click(&mut h, "Frames");
+    click(&mut h, "Export APNG…");
+    assert!(request.take() == Some(apng));
+    assert!(e.busy.peek());
+    assert!(disabled(&mut h, "Export APNG…"));
+    let before = e.drawing.borrow().revision();
+    let path = dir.path().join("Edit");
+    e.chosen(apng, Ok(Some(path.clone())));
+    h.frame();
+    assert!(!e.busy.peek());
+    let bytes = std::fs::read(path.with_extension("png")).unwrap();
+    assert!(bytes == e.drawing.borrow().animated_png().unwrap());
+    assert!(bytes.windows(4).any(|chunk| chunk == b"acTL"));
+    assert!(bytes.windows(4).any(|chunk| chunk == b"fdAT"));
+    assert_eq!(Format::AnimatedPng.extension(), "png");
+    assert!(e.dirty.get());
+    assert!(
+        e.recovery
+            .borrow()
+            .restore()
+            .unwrap()
+            .unwrap()
+            .matches_project(&e.drawing.borrow())
+    );
+    assert_eq!(before, e.drawing.borrow().revision());
+    click(&mut h, "Preview");
+    click(&mut h, "Export APNG…");
+    assert!(request.take() == Some(apng));
+    e.chosen(apng, Ok(Some(dir.path().join("Edit.png"))));
+    h.frame();
+    assert!(std::fs::read(path.with_extension("png")).unwrap() == bytes);
+    assert!(e.message.peek().contains("Export failed"));
+    e.chosen(
+        FileAction::Write(Format::Crow),
+        Ok(Some(dir.path().join("Clean.crow"))),
+    );
+    h.frame();
+    assert!(!e.dirty.get());
+    click(&mut h, "Export APNG…");
+    assert!(request.take() == Some(apng));
+    e.chosen(apng, Ok(Some(dir.path().join("Preview.png"))));
+    assert!(std::fs::read(dir.path().join("Preview.png")).unwrap() == bytes);
+    assert!(!e.dirty.get());
+    assert!(e.recovery.borrow().restore().unwrap().is_none());
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == original);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == copy);
+}
+
+#[test]
+fn apng_refuses_inexact_timing_before_choosing_a_file_and_when_writing() {
+    let (dir, e) = test_editor(overlap());
+    let (mut h, request) = file_view(&e);
+    let apng = FileAction::Write(Format::AnimatedPng);
+    click(&mut h, "Frames");
+    click(&mut h, "Capture");
+    click(&mut h, "Manage");
+    replace_field(&mut h, "Active duration", "65537");
+    click(&mut h, "Set time");
+    click(&mut h, "Back");
+    assert!(!disabled(&mut h, "Export APNG…"));
+    click(&mut h, "Export APNG…");
+    assert!(request.take().is_none());
+    assert!(!e.busy.peek());
+    assert!(e.message.peek().contains("APNG timing range"));
+    let path = dir.path().join("Timing.png");
+    e.chosen(apng, Ok(Some(path.clone())));
+    h.frame();
+    assert!(!path.exists());
+    assert!(e.message.peek().contains("Export failed"));
+    assert!(!e.busy.peek());
+    assert!(e.drawing.borrow().animated_png().is_err());
+}
+
+#[test]
+fn shadows_highlights_and_photo_filter_fields_keep_ink_editable_through_history_and_reopen() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "FX");
+    let original = e.drawing.borrow().pixels().to_vec();
+    let mut expected = overlap();
+    let mut previous = original.clone();
+    let mut count = 0;
+    let mut active = "Invert";
+    for (name, downs, invalid, steps) in [
+        (
+            "Shadows / highlights",
+            9,
+            ("Shadows value", "lots"),
+            vec![
+                (
+                    vec![],
+                    crossdraw_engine::Adjustment::ShadowHighlight {
+                        shadows: 25.,
+                        highlights: 25.,
+                    },
+                ),
+                (
+                    vec![("Shadows value", "60"), ("Highlights value", "-40")],
+                    crossdraw_engine::Adjustment::ShadowHighlight {
+                        shadows: 60.,
+                        highlights: -40.,
+                    },
+                ),
+            ],
+        ),
+        (
+            "Photo filter",
+            10,
+            ("Filter color", "orange"),
+            vec![
+                (
+                    vec![],
+                    crossdraw_engine::Adjustment::PhotoFilter {
+                        color: 0xec8a28,
+                        density: 25.,
+                        preserve_luminosity: true,
+                    },
+                ),
+                (
+                    vec![
+                        ("Filter color", "#2850ec"),
+                        ("Filter density", "60"),
+                        ("Preserve luminosity in photo filter", ""),
+                    ],
+                    crossdraw_engine::Adjustment::PhotoFilter {
+                        color: 0x2850ec,
+                        density: 60.,
+                        preserve_luminosity: false,
+                    },
+                ),
+            ],
+        ),
+    ] {
+        click(&mut h, active);
+        for _ in 0..downs {
+            h.key(Key::Named(NamedKey::Down), Modifiers::default());
+            h.frame();
+        }
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        assert_eq!(h.popup_count(), 0);
+        assert!(!disabled(&mut h, name));
+        active = name;
+        assert!(e.drawing.borrow().pixels() == previous);
+        for (index, (edits, adjustment)) in steps.into_iter().enumerate() {
+            if index == 1 {
+                replace_field(&mut h, invalid.0, invalid.1);
+                click(&mut h, "Add effect");
+                assert_eq!(e.drawing.borrow().adjustment_count(1), count);
+                assert!(e.drawing.borrow().pixels() == previous);
+            }
+            for (field, text) in edits {
+                if text.is_empty() {
+                    click(&mut h, field);
+                } else {
+                    replace_field(&mut h, field, text);
+                }
+            }
+            click(&mut h, "Add effect");
+            assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+            expected.add_adjustment(1, adjustment).unwrap();
+            let applied = e.drawing.borrow().pixels().to_vec();
+            assert!(applied == expected.pixels());
+            assert!(applied != previous);
+            assert_eq!(e.drawing.borrow().layer_rgb(1), Some(0x265ba0));
+            ctrl(&mut h, Key::Char('z'));
+            assert_eq!(e.drawing.borrow().adjustment_count(1), count);
+            assert!(e.drawing.borrow().pixels() == previous);
+            ctrl(&mut h, Key::Char('y'));
+            count += 1;
+            assert_eq!(e.drawing.borrow().adjustment_count(1), count);
+            assert!(e.drawing.borrow().pixels() == applied);
+            previous = applied;
+        }
+    }
+    let saved = dir.path().join("Filters.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(saved.clone())));
+    assert!(!e.dirty.get());
+    let mut reopened = crate::open(&saved).unwrap();
+    assert!(reopened.matches_project(&e.drawing.borrow()));
+    assert_eq!(reopened.adjustment_count(1), 4);
+    assert!(reopened.pixels() == expected.pixels());
+    assert_eq!(reopened.layer_rgb(1), Some(0x265ba0));
+    reopened.clear_adjustments(1).unwrap();
+    assert!(reopened.pixels() == original);
+}
+
+#[test]
+fn mask_toggle_then_save_before_the_next_frame_locks_changes_and_returns_focus() {
+    let (dir, e) = test_editor(overlap());
+    let source = dir.path().join("source.crow");
+    std::fs::write(&source, MASKS).unwrap();
+    let (mut h, request) = file_view(&e);
+    e.start_mask(&source).unwrap();
+    h.frame();
+    h.key(Key::Named(NamedKey::Space), Modifiers::default());
+    h.key(
+        Key::Char('s'),
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    h.frame();
+    assert!(request.take() == Some(FileAction::SaveMask));
+    assert!(disabled(&mut h, "Enable mask"));
+    e.chosen(FileAction::SaveMask, Ok(None));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Enable mask"));
+    assert!(!disabled(&mut h, "Save Copy…"));
+    h.key(
+        Key::Char('z'),
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    h.key(
+        Key::Char('y'),
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    h.key(
+        Key::Char('s'),
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    h.frame();
+    assert!(request.take() == Some(FileAction::SaveMask));
+    assert!(disabled(&mut h, "Enable mask"));
+    assert!(!e.dirty.get());
+}
+
+#[test]
+fn fill_tolerance_menu_fills_exact_inclusive_bands_for_flood_and_visible() {
+    fn pick(h: &mut Harness, e: &Rc<Editor>, item: usize) {
+        click(h, &format!("Tolerance {}", e.paint.tolerance.peek()));
+        assert_eq!(h.popup_count(), 1);
+        for _ in 0..=item {
+            h.key(Key::Named(NamedKey::Down), Modifiers::default());
+        }
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        assert_eq!(h.popup_count(), 0);
+        let t = [0u8, 24, 64][item];
+        assert_eq!(e.paint.tolerance.peek(), t);
+        h.find(&format!("Tolerance {t}"));
+    }
+    const RED: [u8; 5] = [100, 124, 164, 165, 100];
+    const INK: [u8; 4] = [17, 104, 202, 255];
+    let band = |i: usize| (i % 128 / 25).min(4);
+    let base: Vec<u8> = (0..128 * 96)
+        .flat_map(|i| [RED[band(i)], 50, 80, 255])
+        .collect();
+    let clear = vec![0u8; base.len()];
+    let expect = |reach: usize, under: &[u8]| -> Vec<u8> {
+        let p = under.chunks(4).enumerate();
+        p.flat_map(|(i, p)| {
+            if band(i) < reach {
+                INK
+            } else {
+                [p[0], p[1], p[2], p[3]]
+            }
+        })
+        .collect()
+    };
+    let mut d = Drawing::new(128, 96).unwrap();
+    let raster = d.add_raster("Bands".into(), base.clone()).unwrap();
+    let (_dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    e.color.set("#1168ca".into());
+    let px = |e: &Rc<Editor>, l: usize| e.drawing.borrow().layer_pixels(l);
+    let paper = e.paper.get();
+    let at = Point {
+        x: paper.x + paper.w * 10.5 / 128.,
+        y: paper.y + paper.h * 48.5 / 96.,
+    };
+    for visible in [false, true] {
+        if visible {
+            click(&mut h, "+ Paint");
+        }
+        let layer = e.layers.index(&e.drawing.borrow()).unwrap();
+        assert_eq!(layer == raster, !visible);
+        let under = if visible { clear.clone() } else { base.clone() };
+        assert!(px(&e, layer) == under);
+        click(
+            &mut h,
+            if visible {
+                "Fill visible"
+            } else {
+                "Flood fill"
+            },
+        );
+        if visible {
+            assert_eq!(e.paint.tool.peek(), Tool::FillVisible);
+        } else {
+            assert_eq!(e.paint.tolerance.peek(), 0);
+            h.find("Tolerance 0");
+        }
+        for item in 0..3 {
+            pick(&mut h, &e, item);
+            h.click(at);
+            h.frame();
+            let want = expect(item + 1, &under);
+            let got = px(&e, layer);
+            assert!(got == want, "visible={visible} item={item}");
+            let n = (48 * 128 + 25 * (item + 1)) * 4;
+            assert_eq!(&got[n - 4..n], &INK);
+            assert_eq!(&got[n..n + 4], &under[n..n + 4]);
+            assert_eq!(&got[got.len() - 4..], &under[under.len() - 4..]);
+            if visible {
+                assert!(px(&e, raster) == base);
+            }
+            assert_eq!(e.layers.index(&e.drawing.borrow()), Some(layer));
+            ctrl(&mut h, Key::Char('z'));
+            assert!(px(&e, layer) == under);
+            ctrl(&mut h, Key::Char('y'));
+            assert!(px(&e, layer) == want);
+            ctrl(&mut h, Key::Char('z'));
+            assert!(px(&e, layer) == under);
+        }
+    }
+    let layer = e.layers.index(&e.drawing.borrow()).unwrap();
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Loose");
+    click(&mut h, "Save new");
+    click(&mut h, "Done");
+    pick(&mut h, &e, 0);
+    tool(&mut h, 1);
+    click(&mut h, "Loose");
+    assert_eq!(e.paint.tool.peek(), Tool::FillVisible);
+    assert_eq!(e.paint.tolerance.peek(), 64);
+    h.find("Tolerance 64");
+    h.click(at);
+    h.frame();
+    assert!(px(&e, layer) == expect(3, &clear));
+    assert!(px(&e, raster) == base);
+}
+
+#[test]
+fn visible_fill_keeps_exact_paper_matching_and_positive_tolerance_sees_white_ink() {
+    let mut d = Drawing::new(128, 96).unwrap();
+    let mut pixels = vec![0; 128 * 96 * 4];
+    for row in pixels.chunks_exact_mut(128 * 4) {
+        row[64 * 4..65 * 4].fill(255);
+    }
+    let wall = d.add_raster("White".into(), pixels.clone()).unwrap();
+    let (_dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    click(&mut h, "+ Paint");
+    click(&mut h, "Fill visible");
+    e.color.set("#1168ca".into());
+    let layer = e.layers.index(&e.drawing.borrow()).unwrap();
+    for tolerance in [0, 24, 64] {
+        e.paint.tolerance.set(tolerance);
+        h.frame();
+        let paper = e.paper.get();
+        h.click(Point {
+            x: paper.x + paper.w * 0.2,
+            y: paper.y + paper.h * 0.5,
+        });
+        h.frame();
+        let filled = e.drawing.borrow().layer_pixels(layer);
+        for row in filled.chunks_exact(128 * 4) {
+            assert_eq!(&row[..4], &[17, 104, 202, 255]);
+            if tolerance == 0 {
+                assert_eq!(&row[127 * 4..], &[17, 104, 202, 255]);
+            } else {
+                assert_eq!(&row[63 * 4..64 * 4], &[17, 104, 202, 255]);
+                assert!(row[64 * 4..].iter().all(|&v| v == 0));
+            }
+        }
+        assert!(e.drawing.borrow().layer_pixels(wall) == pixels);
+        ctrl(&mut h, Key::Char('z'));
+    }
+}

@@ -18,6 +18,7 @@ pub(super) enum Format {
     Jpeg,
     Gif,
     AnimatedGif,
+    AnimatedPng,
     WebP,
     Tiff,
 }
@@ -26,7 +27,7 @@ impl Format {
     pub(super) fn extension(self) -> &'static str {
         match self {
             Self::Crow => "crow",
-            Self::Png | Self::TransparentPng => "png",
+            Self::Png | Self::TransparentPng | Self::AnimatedPng => "png",
             Self::Svg => "svg",
             Self::Psd => "psd",
             Self::Pdf | Self::TimelinePdf => "pdf",
@@ -56,6 +57,7 @@ impl Format {
             Self::Jpeg => "JPEG",
             Self::Gif => "GIF",
             Self::AnimatedGif => "Animated GIF",
+            Self::AnimatedPng => "Animated PNG",
             Self::WebP => "WebP",
             Self::Tiff => "TIFF",
         }
@@ -72,6 +74,7 @@ impl Format {
             Self::Jpeg => "JPEG · White background",
             Self::Gif => "GIF · White background",
             Self::AnimatedGif => "Animated GIF · White background",
+            Self::AnimatedPng => "Animated PNG · White background",
             Self::WebP => "WebP · Transparent",
             Self::Tiff => "TIFF · Transparent",
         }

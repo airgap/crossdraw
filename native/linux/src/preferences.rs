@@ -28,7 +28,13 @@ struct Preset {
     smudge: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     visible_fill: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tolerance: u8,
     eraser: bool,
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -105,6 +111,8 @@ impl Settings {
                 || (p.fill || p.smudge) && !p.paint
                 || p.fill && p.smudge
                 || p.visible_fill && !p.fill
+                || !matches!(p.tolerance, 0 | 24 | 64)
+                || p.tolerance != 0 && !p.fill
             {
                 return Err("Invalid brush settings".into());
             }
@@ -232,6 +240,11 @@ impl Editor {
             paint,
             fill: matches!(tool, Tool::Fill | Tool::FillVisible),
             visible_fill: tool == Tool::FillVisible,
+            tolerance: if matches!(tool, Tool::Fill | Tool::FillVisible) {
+                self.paint.tolerance.peek()
+            } else {
+                0
+            },
             smudge,
             eraser: self.eraser.peek(),
         };
@@ -255,6 +268,9 @@ impl Editor {
         self.paint.softness.set(f64::from(p.softness));
         self.paint.opacity.set(f64::from(p.opacity));
         self.paint.alpha_lock.set(p.alpha_lock);
+        if p.fill {
+            self.paint.tolerance.set(p.tolerance);
+        }
         self.paint.tool.set(if p.smudge {
             Tool::Smudge
         } else if p.visible_fill {
@@ -369,4 +385,23 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
         ))
         .style(wrap),
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn older_fill_presets_restore_exact_matching_and_invalid_tolerances_are_rejected() {
+    let mut json = serde_json::json!({"presets":{"Wash":{
+        "rgb":0x1168ca,"diameter":12,"softness":0,"opacity":100,"alpha_lock":false,
+        "paint":true,"fill":true,"eraser":false
+    }},"undo":"","redo":""});
+    let settings: Settings = serde_json::from_value(json.clone()).unwrap();
+    settings.validate().unwrap();
+    assert_eq!(settings.presets["Wash"].tolerance, 0);
+    assert_eq!(serde_json::to_value(settings).unwrap(), json);
+    for (fill, tolerance) in [(true, 32), (false, 24)] {
+        json["presets"]["Wash"]["fill"] = fill.into();
+        json["presets"]["Wash"]["tolerance"] = tolerance.into();
+        let bad: Settings = serde_json::from_value(json.clone()).unwrap();
+        assert!(bad.validate().is_err());
+    }
 }

@@ -99,19 +99,7 @@ impl Editor {
             .lettering
             .peek()
             .ok_or("Open a lettering source first")?;
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("crow"))
-        {
-            return Err("Choose a new filename ending in .crow".into());
-        }
-        let bytes = session.export()?;
-        publish_copy(path, &bytes, |temp| {
-            if read_project(temp)? != bytes {
-                return Err("Lettering file failed verification".into());
-            }
-            Ok(())
-        })?;
+        save_project_copy(path, || session.export())?;
         self.lettering.set(None);
         self.focus_paper.set(true);
         Ok("Lettering copy saved and verified".into())

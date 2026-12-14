@@ -3,7 +3,7 @@ use crossdraw_engine::Adjustment;
 use gravitas_ui::{
     element::{Element, Prop},
     reactive::{Signal, signal},
-    widgets::{MenuItem, button, column, dynamic, label, menu, row},
+    widgets::{MenuItem, button, column, dynamic, label, menu, row, toggle},
 };
 use std::rc::Rc;
 
@@ -16,6 +16,8 @@ enum Kind {
     Tone,
     Vibrance,
     Exposure(i8),
+    ShadowHighlight,
+    PhotoFilter,
 }
 
 pub(super) struct Settings {
@@ -24,9 +26,14 @@ pub(super) struct Settings {
     levels: Signal<String>,
     brightness: Signal<String>,
     contrast: Signal<String>,
+    shadows: Signal<String>,
+    highlights: Signal<String>,
+    filter_color: Signal<String>,
+    density: Signal<String>,
+    preserve: Signal<bool>,
 }
 
-const CHOICES: [(&str, Kind); 8] = [
+const CHOICES: [(&str, Kind); 10] = [
     ("Invert", Kind::Invert),
     ("Desaturate", Kind::Desaturate),
     ("Threshold", Kind::Threshold),
@@ -35,6 +42,8 @@ const CHOICES: [(&str, Kind); 8] = [
     ("Vibrance +50%", Kind::Vibrance),
     ("Exposure +1 EV", Kind::Exposure(1)),
     ("Exposure −1 EV", Kind::Exposure(-1)),
+    ("Shadows / highlights", Kind::ShadowHighlight),
+    ("Photo filter", Kind::PhotoFilter),
 ];
 
 impl Settings {
@@ -45,6 +54,11 @@ impl Settings {
             levels: signal("4".into()),
             brightness: signal("0".into()),
             contrast: signal("0".into()),
+            shadows: signal("25".into()),
+            highlights: signal("25".into()),
+            filter_color: signal("#ec8a28".into()),
+            density: signal("25".into()),
+            preserve: signal(true),
         }
     }
 
@@ -91,6 +105,31 @@ impl Settings {
                     .parse()
                     .map_err(|_| "Enter contrast from -100 to 100")?,
             },
+            Kind::ShadowHighlight => Adjustment::ShadowHighlight {
+                shadows: self
+                    .shadows
+                    .peek()
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Enter shadows from -100 to 100%")?,
+                highlights: self
+                    .highlights
+                    .peek()
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Enter highlights from -100 to 100%")?,
+            },
+            Kind::PhotoFilter => Adjustment::PhotoFilter {
+                color: crate::parse_color(&self.filter_color.peek())
+                    .ok_or("Enter the filter color as six hex digits, like #ec8a28")?,
+                density: self
+                    .density
+                    .peek()
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Enter filter density from 0 to 100%")?,
+                preserve_luminosity: self.preserve.peek(),
+            },
         })
     }
 }
@@ -124,13 +163,35 @@ pub(super) fn controls(editor: Rc<Editor>, name: Element, count: usize) -> Eleme
                 label("Contrast"),
                 field("Contrast value", &s.contrast),
             ))],
+            Kind::ShadowHighlight => vec![
+                row((
+                    label("Shadows %"),
+                    field("Shadows value", &s.shadows),
+                    label("Highlights %"),
+                    field("Highlights value", &s.highlights),
+                ))
+                .style(|s| s.gap = taffy::Size::length(4.)),
+            ],
+            Kind::PhotoFilter => vec![
+                row((
+                    label("Color"),
+                    field("Filter color", &s.filter_color),
+                    label("Density %"),
+                    field("Filter density", &s.density),
+                ))
+                .style(|s| s.gap = taffy::Size::length(4.)),
+                row((
+                    label("Preserve luminosity"),
+                    toggle("Preserve luminosity in photo filter", s.preserve.clone()),
+                )),
+            ],
             Kind::Invert | Kind::Desaturate | Kind::Vibrance | Kind::Exposure(_) => vec![],
         }
     });
     let apply = editor.clone();
     row((
         name,
-        label(format!("Effects  {count}")),
+        super::Spoken(label(format!("Effects  {count}")).live(accesskit::Live::Polite)),
         column((
             button(Prop::compute(move || active.get().0.to_owned()))
                 .on_click(move || trigger.set(true)),

@@ -109,6 +109,19 @@ pub(super) fn controls(
         .on_click(move || pages.choose(FileAction::Write(Format::TimelinePdf), true, &*save_pages))
         .into_element()
         .tooltip("Export one page per frame with its captured visibility and opacity");
+    let apng = editor.clone();
+    let save_apng = choose.clone();
+    let export_apng = button("Export APNG…")
+        .disabled(disabled(count == 0))
+        .on_click(move || {
+            let result = apng.drawing.borrow().check_animated_png();
+            match result {
+                Ok(()) => apng.choose(FileAction::Write(Format::AnimatedPng), true, &*save_apng),
+                Err(error) => apng.notice(&error),
+            }
+        })
+        .into_element()
+        .tooltip("Export all frames on white paper as an animated PNG");
     let export = editor.clone();
     let export_gif = button("Export GIF…")
         .disabled(disabled(count == 0))
@@ -149,6 +162,7 @@ pub(super) fn controls(
                 .disabled(disabled(false))
                 .on_click(move || live.set(Some(Mode::Frames(None)))),
             export_gif,
+            export_apng,
             export_pdf,
         ))
     } else {
@@ -198,6 +212,7 @@ pub(super) fn controls(
                     "Keep the active artwork and remove the animation. Undo restores all frames.",
                 ),
             export_gif,
+            export_apng,
             button("Manage")
                 .disabled(disabled(count == 0))
                 .on_click(move || manage.set(Some(Mode::FrameSettings))),
