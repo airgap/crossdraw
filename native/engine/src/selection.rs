@@ -1,4 +1,5 @@
-//! Rectangle copy, cut, move, transform and duplicate on one layer's straight-alpha RGBA raster.
+//! Rectangle and polygon lasso copy, cut, move, transform and duplicate on one layer's
+//! straight-alpha RGBA raster.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +139,95 @@ impl Drawing {
         Ok(index + 1)
     }
 
+    /// Tight bounds of the pixels whose centers the polygon encloses by the even-odd rule,
+    /// and their RGBA as `copy_selection` reads it with every other pixel transparent.
+    /// Points must be finite and on the canvas, edges included.
+    pub fn copy_lasso(
+        &self,
+        index: usize,
+        points: &[[f32; 2]],
+    ) -> Result<([u32; 4], Vec<u8>), String> {
+        self.check_layer(index)?;
+        let region = Region::new(points, self.width, self.height)?;
+        Ok((region.rect, self.copy_region(index, &region)?))
+    }
+
+    /// Returns what `copy_lasso` would have, then clears the enclosed pixels to transparent.
+    pub fn cut_lasso(
+        &mut self,
+        index: usize,
+        points: &[[f32; 2]],
+        alpha_lock: bool,
+    ) -> Result<([u32; 4], Vec<u8>), String> {
+        self.check_editable(index)?;
+        let region = Region::new(points, self.width, self.height)?;
+        let copied = self.copy_region(index, &region)?;
+        let mut layer = self.strokes[index].clone();
+        region.lift(layer.raster.as_mut().unwrap(), self.width);
+        self.commit_lasso(index, layer, alpha_lock)?;
+        Ok((region.rect, copied))
+    }
+
+    /// The enclosed pixels must stay on the canvas and land source-over, as in `move_selection`.
+    pub fn move_lasso(
+        &mut self,
+        index: usize,
+        points: &[[f32; 2]],
+        dx: i32,
+        dy: i32,
+        alpha_lock: bool,
+    ) -> Result<(), String> {
+        self.check_editable(index)?;
+        let region = Region::new(points, self.width, self.height)?;
+        let [x, y, w, h] = region.rect;
+        let tx = i64::from(x) + i64::from(dx);
+        let ty = i64::from(y) + i64::from(dy);
+        if tx < 0
+            || ty < 0
+            || tx + i64::from(w) > i64::from(self.width)
+            || ty + i64::from(h) > i64::from(self.height)
+        {
+            return Err("Keep the moved selection inside the canvas".into());
+        }
+        let mut layer = self.strokes[index].clone();
+        let rgba = layer.raster.as_mut().unwrap();
+        // Lifting first makes overlapping source and destination behave like a separate floating copy.
+        let floating = region.lift(rgba, self.width);
+        region.place(rgba, self.width, [tx as u32, ty as u32], &floating);
+        self.commit_lasso(index, layer, alpha_lock)
+    }
+
+    fn copy_region(&self, index: usize, region: &Region) -> Result<Vec<u8>, String> {
+        let mut rgba = self.copy_selection(index, region.rect)?;
+        for (pixel, &inside) in rgba.chunks_exact_mut(4).zip(&region.mask) {
+            if !inside {
+                pixel.fill(0);
+            }
+        }
+        Ok(rgba)
+    }
+
+    fn commit_lasso(
+        &mut self,
+        index: usize,
+        layer: Stroke,
+        alpha_lock: bool,
+    ) -> Result<(), String> {
+        let old = self.strokes[index].raster.as_ref().unwrap();
+        let new = layer.raster.as_ref().unwrap();
+        // The lock protects coverage, so a change confined to color may still proceed.
+        if alpha_lock
+            && old
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .ne(new.iter().skip(3).step_by(4))
+        {
+            return Err("Alpha lock keeps the layer's transparency unchanged".into());
+        }
+        self.replace_layer(index, layer)
+    }
+
     fn check_editable(&self, index: usize) -> Result<(), String> {
         self.check_layer(index)?;
         if !self.is_raster(index) || self.strokes[index].hidden {
@@ -183,6 +273,114 @@ fn place(rgba: &mut [u8], width: u32, [x, y, w, _]: [u32; 4], floating: &[u8]) {
             .zip(source.chunks_exact(4))
         {
             over(dst, src);
+        }
+    }
+}
+
+// Polygon lassos are clicked point by point. The cap keeps every row's edge scan interactive.
+const MAX_LASSO_POINTS: usize = 2048;
+
+/// Pixels whose centers a polygon encloses by the even-odd rule.
+struct Region {
+    rect: [u32; 4],
+    // Row-major over `rect`.
+    mask: Vec<bool>,
+}
+
+impl Region {
+    fn new(points: &[[f32; 2]], width: u32, height: u32) -> Result<Self, String> {
+        if !(3..=MAX_LASSO_POINTS).contains(&points.len()) {
+            return Err(format!("Draw a lasso with 3 to {MAX_LASSO_POINTS} points"));
+        }
+        let (w, h) = (width as f32, height as f32);
+        // Range checks also reject NaN and infinities.
+        if points
+            .iter()
+            .any(|&[x, y]| !(0.0..=w).contains(&x) || !(0.0..=h).contains(&y))
+        {
+            return Err("Keep every lasso point finite and on the canvas".into());
+        }
+        let lo = points
+            .iter()
+            .fold([w, h], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+        let hi = points
+            .iter()
+            .fold([0f32; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+        let [left, top] = lo.map(|v| v.floor() as u32);
+        let right = (hi[0].ceil() as u32).min(width);
+        let bottom = (hi[1].ceil() as u32).min(height);
+        // Bounded by the canvas, unlike a span list that an adversarial zigzag could inflate.
+        let stride = (right - left) as usize;
+        let mut full = vec![false; stride * (bottom - top) as usize];
+        let [mut l, mut t, mut r, mut b] = [right, bottom, left, top];
+        let mut crossings = Vec::new();
+        for row in top..bottom {
+            let center = f64::from(row) + 0.5;
+            crossings.clear();
+            for (i, a) in points.iter().enumerate() {
+                let next = points[(i + 1) % points.len()];
+                let [ax, ay, bx, by] = [a[0], a[1], next[0], next[1]].map(f64::from);
+                // Half-open edges count a vertex on the center line once, keeping pairs.
+                if (ay <= center) != (by <= center) {
+                    crossings.push(ax + (center - ay) * (bx - ax) / (by - ay));
+                }
+            }
+            crossings.sort_by(f64::total_cmp);
+            for pair in crossings.chunks_exact(2) {
+                // Inclusive start and exclusive end let polygons sharing an edge partition pixels.
+                let [start, end] =
+                    [pair[0], pair[1]].map(|x| ((x - 0.5).ceil() as u32).clamp(left, right));
+                if start < end {
+                    let offset = (row - top) as usize * stride;
+                    full[offset + (start - left) as usize..offset + (end - left) as usize]
+                        .fill(true);
+                    [l, t, r, b] = [l.min(start), t.min(row), r.max(end), row + 1];
+                }
+            }
+        }
+        if l >= r {
+            return Err("The lasso encloses no pixel centers".into());
+        }
+        let span = (r - l) as usize;
+        let mut mask = Vec::with_capacity(span * (b - t) as usize);
+        for row in t..b {
+            let offset = (row - top) as usize * stride + (l - left) as usize;
+            mask.extend_from_slice(&full[offset..offset + span]);
+        }
+        Ok(Self {
+            rect: [l, t, r - l, b - t],
+            mask,
+        })
+    }
+
+    fn selected(&self) -> impl Iterator<Item = usize> + '_ {
+        self.mask
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &inside)| inside.then_some(i))
+    }
+
+    fn offset(&self, i: usize, width: u32, [x, y]: [u32; 2]) -> usize {
+        let w = self.rect[2] as usize;
+        4 * ((y as usize + i / w) * width as usize + x as usize + i % w)
+    }
+
+    /// Returns the enclosed pixels over `rect`, transparent elsewhere, and clears them.
+    fn lift(&self, rgba: &mut [u8], width: u32) -> Vec<u8> {
+        let mut lifted = vec![0; self.mask.len() * 4];
+        for i in self.selected() {
+            let o = self.offset(i, width, [self.rect[0], self.rect[1]]);
+            lifted[4 * i..4 * i + 4].copy_from_slice(&rgba[o..o + 4]);
+            rgba[o..o + 4].fill(0);
+        }
+        lifted
+    }
+
+    // Only enclosed pixels land, so hidden color outside the lasso survives a move.
+    fn place(&self, rgba: &mut [u8], width: u32, at: [u32; 2], floating: &[u8]) {
+        for i in self.selected() {
+            let o = self.offset(i, width, at);
+            over(&mut rgba[o..o + 4], &floating[4 * i..4 * i + 4]);
         }
     }
 }
