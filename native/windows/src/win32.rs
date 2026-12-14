@@ -1,9 +1,10 @@
 mod dialog;
 mod lettering;
+mod mask;
 mod presets;
 use crate::editor::{
     Editor, Format, FrameAction, LayerAction, Page, Region, Sample, SelectionAction, Session,
-    Shape, Tool,
+    Shape, Tool, SHADOW_HIGHLIGHT, WARM_PHOTO_FILTER,
 };
 use crate::transform::Transform;
 use crossdraw_engine::{Adjustment, Blend, Drawing, SelectionTransform};
@@ -99,8 +100,29 @@ const PLACE: usize = 46;
 const PASTE: usize = 47;
 const SMUDGE: usize = 48;
 const FILL_VISIBLE: usize = 49;
+const MASK: usize = 50;
+const PAINT_TOOLS: [(usize, &str); 10] = [
+    (PAINT, "&Paint pixels\tP"),
+    (PIXEL_ERASE, "Erase pi&xels\tX"),
+    (SMUDGE, "S&mudge pixels\tM"),
+    (FILL, "&Fill selected layer\tF"),
+    (FILL_VISIBLE, "Fill using &visible layers\tShift+F"),
+    (LOCK_ALPHA, "Lock &alpha\tA"),
+    (SOFTEN, "Increase softness by 10%"),
+    (HARDEN, "Decrease softness by 10%"),
+    (LIGHTER, "Decrease paint opacity or smudge strength by 10%"),
+    (STRONGER, "Increase paint opacity or smudge strength by 10%"),
+];
+const TOLERANCE_MENU: &str = "Fill &tolerance";
+const TOLERANCE_FIRST: usize = 51;
+const TOLERANCES: [(usize, u8, &str); 3] = [
+    (TOLERANCE_FIRST, 0, "&0 · exact colors"),
+    (TOLERANCE_FIRST + 1, 24, "&24 · similar colors"),
+    (TOLERANCE_FIRST + 2, 64, "&64 · broad range"),
+];
 const ANIMATED_GIF: usize = 108;
 const TIMELINE_PDF: usize = 109;
+const ANIMATED_PNG: usize = 110;
 const PLAY: usize = 310;
 const CLEAR_FRAMES: usize = 311;
 const CLEAR_EFFECTS: usize = 312;
@@ -121,8 +143,8 @@ const CAPTURES: [(usize, u32, &str); 4] = [
     (302, 500, "Capture &500 ms"),
     (303, 1000, "Capture &1 second"),
 ];
-const LAST_EFFECT: usize = 414;
-const EFFECTS: [(usize, Adjustment, &str); 15] = [
+const LAST_EFFECT: usize = 416;
+const EFFECTS: [(usize, Adjustment, &str); 17] = [
     (400, Adjustment::Invert, "&Invert\tCtrl+I"),
     (401, Adjustment::Desaturate, "&Desaturate"),
     (402, Adjustment::Threshold { value: 64. }, "Threshold 64"),
@@ -201,6 +223,8 @@ const EFFECTS: [(usize, Adjustment, &str); 15] = [
         },
         "Exposure −1 EV",
     ),
+    (415, WARM_PHOTO_FILTER, "Photo &filter #ec8a00 25%"),
+    (416, SHADOW_HIGHLIGHT, "&Shadows +25, highlights +25"),
 ];
 const SHAPES: [(usize, Shape, &str, &str, &str); 4] = [
     (
@@ -240,7 +264,7 @@ const PAN_RIGHT: usize = 724;
 const PAN_UP: usize = 725;
 const PAN_DOWN: usize = 726;
 const PICK_LAYER: usize = 1000;
-const EXPORTS: [(usize, Format, &str, &str, &str); 11] = [
+const EXPORTS: [(usize, Format, &str, &str, &str); 12] = [
     (
         PNG,
         Format::Png,
@@ -275,6 +299,13 @@ const EXPORTS: [(usize, Format, &str, &str, &str); 11] = [
         "Export &animated GIF…",
         "gif",
         "Export animated GIF",
+    ),
+    (
+        ANIMATED_PNG,
+        Format::AnimatedPng,
+        "Export animate&d PNG (APNG)…",
+        "png",
+        "Export animated PNG",
     ),
     (104, Format::Webp, "Export &WebP…", "webp", "Export WebP"),
     (105, Format::Tiff, "Export &TIFF…", "tiff", "Export TIFF"),
@@ -451,23 +482,19 @@ pub fn run() -> Result<(), String> {
             "Place PNG as &new layer…\tCtrl+Shift+O",
         )?;
         menu_text(file, MF_STRING, LETTERING, "&Edit lettering in copy…")?;
+        menu_text(file, MF_STRING, MASK, "Edit vector mas&k in copy…")?;
         for (id, _, label, _, _) in EXPORTS {
             menu_text(file, MF_STRING, id, label)?;
         }
         menu_text(file, MF_STRING, EXIT, "E&xit\tAlt+F4")?;
-        for (id, label) in [
-            (PAINT, "&Paint pixels\tP"),
-            (PIXEL_ERASE, "Erase pi&xels\tX"),
-            (SMUDGE, "S&mudge pixels\tM"),
-            (FILL, "&Fill selected layer\tF"),
-            (FILL_VISIBLE, "Fill using &visible layers\tShift+F"),
-            (LOCK_ALPHA, "Lock &alpha\tA"),
-            (SOFTEN, "Increase softness by 10%"),
-            (HARDEN, "Decrease softness by 10%"),
-            (LIGHTER, "Decrease paint opacity or smudge strength by 10%"),
-            (STRONGER, "Increase paint opacity or smudge strength by 10%"),
-        ] {
+        for (id, label) in PAINT_TOOLS {
             menu_text(tools, MF_STRING, id, label)?;
+            if id == FILL_VISIBLE {
+                let tolerance = submenu(tools, TOLERANCE_MENU)?;
+                for (id, _, label) in TOLERANCES {
+                    menu_text(tolerance, MF_STRING, id, label)?;
+                }
+            }
         }
         let transforms = submenu(menu, "T&ransform")?;
         for (id, _, label) in TRANSFORMS {
@@ -615,7 +642,7 @@ pub fn run() -> Result<(), String> {
 }
 
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
-    let save = !matches!(action, OPEN | PLACE | LETTERING);
+    let save = !matches!(action, OPEN | PLACE | LETTERING | MASK);
     let (filter, ext, title) = match action {
         REGION_PNG => (
             "PNG image (*.png)\0*.png".to_owned(),
@@ -631,6 +658,11 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
             "Crossdraw drawings (*.crow)\0*.crow".to_owned(),
             "crow",
             "Choose a drawing to edit lettering",
+        ),
+        MASK => (
+            "Crossdraw drawings (*.crow)\0*.crow".to_owned(),
+            "crow",
+            "Choose a drawing to switch a vector mask",
         ),
         OPEN => (
             "Drawings (*.crow, *.psd)\0*.crow;*.psd".to_owned(),
@@ -914,12 +946,13 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
 }
 
 unsafe fn refresh(hwnd: HWND) {
-    let (dirty, mode, (rgb, size), options, raster) = with_editor(|e| {
+    let (dirty, mode, (rgb, size), options, tolerance, raster) = with_editor(|e| {
         (
             e.dirty,
             e.tool,
             e.drawing.brush(),
             e.options,
+            e.tolerance,
             e.paint_target().is_some(),
         )
     });
@@ -942,8 +975,17 @@ unsafe fn refresh(hwnd: HWND) {
             "Smudge {size} px · strength {opacity:.0}% · softness {:.0}%{lock}",
             options.softness * 100.
         ),
-        Tool::Fill => format!("Fill #{rgb:06X} · opacity {opacity:.0}%{lock}"),
-        Tool::FillVisible => format!("Fill visible #{rgb:06X} · opacity {opacity:.0}%{lock}"),
+        Tool::Fill | Tool::FillVisible => {
+            let fill = match (mode, tolerance) {
+                (Tool::FillVisible, 0) => "Fill visible (white paper)",
+                (Tool::FillVisible, _) => "Fill visible (transparent board)",
+                _ => "Fill",
+            };
+            let exact = if tolerance == 0 { " (exact)" } else { "" };
+            format!(
+                "{fill} #{rgb:06X} · opacity {opacity:.0}% · tolerance {tolerance}{exact}{lock}"
+            )
+        }
     };
     let recovered = if with_session(|s| s.recovered) {
         " (recovered)"
@@ -998,7 +1040,10 @@ unsafe fn refresh(hwnd: HWND) {
         (FILL, mode == Tool::Fill),
         (FILL_VISIBLE, mode == Tool::FillVisible),
         (LOCK_ALPHA, options.alpha_lock),
-    ] {
+    ]
+    .into_iter()
+    .chain(TOLERANCES.map(|(id, value, _)| (id, value == tolerance)))
+    {
         CheckMenuItem(
             tools,
             item as u32,
@@ -1205,7 +1250,8 @@ unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
             );
         }
         DURATION => {
-            let label = "Milliseconds (0 uses the frame rate). GIF export needs at least 20 ms.";
+            let label =
+                "Milliseconds (0 uses frame rate). GIF needs 20 ms or more. APNG uses whole ms.";
             return dialog::edit_prompt(
                 hwnd,
                 "Frame duration",
@@ -1271,7 +1317,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,LETTERING|PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
+    if matches!(id,LETTERING|MASK|PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1310,6 +1356,16 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                     return Err("No editable text layers. Choose an uncompressed .crow v3 drawing with unlocked text.".into());
                 }
                 lettering::edit(hwnd, &source, &layers)?;
+            }
+        }
+        MASK => {
+            if let Some(path) = choose(hwnd, MASK)? {
+                let source = Editor::read_input(&path)?;
+                let layers = crossdraw_engine::list_mask_layers(&source)?;
+                if layers.is_empty() {
+                    return Err("No switchable vector masks. Choose an uncompressed .crow v3 drawing with an unlocked vector mask on a static board.".into());
+                }
+                mask::edit(hwnd, &source, &layers)?;
             }
         }
         PLACE | PASTE => {
@@ -1360,8 +1416,10 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         }
         _ if export.is_some() => {
             let format = export.unwrap().1;
-            if format == Format::AnimatedGif {
-                with_editor(|e| e.drawing.check_animated_gif())?;
+            match format {
+                Format::AnimatedGif => with_editor(|e| e.drawing.check_animated_gif())?,
+                Format::AnimatedPng => with_editor(|e| e.drawing.check_animated_png())?,
+                _ => {}
             }
             if format == Format::Psd
                 && with_editor(|e| {
@@ -1478,6 +1536,9 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         OPACITY_DOWN => edit(|e| e.style(-10, None))?,
         OPACITY_UP => edit(|e| e.style(10, None))?,
         41..=45 => edit(|e| e.style(0, Some(BLENDS[id - 41].1)))?,
+        _ if TOLERANCES.iter().any(|t| t.0 == id) => {
+            with_editor(|e| e.set_tolerance(TOLERANCES[id - TOLERANCE_FIRST].1))
+        }
         LOCK_ALPHA | SOFTEN | HARDEN | LIGHTER | STRONGER => with_editor(|e| {
             let o = &mut e.options;
             let step = |value: f32, by: f32| ((value * 10.).round() + by).clamp(0., 10.) / 10.;
@@ -1978,10 +2039,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             for (id, _, _) in CAPTURES {
                 enable(id, true);
             }
+            for (id, _, _) in TOLERANCES {
+                enable(id, true);
+            }
             for id in [
                 PLAY,
                 CLEAR_FRAMES,
                 ANIMATED_GIF,
+                ANIMATED_PNG,
                 TIMELINE_PDF,
                 GO_FRAME,
                 DURATION,
@@ -2218,6 +2283,52 @@ mod tests {
     }
 
     #[test]
+    fn photo_filter_and_shadow_highlight_presets_have_ids_values_and_unique_mnemonics() {
+        assert_eq!(LAST_EFFECT, 416);
+        assert_eq!(EFFECTS[415 - 400].2, "Photo &filter #ec8a00 25%");
+        assert_eq!(EFFECTS[416 - 400].2, "&Shadows +25, highlights +25");
+        assert!(matches!(
+            EFFECTS[415 - 400].1,
+            Adjustment::PhotoFilter { color: 0xec8a00, density, preserve_luminosity: true }
+                if density == 25.
+        ));
+        assert!(matches!(
+            EFFECTS[416 - 400].1,
+            Adjustment::ShadowHighlight { shadows, highlights }
+                if shadows == 25. && highlights == 25.
+        ));
+        assert_eq!(
+            EFFECTS
+                .iter()
+                .filter(|e| matches!(e.1, Adjustment::PhotoFilter { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            EFFECTS
+                .iter()
+                .filter(|e| matches!(e.1, Adjustment::ShadowHighlight { .. }))
+                .count(),
+            1
+        );
+        // Every entry in the submenu, including Remove, shares one mnemonic namespace.
+        let mut keys: Vec<char> = EFFECTS
+            .iter()
+            .map(|e| e.2)
+            .chain(["&Remove all adjustments from layer"])
+            .filter_map(|label| {
+                let (_, rest) = label.split_once('&')?;
+                rest.chars().next().map(|c| c.to_ascii_lowercase())
+            })
+            .collect();
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), count, "{keys:?}");
+        assert!(keys.contains(&'f') && keys.contains(&'s'));
+    }
+
+    #[test]
     fn altgr_uses_characters_without_firing_control_shortcuts() {
         for key in [VK_Z, VK_S, VK_O, VK_E, VK_B] {
             assert_eq!(shortcut(WM_KEYDOWN, key, true, false, true), None);
@@ -2233,5 +2344,39 @@ mod tests {
         );
         assert_eq!(shortcut(WM_KEYDOWN, VK_Z, true, false, false), Some(UNDO));
         assert_eq!(shortcut(WM_KEYDOWN, VK_Z, true, true, false), Some(REDO));
+    }
+
+    #[test]
+    fn fill_tolerance_choices_have_unique_ids_and_mnemonics() {
+        assert_eq!(TOLERANCES.map(|t| t.1), [0, 24, 64]);
+        // `TOLERANCES[id - TOLERANCE_FIRST]` dispatches the choice, between MASK and the exports.
+        for (i, (id, _, _)) in TOLERANCES.iter().enumerate() {
+            assert_eq!(*id, TOLERANCE_FIRST + i);
+            assert!(*id > MASK && *id < 101);
+        }
+        let mnemonic = |label: &str| {
+            let (_, rest) = label.split_once('&')?;
+            rest.chars().next().map(|c| c.to_ascii_lowercase())
+        };
+        let tools: Vec<char> = [
+            "&Brush\tB",
+            "Stroke &Eraser\tE",
+            "Ink &color…\tC",
+            "&Smaller brush\t[",
+            "&Larger brush\t]",
+        ]
+        .into_iter()
+        .chain(PAINT_TOOLS.map(|t| t.1))
+        .chain([TOLERANCE_MENU])
+        .filter_map(mnemonic)
+        .collect();
+        let choices: Vec<char> = TOLERANCES.iter().filter_map(|t| mnemonic(t.2)).collect();
+        assert_eq!(choices, ['0', '2', '6']);
+        for keys in [tools, choices] {
+            let mut unique = keys.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), keys.len(), "{keys:?}");
+        }
     }
 }

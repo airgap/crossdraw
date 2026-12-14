@@ -1,6 +1,6 @@
 use crate::view::View;
 use crossdraw_engine::{
-    Adjustment, Blend, Drawing, Lettering, PaintOptions, Recovery, SelectionTransform,
+    Adjustment, Blend, Drawing, Lettering, MaskCopy, PaintOptions, Recovery, SelectionTransform,
     TextLayerInfo,
 };
 use std::fs::File;
@@ -14,6 +14,17 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
     },
+};
+
+// Host tests need to exercise the same preset values as the Windows menu.
+pub const WARM_PHOTO_FILTER: Adjustment = Adjustment::PhotoFilter {
+    color: 0xec8a00,
+    density: 25.,
+    preserve_luminosity: true,
+};
+pub const SHADOW_HIGHLIGHT: Adjustment = Adjustment::ShadowHighlight {
+    shadows: 25.,
+    highlights: 25.,
 };
 
 pub struct Page {
@@ -151,6 +162,7 @@ impl Session {
         let (rgb, size) = self.editor.drawing.brush();
         next.brush(rgb, size)?;
         next.options = self.editor.options;
+        next.tolerance = self.editor.tolerance;
         if self.editor.tool == Tool::StrokeEraser {
             next.tool = Tool::StrokeEraser;
         }
@@ -169,6 +181,7 @@ pub enum Format {
     Jpeg,
     Gif,
     AnimatedGif,
+    AnimatedPng,
     SelectionPng([u32; 4]),
     Webp,
     Tiff,
@@ -265,6 +278,7 @@ pub struct Editor {
     pub dirty: bool,
     pub tool: Tool,
     pub options: PaintOptions,
+    pub tolerance: u8,
     selected_id: Option<String>,
     pub(super) point: Option<(String, usize)>,
     active: Option<u32>,
@@ -286,10 +300,18 @@ impl Editor {
             dirty: false,
             tool: Tool::Brush,
             options: PaintOptions::default(),
+            tolerance: 0,
             active: None,
             started: false,
         }
     }
+
+    pub fn set_tolerance(&mut self, tolerance: u8) {
+        if !self.in_contact() {
+            self.tolerance = tolerance;
+        }
+    }
+
     pub fn selected_layer(&self) -> Option<usize> {
         // An erased selection can return through Undo. Keep its ID until the
         // user actually picks another stroke, showing the top layer meanwhile.
@@ -671,10 +693,16 @@ impl Editor {
                             // A fill is a single edit. Ignore all later samples until the next down.
                             self.active = None;
                             let before = self.drawing.revision();
-                            if mode == Tool::FillVisible {
-                                self.drawing.fill_visible(i, x as u32, y as u32, options)?;
-                            } else {
-                                self.drawing.fill_raster(i, x as u32, y as u32, options)?;
+                            let (x, y) = (x as u32, y as u32);
+                            match (mode == Tool::FillVisible, self.tolerance) {
+                                (true, 0) => self.drawing.fill_visible(i, x, y, options)?,
+                                (false, 0) => self.drawing.fill_raster(i, x, y, options)?,
+                                (true, t) => {
+                                    self.drawing.fill_visible_within(i, x, y, t, options)?
+                                }
+                                (false, t) => {
+                                    self.drawing.fill_raster_within(i, x, y, t, options)?
+                                }
                             }
                             self.dirty |= self.drawing.revision() != before;
                             return Ok(());
@@ -822,6 +850,7 @@ impl Editor {
             Format::Jpeg => self.drawing.jpeg()?,
             Format::Gif => self.drawing.gif()?,
             Format::AnimatedGif => self.drawing.animated_gif()?,
+            Format::AnimatedPng => self.drawing.animated_png()?,
             Format::SelectionPng(rect) => self
                 .drawing
                 .copy_selection_png(self.selected_layer().ok_or("Select a layer.")?, rect)?,
@@ -846,6 +875,21 @@ impl Editor {
         layer: &TextLayerInfo,
         input: &str,
     ) -> Result<(), String> {
+        Self::crow_path(path, "lettering")?;
+        let mut lettering = Lettering::open(source, &layer.board_id, &layer.layer_id)?;
+        lettering.select(0..lettering.text().len())?;
+        lettering.replace_selection(input)?;
+        let data = lettering.export()?;
+        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+    }
+
+    pub fn mask_copy(path: &Path, mask: &MaskCopy) -> Result<(), String> {
+        Self::crow_path(path, "mask")?;
+        let data = mask.save()?;
+        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+    }
+
+    fn crow_path(path: &Path, copy: &str) -> Result<(), String> {
         // A colon in the filename can create a stream on an existing file on NTFS.
         if !path
             .extension()
@@ -854,13 +898,9 @@ impl Editor {
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().contains(':'))
         {
-            return Err("Choose a new .crow file for the lettering copy.".into());
+            return Err(format!("Choose a new .crow file for the {copy} copy."));
         }
-        let mut lettering = Lettering::open(source, &layer.board_id, &layer.layer_id)?;
-        lettering.select(0..lettering.text().len())?;
-        lettering.replace_selection(input)?;
-        let data = lettering.export()?;
-        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+        Ok(())
     }
 
     fn write_new(
@@ -1096,6 +1136,89 @@ mod tests {
         assert_ne!(results[0], results[1]);
         assert_ne!(results[0], results[2]);
         assert_ne!(results[1], results[2]);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_filter_and_shadow_highlight_presets_edit_undo_recover_and_reopen() -> Result<(), String>
+    {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        // One dark and one light pixel, so both shadow and highlight weights are exercised.
+        let mut source = Drawing::new(2, 1)?;
+        source.add_raster("Tones".into(), vec![20, 30, 40, 255, 230, 220, 200, 255])?;
+        let png = source.transparent_png()?;
+        s.edit(|e| e.paste(&png))?;
+        assert!(s.editor.drawing.is_raster(0));
+        s.save_copy(&dir.0.join("tones.crow"))?;
+        let base = s.editor.drawing.pixels().to_vec();
+        assert_eq!(&base[..8], [20u8, 30, 40, 255, 230, 220, 200, 255]);
+        // Expected values follow color-adjust.ts. Photo Filter mixes 25% toward #ec8a00 then
+        // rescales to the source luminance; shadow/highlight lifts by up to 80 * 25%.
+        for (name, effect, expected) in [
+            (
+                "photo-filter",
+                WARM_PHOTO_FILTER,
+                [36u8, 28, 15, 255, 252, 217, 163, 255],
+            ),
+            (
+                "shadow-highlight",
+                SHADOW_HIGHLIGHT,
+                [34u8, 44, 54, 255, 217, 207, 187, 255],
+            ),
+        ] {
+            assert!(!s.editor.dirty, "{name}");
+            assert_eq!(s.editor.drawing.adjustment_count(0), 0, "{name}");
+            s.edit(|e| e.adjustment(Some(effect)))?;
+            assert!(s.editor.dirty, "{name}");
+            assert_eq!(s.editor.drawing.adjustment_count(0), 1, "{name}");
+            let edited = s.editor.drawing.pixels().to_vec();
+            assert_eq!(&edited[..8], expected, "{name}");
+            assert_eq!(s.recovery.restore()?.unwrap().pixels(), edited, "{name}");
+            s.editor.history(false);
+            assert_eq!(s.editor.drawing.adjustment_count(0), 0, "{name}");
+            assert_eq!(s.editor.drawing.pixels(), base, "{name}");
+            s.editor.history(true);
+            assert_eq!(s.editor.drawing.adjustment_count(0), 1, "{name}");
+            assert_eq!(s.editor.drawing.pixels(), edited, "{name}");
+            let copy = dir.0.join(format!("{name}.crow"));
+            s.save_copy(&copy)?;
+            let reopened = Editor::read(&copy)?;
+            assert_eq!(reopened.drawing.adjustment_count(0), 1, "{name}");
+            assert!(
+                reopened.drawing.matches_project(&s.editor.drawing),
+                "{name}"
+            );
+            assert_eq!(reopened.drawing.pixels(), edited, "{name}");
+            s.edit(|e| e.adjustment(None))?;
+            assert_eq!(s.editor.drawing.pixels(), base, "{name}");
+            s.save_copy(&dir.0.join(format!("{name}-cleared.crow")))?;
+        }
+        s.edit(|e| e.adjustment(Some(Adjustment::Invert)))?;
+        let inverted = s.editor.drawing.pixels().to_vec();
+        s.edit(|e| e.adjustment(Some(WARM_PHOTO_FILTER)))?;
+        s.edit(|e| e.adjustment(Some(SHADOW_HIGHLIGHT)))?;
+        assert_eq!(s.editor.drawing.adjustment_count(0), 3);
+        let stacked = s.editor.drawing.pixels().to_vec();
+        assert_eq!(s.recovery.restore()?.unwrap().pixels(), stacked);
+        let copy = dir.0.join("stacked.crow");
+        s.save_copy(&copy)?;
+        let reopened = Editor::read(&copy)?;
+        assert_eq!(reopened.drawing.adjustment_count(0), 3);
+        assert_eq!(reopened.drawing.pixels(), stacked);
+        s.editor.history(false);
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.adjustment_count(0), 1);
+        assert_eq!(s.editor.drawing.pixels(), inverted);
+        s.editor.history(true);
+        s.editor.history(true);
+        assert_eq!(s.editor.drawing.pixels(), stacked);
+        s.edit(|e| e.adjustment(Some(WARM_PHOTO_FILTER)))?;
+        let revision = s.editor.drawing.revision();
+        assert!(s.edit(|e| e.adjustment(Some(SHADOW_HIGHLIGHT))).is_err());
+        assert_eq!(s.editor.drawing.revision(), revision);
+        assert!(s.save_copy(&copy).is_err());
+        assert_eq!(Editor::read(&copy)?.drawing.pixels(), stacked);
         Ok(())
     }
 
@@ -1383,6 +1506,93 @@ mod tests {
         assert_eq!(s.editor.drawing.frame_count(), 0);
         s.editor.history(false);
         assert_eq!(s.editor.drawing.frame_count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn animated_png_keeps_every_cel_and_never_replaces_an_existing_file() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let apng = dir.0.join("motion.png");
+        let revision = s.editor.drawing.revision();
+        assert!(s.editor.write(&apng, Format::AnimatedPng).is_err());
+        assert!(!apng.exists());
+        assert!(!s.editor.dirty);
+        assert_eq!(s.editor.drawing.revision(), revision);
+        assert!(s.recovery.restore()?.is_none());
+        s.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(14, 1024)]))?;
+        s.edit(|e| e.frame(FrameAction::Capture(100)))?;
+        s.edit(|e| e.frame(FrameAction::Copy))?;
+        s.edit(|e| e.pointer(2, true, true, &e.page(64, 64), &[sample(42, 1024)]))?;
+        s.edit(|e| e.frame(FrameAction::Select(0)))?;
+        let d = &s.editor.drawing;
+        let before = (
+            d.revision(),
+            d.undo_len(),
+            d.can_redo(),
+            d.frame_count(),
+            d.animation().unwrap().current(),
+        );
+        let pixels = d.pixels().to_vec();
+        let frames = [d.frame_pixels(0)?, d.frame_pixels(1)?];
+        assert_ne!(frames[0], frames[1]);
+        s.editor.write(&apng, Format::AnimatedPng)?;
+        let bytes = std::fs::read(&apng).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(bytes.windows(4).any(|w| w == b"acTL"));
+        assert_eq!(bytes, s.editor.drawing.animated_png()?);
+        assert_ne!(bytes, s.editor.drawing.png()?);
+        let d = &s.editor.drawing;
+        assert_eq!(
+            (
+                d.revision(),
+                d.undo_len(),
+                d.can_redo(),
+                d.frame_count(),
+                d.animation().unwrap().current(),
+            ),
+            before
+        );
+        assert_eq!(d.pixels(), pixels);
+        assert_eq!([d.frame_pixels(0)?, d.frame_pixels(1)?], frames);
+        assert!(s.editor.dirty);
+        assert!(s
+            .recovery
+            .restore()?
+            .unwrap()
+            .matches_project(&s.editor.drawing));
+        let still = dir.0.join("still.png");
+        s.editor.write(&still, Format::Png)?;
+        let still_bytes = std::fs::read(&still).unwrap();
+        assert_eq!(still_bytes, s.editor.drawing.png()?);
+        let gif = dir.0.join("motion.gif");
+        s.editor.write(&gif, Format::AnimatedGif)?;
+        assert_eq!(
+            std::fs::read(gif).unwrap(),
+            s.editor.drawing.animated_gif()?
+        );
+        assert!(s.editor.write(&apng, Format::AnimatedPng).is_err());
+        assert_eq!(std::fs::read(&apng).unwrap(), bytes);
+        assert!(s.editor.write(&still, Format::AnimatedPng).is_err());
+        assert_eq!(std::fs::read(&still).unwrap(), still_bytes);
+        assert_eq!(s.editor.drawing.revision(), before.0);
+        let project = dir.0.join("motion.crow");
+        s.save_copy(&project)?;
+        let reopened = Editor::read(&project)?;
+        assert_eq!(reopened.drawing.animated_png()?, bytes);
+        let copy = dir.0.join("copy.png");
+        reopened.write(&copy, Format::AnimatedPng)?;
+        assert_eq!(std::fs::read(copy).unwrap(), bytes);
+        assert!(!reopened.dirty);
+        assert!(!s.editor.dirty);
+        assert!(s.recovery.restore()?.is_none());
+        s.edit(|e| e.frame(FrameAction::Delete))?;
+        assert_eq!(s.editor.drawing.frame_count(), 1);
+        assert_ne!(s.editor.drawing.animated_png()?, bytes);
+        assert!(s.editor.dirty);
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.frame_count(), 2);
+        assert_eq!(s.editor.drawing.animated_png()?, bytes);
         Ok(())
     }
 
@@ -2649,6 +2859,143 @@ mod tests {
         Ok(())
     }
 
+    // Repeating the seed behind a color boundary catches non-contiguous fills.
+    fn bands() -> Vec<u8> {
+        (0..64 * 32)
+            .flat_map(|i| match i % 64 {
+                16..=31 => [110, 92, 100, 255],
+                32..=39 => [150, 150, 150, 255],
+                40..=43 => [0, 0, 0, 255],
+                _ => [100, 100, 100, 255],
+            })
+            .collect()
+    }
+
+    fn green_left_of(end: usize, base: &[u8]) -> Vec<u8> {
+        base.chunks_exact(4)
+            .enumerate()
+            .flat_map(|(i, p)| {
+                if i % 64 < end {
+                    [0, 255, 0, 255]
+                } else {
+                    [p[0], p[1], p[2], p[3]]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fill_tolerance_is_shared_bounded_and_undoable() -> Result<(), String> {
+        let mut e = editor();
+        let page = e.page(64, 64);
+        let source = bands();
+        e.drawing.add_raster("Flats".into(), source.clone())?;
+        e.new_raster()?;
+        let blank = e.drawing.layer_pixels(1);
+        let pristine = [&source, &blank];
+        e.brush(0x00ff00, 12.)?;
+        for (id, (tool, tolerance, end)) in [
+            (Tool::Fill, 24, 32),
+            (Tool::Fill, 64, 40),
+            (Tool::FillVisible, 24, 32),
+            (Tool::FillVisible, 64, 40),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let layer = usize::from(tool == Tool::FillVisible);
+            e.layer(LayerAction::Pick(layer))?;
+            e.tool = tool;
+            e.set_tolerance(tolerance);
+            let undo = e.drawing.undo_len();
+            e.pointer(id as u32 + 1, true, true, &page, &[sample(8, 1024)])?;
+            assert!(!e.in_contact());
+            let filled = green_left_of(end, pristine[layer]);
+            assert_eq!(
+                e.drawing.layer_pixels(layer),
+                filled,
+                "{tool:?} {tolerance}"
+            );
+            assert_eq!(&e.drawing.layer_pixels(1 - layer), pristine[1 - layer]);
+            assert_eq!(e.drawing.undo_len(), undo + 1);
+            e.history(false);
+            assert_eq!(&e.drawing.layer_pixels(layer), pristine[layer]);
+            e.history(true);
+            assert_eq!(e.drawing.layer_pixels(layer), filled);
+            e.history(false);
+        }
+        e.tool = Tool::Paint;
+        e.pointer(9, true, false, &page, &[sample(50, 1024)])?;
+        assert!(e.in_contact());
+        e.set_tolerance(0);
+        assert_eq!(e.tolerance, 64);
+        e.cancel();
+        e.set_tolerance(0);
+        assert_eq!(e.tolerance, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn visible_fill_distinguishes_white_ink_from_transparency_with_tolerance() -> Result<(), String>
+    {
+        let mut e = editor();
+        let page = e.page(64, 64);
+        let paper: Vec<_> = (0..64 * 32)
+            .flat_map(|i| if i % 64 < 32 { [0; 4] } else { [255; 4] })
+            .collect();
+        e.drawing.add_raster("White ink".into(), paper.clone())?;
+        e.new_raster()?;
+        let blank = e.drawing.layer_pixels(1);
+        e.brush(0x00ff00, 12.)?;
+        e.tool = Tool::FillVisible;
+        for (tolerance, end) in [(0, 64), (24, 32), (64, 32)] {
+            e.set_tolerance(tolerance);
+            e.pointer(1, true, true, &page, &[sample(8, 1024)])?;
+            assert_eq!(e.drawing.layer_pixels(1), green_left_of(end, &blank));
+            assert_eq!(e.drawing.layer_pixels(0), paper);
+            e.history(false);
+            assert_eq!(e.drawing.layer_pixels(1), blank);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zero_tolerance_fills_exactly_like_the_existing_bucket() -> Result<(), String> {
+        let source = bands();
+        let mut e = editor();
+        assert_eq!(e.tolerance, 0);
+        let mut oracle = Drawing::new(64, 32)?;
+        for d in [&mut e.drawing, &mut oracle] {
+            d.add_raster("Flats".into(), source.clone())?;
+            d.set_brush(0x00ff00, 12.)?;
+        }
+        let half = PaintOptions {
+            opacity: 0.5,
+            ..Default::default()
+        };
+        e.options = half;
+        e.set_tolerance(64);
+        e.set_tolerance(0);
+        let page = e.page(64, 64);
+        e.tool = Tool::Fill;
+        e.pointer(1, true, true, &page, &[sample(8, 1024)])?;
+        oracle.fill_raster(0, 8, 24, half)?;
+        let exact = e.drawing.layer_pixels(0);
+        assert_eq!(exact, oracle.layer_pixels(0));
+        assert!(exact
+            .chunks_exact(4)
+            .zip(source.chunks_exact(4))
+            .enumerate()
+            .all(|(i, (a, b))| (i % 64 < 16) == (a != b)));
+        e.tool = Tool::FillVisible;
+        e.pointer(2, true, true, &page, &[sample(20, 1024)])?;
+        oracle.fill_visible(0, 20, 24, half)?;
+        assert_eq!(e.drawing.pixels(), oracle.pixels());
+        assert_eq!(e.drawing.layer_pixels(0), oracle.layer_pixels(0));
+        assert_eq!(e.drawing.undo_len(), oracle.undo_len());
+        Ok(())
+    }
+
     #[test]
     fn smudge_preserves_locked_alpha_and_recovers_as_one_gesture() -> Result<(), String> {
         use crate::preferences::Preset;
@@ -2815,6 +3162,53 @@ mod tests {
             .is_err());
         assert!(!s.editor.in_contact());
         assert_eq!(s.editor.drawing.layer_pixels(0), ink);
+    }
+
+    #[test]
+    fn mask_copy_only_changes_the_chosen_visibility_flag() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let original = include_bytes!("../../fixtures/masks.crow");
+        let input = dir.0.join("source.crow");
+        std::fs::write(&input, original).unwrap();
+        let source = Editor::read_input(&input)?;
+        let layers = crossdraw_engine::list_mask_layers(&source)?;
+        assert_eq!(layers.len(), 2);
+        for (index, target) in layers.iter().enumerate() {
+            let mut mask = MaskCopy::open(&source, &target.board_id, &target.layer_id)?;
+            assert!(mask.set_enabled(!target.enabled));
+            assert!(mask.undo());
+            assert_eq!(mask.save()?, source);
+            assert!(mask.redo());
+            let path = dir.0.join(format!("Masqué {index}.CROW"));
+            assert!(Editor::mask_copy(&input, &mask).is_err());
+            Editor::mask_copy(&path, &mask)?;
+            assert!(mask.undo());
+            assert!(Editor::mask_copy(&path, &mask).is_err());
+            let copied = Editor::read_input(&path)?;
+            let mut expected = layers.clone();
+            expected[index].enabled = !target.enabled;
+            assert_eq!(crossdraw_engine::list_mask_layers(&copied)?, expected);
+            assert_eq!(copied.len(), source.len());
+            assert_eq!(
+                copied.iter().zip(&source).filter(|(a, b)| a != b).count(),
+                1
+            );
+        }
+        assert_eq!(Editor::read_input(&input)?, source);
+        Ok(())
+    }
+
+    #[test]
+    fn mask_copy_rejects_wrong_extensions_and_streams() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let source = include_bytes!("../../fixtures/masks.crow");
+        let mask = MaskCopy::open(source, "cover", "panel")?;
+        for name in ["copy", "copy.png", "copy.crow:extra.crow"] {
+            let path = dir.0.join(name);
+            assert!(Editor::mask_copy(&path, &mask).is_err());
+            assert!(!path.exists());
+        }
+        Ok(())
     }
 
     #[test]

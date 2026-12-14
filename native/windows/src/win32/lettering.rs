@@ -39,6 +39,7 @@ const FULL: &str = "The text reached the editor limit, so the last input was cut
 const CHANGED: &str = "Windows would alter characters in this lettering. Use the web editor.";
 
 type Item<'a> = (&'a str, u16, [u16; 4], u32, &'a str);
+type Choices<'a> = (&'a [String], &'a str);
 
 struct Target<'a> {
     source: &'a [u8],
@@ -59,36 +60,21 @@ pub(super) unsafe fn edit(
         }
         LOADED.set(true);
     }
-    let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
-    let default = WS_TABSTOP | BS_DEFPUSHBUTTON as u32;
-    let picker_template = template(
+    let rows: Vec<_> = layers
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| label(layer, index))
+        .collect();
+    let Some(index) = pick(
+        hwnd,
         "Edit lettering",
-        [420, 170],
-        &[
-            (
-                "Static",
-                0xffff,
-                [8, 6, 404, 10],
-                0,
-                "&Text layers by board, bottom to top:",
-            ),
-            ("ListBox", LIST as u16, [8, 18, 404, 124], list, ""),
-            ("Button", IDOK as u16, [304, 150, 52, 14], default, "&Edit…"),
-            (
-                "Button",
-                IDCANCEL as u16,
-                [360, 150, 52, 14],
-                WS_TABSTOP,
-                "Cancel",
-            ),
-        ],
-    );
-    let param = std::ptr::from_ref(&layers) as LPARAM;
-    let choice = modal(hwnd, &picker_template, Some(picker), param)?;
-    if choice == IDCANCEL as isize {
+        "&Text layers by board, bottom to top:",
+        "text layer",
+        &rows,
+    )?
+    else {
         return Ok(());
-    }
-    let index = (choice - 3) as usize;
+    };
     let target = Target {
         source,
         layer: layers.get(index).ok_or("Choose a text layer.")?,
@@ -143,9 +129,40 @@ pub(super) unsafe fn edit(
     .map(drop)
 }
 
+pub(super) unsafe fn pick(
+    hwnd: HWND,
+    title: &str,
+    heading: &str,
+    noun: &str,
+    rows: &[String],
+) -> Result<Option<usize>, String> {
+    let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
+    let default = WS_TABSTOP | BS_DEFPUSHBUTTON as u32;
+    let picker_template = template(
+        title,
+        [420, 170],
+        &[
+            ("Static", 0xffff, [8, 6, 404, 10], 0, heading),
+            ("ListBox", LIST as u16, [8, 18, 404, 124], list, ""),
+            ("Button", IDOK as u16, [304, 150, 52, 14], default, "&Edit…"),
+            (
+                "Button",
+                IDCANCEL as u16,
+                [360, 150, 52, 14],
+                WS_TABSTOP,
+                "Cancel",
+            ),
+        ],
+    );
+    let choices: Choices = (rows, noun);
+    let param = std::ptr::from_ref(&choices) as LPARAM;
+    let choice = modal(hwnd, &picker_template, Some(picker), param)?;
+    Ok((choice != IDCANCEL as isize).then(|| (choice - 3) as usize))
+}
+
 // Templates hold only fixed strings. File-derived names and text reach the
 // controls through messages, where they are never parsed as template data.
-fn template(title: &str, size: [u16; 2], items: &[Item]) -> Vec<u32> {
+pub(super) fn template(title: &str, size: [u16; 2], items: &[Item]) -> Vec<u32> {
     let style =
         WS_CAPTION | WS_POPUP | WS_SYSMENU | (DS_MODALFRAME | DS_CENTER | DS_SETFONT) as u32;
     let mut words = vec![
@@ -180,7 +197,7 @@ fn template(title: &str, size: [u16; 2], items: &[Item]) -> Vec<u32> {
         .collect()
 }
 
-unsafe fn modal(
+pub(super) unsafe fn modal(
     hwnd: HWND,
     template: &[u32],
     proc: DLGPROC,
@@ -198,7 +215,7 @@ unsafe fn modal(
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(super) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
@@ -224,36 +241,42 @@ fn clean(text: &str, max: usize) -> String {
     out
 }
 
-fn label(layer: &TextLayerInfo, index: usize) -> String {
-    let board = if layer.board_name.trim().is_empty() {
-        &layer.board_id
+pub(super) fn layer_row(index: usize, board_id: &str, board_name: &str, name: &str) -> String {
+    let board = if board_name.trim().is_empty() {
+        board_id
     } else {
-        &layer.board_name
+        board_name
     };
-    let name = if layer.name.trim().is_empty() {
+    let name = if name.trim().is_empty() {
         "Unnamed"
     } else {
-        &layer.name
+        name
     };
     // Keep adjacent RTL names on their own sides of each separator.
     format!(
-        "{}. Board {} · Layer {} · Text “{}”",
+        "{}. Board {} · Layer {}",
         index + 1,
         clean(board, 20),
-        clean(name, 24),
-        clean(&layer.text, 32)
+        clean(name, 24)
     )
+}
+
+fn label(layer: &TextLayerInfo, index: usize) -> String {
+    let row = layer_row(index, &layer.board_id, &layer.board_name, &layer.name);
+    format!("{row} · Text “{}”", clean(&layer.text, 32))
 }
 
 unsafe extern "system" fn picker(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
     match msg {
         WM_INITDIALOG => {
-            let layers = *(l as *const &[TextLayerInfo]);
-            for (index, layer) in layers.iter().enumerate() {
-                let row = wide(&label(layer, index));
+            // The modal loop ends before the choices on pick's stack go out of scope.
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, l);
+            let (rows, noun) = *(l as *const Choices);
+            for row in rows {
+                let row = wide(row);
                 // LB_ERR and LB_ERRSPACE are both negative.
                 if SendDlgItemMessageW(hwnd, LIST, LB_ADDSTRING, 0, row.as_ptr() as LPARAM) < 0 {
-                    report(hwnd, "Windows could not list every text layer.");
+                    report(hwnd, &format!("Windows could not list every {noun}."));
                     EndDialog(hwnd, IDCANCEL as isize);
                     return 1;
                 }
@@ -269,11 +292,13 @@ unsafe extern "system" fn picker(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             match (w as u16 as i32, (w >> 16) as u16 as u32) {
                 (IDOK, _) | (LIST, LBN_DBLCLK) => {
                     let index = SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0);
-                    if index < 0 {
-                        report(hwnd, "Choose a text layer.");
-                    } else {
+                    if index >= 0 {
                         // The first two positive results are reserved for IDOK and IDCANCEL.
                         EndDialog(hwnd, 3 + index);
+                    } else if let Some((_, noun)) =
+                        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Choices).as_ref()
+                    {
+                        report(hwnd, &format!("Choose a {noun}."));
                     }
                 }
                 (IDCANCEL, _) => {
