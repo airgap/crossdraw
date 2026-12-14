@@ -3,6 +3,8 @@
 use super::{Blend, Drawing, Stroke, MAX_RASTER, MAX_STROKES};
 use flate2::{Decompress, FlushDecompress, Status};
 
+mod parts;
+
 const LIMIT: &str = "PSD exceeds the native 8 MiB decoded layer budget";
 const TRUNCATED: &str = "Truncated PSD section";
 const INVALID: &str = "Invalid PSD section length or signature";
@@ -98,7 +100,8 @@ fn planes(mut data: Reader, width: usize, rows: usize) -> Result<Vec<u8>, String
         0 => bytes.copy_from_slice(data.take(size)?),
         1 => {
             let mut lengths = Reader(data.take(rows * 2)?);
-            for row in bytes.chunks_exact_mut(width.max(1)) {
+            for y in 0..rows {
+                let row = &mut bytes[y * width..(y + 1) * width];
                 unpack_row(Reader(data.take(lengths.word()? as usize)?), row)?;
             }
             lengths.finish()?;
@@ -136,9 +139,11 @@ struct Layer {
     blend: Blend,
     opacity: f32,
     hidden: bool,
+    // lsct type: 1 or 2 opens a folder, 3 is its end marker below the children.
+    section: Option<u32>,
 }
 
-fn layer_name(mut extra: Reader) -> Result<String, String> {
+fn layer_name(mut extra: Reader) -> Result<(String, Option<u32>), String> {
     if extra.size()? != 0 {
         return Err("PSD layer masks are unsupported".into());
     }
@@ -152,6 +157,7 @@ fn layer_name(mut extra: Reader) -> Result<String, String> {
     }
     let legacy = extra.pascal(4)?;
     let mut name = None;
+    let mut section = None;
     while !extra.0.is_empty() {
         extra.expect(b"8BIM")?;
         let key = extra.take(4)?;
@@ -176,6 +182,14 @@ fn layer_name(mut extra: Reader) -> Result<String, String> {
                 name = Some(String::from_utf16(&units).map_err(|_| "Invalid PSD Unicode name")?);
             }
             b"lyid" if tag.0.len() == 4 => {}
+            // A longer lsct carries its own blend mode, which the flat stack cannot honor.
+            b"lsct" if section.is_none() && tag.0.len() == 4 => {
+                let kind = tag.size()? as u32;
+                if !(1..=3).contains(&kind) {
+                    return Err("Unsupported PSD layer section".into());
+                }
+                section = Some(kind);
+            }
             b"lsct" | b"lsdk" => return Err("PSD layer groups are unsupported".into()),
             _ => {
                 return Err(format!(
@@ -190,10 +204,11 @@ fn layer_name(mut extra: Reader) -> Result<String, String> {
         None if legacy.is_ascii() => String::from_utf8(legacy.to_vec()).unwrap(),
         None => return Err("Non-ASCII PSD layer names require a Unicode name tag".into()),
     };
-    if name.is_empty() || name.len() > 128 || name.contains('\0') {
+    // ibisPaint leaves folder end markers unnamed.
+    if (name.is_empty() && section != Some(3)) || name.len() > 128 || name.contains('\0') {
         return Err("Invalid PSD layer name or name exceeds 128 bytes".into());
     }
-    Ok(name)
+    Ok((name, section))
 }
 
 fn record(data: &mut Reader, w: usize, h: usize) -> Result<Layer, String> {
@@ -236,7 +251,7 @@ fn record(data: &mut Reader, w: usize, h: usize) -> Result<Layer, String> {
     }
     let flags = data.byte()?;
     data.expect(&[0])?;
-    let name = layer_name(data.block()?)?;
+    let (name, section) = layer_name(data.block()?)?;
     if flags & !10 != 0 {
         return Err("Unsupported PSD layer flags or locks".into());
     }
@@ -250,6 +265,7 @@ fn record(data: &mut Reader, w: usize, h: usize) -> Result<Layer, String> {
         blend,
         opacity,
         hidden: flags & 2 != 0,
+        section,
     })
 }
 
@@ -268,8 +284,9 @@ fn budget(width: usize, height: usize, count: usize) -> Result<usize, String> {
     Ok(bytes)
 }
 
-fn resources(mut data: Reader) -> Result<Option<f64>, String> {
+fn resources(mut data: Reader) -> Result<(Option<f64>, bool), String> {
     let mut dpi = None;
+    let mut thumbnail = false;
     let mut profile = false;
     while !data.0.is_empty() {
         data.expect(b"8BIM")?;
@@ -305,12 +322,13 @@ fn resources(mut data: Reader) -> Result<Option<f64>, String> {
             }
             // Active layer, link lists without links, thumbnails and writer version
             // carry no editable artwork.
-            1024 | 1033 | 1036 | 1057 | 1069 => {}
+            1033 | 1036 => thumbnail = true,
+            1024 | 1057 | 1069 => {}
             1026 | 1072 if value.0.iter().all(|&v| v == 0) => {}
             _ => return Err(format!("Unsupported PSD image resource {id}")),
         }
     }
-    Ok(dpi)
+    Ok((dpi, thumbnail))
 }
 
 fn section(out: &mut [u8], start: usize) {
@@ -339,7 +357,7 @@ impl Drawing {
         {
             return Err(UNSUPPORTED.into());
         }
-        let dpi = resources(file.block()?)?;
+        let (dpi, _) = resources(file.block()?)?;
         let mut masks = file.block()?;
         let mut info = if masks.0.is_empty() {
             Reader(&[])
@@ -358,7 +376,11 @@ impl Drawing {
         }
         let mut layers = Vec::with_capacity(count);
         for _ in 0..count {
-            layers.push(record(&mut info, w, h)?);
+            let layer = record(&mut info, w, h)?;
+            if layer.section.is_some() {
+                return Err("PSD layer groups are unsupported".into());
+            }
+            layers.push(layer);
         }
         let canvas = budget(w, h, count.max(1))?;
         if (signed < 0) != (channels == 4) {

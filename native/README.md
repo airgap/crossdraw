@@ -64,9 +64,21 @@ cargo run --manifest-path native/color/Cargo.toml --locked -- proof source.png p
 cargo run --manifest-path native/color/Cargo.toml --locked -- sample proof.png 0 0
 ```
 
+## Edit one layer of a grouped PSD
+
+The engine and WASM preview can also work on one pixel layer at a time in larger RGB stacks. Use the listed record index, including any folder markers in the numbering. Extract a pixel layer, edit that .crow file and write a new PSD from the exact original. Keep the original layer identity, dimensions, style and bounds. Start each later edit from the latest PSD copy.
+
+```sh
+cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- list drawing.psd
+cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- extract drawing.psd 3 layer.crow
+cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- replace drawing.psd 3 layer.crow copy.psd
+```
+
+This path accepts normal blending, visible opaque folders and an 8 MiB RGBA canvas. Decoded layer bounds must total at most 64 MiB and the PSD must fit 80 MiB. Unchanged copies are byte-identical. Edited copies preserve the other layer records and channel bytes and regenerate the composite on white. Files with embedded thumbnails are refused up front. The interactive WASM editor shows the stored pixel rectangle at full opacity so that edits stay inside it. Saving restores visibility, placement and opacity. Output requires a new filename on a filesystem that supports hard links.
+
 ## Import project copies
 
-The import tool checks only the listed .crow files. Its default inventory reports SHA-256, length and whether each project reopens in the native engine. Use `--copy` with a new destination folder to publish the entire batch after checking each copy. Existing folders and earlier interrupted imports stay untouched.
+The import tool checks only the listed .crow files. Its default inventory reports SHA-256, length and whether a native save and reopen preserves each project. The copy retains the original bytes. Use `--copy` with a new destination folder to publish the entire batch after checking each copy. Existing folders and earlier interrupted imports stay untouched.
 
 ```sh
 cargo run --manifest-path native/engine/Cargo.toml --locked --example import_copies -- native/fixtures/pressure.crow

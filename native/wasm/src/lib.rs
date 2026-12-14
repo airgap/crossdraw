@@ -137,6 +137,45 @@ impl Ink {
         Drawing::decode_psd(file).map(Ink)
     }
 
+    pub fn psd_layers(file: &[u8]) -> Result<Vec<JsValue>, String> {
+        let parts = Drawing::psd_parts(file)?;
+        Ok(parts
+            .iter()
+            .map(|part| {
+                let [left, top, right, bottom] = part.bounds;
+                if part.section != 0 || left == right || top == bottom {
+                    return JsValue::NULL;
+                }
+                let mut names = vec![part.name.as_str()];
+                let mut parent = part.parent;
+                while let Some(folder) = parent {
+                    names.push(parts[folder].name.as_str());
+                    parent = parts[folder].parent;
+                }
+                names.reverse();
+                let mut name = names.join(" / ");
+                if part.hidden {
+                    name.push_str(" (hidden)");
+                }
+                if part.opacity < 255 {
+                    name.push_str(&format!(
+                        " ({}% opacity)",
+                        (u32::from(part.opacity) * 100 + 127) / 255
+                    ));
+                }
+                JsValue::from_str(&name)
+            })
+            .collect())
+    }
+
+    pub fn open_psd_layer(file: &[u8], index: &JsValue) -> Result<Ink, String> {
+        Drawing::decode_psd_region(file, layer_index(index)?).map(Ink)
+    }
+
+    pub fn save_psd_layer(&self, file: &[u8], index: &JsValue) -> Result<Vec<u8>, String> {
+        self.0.encode_psd_region(file, layer_index(index)?)
+    }
+
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.0.width()

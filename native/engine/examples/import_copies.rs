@@ -19,8 +19,6 @@ use uuid::Uuid;
 const USAGE: &str = "Usage: import_copies [--copy NEW_FOLDER] [--] FILE.crow...";
 // Drawing::decode refuses larger files, so buffering more would only cost memory.
 const READ_LIMIT: u64 = 16 * 1024 * 1024;
-// Mirrors the engine's private save budget. Decode accepts more raster data than encode writes.
-const MAX_RASTER: usize = 8 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let (dest, files) = match parse_args(std::env::args_os().skip(1)) {
@@ -160,10 +158,10 @@ fn inventory(path: &Path) -> Result<Entry, String> {
     let verdict = Drawing::decode(&bytes).and_then(|drawing| {
         let count = drawing.layer_count();
         let raster = (0..count).filter(|&i| drawing.is_raster(i)).count() * drawing.pixels().len();
-        if raster > MAX_RASTER {
-            return Err(format!(
-                "raster layers hold {raster} bytes and the preview saves at most {MAX_RASTER}"
-            ));
+        // Import publishes the original bytes, but eligibility also requires a safe native save.
+        let saved = drawing.encode()?;
+        if !Drawing::decode(&saved)?.matches_project(&drawing) {
+            return Err("Reopening a native save would change the imported project".into());
         }
         Ok(Layers { count, raster })
     });
