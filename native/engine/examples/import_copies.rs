@@ -62,6 +62,9 @@ fn parse_args(
             mode = Mode::LayerCopy;
         } else if options && arg == "--copy" {
             let folder = args.next().ok_or("--copy needs a new destination folder")?;
+            if folder.to_string_lossy().starts_with('-') || folder.is_empty() {
+                return Err("Give --copy a folder path. Prefix a leading dash with ./".into());
+            }
             if dest.replace(PathBuf::from(folder)).is_some() {
                 return Err("Give --copy only once".into());
             }
@@ -861,6 +864,10 @@ mod tests {
         assert!(args(&[]).is_err());
         assert!(args(&["notes.txt"]).is_err());
         assert!(args(&["--copy"]).is_err());
+        for invalid in ["--layer-copy", "--copy", "--", ""] {
+            assert!(args(&["--copy", invalid, "book.crow"]).is_err());
+        }
+        assert!(args(&["--copy", "./--layer-copy", "book.crow"]).is_ok());
         assert!(args(&["--copy", "a", "--copy", "b", "x.crow"]).is_err());
         assert!(args(&["--force", "x.crow"]).is_err());
         let (mode, dest, files) = args(&["--copy", "out", "--", "-a.CROW"]).unwrap();

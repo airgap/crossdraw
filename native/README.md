@@ -132,9 +132,12 @@ This path accepts normal blending, visible opaque folders and an 8 MiB RGBA canv
 
 The import tool checks only the listed .crow files. Its default inventory reports SHA-256, length and whether a native save and reopen preserves each project. The copy retains the original bytes. Use `--copy` with a new destination folder to publish the entire batch after checking each copy. Existing folders and earlier interrupted imports stay untouched.
 
+For nested projects, pass `--layer-copy` to verify a visibility change, cold reopen and byte-exact undo on an editable static layer. This mode preserves the original file even when the drawing editor cannot render every layer. The inventory reports the count of editable static layers. Keep the source until you have checked the copy in the intended editor.
+
 ```sh
 cargo run --manifest-path native/engine/Cargo.toml --locked --example import_copies -- native/fixtures/pressure.crow
 cargo run --manifest-path native/engine/Cargo.toml --locked --example import_copies -- --copy ./imported native/fixtures/pressure.crow
+cargo run --manifest-path native/engine/Cargo.toml --locked --example import_copies -- --layer-copy --copy ./nested native/fixtures/masks.crow
 ```
 
 ## Build and test
