@@ -162,6 +162,7 @@ public final class InputProbe extends Instrumentation {
                 keyBindings();
                 layerActions();
                 transformTools();
+                shapeRecreate();
                 shapeTools();
                 offPageShape();
                 navigation();
@@ -441,12 +442,19 @@ public final class InputProbe extends Instrumentation {
             TextView row = (TextView) list.getChildAt(1);
             GradientDrawable swatch = (GradientDrawable) row.getCompoundDrawablesRelative()[0];
             check(swatch.getColor().getDefaultColor() == 0xff1b273d, "Wrong stroke swatch");
+            check(up.requestFocusFromTouch(), "Cannot focus layer control");
+            Bitmap focused = Bitmap.createBitmap(up.getWidth(), up.getHeight(), Bitmap.Config.ARGB_8888);
+            up.draw(new Canvas(focused));
             for (int action : new int[]{MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT}) {
                 MotionEvent hover = pen(action, 0, 0, 0, 0);
                 hover.setLocation(up.getWidth()/2f, up.getHeight()/2f);
                 try { up.dispatchGenericMotionEvent(hover); }
                 finally { hover.recycle(); }
                 check(up.isHovered() == (action == MotionEvent.ACTION_HOVER_ENTER), "Button hover stuck or absent");
+                Bitmap frame = Bitmap.createBitmap(up.getWidth(), up.getHeight(), Bitmap.Config.ARGB_8888);
+                up.draw(new Canvas(frame));
+                check(up.hasFocus() && focused.sameAs(frame) == (action == MotionEvent.ACTION_HOVER_EXIT),
+                    "Hover did not change and restore the focused button");
             }
             int[] both = draw();
             send(pen(MotionEvent.ACTION_DOWN, 0, 140, .9f, 0));
@@ -1540,6 +1548,28 @@ public final class InputProbe extends Instrumentation {
         report.putString("transforms", "PASS flips, 90° turns, rejected overflow, copy to layer, focus, Undo/Redo and reopen");
     }
 
+    private void shapeRecreate() throws Throwable {
+        Activity prior = activity;
+        onUi(() -> prior.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(prior.getString(R.string.shapes)));
+        onUi(() -> choose(prior.getString(R.string.rectangle)));
+        onUi(() -> {
+            check(prior.findViewById(R.id.export).requestFocusFromTouch(), "Cannot focus Export");
+            prior.recreate();
+        });
+        for (int i = 0; i < 80 && latest == prior; i++) SystemClock.sleep(50);
+        check(latest != prior, "Shape recreation failed");
+        activity = latest;
+        waitForIdleSync();
+        onUi(() -> {
+            View root = activity.findViewById(android.R.id.content);
+            view = find(root, InkView.class);
+            check(control(root, R.id.export).isFocused(), "Recreation lost Export focus");
+            check(activity.getString(R.string.rectangle).contentEquals(control(root, R.id.drawing_tool).getText()),
+                "Recreation changed the selected shape");
+        });
+    }
+
     private void shapeTools() throws Throwable {
         View root = activity.findViewById(android.R.id.content);
         for (int label : new int[]{R.string.line, R.string.rectangle, R.string.ellipse}) {
@@ -1643,6 +1673,15 @@ public final class InputProbe extends Instrumentation {
             source = ProjectFiles.read(input);
         }
         LetteringProbe.run(source);
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.shortcuts)));
+        onUi(() -> {
+            View dialog = dialogWith(R.id.key_undo);
+            selectKey(dialog, R.id.key_undo, "Ctrl+U");
+            selectKey(dialog, R.id.key_redo, "Ctrl+Shift+U");
+            selectKey(dialog, R.id.key_alt_redo, "Ctrl+R");
+            control(dialog, android.R.id.button1).performClick();
+        });
         letters.original = new File(scratch, "original.crow");
         letters.target = new File(scratch, "lettering.crow");
         Files.write(letters.original.toPath(), source);
@@ -1689,6 +1728,13 @@ public final class InputProbe extends Instrumentation {
             EditText field = current.findViewById(R.id.lettering);
             check(LetteringProbe.TEXT.contentEquals(field.getText()) && field.getSelectionStart() == 2
                 && field.getSelectionEnd() == 4, "Rotation lost text or selection");
+            ctrl(current, KeyEvent.KEYCODE_U, 0);
+            check("Hello!".contentEquals(field.getText()), "Remapped lettering Undo failed");
+            ctrl(current, KeyEvent.KEYCODE_U, KeyEvent.META_SHIFT_ON);
+            check(LetteringProbe.TEXT.contentEquals(field.getText()), "Remapped lettering Redo failed");
+            ctrl(current, KeyEvent.KEYCODE_U, 0);
+            ctrl(current, KeyEvent.KEYCODE_R, 0);
+            check(LetteringProbe.TEXT.contentEquals(field.getText()), "Alternate lettering Redo failed");
             current.findViewById(R.id.undo).performClick();
             check("Hello!".contentEquals(field.getText()) && !current.findViewById(R.id.save).isEnabled(),
                 "Local text Undo failed");
@@ -1710,7 +1756,14 @@ public final class InputProbe extends Instrumentation {
         for (java.util.Map.Entry<File,byte[]> entry : prior.entrySet()) {
             check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Current draft changed");
         }
-        report.putString("lettering", "PASS board/layer, Unicode, rotation, selection, Undo/Redo, cancelled and verified copy, original, private drawing and draft unchanged");
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.shortcuts)));
+        onUi(() -> {
+            View dialog = dialogWith(R.id.key_undo);
+            control(dialog, android.R.id.button3).performClick();
+            control(dialog, android.R.id.button1).performClick();
+        });
+        report.putString("lettering", "PASS board/layer, Unicode, rotation, selection, remapped Undo/Redo, cancelled and verified copy, original, private drawing and draft unchanged");
     }
 
     private void editMask() throws Throwable {
@@ -2025,7 +2078,11 @@ public final class InputProbe extends Instrumentation {
         check(changed() > 0, "no hover ring");
         send(pen(MotionEvent.ACTION_HOVER_EXIT, 0, 0, 0, 0));
         check(changed() == 0, "hover persisted");
-        report.putString("hover","PASS visible ring and clean exit");
+        send(tool(MotionEvent.ACTION_HOVER_MOVE, 0, 0, 0, 0, MotionEvent.TOOL_TYPE_MOUSE, 0));
+        check(changed() > 0, "No mouse hover ring");
+        send(tool(MotionEvent.ACTION_HOVER_EXIT, 0, 0, 0, 0, MotionEvent.TOOL_TYPE_MOUSE, 0));
+        check(changed() == 0, "Mouse hover persisted");
+        report.putString("hover","PASS visible stylus and mouse rings and clean exit");
         send(pen(MotionEvent.ACTION_DOWN, -250, -25, .7f, 0));
         send(pen(MotionEvent.ACTION_MOVE, 250, 25, .7f, 0));
         check(changed() > 0, "live stroke missing");

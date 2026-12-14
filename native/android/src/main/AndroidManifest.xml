@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application android:allowBackup="false"
         android:label="Crossdraw Ink Preview"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/InkTheme">
         <activity android:name=".LetteringActivity" android:exported="false"
             android:enableOnBackInvokedCallback="true"
             android:windowSoftInputMode="adjustResize" android:label="@string/edit_lettering" />

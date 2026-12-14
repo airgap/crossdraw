@@ -252,7 +252,8 @@ final class InkView extends View {
 
     @Override public boolean onHoverEvent(MotionEvent event) {
         if (event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS
-            && event.getToolType(0) != MotionEvent.TOOL_TYPE_ERASER) {
+            && event.getToolType(0) != MotionEvent.TOOL_TYPE_ERASER
+            && event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) {
             return super.onHoverEvent(event);
         }
         if (hasInput()) return true;

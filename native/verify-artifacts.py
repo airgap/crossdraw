@@ -33,6 +33,7 @@ APK_MEMBERS = {
     "classes2.dex",
     "classes3.dex",
     "resources.arsc",
+    "res/drawable/command_feedback.xml",
     "res/drawable/layer_control.xml",
     "res/layout/lettering.xml",
     "lib/arm64-v8a/libcrossdraw_android.so",

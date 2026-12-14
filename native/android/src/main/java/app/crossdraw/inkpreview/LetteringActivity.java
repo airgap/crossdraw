@@ -27,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 public class LetteringActivity extends Activity {
+    static final String EXTRA_KEYS = "app.crossdraw.inkpreview.extra.KEYS";
     static final String EXTRA_MASK = "app.crossdraw.inkpreview.extra.MASK";
     private static final int OPEN = 1, SAVE = 2;
     private static final int MAX_BYTES = 64 * 1024;
@@ -65,10 +66,12 @@ public class LetteringActivity extends Activity {
     private Button undo, redo, save;
     private boolean restoring;
     private boolean mask;
+    private String keys = ToolSettings.DEFAULT_KEYS;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         mask = getIntent().getBooleanExtra(EXTRA_MASK, false);
+        if (getIntent().hasExtra(EXTRA_KEYS)) keys = getIntent().getStringExtra(EXTRA_KEYS);
         if (mask) setTitle(R.string.edit_mask);
         session = (Session) getLastNonConfigurationInstance();
         if (Build.VERSION.SDK_INT >= 33) {
@@ -353,13 +356,14 @@ public class LetteringActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
+        int action = MainActivity.historyAction(keys, event);
         if (save != null && event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()
-            && (key == KeyEvent.KEYCODE_Z || key == KeyEvent.KEYCODE_Y || key == KeyEvent.KEYCODE_S)) {
+            && !event.isFunctionPressed() && !event.isSymPressed() && (action >= 0 || key == KeyEvent.KEYCODE_S)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
                 && session.transfer == null && session.request == 0) {
                 if (key == KeyEvent.KEYCODE_S) {
                     if (save.isEnabled()) pick(SAVE);
-                } else history(key == KeyEvent.KEYCODE_Y || event.isShiftPressed());
+                } else history(action != 0);
             }
             return true;
         }

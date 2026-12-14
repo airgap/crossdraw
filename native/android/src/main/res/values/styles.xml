@@ -1,0 +1,12 @@
+<resources>
+    <style name="InkTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:buttonStyle">@style/InkButton</item>
+        <item name="android:buttonStyleToggle">@style/InkToggle</item>
+    </style>
+    <style name="InkButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:foreground">@drawable/command_feedback</item>
+    </style>
+    <style name="InkToggle" parent="@android:style/Widget.Material.Button.Toggle">
+        <item name="android:foreground">@drawable/command_feedback</item>
+    </style>
+</resources>

@@ -2,6 +2,7 @@
     <color name="layer_disabled">#262F3C</color>
     <color name="layer_pressed">#01578A</color>
     <color name="layer_focus">#136AA0</color>
+    <color name="layer_focus_hover">#024972</color>
     <color name="layer_hover">#51657C</color>
     <color name="layer_selected">#245076</color>
     <color name="layer_idle">#323E50</color>

@@ -61,6 +61,7 @@ final class LayerPanel {
         heading.setPadding(10 * unit, 6 * unit, 10 * unit, 6 * unit);
         panel.addView(heading);
         list = new ListView(activity);
+        list.setId(R.id.layer_list);
         list.setDrawSelectorOnTop(true);
         list.setContentDescription(activity.getString(R.string.layer_list));
         list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);

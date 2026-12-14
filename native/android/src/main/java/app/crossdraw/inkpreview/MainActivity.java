@@ -124,7 +124,7 @@ public class MainActivity extends Activity {
             float commandWidth = 102 * Math.max(1, config.fontScale);
             boolean compact = width < 6 * commandWidth || height < 420;
             boolean stacked = width < 480 && height >= 580;
-            return new Layout(compact, !compact && width < 12 * commandWidth, stacked, stacked || height < 520);
+            return new Layout(compact, !compact && width < 12 * commandWidth, stacked, stacked || height < 520 || config.fontScale > 1.3f);
         }
     }
 
@@ -181,11 +181,10 @@ public class MainActivity extends Activity {
         addCommand(toolbar, eraser);
         mode = button(toolbar, getString(R.string.ink), this::toolDialog);
         mode.setId(R.id.drawing_tool);
-        mode.setContentDescription(getString(R.string.drawing_tool));
         brush = button(toolbar, getString(R.string.brush), () -> brushDialog(-1));
         brush.setId(R.id.brush);
         brush.setContentDescription(getString(R.string.brush_properties));
-        setTool(engine.tool);
+        showTool();
         Button toggleLayers = button(toolbar, getString(R.string.layers), () -> {
             if (surface.hasInput()) return;
             if (!layers.close()) layers.open(layers.selectedId());
@@ -201,9 +200,9 @@ public class MainActivity extends Activity {
         reopen = button(toolbar, getString(R.string.reopen), this::reopen);
         save.setId(R.id.save);
         reopen.setId(R.id.reopen);
-        button(toolbar, getString(R.string.open), () -> pick(OPEN));
-        button(toolbar, getString(R.string.save_copy), () -> pick(COPY));
-        button(toolbar, getString(R.string.export), this::exportDialog);
+        button(toolbar, getString(R.string.open), () -> pick(OPEN)).setId(R.id.open);
+        button(toolbar, getString(R.string.save_copy), () -> pick(COPY)).setId(R.id.save_copy);
+        button(toolbar, getString(R.string.export), this::exportDialog).setId(R.id.export);
         frames = button(toolbar, getString(R.string.frames), () -> {
             if (!surface.hasInput()) FrameDialog.show(this, engine, this::changed);
         });
@@ -304,9 +303,18 @@ public class MainActivity extends Activity {
         engine.tool = tool;
         if (wasSmudge != (tool == InkEngine.Tool.SMUDGE)) showBrush();
         engine.shape = null;
-        mode.setText(toolLabel(tool));
+        showTool();
+    }
+
+    private void showTool() {
+        int label = engine.shape == null ? toolLabel(engine.tool) : switch (engine.shape) {
+            case LINE -> R.string.line;
+            case RECTANGLE -> R.string.rectangle;
+            case ELLIPSE -> R.string.ellipse;
+        };
+        mode.setText(label);
         mode.setContentDescription(getString(R.string.tool_status, mode.getText()));
-        eraser.setContentDescription(tool == InkEngine.Tool.INK ? getString(R.string.erase_stroke) : getString(R.string.erase_pixel));
+        eraser.setContentDescription(engine.tool == InkEngine.Tool.INK ? getString(R.string.erase_stroke) : getString(R.string.erase_pixel));
     }
 
     private void toolDialog() {
@@ -351,6 +359,7 @@ public class MainActivity extends Activity {
             }
             if (choice == tools.length - 6 || choice == tools.length - 5) {
                 startActivity(new Intent(this, LetteringActivity.class)
+                    .putExtra(LetteringActivity.EXTRA_KEYS, historyKeys())
                     .putExtra(LetteringActivity.EXTRA_MASK, choice == tools.length - 5));
                 return;
             }
@@ -412,8 +421,7 @@ public class MainActivity extends Activity {
                 setTool(InkEngine.Tool.INK);
                 eraser.setChecked(false);
                 engine.shape = InkEngine.Shape.values()[index];
-                mode.setText(labels[index]);
-                mode.setContentDescription(getString(R.string.tool_status, labels[index]));
+                showTool();
                 Toast.makeText(this, R.string.drag_once, Toast.LENGTH_LONG).show();
             }).show();
     }
@@ -1235,6 +1243,17 @@ public class MainActivity extends Activity {
         prompt.show();
     }
 
+    private String historyKeys() {
+        return settings == null ? ToolSettings.DEFAULT_KEYS : settings.keys();
+    }
+
+    static int historyAction(String keys, KeyEvent event) {
+        int key = event.getKeyCode();
+        if (key < KeyEvent.KEYCODE_A || key > KeyEvent.KEYCODE_Z) return -1;
+        int letter = (event.isShiftPressed() ? 'A' : 'a') + key - KeyEvent.KEYCODE_A;
+        return keys.indexOf(letter);
+    }
+
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && surface.lasso != null) {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) surface.lasso.cancel();
@@ -1269,11 +1288,7 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
-            int action = -1;
-            if (key >= KeyEvent.KEYCODE_A && key <= KeyEvent.KEYCODE_Z) {
-                int letter = (event.isShiftPressed() ? 'A' : 'a') + key - KeyEvent.KEYCODE_A;
-                action = (settings == null ? ToolSettings.DEFAULT_KEYS : settings.keys()).indexOf(letter);
-            }
+            int action = historyAction(historyKeys(), event);
             if (surface.lasso != null) {
                 if (action == 0 && event.getAction() == KeyEvent.ACTION_DOWN && !surface.hasInput()) {
                     surface.lasso.removePoint();
