@@ -391,22 +391,23 @@ impl Editor {
         Ok(())
     }
 
-    pub fn frame_label(&self) -> Option<String> {
+    pub fn frame_label(&self, tr: fn(&str) -> &str) -> Option<String> {
         let timeline = self.drawing.animation()?;
         let current = timeline.current();
         let count = timeline.frame_count();
         let id = timeline.cel_id(current);
         let shared = (0..count).filter(|&i| timeline.cel_id(i) == id).count();
         let drawing = if shared > 1 {
-            format!("Shared by {shared} frames")
+            format!("{} {shared} {}", tr("Shared by"), tr("frames"))
         } else if id.is_some() {
-            "Independent cel".to_owned()
+            tr("Independent cel").to_owned()
         } else {
-            "Base drawing".to_owned()
+            tr("Base drawing").to_owned()
         };
         let ms = timeline.duration(current)?;
         Some(format!(
-            "Frame {}/{count} · {drawing} · {ms:.1} ms",
+            "{} {}/{count} · {drawing} · {ms:.1} ms",
+            tr("Frame"),
             current + 1
         ))
     }
@@ -610,9 +611,9 @@ impl Editor {
         Ok(())
     }
 
-    pub fn layer_label(&self, index: usize) -> String {
+    pub fn layer_label(&self, index: usize, tr: fn(&str) -> &str) -> String {
         let kind = if self.drawing.is_raster(index) {
-            "Raster".to_owned()
+            tr("Raster").to_owned()
         } else {
             format!("#{:06X}", self.drawing.layer_rgb(index).unwrap())
         };
@@ -634,18 +635,25 @@ impl Editor {
             "Hidden"
         };
         let mut label = format!(
-            "Layer {} of {} · {name} · {kind} · {state}",
+            "{} {} {} {} · {name} · {kind} · {}",
+            tr("Layer"),
             index + 1,
-            self.drawing.layer_count()
+            tr("of"),
+            self.drawing.layer_count(),
+            tr(state)
         );
         let opacity = self.drawing.layer_opacity(index).unwrap();
         let blend = self.drawing.layer_blend(index).unwrap();
         if self.drawing.is_raster(index) || opacity != 1. || blend != Blend::Normal {
-            label.push_str(&format!(" · {blend:?} {:.0}%", opacity * 100.));
+            label.push_str(&format!(
+                " · {} {:.0}%",
+                tr(&format!("{blend:?}")),
+                opacity * 100.
+            ));
         }
         let effects = self.drawing.adjustment_count(index);
         if effects > 0 {
-            label.push_str(&format!(" · Effects {effects}"));
+            label.push_str(&format!(" · {} {effects}", tr("Effects")));
         }
         label
     }
@@ -1263,7 +1271,7 @@ mod tests {
         assert_eq!(s.editor.drawing.animation().unwrap().current(), 1);
         assert_eq!(s.editor.drawing.frame_pixels(1)?, first);
         assert_eq!(
-            s.editor.frame_label().as_deref(),
+            s.editor.frame_label(|s| s).as_deref(),
             Some("Frame 2/2 · Independent cel · 250.0 ms")
         );
         s.edit(|e| e.pointer(2, true, true, &e.page(64, 64), &[sample(46, 1024)]))?;
@@ -1294,7 +1302,7 @@ mod tests {
             assert_eq!(s.editor.drawing.pixels(), pixels);
         }
         s.edit(|e| e.frame(Clear))?;
-        assert_eq!(s.editor.frame_label(), None);
+        assert_eq!(s.editor.frame_label(|s| s), None);
         assert_eq!(s.editor.drawing.pixels(), first);
         s.edit(|e| {
             e.history(false);
@@ -1315,7 +1323,7 @@ mod tests {
         assert_eq!(opened.drawing.pixels(), second);
         opened.frame(Capture(100))?;
         assert_eq!(
-            opened.frame_label().as_deref(),
+            opened.frame_label(|s| s).as_deref(),
             Some("Frame 3/3 · Shared by 2 frames · 100.0 ms")
         );
         assert_eq!(opened.selected_layer(), Some(0));
@@ -1779,6 +1787,37 @@ mod tests {
             assert!(Preferences::load(&path).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_settings_survive_reload_and_preserve_existing_bindings() -> Result<(), String> {
+        use crate::preferences::{Backdrop, Dock, Preferences, Workspace};
+        let dir = Sandbox::new();
+        let path = dir.0.join("preferences.json");
+        std::fs::write(
+            &path,
+            br#"{"presets":[],"undo":{"shift":false,"key":74},"redo":null}"#,
+        )
+        .unwrap();
+        let mut settings = Preferences::load(&path)?;
+        assert_eq!(settings.workspace, Workspace::default());
+        assert_eq!(
+            settings.history(b'J'.into(), true, false, false),
+            Some(false)
+        );
+        settings.workspace = Workspace {
+            dock: Dock::Bottom,
+            backdrop: Backdrop::Dark,
+            spanish: true,
+        };
+        settings.save(&path)?;
+        assert_eq!(Preferences::load(&path)?, settings);
+        let bad = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("Bottom", "Bad");
+        std::fs::write(&path, bad).unwrap();
+        assert!(Preferences::load(&path).is_err());
         Ok(())
     }
 
@@ -2688,7 +2727,7 @@ mod tests {
         s.edit(|e| e.layer(Toggle)).unwrap();
         assert_eq!(s.editor.drawing.pixels(), blue_only.drawing.pixels());
         assert_eq!(
-            s.editor.layer_label(1),
+            s.editor.layer_label(1, |s| s),
             "Layer 2 of 2 · Ink 1 · #FF0000 · Hidden"
         );
         let path = dir.0.join("hidden.crow");
@@ -3094,7 +3133,7 @@ mod tests {
         e.drawing.set_layer_style(0, alpha, Blend::Normal).unwrap();
         e.style(0, Some(Blend::Screen)).unwrap();
         assert_eq!(e.drawing.layer_opacity(0), Some(alpha));
-        assert!(e.layer_label(0).contains("Screen 51%"));
+        assert!(e.layer_label(0, |s| s).contains("Screen 51%"));
     }
 
     #[test]

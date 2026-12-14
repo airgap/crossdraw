@@ -28,30 +28,32 @@ pub(super) unsafe fn edit(
         .iter()
         .enumerate()
         .map(|(index, layer)| {
-            format!(
-                "{} · Mask {}",
-                row(index, layer),
-                if layer.enabled { "on" } else { "off" }
-            )
+            let state = if layer.enabled {
+                "{0} · Mask on"
+            } else {
+                "{0} · Mask off"
+            };
+            trf(state, &[&row(index, layer)])
         })
         .collect();
     let Some(index) = pick(
         hwnd,
-        "Edit mask",
-        "&Layers with vector masks by board, bottom to top:",
-        "masked layer",
+        tr("Edit mask"),
+        tr("&Layers with vector masks by board, bottom to top:"),
         &choices,
+        tr("Windows could not list every masked layer."),
+        tr("Choose a masked layer."),
     )?
     else {
         return Ok(());
     };
-    let layer = layers.get(index).ok_or("Choose a masked layer.")?;
+    let layer = layers.get(index).ok_or(tr("Choose a masked layer."))?;
     let mut draft = Draft {
         copy: MaskCopy::open(source, &layer.board_id, &layer.layer_id)?,
         row: row(index, layer),
     };
     let editor_template = template(
-        "Edit mask",
+        tr("Edit mask"),
         [300, 88],
         &[
             ("Static", LAYER as u16, [8, 6, 284, 22], 0, ""),
@@ -60,30 +62,42 @@ pub(super) unsafe fn edit(
                 CHECK as u16,
                 [8, 32, 284, 12],
                 WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-                "Vector &mask enabled",
+                tr("Vector &mask enabled"),
             ),
             (
                 "Static",
                 0xffff,
                 [8, 48, 284, 10],
                 0,
-                "Ctrl+Z to undo, Ctrl+Y to redo",
+                tr("Ctrl+Z to undo, Ctrl+Y to redo"),
             ),
-            ("Button", UNDO as u16, [8, 66, 50, 14], WS_TABSTOP, "&Undo"),
-            ("Button", REDO as u16, [62, 66, 50, 14], WS_TABSTOP, "&Redo"),
+            (
+                "Button",
+                UNDO as u16,
+                [8, 66, 50, 14],
+                WS_TABSTOP,
+                tr("&Undo"),
+            ),
+            (
+                "Button",
+                REDO as u16,
+                [62, 66, 50, 14],
+                WS_TABSTOP,
+                tr("&Redo"),
+            ),
             (
                 "Button",
                 IDOK as u16,
                 [176, 66, 64, 14],
                 WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-                "Save &Copy…",
+                tr("Save &Copy…"),
             ),
             (
                 "Button",
                 IDCANCEL as u16,
                 [244, 66, 48, 14],
                 WS_TABSTOP,
-                "Cancel",
+                tr("Cancel"),
             ),
         ],
     );
@@ -138,7 +152,7 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
         return Err(last_error());
     }
     let row = &(*(l as *const Draft)).row;
-    let title = wide(&format!("Edit mask — {row}"));
+    let title = wide(&trf("Edit mask — {0}", &[row.as_str()]));
     // SS_NOPREFIX only affects painting. A literal ampersand could steal a dialog shortcut.
     let label = wide(&row.replace('&', "&&"));
     if SetWindowTextW(hwnd, title.as_ptr()) == 0
@@ -148,7 +162,7 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
     }
     for id in [CHECK, UNDO, REDO, IDOK, IDCANCEL] {
         if SetWindowSubclass(GetDlgItem(hwnd, id), Some(keys), 0, hwnd as usize) == 0 {
-            return Err("Windows could not initialize the mask editor shortcuts.".into());
+            return Err(tr("Windows could not initialize the mask editor shortcuts.").into());
         }
     }
     sync(hwnd);
@@ -175,17 +189,17 @@ unsafe fn save(hwnd: HWND) -> Result<bool, String> {
     let Some(path) = choose(hwnd, SAVE)? else {
         return Ok(false);
     };
-    let mask = copy(hwnd).ok_or("Mask editor unavailable.")?;
+    let mask = copy(hwnd).ok_or(tr("Mask editor unavailable."))?;
     Editor::mask_copy(&path, mask)?;
     Ok(true)
 }
 
 unsafe fn cancel(hwnd: HWND) {
     if !copy(hwnd).is_some_and(|copy| copy.is_modified())
-        || MessageBoxW(
+        || ask(
             hwnd,
-            w!("Discard the change to this mask?"),
-            w!("Edit mask"),
+            tr("Discard the change to this mask?"),
+            tr("Edit mask"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) == IDYES
     {

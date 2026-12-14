@@ -16,14 +16,29 @@ thread_local! {
 
 pub(super) fn load(path: PathBuf) -> Result<(), String> {
     let settings = Preferences::load(&path).map_err(|e| {
-        format!(
-            "Presets and custom shortcuts are disabled. Repair or move {} and restart. {e}",
-            path.display()
+        trf(
+            "Presets and custom shortcuts are disabled. Repair or move {0} and restart. {1}",
+            &[&path.display().to_string(), &e.to_string()],
         )
     })?;
     SETTINGS.with(|s| {
         s.set((path, RefCell::new(settings)))
             .map_err(|_| "Settings already loaded".into())
+    })
+}
+
+pub(super) fn workspace() -> Option<crate::preferences::Workspace> {
+    SETTINGS.with(|s| s.get().map(|(_, p)| p.borrow().workspace))
+}
+
+pub(super) fn save_workspace(workspace: crate::preferences::Workspace) -> Result<(), String> {
+    SETTINGS.with(|s| {
+        let (path, settings) = s.get().ok_or("Settings unavailable")?;
+        let mut next = settings.borrow().clone();
+        next.workspace = workspace;
+        next.save(path)?;
+        settings.replace(next);
+        Ok(())
     })
 }
 
@@ -45,6 +60,8 @@ pub(super) unsafe fn edit_labels(edit: HMENU) -> Result<(), String> {
     });
     if let Some([undo, redo]) = keys {
         for (id, standard, key) in [(UNDO, "&Undo\tCtrl+Z", undo), (REDO, "&Redo\tCtrl+Y", redo)] {
+            // Must match the text `run` appended, or this rewrite would revert the language.
+            let standard = tr(standard);
             let label = match key {
                 Some(key) => format!("{standard}, {}", key.label()),
                 None => standard.to_owned(),
@@ -69,7 +86,7 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
         }
     }
     let Some(settings) = SETTINGS.with(|s| s.get().map(|(_, p)| p.borrow().clone())) else {
-        return menu_text(menu, MF_GRAYED, 0, "Settings unavailable");
+        return menu_text(menu, MF_GRAYED, 0, tr("Settings unavailable"));
     };
     let save = if settings.presets.len() < MAX_PRESETS {
         MF_STRING
@@ -80,7 +97,7 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
         menu,
         save,
         SAVE_PRESET,
-        "&Save current tool as preset…\tCtrl+Shift+B",
+        tr("&Save current tool as preset…\tCtrl+Shift+B"),
     )?;
     for (i, preset) in settings.presets.iter().enumerate() {
         let name = preset.name.replace('&', "&&");
@@ -90,17 +107,23 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
             format!("{}  ", i + 1)
         };
         let sub = submenu(menu, &format!("{number}{name}"))?;
+        let diameter = preset.diameter.to_string();
         let (label, amount) = if preset.tool == Tool::Smudge {
-            (format!("Smudge · {} px", preset.diameter), "Strength")
-        } else if preset.tool == Tool::FillVisible {
-            (format!("Fill visible · #{:06X}", preset.rgb), "Opacity")
-        } else {
             (
-                format!(
-                    "{:?} · #{:06X} · {} px",
-                    preset.tool, preset.rgb, preset.diameter
-                ),
-                "Opacity",
+                trf("Smudge · {0} px", &[&diameter]),
+                "Strength {0}% · softness {1}%{2}",
+            )
+        } else if preset.tool == Tool::FillVisible {
+            (
+                trf("Fill visible · #{0}", &[&format!("{:06X}", preset.rgb)]),
+                "Opacity {0}% · softness {1}%{2}",
+            )
+        } else {
+            // Other tools are named by `Debug`, which doubles as the table key.
+            let tool = format!("{:?}", preset.tool);
+            (
+                format!("{} · #{:06X} · {diameter} px", tr(&tool), preset.rgb),
+                "Opacity {0}% · softness {1}%{2}",
             )
         };
         menu_text(sub, MF_GRAYED, 0, &label)?;
@@ -108,15 +131,17 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
             sub,
             MF_GRAYED,
             0,
-            &format!(
-                "{amount} {:.0}% · softness {:.0}%{}",
-                preset.opacity * 100.,
-                preset.softness * 100.,
-                if preset.alpha_lock {
-                    " · alpha locked"
-                } else {
-                    ""
-                }
+            &trf(
+                amount,
+                &[
+                    &format!("{:.0}", preset.opacity * 100.),
+                    &format!("{:.0}", preset.softness * 100.),
+                    if preset.alpha_lock {
+                        tr(" · alpha locked")
+                    } else {
+                        ""
+                    },
+                ],
             ),
         )?;
         let first = FIRST + i * 4;
@@ -125,29 +150,35 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
         } else {
             MF_GRAYED
         };
-        menu_text(sub, flags, first, "&Apply")?;
-        menu_text(sub, MF_STRING, first + 1, "&Rename…")?;
-        menu_text(sub, MF_STRING, first + 2, "&Update from current tool…")?;
-        menu_text(sub, MF_STRING, first + 3, "&Delete…")?;
+        menu_text(sub, flags, first, tr("&Apply"))?;
+        menu_text(sub, MF_STRING, first + 1, tr("&Rename…"))?;
+        menu_text(sub, MF_STRING, first + 2, tr("&Update from current tool…"))?;
+        menu_text(sub, MF_STRING, first + 3, tr("&Delete…"))?;
     }
     menu_text(menu, MF_SEPARATOR, 0, "")?;
     menu_text(
         menu,
         MF_GRAYED,
         0,
-        "Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z always work",
+        tr("Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z always work"),
     )?;
     for (id, key, label) in [
         (SET_UNDO, settings.undo, "&Undo shortcut…"),
         (SET_REDO, settings.redo, "&Redo shortcut…"),
     ] {
+        let label = tr(label);
         let text = match key {
             Some(key) => format!("{label}\t{}", key.label()),
             None => label.into(),
         };
         menu_text(menu, MF_STRING, id, &text)?;
     }
-    menu_text(menu, MF_STRING, RESET_KEYS, "Restore &default shortcuts")
+    menu_text(
+        menu,
+        MF_STRING,
+        RESET_KEYS,
+        tr("Restore &default shortcuts"),
+    )
 }
 
 pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
@@ -156,11 +187,12 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     }
     let (path, mut next) = SETTINGS
         .with(|s| s.get().map(|(path, p)| (path.clone(), p.borrow().clone())))
-        .ok_or("Settings unavailable")?;
+        .ok_or(tr("Settings unavailable"))?;
     let rename = id >= FIRST && (id - FIRST) % 4 == 1;
     if id == SAVE_PRESET && next.presets.len() >= MAX_PRESETS {
-        return Err(format!(
-            "Delete a preset before adding more than {MAX_PRESETS}."
+        return Err(trf(
+            "Delete a preset before adding more than {0}.",
+            &[&MAX_PRESETS.to_string()],
         ));
     }
     match id {
@@ -189,6 +221,7 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                         .clone(),
                 ),
             };
+            let (title, hint) = (tr(title), tr(hint));
             loop {
                 let Some(text) = prompt(hwnd, title, hint, &initial)? else {
                     return Ok(());
@@ -238,16 +271,18 @@ pub(super) unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                     return with_editor(|e| preset.apply(e));
                 }
                 action => {
-                    let question = if action == 2 {
-                        format!("Replace “{}” with your current tool settings?", preset.name)
-                    } else {
-                        format!("Delete “{}”?", preset.name)
-                    };
-                    let wide: Vec<u16> = question.encode_utf16().chain([0]).collect();
-                    match MessageBoxW(
+                    let question = trf(
+                        if action == 2 {
+                            "Replace “{0}” with your current tool settings?"
+                        } else {
+                            "Delete “{0}”?"
+                        },
+                        &[&preset.name],
+                    );
+                    match ask(
                         hwnd,
-                        wide.as_ptr(),
-                        w!("Brush preset"),
+                        &question,
+                        tr("Brush preset"),
                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
                     ) {
                         IDYES => {}

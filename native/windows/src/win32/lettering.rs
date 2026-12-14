@@ -39,7 +39,9 @@ const FULL: &str = "The text reached the editor limit, so the last input was cut
 const CHANGED: &str = "Windows would alter characters in this lettering. Use the web editor.";
 
 type Item<'a> = (&'a str, u16, [u16; 4], u32, &'a str);
-type Choices<'a> = (&'a [String], &'a str);
+// Rows, then the complete messages for a failed listing and for no selection.
+// Whole sentences rather than a noun, because translations inflect around it.
+type Choices<'a> = (&'a [String], &'a str, &'a str);
 
 struct Target<'a> {
     source: &'a [u8],
@@ -67,17 +69,18 @@ pub(super) unsafe fn edit(
         .collect();
     let Some(index) = pick(
         hwnd,
-        "Edit lettering",
-        "&Text layers by board, bottom to top:",
-        "text layer",
+        tr("Edit lettering"),
+        tr("&Text layers by board, bottom to top:"),
         &rows,
+        tr("Windows could not list every text layer."),
+        tr("Choose a text layer."),
     )?
     else {
         return Ok(());
     };
     let target = Target {
         source,
-        layer: layers.get(index).ok_or("Choose a text layer.")?,
+        layer: layers.get(index).ok_or(tr("Choose a text layer."))?,
         index,
     };
     let text = WS_TABSTOP
@@ -85,7 +88,7 @@ pub(super) unsafe fn edit(
         | WS_VSCROLL
         | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
     let editor_template = template(
-        "Edit lettering",
+        tr("Edit lettering"),
         [420, 250],
         &[
             (
@@ -93,30 +96,36 @@ pub(super) unsafe fn edit(
                 0xffff,
                 [8, 6, 404, 10],
                 0,
-                "&Text (Ctrl+Z undo, Ctrl+Y redo):",
+                tr("&Text (Ctrl+Z undo, Ctrl+Y redo):"),
             ),
             ("RICHEDIT50W", EDITOR as u16, [8, 18, 404, 200], text, ""),
-            ("Button", UNDO as u16, [8, 228, 50, 14], WS_TABSTOP, "&Undo"),
+            (
+                "Button",
+                UNDO as u16,
+                [8, 228, 50, 14],
+                WS_TABSTOP,
+                tr("&Undo"),
+            ),
             (
                 "Button",
                 REDO as u16,
                 [62, 228, 50, 14],
                 WS_TABSTOP,
-                "&Redo",
+                tr("&Redo"),
             ),
             (
                 "Button",
                 IDOK as u16,
                 [292, 228, 64, 14],
                 WS_TABSTOP,
-                "Save &Copy…",
+                tr("Save &Copy…"),
             ),
             (
                 "Button",
                 IDCANCEL as u16,
                 [360, 228, 52, 14],
                 WS_TABSTOP,
-                "Cancel",
+                tr("Cancel"),
             ),
         ],
     );
@@ -133,8 +142,9 @@ pub(super) unsafe fn pick(
     hwnd: HWND,
     title: &str,
     heading: &str,
-    noun: &str,
     rows: &[String],
+    unlisted: &str,
+    unselected: &str,
 ) -> Result<Option<usize>, String> {
     let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
     let default = WS_TABSTOP | BS_DEFPUSHBUTTON as u32;
@@ -144,17 +154,23 @@ pub(super) unsafe fn pick(
         &[
             ("Static", 0xffff, [8, 6, 404, 10], 0, heading),
             ("ListBox", LIST as u16, [8, 18, 404, 124], list, ""),
-            ("Button", IDOK as u16, [304, 150, 52, 14], default, "&Edit…"),
+            (
+                "Button",
+                IDOK as u16,
+                [304, 150, 52, 14],
+                default,
+                tr("&Edit…"),
+            ),
             (
                 "Button",
                 IDCANCEL as u16,
                 [360, 150, 52, 14],
                 WS_TABSTOP,
-                "Cancel",
+                tr("Cancel"),
             ),
         ],
     );
-    let choices: Choices = (rows, noun);
+    let choices: Choices = (rows, unlisted, unselected);
     let param = std::ptr::from_ref(&choices) as LPARAM;
     let choice = modal(hwnd, &picker_template, Some(picker), param)?;
     Ok((choice != IDCANCEL as isize).then(|| (choice - 3) as usize))
@@ -248,22 +264,24 @@ pub(super) fn layer_row(index: usize, board_id: &str, board_name: &str, name: &s
         board_name
     };
     let name = if name.trim().is_empty() {
-        "Unnamed"
+        tr("Unnamed")
     } else {
         name
     };
     // Keep adjacent RTL names on their own sides of each separator.
-    format!(
-        "{}. Board {} · Layer {}",
-        index + 1,
-        clean(board, 20),
-        clean(name, 24)
+    trf(
+        "{0}. Board {1} · Layer {2}",
+        &[
+            &(index + 1).to_string(),
+            &clean(board, 20),
+            &clean(name, 24),
+        ],
     )
 }
 
 fn label(layer: &TextLayerInfo, index: usize) -> String {
     let row = layer_row(index, &layer.board_id, &layer.board_name, &layer.name);
-    format!("{row} · Text “{}”", clean(&layer.text, 32))
+    trf("{0} · Text “{1}”", &[&row, &clean(&layer.text, 32)])
 }
 
 unsafe extern "system" fn picker(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
@@ -271,12 +289,12 @@ unsafe extern "system" fn picker(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_INITDIALOG => {
             // The modal loop ends before the choices on pick's stack go out of scope.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, l);
-            let (rows, noun) = *(l as *const Choices);
+            let (rows, unlisted, _) = *(l as *const Choices);
             for row in rows {
                 let row = wide(row);
                 // LB_ERR and LB_ERRSPACE are both negative.
                 if SendDlgItemMessageW(hwnd, LIST, LB_ADDSTRING, 0, row.as_ptr() as LPARAM) < 0 {
-                    report(hwnd, &format!("Windows could not list every {noun}."));
+                    report(hwnd, unlisted);
                     EndDialog(hwnd, IDCANCEL as isize);
                     return 1;
                 }
@@ -295,10 +313,10 @@ unsafe extern "system" fn picker(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                     if index >= 0 {
                         // The first two positive results are reserved for IDOK and IDCANCEL.
                         EndDialog(hwnd, 3 + index);
-                    } else if let Some((_, noun)) =
+                    } else if let Some((_, _, unselected)) =
                         (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Choices).as_ref()
                     {
-                        report(hwnd, &format!("Choose a {noun}."));
+                        report(hwnd, unselected);
                     }
                 }
                 (IDCANCEL, _) => {
@@ -332,7 +350,7 @@ unsafe fn read(edit: HWND) -> Result<String, String> {
             return Editor::lettering_input(&buffer[..copied]);
         }
         if buffer.len() > 2 * LIMIT + 2 {
-            return Err("The text editor returned more text than it can hold.".into());
+            return Err(tr("The text editor returned more text than it can hold.").into());
         }
         buffer.resize(buffer.len() * 2, 0);
     }
@@ -345,9 +363,9 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
         return Err(last_error());
     }
     let target = &*(l as *const Target);
-    let title = wide(&format!(
-        "Edit lettering — {}",
-        label(target.layer, target.index)
+    let title = wide(&trf(
+        "Edit lettering — {0}",
+        &[&label(target.layer, target.index)],
     ));
     if SetWindowTextW(hwnd, title.as_ptr()) == 0 {
         return Err(last_error());
@@ -364,11 +382,11 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
     if SendMessageW(edit, EM_SETTEXTMODE, mode, 0) != 0
         || SendMessageW(edit, EM_GETTEXTMODE, 0, 0) as usize & mode != mode
     {
-        return Err("The Windows text editor could not switch to plain text.".into());
+        return Err(tr("The Windows text editor could not switch to plain text.").into());
     }
     SendMessageW(edit, EM_EXLIMITTEXT, 0, LIMIT as LPARAM);
     if SendMessageW(edit, EM_GETLIMITTEXT, 0, 0) < LIMIT as LRESULT {
-        return Err("The Windows text editor refused the 64 KiB lettering limit.".into());
+        return Err(tr("The Windows text editor refused the 64 KiB lettering limit.").into());
     }
     let original = &target.layer.text;
     let text = wide(&original.replace('\n', "\r\n"));
@@ -377,7 +395,7 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
     }
     // RichEdit stores breaks as CR and can rewrite NUL, CR and other controls.
     if read(edit)? != *original {
-        return Err(CHANGED.into());
+        return Err(tr(CHANGED).into());
     }
     // Undo must stop at the original text.
     SendMessageW(edit, EM_EMPTYUNDOBUFFER, 0, 0);
@@ -396,7 +414,7 @@ unsafe fn buttons(hwnd: HWND) {
 unsafe fn save(hwnd: HWND) -> Result<bool, String> {
     let target = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Target)
         .as_ref()
-        .ok_or("Choose a text layer.")?;
+        .ok_or(tr("Choose a text layer."))?;
     let input = read(GetDlgItem(hwnd, EDITOR))?;
     super::save_lettering(hwnd, target.source, target.layer, &input)
 }
@@ -406,10 +424,10 @@ unsafe fn cancel(hwnd: HWND) {
     let edit = GetDlgItem(hwnd, EDITOR);
     let unchanged = read(edit).is_ok_and(|text| text == target.layer.text);
     if unchanged
-        || MessageBoxW(
+        || ask(
             hwnd,
-            w!("Discard the changes to this text?"),
-            w!("Edit lettering"),
+            tr("Discard the changes to this text?"),
+            tr("Edit lettering"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) == IDYES
     {
@@ -461,7 +479,7 @@ unsafe extern "system" fn editor(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             let id = w as u16 as i32;
             match (id, (w >> 16) as u16 as u32) {
                 (EDITOR, EN_CHANGE) => buttons(hwnd),
-                (EDITOR, EN_MAXTEXT) => report(hwnd, FULL),
+                (EDITOR, EN_MAXTEXT) => report(hwnd, tr(FULL)),
                 (UNDO | REDO, BN_CLICKED) => {
                     let action = if id == UNDO { EM_UNDO } else { EM_REDO };
                     SendDlgItemMessageW(hwnd, EDITOR, action, 0, 0);

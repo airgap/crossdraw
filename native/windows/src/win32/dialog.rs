@@ -11,10 +11,12 @@ pub(super) unsafe fn prompt(
     initial: &str,
 ) -> Result<Option<String>, String> {
     if initial.encode_utf16().count() > 128 {
-        return Err("This value is too long to edit without truncation.".into());
+        return Err(tr("This value is too long to edit without truncation.").into());
     }
     let style =
         WS_CAPTION | WS_POPUP | WS_SYSMENU | (DS_MODALFRAME | DS_CENTER | DS_SETFONT) as u32;
+    // Localized coordinate instructions can wrap to four or five lines.
+    let extra = if label.chars().count() > 76 { 30 } else { 0 };
     let mut words = vec![
         style as u16,
         (style >> 16) as u16,
@@ -24,34 +26,34 @@ pub(super) unsafe fn prompt(
         0,
         0,
         242,
-        87,
+        87 + extra,
         0,
         0,
     ];
     words.extend(title.encode_utf16().chain([0, 9]));
     words.extend("Segoe UI".encode_utf16().chain([0]));
     for (class, id, rect, extra, text) in [
-        (0x82, 0xffff, [8, 6, 226, 22], 0, label),
+        (0x82, 0xffff, [8, 6, 226, 22 + extra], 0, label),
         (
             0x81,
             EDIT as u16,
-            [8, 30, 226, 15],
+            [8, 30 + extra, 226, 15],
             WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
             initial,
         ),
         (
             0x80,
             IDOK as u16,
-            [126, 60, 52, 16],
+            [126, 60 + extra, 52, 16],
             WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-            "OK",
+            tr("OK"),
         ),
         (
             0x80,
             IDCANCEL as u16,
-            [182, 60, 52, 16],
+            [182, 60 + extra, 52, 16],
             WS_TABSTOP,
-            "Cancel",
+            tr("Cancel"),
         ),
     ] {
         let style = WS_CHILD | WS_VISIBLE | extra;

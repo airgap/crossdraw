@@ -151,3 +151,109 @@ impl Editor {
         ];
     }
 }
+
+#[derive(Default)]
+pub struct Touch {
+    contacts: Vec<(u32, [i32; 2])>,
+    anchor: Option<(View, [i32; 2], f64)>,
+}
+
+impl Touch {
+    pub fn reset(&mut self) {
+        self.contacts.clear();
+        self.anchor = None;
+    }
+
+    pub fn update(
+        &mut self,
+        editor: &mut Editor,
+        size: [i32; 2],
+        id: u32,
+        down: bool,
+        position: [i32; 2],
+    ) -> bool {
+        if editor.in_contact()
+            || !(0..size[0]).contains(&position[0])
+            || !(0..size[1]).contains(&position[1])
+        {
+            self.reset();
+            return false;
+        }
+        if down {
+            if self.contacts.len() >= 2 || self.contacts.iter().any(|(key, _)| *key == id) {
+                self.reset();
+                return false;
+            }
+            self.contacts.push((id, position));
+        } else if let Some((_, previous)) = self.contacts.iter_mut().find(|(key, _)| *key == id) {
+            *previous = position;
+        } else {
+            return false;
+        }
+        let [(_, [x1, y1]), (_, [x2, y2])] = self.contacts.as_slice() else {
+            return false;
+        };
+        let midpoint = [(x1 + x2) / 2, (y1 + y2) / 2];
+        let distance = f64::from(x1 - x2).hypot(f64::from(y1 - y2));
+        if distance < 1. {
+            self.reset();
+            return false;
+        }
+        let Some((view, focus, initial)) = self.anchor else {
+            self.anchor = Some((editor.view, midpoint, distance));
+            return false;
+        };
+        // Windows reports each finger separately. Rebase both transforms on
+        // the contact pair to avoid incremental rounding and edge drift.
+        let before = editor.view;
+        editor.view = view;
+        editor.zoom(size, distance / initial, Some(focus));
+        editor.pan(size, midpoint[0] - focus[0], midpoint[1] - focus[1]);
+        before != editor.view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinch_and_pan_return_to_the_same_origin_without_an_artwork_edit() {
+        let mut editor = Editor::new(Drawing::new(64, 64).unwrap());
+        let mut gesture = Touch::default();
+        let mut send =
+            |e: &mut Editor, id, down, x| gesture.update(e, [400, 400], id, down, [x, 200]);
+        assert!(!send(&mut editor, 1, true, 150));
+        assert!(!send(&mut editor, 2, true, 250));
+        assert!(send(&mut editor, 2, false, 300));
+        assert!(send(&mut editor, 1, false, 100));
+        let page = editor.page(400, 400);
+        assert_eq!((page.x, page.y, page.width), (-200, -200, 800));
+        assert!(send(&mut editor, 1, false, 125));
+        assert!(send(&mut editor, 2, false, 325));
+        assert_eq!(editor.page(400, 400).x, -175);
+        assert!(send(&mut editor, 1, false, 150));
+        assert!(send(&mut editor, 2, false, 250));
+        assert_eq!(editor.view, View::default());
+        assert!(!editor.dirty && !editor.drawing.can_undo());
+    }
+
+    #[test]
+    fn stray_fingers_and_moves_after_cancellation_never_resume_a_gesture() {
+        let mut editor = Editor::new(Drawing::new(64, 64).unwrap());
+        let mut touch = Touch::default();
+        for (id, down, x) in [
+            (1, true, 100),
+            (2, true, 150),
+            (3, true, 130),
+            (2, false, 190),
+            (2, true, 200),
+            (1, true, 140),
+            (1, false, 401),
+            (2, false, 300),
+        ] {
+            assert!(!touch.update(&mut editor, [400, 400], id, down, [x, 150]));
+        }
+        assert_eq!(editor.view, View::default());
+    }
+}

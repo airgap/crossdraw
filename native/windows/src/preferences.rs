@@ -132,9 +132,35 @@ impl Binding {
     }
 }
 
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Dock {
+    #[default]
+    Hidden,
+    Right,
+    Bottom,
+}
+
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone, Copy)]
+pub enum Backdrop {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct Workspace {
+    pub dock: Dock,
+    pub backdrop: Backdrop,
+    pub spanish: bool,
+}
+
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences {
+    #[serde(default)]
+    pub workspace: Workspace,
     pub presets: Vec<Preset>,
     pub undo: Option<Binding>,
     pub redo: Option<Binding>,

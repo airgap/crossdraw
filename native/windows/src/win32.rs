@@ -2,7 +2,10 @@ mod clipboard;
 mod dialog;
 mod lettering;
 mod mask;
+mod panel;
 mod presets;
+mod spanish;
+mod workspace;
 use crate::editor::{
     Editor, Format, FrameAction, LayerAction, Page, Region, Sample, SelectionAction, Session,
     Shape, Tool, SHADOW_HIGHLIGHT, WARM_PHOTO_FILTER,
@@ -33,6 +36,7 @@ use windows_sys::{
         },
     },
 };
+use workspace::{dock, is_spanish};
 
 const OPEN: usize = 1;
 const SAVE: usize = 2;
@@ -292,6 +296,15 @@ const PAN_LEFT: usize = 723;
 const PAN_RIGHT: usize = 724;
 const PAN_UP: usize = 725;
 const PAN_DOWN: usize = 726;
+const VIEW_COMMANDS: [(usize, &str); 7] = [
+    (ZOOM_IN, "Zoom &in\tCtrl++"),
+    (ZOOM_OUT, "Zoom &out\tCtrl+-"),
+    (FIT, "&Fit page\tCtrl+0"),
+    (PAN_LEFT, "Pan &left\tShift+Left"),
+    (PAN_RIGHT, "Pan &right\tShift+Right"),
+    (PAN_UP, "Pan &up\tShift+Up"),
+    (PAN_DOWN, "Pan &down\tShift+Down"),
+];
 const PICK_LAYER: usize = 1000;
 const EXPORTS: [(usize, Format, &str, &str, &str); 12] = [
     (
@@ -402,6 +415,7 @@ struct Preview {
 thread_local! {
     static PREVIEW: RefCell<Option<Preview>> = const {RefCell::new(None)};
     static DRAG:Cell<Option<(i32,i32)>>=const {Cell::new(None)};
+    static TOUCH: RefCell<crate::view::Touch> = RefCell::default();
     static COLORS: Cell<[u32;16]> = const {Cell::new([0xffffff;16])};
     static HOVER: Cell<Option<(i32,i32)>> = const {Cell::new(None)};
     static PAINT_WARNED: Cell<bool> = const {Cell::new(false)};
@@ -431,8 +445,53 @@ fn last_error() -> String {
     io::Error::last_os_error().to_string()
 }
 
+fn tr(text: &str) -> &str {
+    if is_spanish() {
+        spanish::translate(text)
+    } else {
+        text
+    }
+}
+
+/// `tr` for a sentence with values. The whole template is one key, so a
+/// translation can reorder or inflect around `{0}`…`{9}`.
+fn trf(template: &str, args: &[&str]) -> String {
+    fill(tr(template), args)
+}
+
+/// Replaces `{0}`…`{9}` in a single pass, so a layer or preset name containing
+/// braces is inserted verbatim rather than expanded again. Every placeholder
+/// must have an argument; the translation tests keep templates in step.
+fn fill(template: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        match rest.as_bytes() {
+            [b'{', digit @ b'0'..=b'9', b'}', ..] => {
+                out.push_str(args[usize::from(digit - b'0')]);
+                rest = &rest[3..];
+            }
+            _ => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+// A message box whose text is chosen at run time, which `w!` literals cannot be.
+unsafe fn ask(hwnd: HWND, text: &str, caption: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let caption: Vec<u16> = caption.encode_utf16().chain([0]).collect();
+    MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), style)
+}
+
 pub fn report(hwnd: HWND, message: &str) {
-    let wide: Vec<_> = message.encode_utf16().chain([0]).collect();
+    let wide: Vec<_> = tr(message).encode_utf16().chain([0]).collect();
     unsafe {
         MessageBoxW(hwnd, wide.as_ptr(), w!("Crossdraw"), MB_OK | MB_ICONERROR);
     }
@@ -463,6 +522,7 @@ pub fn run() -> Result<(), String> {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
             return Err(last_error());
         }
+        workspace::init()?;
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
@@ -480,62 +540,64 @@ pub fn run() -> Result<(), String> {
         let edit = CreatePopupMenu();
         let tools = CreatePopupMenu();
         let layers = CreatePopupMenu();
-        if menu.is_null()
-            || file.is_null()
-            || edit.is_null()
-            || tools.is_null()
-            || layers.is_null()
-            || AppendMenuW(menu, MF_POPUP, file as usize, w!("&File")) == 0
-            || AppendMenuW(menu, MF_POPUP, edit as usize, w!("&Edit")) == 0
-            || AppendMenuW(menu, MF_POPUP, tools as usize, w!("&Tools")) == 0
-            || AppendMenuW(menu, MF_POPUP, layers as usize, w!("&Layers")) == 0
-            || AppendMenuW(layers, MF_GRAYED, 0, w!("No ink layers")) == 0
-            || AppendMenuW(tools, MF_STRING | MF_CHECKED, BRUSH, w!("&Brush\tB")) == 0
-            || AppendMenuW(tools, MF_STRING, ERASER, w!("Stroke &Eraser\tE")) == 0
-            || AppendMenuW(tools, MF_SEPARATOR, 0, null()) == 0
-            || AppendMenuW(tools, MF_STRING, COLOR, w!("Ink &color…\tC")) == 0
-            || AppendMenuW(tools, MF_STRING, SMALLER, w!("&Smaller brush\t[")) == 0
-            || AppendMenuW(tools, MF_STRING, LARGER, w!("&Larger brush\t]")) == 0
-            || AppendMenuW(file, MF_STRING, OPEN, w!("&Open…\tCtrl+O")) == 0
-            || AppendMenuW(file, MF_STRING, SAVE, w!("&Save Copy…\tCtrl+S")) == 0
-            || AppendMenuW(edit, MF_STRING, UNDO, w!("&Undo\tCtrl+Z")) == 0
-            || AppendMenuW(edit, MF_STRING, REDO, w!("&Redo\tCtrl+Y")) == 0
+        if menu.is_null() || file.is_null() || edit.is_null() || tools.is_null() || layers.is_null()
         {
             return Err(last_error());
         }
-        menu_text(edit, MF_STRING, PASTE, "&Paste PNG as layer\tCtrl+V")?;
+        // Positions in the menu bar are fixed: WM_INITMENU and refresh find
+        // submenus by index, so translation changes only the text.
+        for (popup, label) in [
+            (file, "&File"),
+            (edit, "&Edit"),
+            (tools, "&Tools"),
+            (layers, "&Layers"),
+        ] {
+            menu_text(menu, MF_POPUP, popup as usize, tr(label))?;
+        }
+        menu_text(layers, MF_GRAYED, 0, tr("No ink layers"))?;
+        menu_text(tools, MF_STRING | MF_CHECKED, BRUSH, tr("&Brush\tB"))?;
+        menu_text(tools, MF_STRING, ERASER, tr("Stroke &Eraser\tE"))?;
+        menu_text(tools, MF_SEPARATOR, 0, "")?;
+        menu_text(tools, MF_STRING, COLOR, tr("Ink &color…\tC"))?;
+        menu_text(tools, MF_STRING, SMALLER, tr("&Smaller brush\t["))?;
+        menu_text(tools, MF_STRING, LARGER, tr("&Larger brush\t]"))?;
+        menu_text(file, MF_STRING, OPEN, tr("&Open…\tCtrl+O"))?;
+        menu_text(file, MF_STRING, SAVE, tr("&Save Copy…\tCtrl+S"))?;
+        menu_text(edit, MF_STRING, UNDO, tr("&Undo\tCtrl+Z"))?;
+        menu_text(edit, MF_STRING, REDO, tr("&Redo\tCtrl+Y"))?;
+        menu_text(edit, MF_STRING, PASTE, tr("&Paste PNG as layer\tCtrl+V"))?;
         menu_text(edit, MF_SEPARATOR, 0, "")?;
         for (id, label) in LASSO_COMMANDS {
-            menu_text(edit, MF_STRING, id, label)?;
+            menu_text(edit, MF_STRING, id, tr(label))?;
         }
         menu_text(
             file,
             MF_STRING,
             PLACE,
-            "Place PNG as &new layer…\tCtrl+Shift+O",
+            tr("Place PNG as &new layer…\tCtrl+Shift+O"),
         )?;
-        menu_text(file, MF_STRING, LETTERING, "&Edit lettering in copy…")?;
-        menu_text(file, MF_STRING, MASK, "Edit vector mas&k in copy…")?;
+        menu_text(file, MF_STRING, LETTERING, tr("&Edit lettering in copy…"))?;
+        menu_text(file, MF_STRING, MASK, tr("Edit vector mas&k in copy…"))?;
         for (id, _, label, _, _) in EXPORTS {
-            menu_text(file, MF_STRING, id, label)?;
+            menu_text(file, MF_STRING, id, tr(label))?;
         }
-        menu_text(file, MF_STRING, EXIT, "E&xit\tAlt+F4")?;
+        menu_text(file, MF_STRING, EXIT, tr("E&xit\tAlt+F4"))?;
         for (id, label) in PAINT_TOOLS {
-            menu_text(tools, MF_STRING, id, label)?;
+            menu_text(tools, MF_STRING, id, tr(label))?;
             if id == FILL_VISIBLE {
                 for (title, choices) in [
                     (TOLERANCE_MENU, TOLERANCES),
                     (GAP_MENU, GAPS),
                     (EXPAND_MENU, EXPANSIONS),
                 ] {
-                    let choice = submenu(tools, title)?;
+                    let choice = submenu(tools, tr(title))?;
                     for (id, _, label) in choices {
-                        menu_text(choice, MF_STRING, id, label)?;
+                        menu_text(choice, MF_STRING, id, tr(label))?;
                     }
                 }
             }
         }
-        let transforms = submenu(menu, "T&ransform")?;
+        let transforms = submenu(menu, tr("T&ransform"))?;
         for (id, _, label) in TRANSFORMS {
             if id == 204 {
                 menu_text(transforms, MF_SEPARATOR, 0, "")?;
@@ -543,88 +605,86 @@ pub fn run() -> Result<(), String> {
                     transforms,
                     MF_GRAYED,
                     0,
-                    "Around canvas center · raster edges crop",
+                    tr("Around canvas center · raster edges crop"),
                 )?;
             }
             if id == 209 {
                 menu_text(transforms, MF_SEPARATOR, 0, "")?;
             }
-            menu_text(transforms, MF_STRING, id, label)?;
+            menu_text(transforms, MF_STRING, id, tr(label))?;
         }
-        let adjustments = submenu(menu, "Ad&justments")?;
+        let adjustments = submenu(menu, tr("Ad&justments"))?;
         for (id, _, label) in EFFECTS {
-            menu_text(adjustments, MF_STRING, id, label)?;
+            menu_text(adjustments, MF_STRING, id, tr(label))?;
         }
         menu_text(adjustments, MF_SEPARATOR, 0, "")?;
         menu_text(
             adjustments,
             MF_STRING,
             CLEAR_EFFECTS,
-            "&Remove all adjustments from layer",
+            tr("&Remove all adjustments from layer"),
         )?;
-        let animation = submenu(menu, "&Animation")?;
+        let animation = submenu(menu, tr("&Animation"))?;
         menu_text(
             animation,
             MF_GRAYED,
             0,
-            "Capture shares artwork. Playback uses saved visibility and opacity.",
+            tr("Capture shares artwork. Playback uses saved visibility and opacity."),
         )?;
         for (id, _, label) in CAPTURES {
-            menu_text(animation, MF_STRING, id, label)?;
+            menu_text(animation, MF_STRING, id, tr(label))?;
         }
         menu_text(animation, MF_SEPARATOR, 0, "")?;
-        menu_text(
-            animation,
-            MF_STRING,
-            COPY_FRAME,
-            "Make &independent copy (vector layers only)\tF8",
-        )?;
-        menu_text(animation, MF_STRING, PREVIOUS_FRAME, "Pre&vious frame\tF6")?;
-        menu_text(animation, MF_STRING, NEXT_FRAME, "&Next frame\tF7")?;
-        menu_text(animation, MF_STRING, GO_FRAME, "Edit &frame by number…")?;
-        menu_text(animation, MF_STRING, DURATION, "Frame &duration…")?;
-        menu_text(
-            animation,
-            MF_STRING,
-            RECAPTURE,
-            "&Update frame visibility and opacity from layers",
-        )?;
-        menu_text(animation, MF_STRING, EARLIER, "Move frame &earlier")?;
-        menu_text(animation, MF_STRING, LATER, "Move frame &later")?;
-        menu_text(animation, MF_STRING, DELETE_FRAME, "Dele&te current frame…")?;
+        for (id, label) in [
+            (
+                COPY_FRAME,
+                "Make &independent copy (vector layers only)\tF8",
+            ),
+            (PREVIOUS_FRAME, "Pre&vious frame\tF6"),
+            (NEXT_FRAME, "&Next frame\tF7"),
+            (GO_FRAME, "Edit &frame by number…"),
+            (DURATION, "Frame &duration…"),
+            (
+                RECAPTURE,
+                "&Update frame visibility and opacity from layers",
+            ),
+            (EARLIER, "Move frame &earlier"),
+            (LATER, "Move frame &later"),
+            (DELETE_FRAME, "Dele&te current frame…"),
+        ] {
+            menu_text(animation, MF_STRING, id, tr(label))?;
+        }
         menu_text(animation, MF_SEPARATOR, 0, "")?;
-        menu_text(animation, MF_STRING, PLAY, "&Play / stop\tSpace")?;
-        menu_text(animation, MF_STRING, CLEAR_FRAMES, "&Remove all frames…")?;
-        let presets = submenu(menu, "&Presets")?;
-        menu_text(presets, MF_GRAYED, 0, "Brush and shortcut settings")?;
-        let shapes = submenu(menu, "&Shapes")?;
+        menu_text(animation, MF_STRING, PLAY, tr("&Play / stop\tSpace"))?;
+        menu_text(
+            animation,
+            MF_STRING,
+            CLEAR_FRAMES,
+            tr("&Remove all frames…"),
+        )?;
+        let presets = submenu(menu, tr("&Presets"))?;
+        menu_text(presets, MF_GRAYED, 0, tr("Brush and shortcut settings"))?;
+        let shapes = submenu(menu, tr("&Shapes"))?;
         menu_text(
             shapes,
             MF_GRAYED,
             0,
-            "Editable outlines in the current brush color and size",
+            tr("Editable outlines in the current brush color and size"),
         )?;
         for (id, _, label, _, _) in SHAPES {
-            menu_text(shapes, MF_STRING, id, label)?;
+            menu_text(shapes, MF_STRING, id, tr(label))?;
         }
-        let view = submenu(menu, "&View")?;
-        for (id, label) in [
-            (ZOOM_IN, "Zoom &in\tCtrl++"),
-            (ZOOM_OUT, "Zoom &out\tCtrl+-"),
-            (FIT, "&Fit page\tCtrl+0"),
-            (PAN_LEFT, "Pan &left\tShift+Left"),
-            (PAN_RIGHT, "Pan &right\tShift+Right"),
-            (PAN_UP, "Pan &up\tShift+Up"),
-            (PAN_DOWN, "Pan &down\tShift+Down"),
-        ] {
-            menu_text(view, MF_STRING, id, label)?;
+        let view = submenu(menu, tr("&View"))?;
+        for (id, label) in VIEW_COMMANDS {
+            menu_text(view, MF_STRING, id, tr(label))?;
         }
         menu_text(
             view,
             MF_GRAYED,
             0,
-            "Ctrl+wheel zooms here · Middle-drag pans",
+            tr("Ctrl+wheel zooms · Middle-drag pans · Pinch or pan with two fingers"),
         )?;
+        workspace::menu(view)?;
         let dpi = GetDpiForSystem() as i32;
         let mut work = RECT::default();
         if dpi == 0
@@ -637,7 +697,7 @@ pub fn run() -> Result<(), String> {
             0,
             class.lpszClassName,
             w!("Crossdraw"),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (1100 * dpi / 96).min(work.right - work.left),
@@ -650,6 +710,8 @@ pub fn run() -> Result<(), String> {
         if hwnd.is_null() {
             return Err(last_error());
         }
+        panel::create(hwnd)?;
+        panel::layout(hwnd)?;
         refresh(hwnd);
         if let Some(warning) = with_session(|s| s.view_warning.take()) {
             report(hwnd, &warning);
@@ -672,6 +734,9 @@ pub fn run() -> Result<(), String> {
                 -1 => return Err(last_error()),
                 0 => return Ok(()),
                 _ => {
+                    if panel::pretranslate(hwnd, &msg) {
+                        continue;
+                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -682,34 +747,36 @@ pub fn run() -> Result<(), String> {
 
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
     let save = !matches!(action, OPEN | PLACE | LETTERING | MASK);
+    // Only the description before each NUL is translated; the patterns after it
+    // are what the dialog matches against.
     let (filter, ext, title) = match action {
         REGION_PNG => (
-            "PNG image (*.png)\0*.png".to_owned(),
+            format!("{}\0*.png", tr("PNG image (*.png)")),
             "png",
             "Export rectangle as PNG",
         ),
         PLACE => (
-            "PNG image (*.png)\0*.png".to_owned(),
+            format!("{}\0*.png", tr("PNG image (*.png)")),
             "png",
             "Place PNG as layer",
         ),
         LETTERING => (
-            "Crossdraw drawings (*.crow)\0*.crow".to_owned(),
+            format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
             "Choose a drawing to edit lettering",
         ),
         MASK => (
-            "Crossdraw drawings (*.crow)\0*.crow".to_owned(),
+            format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
             "Choose a drawing to switch a vector mask",
         ),
         OPEN => (
-            "Drawings (*.crow, *.psd)\0*.crow;*.psd".to_owned(),
+            format!("{}\0*.crow;*.psd", tr("Drawings (*.crow, *.psd)")),
             "crow",
             "Open drawing",
         ),
         SAVE => (
-            "Crossdraw drawings (*.crow)\0*.crow".to_owned(),
+            format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
             "Save a new copy",
         ),
@@ -726,6 +793,7 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
             )
         }
     };
+    let title = tr(title);
     let filter: Vec<u16> = filter.encode_utf16().chain([0, 0]).collect();
     let ext: Vec<u16> = ext.encode_utf16().chain([0]).collect();
     let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
@@ -755,7 +823,7 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
         return if error == 0 {
             Ok(None)
         } else {
-            Err(format!("File dialog failed ({error:#x})"))
+            Err(trf("File dialog failed ({0})", &[&format!("{error:#x}")]))
         };
     }
     let end = path
@@ -790,16 +858,17 @@ unsafe fn can_replace(hwnd: HWND, opening: bool) -> Result<bool, String> {
     if !with_editor(|e| e.dirty) {
         return Ok(true);
     }
-    match MessageBoxW(
+    let question = if opening && with_session(|s| s.recovered) {
+        "Crossdraw recovered unsaved work. Save a copy before opening the requested file? Choose No to discard recovered work, or Cancel to keep it open."
+    } else if opening {
+        "Save the current drawing before opening another file? Choose No to discard unsaved work, or Cancel to keep this drawing open."
+    } else {
+        "Save a copy before leaving this drawing? Choose No to discard unsaved work."
+    };
+    match ask(
         hwnd,
-        if opening && with_session(|s| s.recovered) {
-            w!("Crossdraw recovered unsaved work. Save a copy before opening the requested file? Choose No to discard recovered work, or Cancel to keep it open.")
-        } else if opening {
-            w!("Save the current drawing before opening another file? Choose No to discard unsaved work, or Cancel to keep this drawing open.")
-        } else {
-            w!("Save a copy before leaving this drawing? Choose No to discard unsaved work.")
-        },
-        w!("Crossdraw"),
+        tr(question),
+        "Crossdraw",
         MB_YESNOCANCEL | MB_ICONQUESTION,
     ) {
         IDYES => save_copy(hwnd),
@@ -833,7 +902,7 @@ unsafe fn choose_color(hwnd: HWND) -> Result<(), String> {
     if chosen == 0 {
         let code = CommDlgExtendedError();
         if code != 0 {
-            return Err(format!("Color dialog failed ({code:#x})"));
+            return Err(trf("Color dialog failed ({0})", &[&format!("{code:#x}")]));
         }
         return Ok(());
     }
@@ -878,24 +947,25 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
     let (selected, labels, visible, commands) = with_editor(|e| {
         let selected = e.selected_layer();
         let labels = (0..e.drawing.layer_count())
-            .map(|i| e.layer_label(i).replace('&', "&&"))
+            .map(|i| e.layer_label(i, tr).replace('&', "&&"))
             .collect::<Vec<_>>();
         let visible = selected.and_then(|i| e.drawing.layer_visible(i)) == Some(true);
         let commands =
             LAYER_COMMANDS.map(|(id, action, label)| (id, e.layer_enabled(action), label));
         (selected, labels, visible, commands)
     });
-    let header = selected.map_or("No ink layers", |i| labels[i].as_str());
+    let header = selected.map_or(tr("No ink layers"), |i| labels[i].as_str());
     menu_text(menu, MF_GRAYED, 0, header)?;
     if !with_editor(|e| e.layer_enabled(LayerAction::Pick(0))) {
-        menu_text(menu, MF_GRAYED, 0, "&Select layer")?;
+        menu_text(menu, MF_GRAYED, 0, tr("&Select layer"))?;
     } else {
-        let picker = submenu(menu, "&Select layer")?;
+        let picker = submenu(menu, tr("&Select layer"))?;
         // Long stacks would otherwise require scrolling through up to 1,024 menu rows.
         for first in (0..labels.len()).step_by(32).rev() {
             let end = (first + 32).min(labels.len());
             let group = if labels.len() > 32 {
-                submenu(picker, &format!("Layers {}–{}", first + 1, end))?
+                let range = [(first + 1).to_string(), end.to_string()];
+                submenu(picker, &trf("Layers {0}–{1}", &[&range[0], &range[1]]))?
             } else {
                 picker
             };
@@ -914,7 +984,7 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
         menu,
         if active { MF_GRAYED } else { MF_STRING },
         NEW_RASTER,
-        "&New raster layer\tCtrl+N",
+        tr("&New raster layer\tCtrl+N"),
     )?;
     let style = selected.filter(|_| !active);
     let opacity = style.and_then(|i| with_editor(|e| e.drawing.layer_opacity(i)));
@@ -930,12 +1000,19 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
             opacity.is_some_and(|a| a < 1.),
         ),
     ] {
-        menu_text(menu, if enabled { MF_STRING } else { MF_GRAYED }, id, label)?;
+        menu_text(
+            menu,
+            if enabled { MF_STRING } else { MF_GRAYED },
+            id,
+            tr(label),
+        )?;
     }
     if let Some(i) = style {
-        let blend = submenu(menu, "Blend &mode")?;
+        let blend = submenu(menu, tr("Blend &mode"))?;
         let current = with_editor(|e| e.drawing.layer_blend(i));
         for (id, mode) in BLENDS {
+            // The engine names modes only through `Debug`; those names are the table keys.
+            let name = format!("{mode:?}");
             menu_text(
                 blend,
                 if current == Some(mode) {
@@ -944,11 +1021,11 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
                     MF_STRING
                 },
                 id,
-                &format!("{mode:?}"),
+                tr(&name),
             )?;
         }
     } else {
-        menu_text(menu, MF_GRAYED, 0, "Blend &mode")?;
+        menu_text(menu, MF_GRAYED, 0, tr("Blend &mode"))?;
     }
     let raster = !active && with_editor(|e| e.paint_target().is_some());
     for (id, label, enabled) in [
@@ -958,13 +1035,23 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
         (REGION_CLEAR, "&Clear rectangle…", raster),
         (REGION_PNG, "E&xport rectangle as PNG…", style.is_some()),
     ] {
-        menu_text(menu, if enabled { MF_STRING } else { MF_GRAYED }, id, label)?;
+        menu_text(
+            menu,
+            if enabled { MF_STRING } else { MF_GRAYED },
+            id,
+            tr(label),
+        )?;
     }
-    let rectangle = "&Transform or copy rectangle";
+    let rectangle = tr("&Transform or copy rectangle");
     if raster {
         let actions = submenu(menu, rectangle)?;
         for (i, (_, label)) in REGION_ACTIONS.iter().enumerate() {
-            menu_text(actions, MF_STRING, REGION_FIRST + i, &format!("{label}…"))?;
+            menu_text(
+                actions,
+                MF_STRING,
+                REGION_FIRST + i,
+                &format!("{}…", tr(label)),
+            )?;
         }
     } else {
         menu_text(menu, MF_GRAYED, 0, rectangle)?;
@@ -979,7 +1066,7 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
         {
             return Err(last_error());
         }
-        menu_text(menu, flags, id, label)?;
+        menu_text(menu, flags, id, tr(label))?;
     }
     Ok(())
 }
@@ -996,83 +1083,112 @@ unsafe fn refresh(hwnd: HWND) {
         )
     });
     let lock = if options.alpha_lock {
-        " · alpha locked"
+        tr(" · alpha locked")
     } else {
         ""
     };
-    let opacity = options.opacity * 100.;
-    let paint = format!(
-        "{size} px · opacity {opacity:.0}% · softness {:.0}%{lock}",
-        options.softness * 100.
+    // Values are formatted exactly as before so English titles are unchanged.
+    let px = size.to_string();
+    let hex = format!("{rgb:06X}");
+    let opacity = format!("{:.0}", options.opacity * 100.);
+    let softness = format!("{:.0}", options.softness * 100.);
+    let paint = trf(
+        "{0} px · opacity {1}% · softness {2}%{3}",
+        &[&px, &opacity, &softness, lock],
     );
     let tool = match mode {
-        Tool::Brush => format!("Brush {size} px · #{rgb:06X}"),
-        Tool::StrokeEraser => "Stroke Eraser".to_owned(),
-        Tool::Paint => format!("Paint #{rgb:06X} · {paint}"),
-        Tool::PixelEraser => format!("Pixel Eraser · {paint}"),
-        Tool::Smudge => format!(
-            "Smudge {size} px · strength {opacity:.0}% · softness {:.0}%{lock}",
-            options.softness * 100.
+        Tool::Brush => trf("Brush {0} px · #{1}", &[&px, &hex]),
+        Tool::StrokeEraser => tr("Stroke Eraser").to_owned(),
+        Tool::Paint => trf("Paint #{0} · {1}", &[&hex, &paint]),
+        Tool::PixelEraser => trf("Pixel Eraser · {0}", &[&paint]),
+        Tool::Smudge => trf(
+            "Smudge {0} px · strength {1}% · softness {2}%{3}",
+            &[&px, &opacity, &softness, lock],
         ),
         Tool::Fill | Tool::FillVisible => {
-            let fill = match (mode, (tolerance, gap, expand)) {
+            let name = match (mode, (tolerance, gap, expand)) {
                 (Tool::FillVisible, (0, 0, 0)) => "Fill visible (white paper)",
                 (Tool::FillVisible, _) => "Fill visible (transparent board)",
                 _ => "Fill",
             };
-            let exact = if tolerance == 0 { " (exact)" } else { "" };
-            format!(
-                "{fill} #{rgb:06X} · opacity {opacity:.0}% · tolerance {tolerance}{exact} · gap {gap} px · expand {expand} px{lock}"
+            let exact = if tolerance == 0 { tr(" (exact)") } else { "" };
+            trf(
+                "{0} #{1} · opacity {2}% · tolerance {3}{4} · gap {5} px · expand {6} px{7}",
+                &[
+                    tr(name),
+                    &hex,
+                    &opacity,
+                    &tolerance.to_string(),
+                    exact,
+                    &gap.to_string(),
+                    &expand.to_string(),
+                    lock,
+                ],
             )
         }
     };
     let picking = with_editor(|e| e.lasso_outline().map(<[_]>::len));
     let tool = match picking {
-        Some(n) => format!(
-            "Polygon lasso · {n} point{} · {} · Esc to dismiss{lock}",
-            if n == 1 { "" } else { "s" },
-            if n < 3 {
-                "Click to add corners"
+        // Separate singular and plural sentences, since Spanish inflects more than an "s".
+        Some(n) => trf(
+            if n == 1 {
+                "Polygon lasso · {0} point · {1} · Esc to dismiss{2}"
             } else {
-                "Ctrl+C / Ctrl+X / Edit → Move"
-            }
+                "Polygon lasso · {0} points · {1} · Esc to dismiss{2}"
+            },
+            &[
+                &n.to_string(),
+                tr(if n < 3 {
+                    "Click to add corners"
+                } else {
+                    "Ctrl+C / Ctrl+X / Edit → Move"
+                }),
+                lock,
+            ],
         ),
         None => tool,
     };
     let recovered = if with_session(|s| s.recovered) {
-        " (recovered)"
+        tr(" (recovered)")
     } else {
         ""
     };
-    let mut layer = with_editor(|e| {
-        e.selected_layer()
-            .map(|i| e.layer_label(i))
-            .unwrap_or_else(|| "No ink layers".to_string())
-    });
-    if let Some(label) = with_editor(|e| {
+    let mut layer = with_editor(|e| e.selected_layer().map(|i| e.layer_label(i, tr)))
+        .unwrap_or_else(|| tr("No ink layers").to_owned());
+    if let Some((n, count, x, y, pressure)) = with_editor(|e| {
         let i = e.selected_layer()?;
         let n = e.selected_point()?;
         let (x, y, pressure) = e.drawing.layer_point(i, n)?;
-        Some(format!(
-            " · Point {}/{} ({x:.1}, {y:.1}) · {:.0}%",
-            n + 1,
-            e.drawing.layer_point_count(i),
-            pressure * 100.
-        ))
+        Some((n, e.drawing.layer_point_count(i), x, y, pressure))
     }) {
-        layer.push_str(&label);
+        layer.push_str(&trf(
+            " · Point {0}/{1} ({2}, {3}) · {4}%",
+            &[
+                &(n + 1).to_string(),
+                &count.to_string(),
+                &format!("{x:.1}"),
+                &format!("{y:.1}"),
+                &format!("{:.0}", pressure * 100.),
+            ],
+        ));
     }
     let count = with_editor(|e| e.drawing.frame_count());
     if count > 0 {
         if let Some(index) = PREVIEW.with_borrow(|p| p.as_ref().map(|v| v.index)) {
-            layer = format!("Playback {}/{count} · Space to stop", index + 1);
-        } else if let Some(frame) = with_editor(|e| e.frame_label()) {
+            layer = trf(
+                "Playback {0}/{1} · Space to stop",
+                &[&(index + 1).to_string(), &count.to_string()],
+            );
+        } else if let Some(frame) = with_editor(|e| e.frame_label(tr)) {
             layer = format!("{frame} · {layer}");
         }
     }
     let view = with_editor(|e| e.view);
     if view != crate::view::View::default() {
-        layer = format!("{:.0}% of fit · {layer}", view.zoom * 100.);
+        layer = trf(
+            "{0}% of fit · {1}",
+            &[&format!("{:.0}", view.zoom * 100.), &layer],
+        );
     }
     let title: Vec<u16> = format!(
         "{}Crossdraw{recovered} — {layer} — {tool}",
@@ -1124,6 +1240,7 @@ unsafe fn refresh(hwnd: HWND) {
             if enabled { MF_ENABLED } else { MF_GRAYED },
         );
     }
+    panel::update(hwnd);
     InvalidateRect(hwnd, null(), 0);
 }
 
@@ -1142,7 +1259,7 @@ unsafe fn advance_preview(hwnd: HWND) -> Result<(), String> {
             let Some(preview) = state else {
                 return Ok(false);
             };
-            let timeline = e.drawing.animation().ok_or("No animation")?;
+            let timeline = e.drawing.animation().ok_or(tr("No animation"))?;
             let elapsed = preview.started.elapsed().as_secs_f64() * 1000.;
             if !timeline.looping() && elapsed >= timeline.total_time() {
                 KillTimer(hwnd, TIMER);
@@ -1169,7 +1286,7 @@ unsafe fn viewport(hwnd: HWND) -> Result<[i32; 2], String> {
     if GetClientRect(hwnd, &mut rect) == 0 {
         return Err(last_error());
     }
-    Ok([rect.right, rect.bottom])
+    Ok(panel::viewport(rect.right, rect.bottom))
 }
 
 unsafe fn change_view(
@@ -1195,7 +1312,7 @@ unsafe fn start_pan(hwnd: HWND, l: LPARAM) {
     hover(hwnd, None);
     SetCapture(hwnd);
     if GetCapture() != hwnd {
-        report(hwnd, "Could not capture the mouse for panning.");
+        report(hwnd, tr("Could not capture the mouse for panning."));
         return;
     }
     DRAG.set(Some((l as i16 as i32, (l >> 16) as i16 as i32)));
@@ -1235,11 +1352,14 @@ unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
         LATER if index + 1 < count => FrameAction::Move(index + 1),
         RECAPTURE => FrameAction::Recapture,
         GO_FRAME => {
-            let label =
-                format!("Frame 1 to {count}. Edits affect every frame that shares this drawing.");
+            let last = count.to_string();
+            let label = trf(
+                "Frame 1 to {0}. Edits affect every frame that shares this drawing.",
+                &[&last],
+            );
             return dialog::edit_prompt(
                 hwnd,
-                "Edit frame",
+                tr("Edit frame"),
                 &label,
                 &(index + 1).to_string(),
                 |value| {
@@ -1248,24 +1368,25 @@ unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
                         .parse::<usize>()
                         .ok()
                         .filter(|n| (1..=count).contains(n))
-                        .ok_or_else(|| format!("Enter a frame number from 1 to {count}."))?;
+                        .ok_or_else(|| trf("Enter a frame number from 1 to {0}.", &[&last]))?;
                     edit(|e| e.frame(FrameAction::Select(number - 1)))
                 },
             );
         }
         DURATION => {
-            let label =
-                "Milliseconds (0 uses frame rate). GIF needs 20 ms or more. APNG uses whole ms.";
+            let label = tr(
+                "Milliseconds (0 uses frame rate). GIF needs 20 ms or more. APNG uses whole ms.",
+            );
             return dialog::edit_prompt(
                 hwnd,
-                "Frame duration",
+                tr("Frame duration"),
                 label,
                 &duration.to_string(),
                 |value| {
                     let ms = value
                         .trim()
                         .parse::<f64>()
-                        .map_err(|_| "Enter milliseconds between 0 and 600000.")?;
+                        .map_err(|_| tr("Enter milliseconds between 0 and 600000."))?;
                     // Leaving the effective duration alone preserves an inherited frame rate.
                     if ms == duration {
                         return Ok(());
@@ -1274,20 +1395,20 @@ unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
                 },
             );
         }
-        DELETE_FRAME if count > 1 => match MessageBoxW(
+        DELETE_FRAME if count > 1 => match ask(
             hwnd,
-            w!("Delete this frame? A drawing used only by this frame will also be removed."),
-            w!("Delete frame"),
+            tr("Delete this frame? A drawing used only by this frame will also be removed."),
+            tr("Delete frame"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) {
             IDYES => FrameAction::Delete,
             IDNO => return Ok(()),
             _ => return Err(last_error()),
         },
-        CLEAR_FRAMES => match MessageBoxW(
+        CLEAR_FRAMES => match ask(
             hwnd,
-            w!("Remove all frames? Only the current drawing will remain."),
-            w!("Remove all frames"),
+            tr("Remove all frames? Only the current drawing will remain."),
+            tr("Remove all frames"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) {
             IDYES => FrameAction::Clear,
@@ -1301,6 +1422,12 @@ unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
 
 unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     finish_pan(hwnd);
+    if (workspace::HIDE..=workspace::SPANISH).contains(&id) {
+        if with_editor(|e| e.in_contact()) {
+            return Ok(());
+        }
+        return workspace::change(hwnd, id);
+    }
     if matches!(id, ZOOM_IN..=PAN_DOWN) {
         if change_view(hwnd, |e, size| match id {
             ZOOM_IN => e.zoom(size, 2., None),
@@ -1365,8 +1492,8 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         }
         LASSO_MOVE => {
             with_editor(|e| e.lasso_target().map(drop))?;
-            let label = "Horizontal and vertical offsets in canvas pixels, such as 10, -5. The moved pixels must stay on the canvas.";
-            dialog::edit_prompt(hwnd, "Move lasso", label, "", |input| {
+            let label = tr("Horizontal and vertical offsets in canvas pixels, such as 10, -5. The moved pixels must stay on the canvas.");
+            dialog::edit_prompt(hwnd, tr("Move lasso"), label, "", |input| {
                 edit(|e| e.move_lasso(input))
             })?;
         }
@@ -1380,7 +1507,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 let source = Editor::read_input(&path)?;
                 let layers = crossdraw_engine::list_text_layers(&source)?;
                 if layers.is_empty() {
-                    return Err("No editable text layers. Choose an uncompressed .crow v3 drawing with unlocked text.".into());
+                    return Err(tr("No editable text layers. Choose an uncompressed .crow v3 drawing with unlocked text.").into());
                 }
                 lettering::edit(hwnd, &source, &layers)?;
             }
@@ -1390,7 +1517,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 let source = Editor::read_input(&path)?;
                 let layers = crossdraw_engine::list_mask_layers(&source)?;
                 if layers.is_empty() {
-                    return Err("No switchable vector masks. Choose an uncompressed .crow v3 drawing with an unlocked vector mask on a static board.".into());
+                    return Err(tr("No switchable vector masks. Choose an uncompressed .crow v3 drawing with an unlocked vector mask on a static board.").into());
                 }
                 mask::edit(hwnd, &source, &layers)?;
             }
@@ -1455,7 +1582,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                             .any(|i| !e.drawing.is_raster(i) || e.drawing.adjustment_count(i) > 0)
                 })
             {
-                match MessageBoxW(hwnd,w!("PSD exports pixel layers with adjustments applied. Animation frames and editable vector paths are omitted. Save a .crow copy to retain them. Continue?"),w!("Export layered PSD"),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2) {
+                match ask(hwnd,tr("PSD exports pixel layers with adjustments applied. Animation frames and editable vector paths are omitted. Save a .crow copy to retain them. Continue?"),tr("Export layered PSD"),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2) {
                     IDYES=>{},
                     IDNO=>return Ok(()),
                     _=>return Err(last_error()),
@@ -1478,7 +1605,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             if matches!(id, PAINT | PIXEL_ERASE | SMUDGE | FILL | FILL_VISIBLE)
                 && e.paint_target().is_none()
             {
-                return Err("Select a visible raster layer or add one with Ctrl+N.".into());
+                return Err(tr("Select a visible raster layer or add one with Ctrl+N.").into());
             }
             e.point = None;
             e.lasso = None;
@@ -1509,8 +1636,11 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 SelectionAction::Copy => "Keep the same position.",
                 _ => "Measure from the top left.",
             };
-            let label = format!("x, y, width, height in pixels ({w} × {h}). {hint}");
-            dialog::edit_prompt(hwnd, &title.replace('&', ""), &label, "", |input| {
+            let label = trf(
+                "x, y, width, height in pixels ({0} × {1}). {2}",
+                &[&w.to_string(), &h.to_string(), tr(hint)],
+            );
+            dialog::edit_prompt(hwnd, &tr(title).replace('&', ""), &label, "", |input| {
                 let region = Region::parse(input, false)?;
                 edit(|e| e.edit_selection(region.rect, action))
             })?;
@@ -1522,13 +1652,19 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             if id == RENAME {
                 let old =
                     with_editor(|e| e.drawing.layer_name(e.selected_layer()?).map(str::to_owned))
-                        .ok_or("Select a layer.")?;
-                dialog::edit_prompt(hwnd, "Rename layer", "Enter a layer name.", &old, |name| {
-                    if name == old {
-                        return Ok(());
-                    }
-                    edit(|e| e.rename(name.to_owned()))
-                })?;
+                        .ok_or(tr("Select a layer."))?;
+                dialog::edit_prompt(
+                    hwnd,
+                    tr("Rename layer"),
+                    tr("Enter a layer name."),
+                    &old,
+                    |name| {
+                        if name == old {
+                            return Ok(());
+                        }
+                        edit(|e| e.rename(name.to_owned()))
+                    },
+                )?;
             } else {
                 let (w, h) = with_editor(|e| (e.drawing.width(), e.drawing.height()));
                 let (title, fields) = match id {
@@ -1545,10 +1681,11 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                         "x, y, width, height before opacity and blending",
                     ),
                 };
-                let label = format!(
-                    "Layer pixels on a {w} × {h} canvas from top left (0, 0). Enter {fields}."
+                let label = trf(
+                    "Layer pixels on a {0} × {1} canvas from top left (0, 0). Enter {2}.",
+                    &[&w.to_string(), &h.to_string(), tr(fields)],
                 );
-                dialog::edit_prompt(hwnd, title, &label, "", |input| {
+                dialog::edit_prompt(hwnd, tr(title), &label, "", |input| {
                     let region = Region::parse(input, id == REGION_MOVE)?;
                     if id == REGION_PNG {
                         if let Some(path) = choose(hwnd, REGION_PNG)? {
@@ -1597,8 +1734,11 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             }
             let (_, kind, _, title, fields) = SHAPES[id - 700];
             let (w, h) = with_editor(|e| (e.drawing.width(), e.drawing.height()));
-            let label = format!("{fields}. Use commas and canvas pixels ({w} × {h}).");
-            dialog::edit_prompt(hwnd, title, &label, "", |input| {
+            let label = trf(
+                "{0}. Use commas and canvas pixels ({1} × {2}).",
+                &[tr(fields), &w.to_string(), &h.to_string()],
+            );
+            dialog::edit_prompt(hwnd, tr(title), &label, "", |input| {
                 edit(|e| e.construct(kind, input))
             })?;
         }
@@ -1659,40 +1799,74 @@ unsafe fn lasso_pointer(hwnd: HWND, id: u32) -> Result<(), String> {
     result
 }
 
+unsafe fn touch(hwnd: HWND, msg: u32, info: &POINTER_INFO) -> Result<(), String> {
+    let required = POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE;
+    if msg == WM_POINTERUP || info.pointerFlags & (required | POINTER_FLAG_CANCELED) != required {
+        TOUCH.with_borrow_mut(crate::view::Touch::reset);
+        return Ok(());
+    }
+    let mut pos = info.ptPixelLocation;
+    if ScreenToClient(hwnd, &mut pos) == 0 {
+        TOUCH.with_borrow_mut(crate::view::Touch::reset);
+        return Err(last_error());
+    }
+    let size = viewport(hwnd)?;
+    let moved = with_editor(|e| {
+        TOUCH.with_borrow_mut(|t| {
+            t.update(
+                e,
+                size,
+                info.pointerId,
+                msg == WM_POINTERDOWN,
+                [pos.x, pos.y],
+            )
+        })
+    });
+    if moved {
+        hover(hwnd, None);
+        refresh(hwnd);
+        if with_editor(|e| e.dirty) && SetTimer(hwnd, VIEW_TIMER, 180, None) == 0 {
+            return Err(last_error());
+        }
+    }
+    Ok(())
+}
+
 unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
     let down = msg == WM_POINTERDOWN;
     let up = msg == WM_POINTERUP;
+    let mut info = POINTER_INFO::default();
+    if GetPointerInfo(id, &mut info) == 0 {
+        TOUCH.with_borrow_mut(crate::view::Touch::reset);
+        return Err(last_error());
+    }
+    if info.pointerType == PT_TOUCH {
+        return touch(hwnd, msg, &info);
+    }
+    if down || info.pointerType == PT_PEN {
+        TOUCH.with_borrow_mut(crate::view::Touch::reset);
+    }
     if down && with_editor(|e| e.lasso.is_some() && !e.in_contact()) {
         hover(hwnd, None);
         return lasso_pointer(hwnd, id);
     }
     if !down && !with_editor(|e| e.owns(id)) {
-        if !up && !with_editor(|e| e.in_contact()) {
-            let mut info = POINTER_INFO::default();
-            if GetPointerInfo(id, &mut info) != 0 && info.pointerType == PT_PEN {
-                let mut point = info.ptPixelLocation;
-                let flags = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CANCELED;
-                if info.pointerFlags & flags == POINTER_FLAG_INRANGE
-                    && ScreenToClient(hwnd, &mut point) != 0
-                {
-                    hover(hwnd, Some((point.x, point.y)));
-                } else {
-                    hover(hwnd, None);
-                }
+        if !up && !with_editor(|e| e.in_contact()) && info.pointerType == PT_PEN {
+            let mut point = info.ptPixelLocation;
+            let flags = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CANCELED;
+            if info.pointerFlags & flags == POINTER_FLAG_INRANGE
+                && ScreenToClient(hwnd, &mut point) != 0
+            {
+                hover(hwnd, Some((point.x, point.y)));
+            } else {
+                hover(hwnd, None);
             }
         }
         return Ok(());
     }
     hover(hwnd, None);
-    let mut info = POINTER_INFO::default();
-    if GetPointerInfo(id, &mut info) == 0 {
-        return Err(last_error());
-    }
-    let mut rect = RECT::default();
-    if GetClientRect(hwnd, &mut rect) == 0 {
-        return Err(last_error());
-    }
-    let page = with_editor(|e| e.page(rect.right, rect.bottom));
+    let [width, height] = viewport(hwnd)?;
+    let page = with_editor(|e| e.page(width, height));
     let mut samples = Vec::new();
     let mut record =
         |p: &POINTER_INFO, pressure: Option<u32>, pen_flags: u32| -> Result<(), String> {
@@ -1719,7 +1893,7 @@ unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
                 return Err(last_error());
             }
             if count == 0 || count as usize > pens.len() {
-                return Err("Incomplete pen history".into());
+                return Err(tr("Incomplete pen history").into());
             }
             for p in &pens[..count as usize] {
                 record(
@@ -1866,6 +2040,20 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let id = (w & 0xffff) as u32;
+    if matches!(
+        msg,
+        WM_SIZE
+            | WM_KILLFOCUS
+            | WM_CANCELMODE
+            | WM_POINTERCAPTURECHANGED
+            | WM_LBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_MOUSEWHEEL
+            | WM_COMMAND
+            | WM_KEYDOWN
+    ) {
+        TOUCH.with_borrow_mut(crate::view::Touch::reset);
+    }
     // Mouse capture during a pan must exclude simultaneous pen or button strokes.
     if DRAG.get().is_some()
         && matches!(
@@ -1881,6 +2069,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     }
     if msg == WM_KILLFOCUS {
         stop_preview(hwnd);
+    }
+    if matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_POINTERDOWN) && GetFocus() != hwnd {
+        SetFocus(hwnd);
     }
     match msg {
         WM_MBUTTONDOWN => start_pan(hwnd, l),
@@ -1973,11 +2164,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 return 0;
             }
             hover(hwnd, None);
-            let mut rect = RECT::default();
-            if GetClientRect(hwnd, &mut rect) == 0 {
-                report(hwnd, &last_error());
-                return 0;
-            }
+            let [width, height] = match viewport(hwnd) {
+                Ok(size) => size,
+                Err(error) => {
+                    report(hwnd, &error);
+                    return 0;
+                }
+            };
             let sample = Sample {
                 x: l as i16 as i32,
                 y: (l >> 16) as i16 as i32,
@@ -1991,7 +2184,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     MOUSE,
                     msg == WM_LBUTTONDOWN,
                     msg == WM_LBUTTONUP,
-                    &e.page(rect.right, rect.bottom),
+                    &e.page(width, height),
                     &[sample],
                 )
             });
@@ -2000,7 +2193,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     SetCapture(hwnd);
                     if GetCapture() != hwnd {
                         with_editor(Editor::cancel);
-                        report(hwnd, "Could not capture mouse input.");
+                        report(hwnd, tr("Could not capture mouse input."));
                     }
                 }
                 InvalidateRect(hwnd, null(), 0);
@@ -2042,6 +2235,18 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             if GetCapture() == hwnd {
                 ReleaseCapture();
             }
+            if msg == WM_SIZE {
+                if let Err(error) = panel::layout(hwnd) {
+                    report(hwnd, &error);
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+            return DefWindowProcW(hwnd, msg, w, l);
+        }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+            if let Err(error) = workspace::contrast().and_then(|()| panel::layout(hwnd)) {
+                report(hwnd, &error);
+            }
             InvalidateRect(hwnd, null(), 0);
             return DefWindowProcW(hwnd, msg, w, l);
         }
@@ -2056,6 +2261,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 r.bottom - r.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
+            if let Err(error) = panel::layout(hwnd) {
+                report(hwnd, &error);
+            }
         }
         WM_INITMENUPOPUP if w as HMENU == GetSubMenu(GetMenu(hwnd), 7) => {
             if let Err(error) = presets::menu(w as HMENU) {
@@ -2068,6 +2276,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_INITMENU => {
+            workspace::checks(w as HMENU);
             if let Err(error) = presets::edit_labels(GetSubMenu(w as HMENU, 1)) {
                 report(hwnd, &error);
             }
@@ -2194,6 +2403,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             let action = if msg == WM_CLOSE {
                 EXIT
             } else if msg == WM_COMMAND {
+                if l != 0 && (w >> 16 != BN_CLICKED as usize || with_editor(|e| e.in_contact())) {
+                    return 0;
+                }
                 id as usize
             } else {
                 let Some(cmd) = shortcut(
@@ -2216,10 +2428,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     cmd
                 }
             };
+            let origin = GetFocus();
             if let Err(e) = command(hwnd, action) {
                 refresh(hwnd);
                 report(hwnd, &e);
             }
+            // A native dialog can restore focus to its owner instead of
+            // the initiating button. Keep Tab traversal at the same place.
+            if origin != hwnd
+                && GetFocus() == hwnd
+                && IsChild(hwnd, origin) != 0
+                && IsWindowEnabled(origin) != 0
+                && IsWindowVisible(origin) != 0
+            {
+                SetFocus(origin);
+            }
+        }
+        WM_SETFOCUS => {
+            InvalidateRect(hwnd, null(), 0);
+            return DefWindowProcW(hwnd, msg, w, l);
         }
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
@@ -2227,7 +2454,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             let dc = BeginPaint(hwnd, &mut ps);
             let mut r = RECT::default();
             GetClientRect(hwnd, &mut r);
-            FillRect(dc, &r, GetSysColorBrush(COLOR_APPWORKSPACE));
+            let [width, height] = panel::viewport(r.right, r.bottom);
+            if width != r.right || height != r.bottom {
+                FillRect(dc, &r, GetSysColorBrush(COLOR_BTNFACE));
+                panel::highlight(dc);
+                r.right = width;
+                r.bottom = height;
+                IntersectClipRect(dc, 0, 0, width, height);
+            }
+            workspace::fill(dc, &r);
             let result = with_editor(|e| {
                 let page = e.page(r.right, r.bottom);
                 let bounds = RECT {
@@ -2324,13 +2559,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     rendered
                 }
             });
+            panel::focus_cue(hwnd, dc, r);
             EndPaint(hwnd, &ps);
             if (result == 0 || result == GDI_ERROR) && !PAINT_WARNED.with(|flag| flag.replace(true))
             {
-                report(hwnd, "Could not display the drawing.");
+                report(hwnd, tr("Could not display the drawing."));
             }
         }
-        WM_DESTROY => PostQuitMessage(0),
+        WM_DESTROY => {
+            panel::destroy(hwnd);
+            PostQuitMessage(0);
+        }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
     0
