@@ -90,18 +90,7 @@ export function parseICCProfileData(data: ArrayBuffer): ICCProfileData {
     tags.set(sig, { offset, length })
   }
 
-  // Description
-  let description = `ICC ${colorSpace} (${deviceClass})`
-  const descTag = tags.get('desc')
-  if (descTag && descTag.offset + 12 < bytes.length) {
-    const off = descTag.offset + 8
-    if (off + 4 <= bytes.length) {
-      const asciiLen = view.getUint32(off)
-      if (asciiLen > 0 && off + 4 + asciiLen <= bytes.length) {
-        description = new TextDecoder('ascii').decode(bytes.slice(off + 4, off + 4 + asciiLen - 1))
-      }
-    }
-  }
+  const description = readDescription(bytes, tags.get('desc')) ?? `ICC ${colorSpace} (${deviceClass})`
 
   // Matrix & TRC
   let matrix: number[] | undefined
@@ -252,6 +241,92 @@ export const ADOBE_RGB_PROFILE: ICCProfileData = {
 
 function readTag(bytes: Uint8Array, offset: number): string {
   return String.fromCharCode(bytes[offset]!, bytes[offset + 1]!, bytes[offset + 2]!, bytes[offset + 3]!)
+}
+
+/**
+ * Read a v2 textDescriptionType or v4 multiLocalizedUnicodeType description.
+ * Returns null for absent or malformed tags because a damaged description
+ * should not stop the profile from being used for conversion.
+ */
+function readDescription(bytes: Uint8Array, tag: { offset: number; length: number } | undefined): string | null {
+  if (!tag || tag.length < 12 || tag.offset + tag.length > bytes.length) return null
+  // Views are bounded to the tag so declared inner lengths cannot read into neighbouring tags.
+  const view = new DataView(bytes.buffer, bytes.byteOffset + tag.offset, tag.length)
+  const type = readTag(bytes, tag.offset)
+  if (type === 'desc') return readTextDescription(view)
+  if (type === 'mluc') return readMultiLocalizedUnicode(view)
+  return null
+}
+
+function readTextDescription(view: DataView): string | null {
+  const asciiCount = view.getUint32(8)
+  const asciiEnd = 12 + asciiCount
+  if (asciiCount > 4096 || asciiEnd > view.byteLength) return null
+  const ascii = decodeAscii(view, 12, asciiCount)
+  if (ascii !== null) return ascii
+  if (asciiEnd + 8 > view.byteLength) return null
+  const unicodeBytes = view.getUint32(asciiEnd + 4) * 2
+  if (unicodeBytes > 8192 || asciiEnd + 8 + unicodeBytes > view.byteLength) return null
+  return decodeUtf16BE(view, asciiEnd + 8, unicodeBytes)
+}
+
+function readMultiLocalizedUnicode(view: DataView): string | null {
+  if (view.byteLength < 16) return null
+  const count = view.getUint32(8)
+  const recordSize = view.getUint32(12)
+  // Overlapping records can repeatedly reference a long name. Bound the decoding work.
+  if (count > 1024 || recordSize < 12) return null
+  const tableEnd = 16 + count * recordSize
+  if (tableEnd > view.byteLength) return null
+
+  let english: string | null = null
+  let first: string | null = null
+  for (let i = 0; i < count; i++) {
+    const rec = 16 + i * recordSize
+    const length = view.getUint32(rec + 4)
+    const offset = view.getUint32(rec + 8)
+    if (length > 8192 || length % 2 !== 0 || offset < tableEnd || offset + length > view.byteLength) continue
+    const text = decodeUtf16BE(view, offset, length)
+    if (text === null) continue
+    const lang = String.fromCharCode(view.getUint8(rec), view.getUint8(rec + 1))
+    const country = String.fromCharCode(view.getUint8(rec + 2), view.getUint8(rec + 3))
+    if (lang === 'en' && country === 'US') return text
+    if (lang === 'en') english ??= text
+    first ??= text
+  }
+  return english ?? first
+}
+
+function decodeAscii(view: DataView, start: number, length: number): string | null {
+  let text = ''
+  for (let i = start; i < start + length; i++) {
+    const b = view.getUint8(i)
+    if (b === 0) break
+    if (b < 0x20 || b >= 0x7f) return null
+    text += String.fromCharCode(b)
+  }
+  return text.length > 0 ? text : null
+}
+
+function decodeUtf16BE(view: DataView, start: number, byteLength: number): string | null {
+  let text = ''
+  const end = start + byteLength
+  for (let i = start; i < end; i += 2) {
+    const unit = view.getUint16(i)
+    if (unit === 0) break
+    if (unit < 0x20 || (unit >= 0x7f && unit <= 0x9f)) return null
+    if (unit >= 0xdc00 && unit <= 0xdfff) return null
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 4 > end) return null
+      const low = view.getUint16(i + 2)
+      if (low < 0xdc00 || low > 0xdfff) return null
+      text += String.fromCharCode(unit, low)
+      i += 2
+      continue
+    }
+    text += String.fromCharCode(unit)
+  }
+  return text.length > 0 ? text : null
 }
 
 function readXYZTag(
