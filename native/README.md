@@ -22,6 +22,8 @@ Try the [animation fixture](fixtures/animation.crow). The first frame holds for 
 
 Capture accepts 20 to 600,000 ms. GIF export rounds to 10 ms and uses white paper. The timeline allows 512 frames and 8,192 overrides. Each capture uses two overrides per layer. Undo retains at most 2 MiB of timeline data. GIF export caps the total area at 268,435,456 pixels.
 
+Timeline PDF exports each frame as a separate page in playback order, including the captured visibility and opacity. The ordinary PDF command exports the current source drawing. Each page uses the project resolution or 72 dpi when unspecified.
+
 Use transparent PNG, lossless WebP or TIFF to keep alpha. Standard PNG, JPEG and single-frame GIF include white paper. SVG and PDF retain vector outlines and embed raster layers. A layered PSD copy converts each ink stroke to a separate pixel layer. Save the editable .crow first. The reader supports a subset of 8-bit RGB files, including raw, RLE and ZIP channels. It refuses groups, masks, unsupported profiles, effects and extra channels.
 
 The preview retains up to 1,024 edits, 65,536 stored points and 16 MiB of retained raster changes in the undo stack. Combined full-canvas RGBA layers must fit 8 MiB. At 1024 × 768 that allows two paint layers. The same limit applies to all layers when making a PSD copy. The preview refuses extra boards and unfamiliar properties. Keep originals in the existing editor. Browser renderers can interpolate the same width profile differently.

@@ -82,6 +82,8 @@ public final class InputProbe extends Instrumentation {
                 && es.getString(R.string.layer_hidden, "Ink 1").equals("Oculta · Ink 1")
                 && es.getString(R.string.percentage, es.getString(R.string.layer_opacity), 35)
                     .equals("Opacidad de la capa 35%"), "Spanish resource selection failed");
+            check(MainActivity.documentIntent(es, MainActivity.PNG + MainActivity.Output.PAGES.ordinal())
+                .getStringExtra(Intent.EXTRA_TITLE).equals("Cuadros.pdf"), "Wrong Spanish timeline PDF filename");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -126,7 +128,7 @@ public final class InputProbe extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 ProviderProbe.run(getTargetContext());
                 report.putString("provider", "PASS copy, byte verification, reopen, original and alias protection");
-                report.putString("exports", "PASS ten formats, PNG/WebP transparency, SVG geometry, PSD layers, MIME, names, provider readback");
+                report.putString("exports", "PASS eleven exports, PNG/WebP transparency, SVG geometry, PSD layers, timeline PDF pages, MIME, names, provider readback");
             }
             layers();
             if (android.os.Build.VERSION.SDK_INT >= 29) {

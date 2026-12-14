@@ -151,6 +151,12 @@ final class CelProbe {
         }
         try (InkEngine editor = new InkEngine()) {
             try {
+                editor.exportImage("pages");
+                throw new AssertionError("Timeline PDF exported without frames");
+            } catch (IOException expected) {
+                check(editor.frameCount() == 0, "Rejected PDF changed the timeline");
+            }
+            try {
                 editor.checkAnimatedGif();
                 throw new AssertionError("Missing timeline passed GIF preflight");
             } catch (IOException expected) {

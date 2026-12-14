@@ -102,6 +102,13 @@ pub(super) fn controls(
         })
         .into_element()
         .tooltip("Edit a new, independent copy of this frame. Requires vector layers only.");
+    let pages = editor.clone();
+    let save_pages = choose.clone();
+    let export_pdf = button("Timeline PDF…")
+        .disabled(disabled(count == 0))
+        .on_click(move || pages.choose(FileAction::Write(Format::TimelinePdf), true, &*save_pages))
+        .into_element()
+        .tooltip("Export one page per frame with its captured visibility and opacity");
     let export = editor.clone();
     let export_gif = button("Export GIF…")
         .disabled(disabled(count == 0))
@@ -142,6 +149,7 @@ pub(super) fn controls(
                 .disabled(disabled(false))
                 .on_click(move || live.set(Some(Mode::Frames(None)))),
             export_gif,
+            export_pdf,
         ))
     } else {
         let capture = editor.clone();
@@ -193,6 +201,7 @@ pub(super) fn controls(
             button("Manage")
                 .disabled(disabled(count == 0))
                 .on_click(move || manage.set(Some(Mode::FrameSettings))),
+            export_pdf,
         ))
     };
     bar.style(toolbar_style)

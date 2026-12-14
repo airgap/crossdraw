@@ -170,6 +170,7 @@ pub enum Format {
     Webp,
     Tiff,
     Pdf,
+    TimelinePdf,
     Psd,
 }
 
@@ -776,6 +777,7 @@ impl Editor {
             Format::Webp => self.drawing.webp()?,
             Format::Tiff => self.drawing.tiff()?,
             Format::Pdf => self.drawing.pdf()?,
+            Format::TimelinePdf => self.drawing.animation_pdf()?,
             Format::Psd => self.drawing.encode_psd()?,
         };
         // A failed save must never truncate a previous drawing.
@@ -1137,6 +1139,51 @@ mod tests {
         assert!(e.frame(Copy).is_err());
         assert_eq!(e.drawing.revision(), before);
         assert_eq!(e.drawing.frame_count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn timeline_pdf_keeps_every_cel_and_never_replaces_an_existing_file() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let pdf = dir.0.join("frames.pdf");
+        assert!(s.editor.write(&pdf, Format::TimelinePdf).is_err());
+        assert!(!pdf.exists());
+        s.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(14, 1024)]))?;
+        s.edit(|e| e.frame(FrameAction::Capture(100)))?;
+        s.edit(|e| e.frame(FrameAction::Copy))?;
+        s.edit(|e| e.pointer(2, true, true, &e.page(64, 64), &[sample(42, 1024)]))?;
+        s.edit(|e| e.frame(FrameAction::Select(0)))?;
+        let revision = s.editor.drawing.revision();
+        s.editor.write(&pdf, Format::TimelinePdf)?;
+        let bytes = std::fs::read(&pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert_eq!(bytes, s.editor.drawing.animation_pdf()?);
+        assert_ne!(bytes, s.editor.drawing.pdf()?);
+        let page = b"/Type /Page ";
+        assert_eq!(bytes.windows(page.len()).filter(|w| *w == page).count(), 2);
+        assert_eq!(s.editor.drawing.revision(), revision);
+        assert!(s.editor.dirty);
+        assert!(s
+            .recovery
+            .restore()?
+            .unwrap()
+            .matches_project(&s.editor.drawing));
+        let project = dir.0.join("frames.crow");
+        s.save_copy(&project)?;
+        let reopened = Editor::read(&project)?;
+        assert_eq!(reopened.drawing.animation_pdf()?, bytes);
+        let copy = dir.0.join("copy.pdf");
+        reopened.write(&copy, Format::TimelinePdf)?;
+        assert_eq!(std::fs::read(copy).unwrap(), bytes);
+        assert!(!reopened.dirty);
+        assert!(!s.editor.dirty);
+        assert!(s.recovery.restore()?.is_none());
+        s.edit(|e| e.frame(FrameAction::Delete))?;
+        assert!(s.editor.write(&pdf, Format::TimelinePdf).is_err());
+        assert_eq!(std::fs::read(pdf).unwrap(), bytes);
+        assert!(s.editor.dirty);
+        assert_eq!(s.recovery.restore()?.unwrap().frame_count(), 1);
         Ok(())
     }
 

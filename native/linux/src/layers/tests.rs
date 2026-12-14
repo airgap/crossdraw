@@ -1243,3 +1243,82 @@ fn blank_frame_timing_can_be_fixed_before_opening_a_gif_export_dialog() {
     assert_eq!(e.drawing.borrow().frame_count(), 0);
     assert!(disabled(&mut h, "Manage"));
 }
+
+#[test]
+fn timeline_pdf_uses_every_frame_and_keeps_draft_history_and_clean_state() {
+    let (dir, e) = test_editor(overlap());
+    let request = Rc::new(std::cell::Cell::new(None));
+    let chosen = request.clone();
+    let editor = e.clone();
+    let mut h = Harness::new(Size { w: 640., h: 400. }, 1., move || {
+        view(
+            editor,
+            Rc::new(move |action| chosen.set(Some(action))),
+            || panic!("unexpected quit"),
+        )
+    });
+    h.frame();
+    click(&mut h, "Frames");
+    assert!(disabled(&mut h, "Timeline PDF…"));
+    click(&mut h, "Timeline PDF…");
+    assert!(request.get().is_none());
+    let pdf = FileAction::Write(Format::TimelinePdf);
+    let missing = dir.path().join("Missing.pdf");
+    e.chosen(pdf, Ok(Some(missing.clone())));
+    assert!(!missing.exists());
+    assert!(e.message.peek().contains("Export failed"));
+    assert!(!e.dirty.get());
+    click(&mut h, "Capture");
+    click(&mut h, "Copy ink");
+    let paper = e.paper.get();
+    h.click(Point {
+        x: paper.x + paper.w * 0.3,
+        y: paper.y + paper.h * 0.7,
+    });
+    h.frame();
+    let original = e.drawing.borrow().frame_pixels(0).unwrap();
+    let copy = e.drawing.borrow().frame_pixels(1).unwrap();
+    assert!(original != copy);
+    click(&mut h, "Frames");
+    click(&mut h, "Preview");
+    click(&mut h, "Timeline PDF…");
+    assert!(request.take() == Some(pdf));
+    assert!(e.busy.peek());
+    assert!(disabled(&mut h, "Timeline PDF…"));
+    let before = e.drawing.borrow().revision();
+    let path = dir.path().join("Exposure");
+    e.chosen(pdf, Ok(Some(path.clone())));
+    h.frame();
+    assert!(!e.busy.peek());
+    let bytes = std::fs::read(path.with_extension("pdf")).unwrap();
+    assert!(bytes == e.drawing.borrow().animation_pdf().unwrap());
+    assert!(bytes.windows(8).any(|s| s == b"/Count 2"));
+    assert!(bytes != e.drawing.borrow().pdf().unwrap());
+    assert_eq!(Format::TimelinePdf.glob(), "*.[pP][dD][fF]");
+    assert!(e.dirty.get());
+    assert!(
+        e.recovery
+            .borrow_mut()
+            .restore()
+            .unwrap()
+            .unwrap()
+            .matches_project(&e.drawing.borrow())
+    );
+    assert_eq!(before, e.drawing.borrow().revision());
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == original);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == copy);
+    e.chosen(
+        FileAction::Write(Format::Crow),
+        Ok(Some(dir.path().join("Exposure.crow"))),
+    );
+    h.frame();
+    assert!(!e.dirty.get());
+    click(&mut h, "Timeline PDF…");
+    assert!(request.take() == Some(pdf));
+    e.chosen(pdf, Ok(Some(dir.path().join("Saved.pdf"))));
+    assert!(std::fs::read(dir.path().join("Saved.pdf")).unwrap() == bytes);
+    assert!(!e.dirty.get());
+    assert!(e.recovery.borrow_mut().restore().unwrap().is_none());
+}

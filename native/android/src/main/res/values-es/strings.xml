@@ -197,4 +197,6 @@
     <string name="delete_frame_prompt">¿Eliminar el cuadro %1$d? Si ningún otro cuadro usa este dibujo, también se eliminará el dibujo.</string>
     <string name="frame_overrides">La vista previa usa ajustes guardados. Actualizar guarda la visibilidad y la opacidad de las capas originales del dibujo en vista previa. Capturar añade un cuadro del dibujo abierto en el lienzo.</string>
     <string name="frame_duration">Duración del cuadro en vista previa (ms)</string>
+    <string name="format_pages">PDF · Una página por cuadro</string>
+    <string name="export_pages">Cuadros.pdf</string>
 </resources>

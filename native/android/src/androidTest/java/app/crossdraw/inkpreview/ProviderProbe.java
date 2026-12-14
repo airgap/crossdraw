@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.pdf.PdfRenderer;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.net.Uri;
@@ -92,6 +93,23 @@ final class ProviderProbe extends ContentProvider {
         }
     }
 
+    private static void checkPages(File target) throws IOException {
+        try (PdfRenderer pdf = new PdfRenderer(ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY))) {
+            if (pdf.getPageCount() != 2) throw new AssertionError("Timeline PDF page count");
+            for (int i = 0; i < pdf.getPageCount(); i++) {
+                try (PdfRenderer.Page page = pdf.openPage(i)) {
+                    if (page.getWidth() != 64 || page.getHeight() != 48) throw new AssertionError("Timeline PDF size");
+                    Bitmap paper = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888);
+                    page.render(paper, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    int color = i == 0 ? 0xffc54437 : 0xffffffff;
+                    if (paper.getPixel(10, 10) != color || paper.getPixel(63, 47) != 0xffffffff) {
+                        throw new AssertionError("Timeline PDF frame visibility or color on page " + (i + 1));
+                    }
+                }
+            }
+        }
+    }
+
     private static void rasterExports(Context context, ContentResolver resolver, File target) throws IOException {
         Uri document = Uri.parse("content://app.crossdraw.inkpreview.probe/exports");
         try (InkEngine editor = new InkEngine(); InkEngine copy = new InkEngine()) {
@@ -116,8 +134,8 @@ final class ProviderProbe extends ContentProvider {
             editor.beginRaster(layer, 10, 10, 1, false, 0, 1, false);
             if (!editor.end()) throw new AssertionError("Paint not committed");
             String[] types = {"image/png", "image/svg+xml", "image/png", "image/vnd.adobe.photoshop",
-                "application/pdf", "image/jpeg", "image/webp", "image/tiff", "image/gif", "image/gif"};
-            String[] endings = {".png", ".svg", ".png", ".psd", ".pdf", ".jpg", ".webp", ".tiff", ".gif", ".gif"};
+                "application/pdf", "image/jpeg", "image/webp", "image/tiff", "image/gif", "image/gif", "application/pdf"};
+            String[] endings = {".png", ".svg", ".png", ".psd", ".pdf", ".jpg", ".webp", ".tiff", ".gif", ".gif", ".pdf"};
             for (MainActivity.Output format : MainActivity.Output.values()) {
                 if (format == MainActivity.Output.ANIMATION) {
                     editor.captureFrame(120);
@@ -137,6 +155,12 @@ final class ProviderProbe extends ContentProvider {
                 if (saved.length == 0 || !Arrays.equals(saved, bytes)) throw new AssertionError("Bad " + format);
                 if (!Arrays.equals(saved, MainActivity.exportCopy(editor.encode(), format))) {
                     throw new AssertionError("Export snapshot differs from provider copy " + format);
+                }
+                if (format == MainActivity.Output.PAGES) {
+                    if (!context.getString(R.string.export_pages).equals(intent.getStringExtra(Intent.EXTRA_TITLE))) {
+                        throw new AssertionError("Wrong timeline PDF name");
+                    }
+                    checkPages(target);
                 }
                 if (format == MainActivity.Output.PSD) {
                     copy.decode(saved);

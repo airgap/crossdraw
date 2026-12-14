@@ -64,7 +64,8 @@ public class MainActivity extends Activity {
         WEBP(R.string.format_webp, "image/webp", "webp"),
         TIFF(R.string.format_tiff, "image/tiff", "tiff"),
         GIF(R.string.format_gif, "image/gif", "gif"),
-        ANIMATION(R.string.format_animation, "image/gif", "animation");
+        ANIMATION(R.string.format_animation, "image/gif", "animation"),
+        PAGES(R.string.format_pages, "application/pdf", "pages");
 
         final int label;
         final String mime, format;
@@ -417,7 +418,7 @@ public class MainActivity extends Activity {
         String[] labels = new String[outputs.length];
         for (int i = 0; i < labels.length; i++) labels[i] = getString(outputs[i].label);
         new AlertDialog.Builder(this).setTitle(R.string.export_drawing).setItems(labels, (dialog, choice) -> {
-            if (outputs[choice] == Output.ANIMATION && engine.frameCount() == 0) {
+            if ((outputs[choice] == Output.ANIMATION || outputs[choice] == Output.PAGES) && engine.frameCount() == 0) {
                 Toast.makeText(this, R.string.capture_first, Toast.LENGTH_LONG).show();
             } else if (outputs[choice] == Output.ANIMATION) {
                 try {
@@ -878,6 +879,7 @@ public class MainActivity extends Activity {
         String file = switch (output) {
             case ALPHA -> context.getString(R.string.export_transparent);
             case ANIMATION -> context.getString(R.string.export_animation);
+            case PAGES -> context.getString(R.string.export_pages);
             default -> context.getString(R.string.export_file, output.format);
         };
         return intent.setType(output.mime).putExtra(Intent.EXTRA_TITLE, file);

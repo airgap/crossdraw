@@ -19,7 +19,7 @@ const MAX_GIF_PIXELS: u64 = 1 << 28;
 // Project strings longer than this are rejected by the .crow reader.
 const MAX_TEXT: usize = 128;
 const INVALID: &str = "Invalid animation timeline";
-const MISSING: &str = "Select an existing frame";
+pub(super) const MISSING: &str = "Select an existing frame";
 const PENDING: &str = "Finish painting before rendering frames";
 pub(super) const RASTER: &str = "Raster layers are not supported in cel animations";
 
@@ -268,7 +268,7 @@ impl Drawing {
     }
 
     /// The layers a frame of `t` shows, as frameLayers: the board for the active cel.
-    fn frame_layers(&self, t: &Timeline, index: usize) -> Result<&[Stroke], String> {
+    pub(super) fn frame_layers(&self, t: &Timeline, index: usize) -> Result<&[Stroke], String> {
         match t.frames[index].cel_id.as_deref() {
             None => Ok(&self.strokes),
             Some(id) if Some(id) == self.active_cel() => Ok(&self.strokes),
@@ -612,28 +612,35 @@ impl Timeline {
         Ok(self.frames.len() - 1)
     }
 
+    /// Visibility and opacity of a layer in the frame at `index`. Overrides are keyed
+    /// by layer ID, so they apply to every cel copy of the layer.
+    pub(super) fn layer_state(&self, index: usize, stroke: &Stroke) -> (bool, f32) {
+        let frame = &self.frames[index];
+        // Layers without an override keep their own state, as applyFrame does.
+        let visible = frame
+            .layer_visibility
+            .get(&stroke.id)
+            .copied()
+            .unwrap_or(!stroke.hidden);
+        let opacity = frame
+            .layer_opacity
+            .as_ref()
+            .and_then(|o| o.get(&stroke.id))
+            .map_or(stroke.opacity, |&o| o as f32);
+        (visible, opacity)
+    }
+
     /// Opaque RGBA on white paper. The drawing is not modified.
     pub fn render(&self, d: &Drawing, index: usize) -> Result<Vec<u8>, String> {
         if d.has_pending() {
             return Err(PENDING.into());
         }
         self.check(index)?;
-        let frame = &self.frames[index];
         let layers = d.frame_layers(self, index)?;
         let mut rgba = vec![255; d.pixels.len()];
         let clip = [0, 0, d.width as usize, d.height as usize];
         for stroke in layers {
-            // Layers without an override keep their own state, as applyFrame does.
-            let visible = frame
-                .layer_visibility
-                .get(&stroke.id)
-                .copied()
-                .unwrap_or(!stroke.hidden);
-            let opacity = frame
-                .layer_opacity
-                .as_ref()
-                .and_then(|o| o.get(&stroke.id))
-                .map_or(stroke.opacity, |&o| o as f32);
+            let (visible, opacity) = self.layer_state(index, stroke);
             if visible {
                 stroke.composite(&mut rgba, d.width, clip, opacity);
             }

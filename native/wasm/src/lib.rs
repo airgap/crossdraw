@@ -183,6 +183,10 @@ impl Ink {
         self.0.pdf()
     }
 
+    pub fn animation_pdf(&self) -> Result<Vec<u8>, String> {
+        self.0.animation_pdf()
+    }
+
     pub fn transparent_png(&self) -> Result<Vec<u8>, String> {
         self.0.transparent_png()
     }

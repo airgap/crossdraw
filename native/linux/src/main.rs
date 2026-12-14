@@ -1050,6 +1050,7 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
         Format::TransparentPng => d.transparent_png()?,
         Format::Psd => d.encode_psd()?,
         Format::Pdf => d.pdf()?,
+        Format::TimelinePdf => d.animation_pdf()?,
         Format::Jpeg => d.jpeg()?,
         Format::Gif => d.gif()?,
         Format::AnimatedGif => d.animated_gif()?,

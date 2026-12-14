@@ -563,6 +563,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_exportImage(
             "tiff" => d.tiff()?,
             "psd" => d.encode_psd()?,
             "pdf" => d.pdf()?,
+            "pages" => d.animation_pdf()?,
             _ => return Err("Unsupported export format".into()),
         };
         Ok(env.byte_array_from_slice(&bytes)?)

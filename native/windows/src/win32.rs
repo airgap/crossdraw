@@ -74,6 +74,7 @@ const BLENDS: [(usize, Blend); 5] = [
 const PLACE: usize = 46;
 const PASTE: usize = 47;
 const ANIMATED_GIF: usize = 108;
+const TIMELINE_PDF: usize = 109;
 const PLAY: usize = 310;
 const CLEAR_FRAMES: usize = 311;
 const CLEAR_EFFECTS: usize = 312;
@@ -186,7 +187,7 @@ const PAN_RIGHT: usize = 724;
 const PAN_UP: usize = 725;
 const PAN_DOWN: usize = 726;
 const PICK_LAYER: usize = 1000;
-const EXPORTS: [(usize, Format, &str, &str, &str); 10] = [
+const EXPORTS: [(usize, Format, &str, &str, &str); 11] = [
     (
         PNG,
         Format::Png,
@@ -232,6 +233,13 @@ const EXPORTS: [(usize, Format, &str, &str, &str); 10] = [
         "Export SVG",
     ),
     (106, Format::Pdf, "Export PD&F…", "pdf", "Export PDF"),
+    (
+        TIMELINE_PDF,
+        Format::TimelinePdf,
+        "Export ti&meline PDF (one page per frame)…",
+        "pdf",
+        "Export timeline PDF",
+    ),
     (
         107,
         Format::Psd,
@@ -1842,6 +1850,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 PLAY,
                 CLEAR_FRAMES,
                 ANIMATED_GIF,
+                TIMELINE_PDF,
                 GO_FRAME,
                 DURATION,
                 RECAPTURE,

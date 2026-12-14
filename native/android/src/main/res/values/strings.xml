@@ -197,4 +197,6 @@
     <string name="delete_frame_prompt">Delete frame %1$d? If no other frame uses this drawing, the drawing will also be removed.</string>
     <string name="frame_overrides">Preview uses saved layer settings. Refresh saves visibility and opacity from the previewed drawing’s source layers. Capture adds a frame from the drawing open on the canvas.</string>
     <string name="frame_duration">Previewed frame duration (ms)</string>
+    <string name="format_pages">PDF · One page per frame</string>
+    <string name="export_pages">Frames.pdf</string>
 </resources>
