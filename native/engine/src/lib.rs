@@ -8,6 +8,8 @@ mod effects;
 pub use effects::Adjustment;
 use effects::Effect;
 mod export;
+mod handles;
+pub use handles::{list_cubic_segments, CubicHandles, CubicSegmentInfo, Handle};
 #[cfg(feature = "illustration")]
 pub mod illustration;
 mod images;
@@ -21,6 +23,8 @@ pub use pages::Pages;
 mod paint;
 mod psd;
 pub use paint::{FloodOptions, PaintOptions};
+mod reconcile;
+pub use reconcile::{reconcile, Reconciliation};
 mod recovery;
 mod selection;
 mod timeline;
