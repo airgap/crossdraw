@@ -76,7 +76,7 @@ WINDOWS_EXE = "crossdraw-windows.exe"
 ANDROID_LIBS = {"libc.so", "libm.so", "libdl.so"}
 LINUX_LIBS = {"libxkbcommon.so.0", "libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"}
 WINDOWS_LIBS = {
-    "kernel32.dll", "user32.dll", "gdi32.dll", "comdlg32.dll", "ws2_32.dll", "ntdll.dll",
+    "kernel32.dll", "user32.dll", "gdi32.dll", "comdlg32.dll", "comctl32.dll", "ws2_32.dll", "ntdll.dll",
     "userenv.dll", "bcryptprimitives.dll", "api-ms-win-core-synch-l1-2-0.dll",
     *(f"api-ms-win-crt-{part}-l1-1-0.dll" for part in ("heap", "runtime", "stdio", "string", "math", "environment")),
 }
@@ -444,6 +444,13 @@ def verify_windows(path):
     if not dependencies:
         raise SystemExit(f"{label}: objdump reported no imports")
     check_imports(label, exe, [name.lower() for name in dependencies], WINDOWS_LIBS)
+    # Only the mask dialog's keyboard handlers need common controls.
+    for block in re.split(r"^\s*DLL Name: ", out, flags=re.M)[1:]:
+        table = block.split("\n\n", 1)[0].splitlines()
+        if table[0].strip().lower() == "comctl32.dll":
+            symbols = [row.split()[-1] for row in table[2:] if row.strip()]
+            if sorted(symbols) != ["DefSubclassProc", "RemoveWindowSubclass", "SetWindowSubclass"]:
+                raise SystemExit(f"{label}: unexpected common control imports {symbols}")
     return {
         "file": Path(path).name,
         "sha256": sha256(data).hexdigest(),
