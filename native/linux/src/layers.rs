@@ -85,6 +85,7 @@ impl Editor {
             return;
         }
         self.layers.open.update(|open| !open);
+        self.remember_view();
         if !self.layers.open.peek() {
             self.focus_paper.set(true);
         }

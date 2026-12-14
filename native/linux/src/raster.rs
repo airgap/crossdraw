@@ -13,9 +13,9 @@ pub(super) struct Paint {
     pub enabled: Signal<bool>,
     pub fill: Signal<bool>,
     pub hover: Signal<Option<Point>>,
-    softness: Signal<f64>,
-    opacity: Signal<f64>,
-    alpha_lock: Signal<bool>,
+    pub(super) softness: Signal<f64>,
+    pub(super) opacity: Signal<f64>,
+    pub(super) alpha_lock: Signal<bool>,
 }
 
 impl Paint {

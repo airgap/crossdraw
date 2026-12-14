@@ -2,10 +2,13 @@ mod adjustments;
 mod clipboard;
 mod formats;
 mod frames;
+mod geometry;
 mod layers;
+mod preferences;
 mod raster;
 mod tablet;
 mod transform;
+mod viewport;
 
 use std::{
     cell::{Cell, RefCell},
@@ -33,6 +36,7 @@ use wayland_client::Connection;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Input {
+    Pan,
     Pointer,
     Pen(u32),
     Eraser(u32),
@@ -84,6 +88,9 @@ struct Editor {
     recovery: RefCell<Recovery>,
     layers: layers::Layers,
     clipboard: clipboard::Images,
+    preferences: preferences::Preferences,
+    geometry: geometry::Geometry,
+    viewport: viewport::Viewport,
     tools: Signal<Option<transform::Mode>>,
     frame_duration: Signal<String>,
     adjustments: adjustments::Settings,
@@ -108,7 +115,7 @@ impl Editor {
         let location = |error: String| format!("{error} Recovery folder is {}", dir.display());
         let recovery = Recovery::open(dir).map_err(&location)?;
         if let Some(drawing) = recovery.restore().map_err(location)? {
-            let editor = Self::new(drawing, recovery);
+            let editor = Self::new(drawing, recovery, dir);
             editor.dirty.set(true);
             editor.requested.set(requested.map(Path::to_path_buf));
             editor.message.set(if requested.is_some() {
@@ -117,21 +124,31 @@ impl Editor {
             } else {
                 "Recovered unsaved work. Save a copy to keep it.".into()
             });
+            match editor.viewport.restore(&editor.drawing.borrow()) {
+                Ok(Some(layers)) => editor.layers.open.set(layers),
+                Ok(None) => {}
+                Err(error) => editor
+                    .message
+                    .update(|s| format!("{s} · View reset · {error}")),
+            }
             return Ok(editor);
         }
         let drawing = match requested {
             Some(path) => open(path)?,
             None => Drawing::new(1024, 768)?,
         };
-        Ok(Self::new(drawing, recovery))
+        Ok(Self::new(drawing, recovery, dir))
     }
 
-    fn new(drawing: Drawing, recovery: Recovery) -> Rc<Self> {
+    fn new(drawing: Drawing, recovery: Recovery, dir: &Path) -> Rc<Self> {
         let message = format!("{} × {}", drawing.width(), drawing.height());
         let (rgb, diameter) = drawing.brush();
         Rc::new(Self {
             layers: layers::Layers::new(&drawing),
             clipboard: clipboard::Images::default(),
+            preferences: preferences::Preferences::new(dir),
+            geometry: geometry::Geometry::new(),
+            viewport: viewport::Viewport::new(dir),
             tools: signal(None),
             frame_duration: signal("100".into()),
             adjustments: adjustments::Settings::new(),
@@ -169,6 +186,17 @@ impl Editor {
 
     fn sample(&self, source: Input, p: Point, pressure: f32, start: bool) {
         if self.busy.peek() || pressure <= 0.0 {
+            return;
+        }
+        if !self.viewport.contains(p) {
+            self.finish(source, false);
+            return;
+        }
+        if matches!(
+            self.tools.peek(),
+            Some(transform::Mode::Shape | transform::Mode::Area)
+        ) {
+            self.drag_corners(source, p, start);
             return;
         }
         let rect = self.paper.get();
@@ -251,6 +279,22 @@ impl Editor {
             return;
         }
         self.owner.set(None);
+        if source == Input::Pan {
+            self.viewport.finish(cancel);
+            self.sync_view();
+            if !cancel {
+                self.remember_view();
+            }
+            self.refresh();
+            return;
+        }
+        if self
+            .geometry
+            .finish(cancel, self.tools.peek() == Some(transform::Mode::Area))
+        {
+            self.refresh();
+            return;
+        }
         if cancel {
             self.drawing.borrow_mut().cancel();
         } else {
@@ -310,13 +354,24 @@ impl Editor {
         }
         self.layers.sync(&drawing, selected);
         if drawing.layer_count() == 0
-            && !matches!(self.tools.peek(), Some(transform::Mode::Frames(_)))
+            && !matches!(
+                self.tools.peek(),
+                Some(
+                    transform::Mode::Frames(_)
+                        | transform::Mode::Preferences
+                        | transform::Mode::Shape
+                )
+            )
         {
             self.tools.set(None);
         }
         self.dirty.set(true);
         let status = match self.recovery.borrow_mut().checkpoint(&drawing) {
-            Ok(()) => "Unsaved edits".to_owned(),
+            Ok(()) => {
+                self.message.set("Unsaved edits".into());
+                self.remember_view();
+                return;
+            }
             Err(e) => format!("Recovery failed. Save a copy now — {e}"),
         };
         self.message.set(status);
@@ -407,6 +462,7 @@ impl Editor {
                     self.layers.sync(&self.drawing.borrow(), None);
                     self.requested.set(None);
                     // Ignore contact until paint has computed bounds for the new page.
+                    self.viewport.reset();
                     self.paper.set(Rect::default());
                     self.refresh();
                     message
@@ -456,15 +512,8 @@ impl Widget for Paper {
         self.0.revision.get();
         let d = self.0.drawing.borrow();
         let Size { w, h } = cx.size();
-        let aspect = d.width() as f32 / d.height() as f32;
-        let ph = (h - 16.).min((w - 16.) / aspect).max(0.);
-        let pw = ph * aspect;
-        let bounds = Rect {
-            x: (w - pw) * 0.5,
-            y: (h - ph) * 0.5,
-            w: pw,
-            h: ph,
-        };
+        let bounds = self.0.viewport.bounds(&d, Size { w, h });
+        let ph = bounds.h;
         self.0.paper.set(bounds);
         cx.fill_rect(Rect { x: 0., y: 0., w, h }, cx.skin().colors.background);
         if ph > 0. {
@@ -475,9 +524,17 @@ impl Widget for Paper {
             };
             let pixels =
                 PixmapRef::from_bytes(rgba, d.width(), d.height()).expect("engine RGBA dimensions");
+            cx.push_clip(Rect { x: 0., y: 0., w, h });
             cx.draw_pixmap(pixels, bounds);
-            self.0.marker(cx, &d, bounds);
+            if matches!(tool, Some(transform::Mode::Shape | transform::Mode::Area)) {
+                self.0
+                    .geometry
+                    .marker(cx, &d, bounds, tool == Some(transform::Mode::Shape));
+            } else {
+                self.0.marker(cx, &d, bounds);
+            }
             self.0.hover_ring(cx, bounds, ph / d.height() as f32);
+            cx.pop_clip();
         }
     }
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) {
@@ -490,6 +547,33 @@ impl Widget for Paper {
             Event::FocusIn => {
                 self.0.clipboard.handle.get_or_init(|| cx.clipboard());
             }
+            Event::Scroll { pos, delta, .. } if delta.y != 0. => self
+                .0
+                .zoom(2f32.powf((-delta.y / 120.).clamp(-4., 4.)), Some(pos)),
+            Event::PointerButton {
+                pos,
+                button: MouseButton::Middle,
+                pressed: true,
+            } => {
+                if self.0.begin_pan(pos) {
+                    cx.capture_pointer();
+                    cx.request_focus();
+                }
+            }
+            Event::PointerButton {
+                pos,
+                button: MouseButton::Middle,
+                pressed: false,
+            } => {
+                if self.0.owner.get() == Some(Input::Pan) {
+                    self.0.pan(pos);
+                    self.0.finish(Input::Pan, false);
+                }
+                if self.0.owner.get().is_none() {
+                    cx.release_pointer();
+                }
+            }
+            Event::PointerMove { pos } if self.0.owner.get() == Some(Input::Pan) => self.0.pan(pos),
             Event::PointerButton {
                 pos,
                 button: MouseButton::Left,
@@ -509,7 +593,7 @@ impl Widget for Paper {
                 pos,
                 button: MouseButton::Left,
                 pressed: false,
-            } => {
+            } if self.0.owner.get() != Some(Input::Pan) => {
                 self.0.sample(Input::Pointer, pos, 0.5, false);
                 self.0.finish(Input::Pointer, false);
                 cx.release_pointer();
@@ -517,6 +601,7 @@ impl Widget for Paper {
             Event::PointerLeave => {
                 self.0.paint.hover.set(None);
                 self.0.finish(Input::Pointer, true);
+                self.0.finish(Input::Pan, true);
                 cx.release_pointer();
             }
             Event::FocusOut => {
@@ -565,6 +650,16 @@ impl Widget for Shortcuts {
         {
             return false;
         }
+        if m.ctrl
+            && let Key::Char(c) = e.key
+            && let Some(redo) = self.editor.preferences.history(c, m.shift)
+        {
+            if focus == accesskit::Role::TextInput {
+                return false;
+            }
+            self.editor.history(redo);
+            return true;
+        }
         if !m.ctrl {
             match e.key {
                 Key::Char('l' | 'L') if !e.repeat => self.editor.toggle_layers(),
@@ -598,6 +693,16 @@ impl Widget for Shortcuts {
                 } else {
                     self.editor.paste_png();
                 }
+            }
+            Key::Char(c @ ('=' | '+' | '-' | '0')) if focus != accesskit::Role::TextInput => {
+                self.editor.zoom(
+                    match c {
+                        '0' => 0.,
+                        '-' => 0.8,
+                        _ => 1.25,
+                    },
+                    None,
+                )
             }
             Key::Char('n' | 'N') if m.shift && !e.repeat => self.editor.add_paint(),
             Key::Char('z' | 'Z') => self.editor.history(m.shift),
@@ -662,6 +767,14 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     let discard = editor.discard.clone();
     let color = editor.color.clone();
     let diameter = editor.diameter.clone();
+    use gravitas_ui::widgets::{MenuItem, menu};
+    let open = signal(false);
+    let trigger = open.clone();
+    let rename = editor.clone();
+    let duplicate = editor.clone();
+    let presets = editor.tools.clone();
+    let shapes = editor.clone();
+    let area = editor.clone();
     let brush = row((
         label("Ink"),
         text_field(editor.color.clone())
@@ -762,22 +875,60 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
             .on_click(move || paste.paste_png())
             .into_element()
             .tooltip("Paste a PNG as a new paint layer (Ctrl+V)"),
-        button("FX")
-            .disabled({
-                let state = editor.clone();
-                Prop::compute(move || {
-                    state.revision.get();
-                    state.busy.get()
-                        || state.owner.get().is_some()
-                        || state.drawing.borrow().layer_count() == 0
+        row((
+            button("FX")
+                .disabled({
+                    let state = editor.clone();
+                    Prop::compute(move || {
+                        state.revision.get();
+                        state.busy.get()
+                            || state.owner.get().is_some()
+                            || state.drawing.borrow().layer_count() == 0
+                    })
                 })
-            })
-            .on_click(move || effects.set(Some(transform::Mode::Adjustments)))
-            .into_element()
-            .tooltip("Adjust colors on the selected layer"),
-        button("Frames")
-            .disabled(disabled())
-            .on_click(move || frames.set(Some(transform::Mode::Frames(None)))),
+                .on_click(move || effects.set(Some(transform::Mode::Adjustments)))
+                .into_element()
+                .tooltip("Adjust colors on the selected layer"),
+            button("Frames")
+                .disabled(disabled())
+                .on_click(move || frames.set(Some(transform::Mode::Frames(None)))),
+        ))
+        .style(|s| s.gap = taffy::Size::length(8.)),
+        column((
+            button("Tools")
+                .disabled(disabled())
+                .on_click(move || trigger.set(true)),
+            menu(
+                open,
+                vec![
+                    MenuItem::new("Presets & shortcuts", move || {
+                        presets.set(Some(transform::Mode::Preferences))
+                    }),
+                    MenuItem::new("Shapes", move || {
+                        shapes.geometry_mode(transform::Mode::Shape)
+                    }),
+                    MenuItem::new("Select area", move || {
+                        if area.drawing.borrow().layer_count() == 0 {
+                            area.notice("Select a layer first");
+                            return;
+                        }
+                        area.geometry_mode(transform::Mode::Area);
+                    }),
+                    MenuItem::new("Rename layer", move || {
+                        if rename.drawing.borrow().layer_count() == 0 {
+                            rename.notice("Select a layer first");
+                            return;
+                        }
+                        rename.tools.set(Some(transform::Mode::Rename));
+                    }),
+                    MenuItem::new("Duplicate layer", move || {
+                        duplicate.insert_layer(|d| {
+                            d.duplicate_layer(duplicate.layers.index(d).ok_or("Select a layer")?)
+                        })
+                    }),
+                ],
+            ),
+        )),
         dynamic(move || {
             let Some(path) = requested.requested.get() else {
                 return vec![];
@@ -806,13 +957,25 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         }),
     ))
     .style(toolbar_style)
-    .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap);
+    .style(|s| {
+        s.flex_wrap = taffy::FlexWrap::Wrap;
+        s.gap = taffy::Size::length(5.);
+    });
     let status_message = editor.message.clone();
     let tools = editor.tools.clone();
+    let viewport = editor.viewport.current.clone();
     let status = label(Prop::compute(move || {
-        let message = status_message.get();
+        let mut message = status_message.get();
+        let zoom = viewport.get().zoom;
+        if zoom > 1. {
+            message = format!("{zoom:.2}× · Middle drag pans · Ctrl+0 fits · {message}");
+        }
         if matches!(tools.get(), Some(transform::Mode::Frames(Some(_)))) {
             format!("{message} · Frame preview · Still exports use the artwork")
+        } else if tools.get() == Some(transform::Mode::Area) {
+            format!("{message} · Move shifts paint pixels inside the fixed selection · Clear and move require visible paint")
+        } else if tools.get() == Some(transform::Mode::Shape) {
+            format!("{message} · Drag a box then choose a shape to add an ink layer")
         } else if tools.get().is_some() {
             format!("{message} · Choose Done to resume drawing")
         } else {
@@ -1096,7 +1259,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 fn test_editor(drawing: Drawing) -> (tempfile::TempDir, Rc<Editor>) {
     let dir = tempfile::tempdir().unwrap();
-    let editor = Editor::new(drawing, Recovery::open(dir.path()).unwrap());
+    let editor = Editor::new(drawing, Recovery::open(dir.path()).unwrap(), dir.path());
     (dir, editor)
 }
 

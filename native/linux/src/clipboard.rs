@@ -37,7 +37,18 @@ impl Editor {
             return;
         };
         self.discard.set(None);
-        match self.drawing.borrow().transparent_png() {
+        self.focus_paper.set(true);
+        let drawing = self.drawing.borrow();
+        let area = self.tools.peek() == Some(super::transform::Mode::Area);
+        let png = if area {
+            self.geometry.selection(&drawing).and_then(|rect| {
+                let i = self.layers.index(&drawing).ok_or("Select a layer")?;
+                drawing.copy_selection_png(i, rect)
+            })
+        } else {
+            drawing.transparent_png()
+        };
+        match png {
             Ok(bytes) if bytes.len() <= 16 << 20 => {
                 handle.set_data(Selection::Clipboard, vec![(PNG.into(), Rc::from(bytes))]);
                 if handle
@@ -45,7 +56,11 @@ impl Editor {
                     .iter()
                     .any(|mime| mime == PNG)
                 {
-                    self.notice("Visible artwork copied as PNG");
+                    self.notice(if area {
+                        "Selected area copied as PNG"
+                    } else {
+                        "Visible artwork copied as PNG"
+                    });
                 } else {
                     self.notice("Clipboard unavailable");
                 }

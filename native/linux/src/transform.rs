@@ -12,6 +12,10 @@ use std::rc::Rc;
 pub(super) enum Mode {
     Layer,
     Style,
+    Preferences,
+    Shape,
+    Area,
+    Rename,
     Adjustments,
     Frames(Option<Rc<super::frames::Preview>>),
     Point(usize),
@@ -68,7 +72,7 @@ impl Editor {
     }
 }
 
-fn number(value: &Signal<String>) -> Result<f32, String> {
+pub(super) fn number(value: &Signal<String>) -> Result<f32, String> {
     value
         .peek()
         .trim()
@@ -123,6 +127,15 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
         let Some(mode) = editor.tools.get() else {
             return vec![];
         };
+        if matches!(mode, Mode::Shape | Mode::Area) {
+            return vec![super::geometry::controls(
+                editor.clone(),
+                mode == Mode::Area,
+            )];
+        }
+        if mode == Mode::Preferences {
+            return vec![super::preferences::controls(editor.clone())];
+        }
         editor.layers.changed.get();
         if let Mode::Frames(preview) = mode {
             return vec![super::frames::controls(
@@ -135,6 +148,23 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
         let Some(i) = editor.layers.index(&d) else {
             return vec![];
         };
+        if mode == Mode::Rename {
+            let text = signal(d.layer_name(i).expect("selected layer").to_owned());
+            let e = editor.clone();
+            return vec![
+                row((
+                    label("Layer"),
+                    text_field(text.clone())
+                        .label("New layer name")
+                        .into_element()
+                        .style(|s| s.size.width = taffy::Dimension::length(255.)),
+                    button("Apply name").on_click(move || {
+                        e.transform(|d, i| d.rename_layer(i, text.peek()));
+                    }),
+                ))
+                .style(toolbar_style),
+            ];
+        }
         let count = d.layer_point_count(i);
         let name = label(format!(
             "{}  {}",

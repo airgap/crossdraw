@@ -1,0 +1,344 @@
+use super::{Editor, parse_color, toolbar_style};
+use gravitas_ui::{
+    element::{Element, IntoElement},
+    reactive::{Signal, signal},
+    widgets::{button, column, label, row, text_field},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{ErrorKind, Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Preset {
+    rgb: u32,
+    diameter: u8,
+    softness: u8,
+    opacity: u8,
+    alpha_lock: bool,
+    paint: bool,
+    fill: bool,
+    eraser: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    presets: BTreeMap<String, Preset>,
+    undo: String,
+    redo: String,
+}
+
+pub(super) struct Preferences {
+    path: PathBuf,
+    data: Signal<Result<Settings, String>>,
+    name: Signal<String>,
+    undo: Signal<String>,
+    redo: Signal<String>,
+}
+
+fn shortcut(text: &str) -> Result<String, String> {
+    let text = text.trim().to_ascii_uppercase();
+    if text.is_empty() {
+        return Ok(text);
+    }
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut parts = text.split('+');
+    let letter = parts.next_back().expect("nonempty shortcut");
+    for part in parts {
+        match part {
+            "CTRL" if !ctrl => ctrl = true,
+            "SHIFT" if !shift => shift = true,
+            _ => return Err("Use Ctrl with an optional Shift and one letter".into()),
+        }
+    }
+    if letter.len() != 1 || !letter.as_bytes()[0].is_ascii_uppercase() {
+        return Err("Use a letter such as K or Shift+K, or leave blank".into());
+    }
+    if matches!(
+        letter,
+        "Z" | "Y" | "C" | "V" | "S" | "O" | "P" | "N" | "Q" | "W" | "A" | "X"
+    ) {
+        return Err("That letter is reserved for editing or file shortcuts".into());
+    }
+    Ok(if shift {
+        format!("SHIFT+{letter}")
+    } else {
+        letter.to_owned()
+    })
+}
+
+impl Settings {
+    fn validate(&self) -> Result<(), String> {
+        if self.undo != shortcut(&self.undo)? || self.redo != shortcut(&self.redo)? {
+            return Err("History shortcuts must use uppercase letters and optional SHIFT+".into());
+        }
+        if !self.undo.is_empty() && self.undo == self.redo {
+            return Err("Use two different history shortcuts".into());
+        }
+        if self.presets.len() > 12 {
+            return Err("A maximum of 12 presets can be stored".into());
+        }
+        for (name, p) in &self.presets {
+            if name.is_empty()
+                || name != name.trim()
+                || name.chars().count() > 32
+                || name.contains(char::is_control)
+            {
+                return Err("Use a preset name of 1 to 32 characters".into());
+            }
+            if p.rgb > 0xffffff
+                || p.opacity > 100
+                || p.softness > 100
+                || !(1..=64).contains(&p.diameter)
+                || p.fill && !p.paint
+            {
+                return Err("Invalid brush settings".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn load(path: &Path) -> Result<Self, String> {
+        let file = match File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.to_string()),
+            Ok(f) => f,
+        };
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() > 32768 {
+            return Err("Invalid settings file".into());
+        }
+        let data: Self = serde_json::from_reader(file.take(32769)).map_err(|e| e.to_string())?;
+        data.validate()?;
+        Ok(data)
+    }
+}
+
+impl Preferences {
+    pub fn new(dir: &Path) -> Self {
+        let path = dir.join("brushes.json");
+        let data = Settings::load(&path);
+        let (undo, redo) = match &data {
+            Ok(v) => (v.undo.clone(), v.redo.clone()),
+            Err(_) => (String::new(), String::new()),
+        };
+        Self {
+            data: signal(data),
+            undo: signal(undo),
+            redo: signal(redo),
+            path,
+            name: signal(String::new()),
+        }
+    }
+
+    pub fn history(&self, key: char, shift: bool) -> Option<bool> {
+        if !key.is_ascii_alphabetic() {
+            return None;
+        }
+        let data = self.data.peek().ok()?;
+        let key = format!(
+            "{}{}",
+            if shift { "SHIFT+" } else { "" },
+            key.to_ascii_uppercase()
+        );
+        if data.undo == key {
+            Some(false)
+        } else if data.redo == key {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn save(&self, settings: Settings) -> Result<(), String> {
+        settings.validate()?;
+        let parent = self.path.parent().expect("settings directory");
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&settings).map_err(|e| e.to_string())?;
+        file.write_all(&bytes)
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        file.persist(&self.path).map_err(|e| e.to_string())?;
+        self.data.set(Ok(settings));
+        File::open(parent)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Editor {
+    fn preferences_action(&self, apply: impl FnOnce() -> Result<String, String>) {
+        if self.busy.peek() || self.owner.get().is_some() {
+            return;
+        }
+        let status = apply();
+        self.notice(match &status {
+            Ok(message) => message,
+            Err(error) => error,
+        });
+        self.focus_paper.set(true);
+    }
+
+    fn save_preset(&self, replace: bool) -> Result<String, String> {
+        let mut settings = self.preferences.data.peek()?;
+        let name = self.preferences.name.peek().trim().to_owned();
+        if replace != settings.presets.contains_key(&name) {
+            return Err(if replace {
+                "Enter the name of an existing preset"
+            } else {
+                "That name already exists. Choose Replace to update it"
+            }
+            .into());
+        }
+        let drawing = self.drawing.borrow();
+        let paint = self.paint.enabled.peek()
+            && self
+                .layers
+                .index(&drawing)
+                .is_some_and(|i| drawing.is_raster(i));
+        let preset = Preset {
+            rgb: parse_color(&self.color.peek()).ok_or("Enter a six-digit ink color")?,
+            diameter: self.diameter.peek().round() as u8,
+            softness: self.paint.softness.peek().round() as u8,
+            opacity: self.paint.opacity.peek().round() as u8,
+            alpha_lock: self.paint.alpha_lock.peek(),
+            paint,
+            fill: paint && self.paint.fill.peek(),
+            eraser: self.eraser.peek(),
+        };
+        drop(drawing);
+        settings.presets.insert(name, preset);
+        self.preferences.save(settings)?;
+        Ok("Preset saved".into())
+    }
+
+    fn apply_preset(&self, name: &str) -> Result<String, String> {
+        let settings = self.preferences.data.peek()?;
+        let p = settings.presets.get(name).ok_or("Choose a saved preset")?;
+        if p.paint && !self.layers.select_paint(&self.drawing.borrow()) {
+            return Err("Show a paint layer or create one with + Paint".into());
+        }
+        self.preferences.name.set(name.to_owned());
+        self.color.set(format!("#{:06x}", p.rgb));
+        self.diameter.set(f64::from(p.diameter));
+        self.paint.softness.set(f64::from(p.softness));
+        self.paint.opacity.set(f64::from(p.opacity));
+        self.paint.alpha_lock.set(p.alpha_lock);
+        self.paint.enabled.set(p.paint);
+        self.paint.fill.set(p.fill);
+        self.eraser.set(p.eraser);
+        self.tools.set(None);
+        Ok("Preset applied".into())
+    }
+}
+
+pub(super) fn controls(editor: Rc<Editor>) -> Element {
+    let p = &editor.preferences;
+    let data = match p.data.get() {
+        Ok(data) => data,
+        Err(error) => {
+            let e = editor.clone();
+            return row((
+                label(format!("brushes.json · {error}"))
+                    .single_line(true)
+                    .into_element()
+                    .style(|s| s.size.width = taffy::Dimension::length(320.)),
+                button("Back up and reset").on_click(move || {
+                    e.preferences_action(|| {
+                        let path = &e.preferences.path;
+                        for i in 0..=999 {
+                            let name = if i == 0 {
+                                "brushes.json.bak".to_owned()
+                            } else {
+                                format!("brushes.json.bak.{i}")
+                            };
+                            match std::fs::hard_link(path, path.with_file_name(&name)) {
+                                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                                Err(e) => return Err(e.to_string()),
+                                Ok(()) => {
+                                    e.preferences.save(Settings::default())?;
+                                    return Ok(format!("Original settings retained in {name}"));
+                                }
+                            }
+                        }
+                        Err("Remove old settings backups to continue".into())
+                    })
+                }),
+            ))
+            .style(toolbar_style);
+        }
+    };
+    let add = editor.clone();
+    let update = editor.clone();
+    let remove = editor.clone();
+    let undo = p.undo.clone();
+    let redo = p.redo.clone();
+    let apply = editor.clone();
+    let mut presets = Vec::new();
+    for name in data.presets.into_keys() {
+        let e = editor.clone();
+        presets.push(
+            button(name.clone())
+                .on_click(move || e.preferences_action(|| e.apply_preset(&name)))
+                .into_element(),
+        );
+    }
+    let wrap = |s: &mut taffy::Style| {
+        toolbar_style(s);
+        s.flex_wrap = taffy::FlexWrap::Wrap;
+    };
+    column((
+        row((
+            label("Preset"),
+            text_field(p.name.clone())
+                .label("Preset name")
+                .into_element()
+                .style(|s| s.size.width = taffy::Dimension::length(170.)),
+            button("Save new").on_click(move || add.preferences_action(|| add.save_preset(false))),
+            button("Replace")
+                .on_click(move || update.preferences_action(|| update.save_preset(true))),
+            button("Remove").on_click(move || {
+                remove.preferences_action(|| {
+                    let mut data = remove.preferences.data.peek()?;
+                    data.presets
+                        .remove(remove.preferences.name.peek().trim())
+                        .ok_or("Enter the name of a saved preset")?;
+                    remove.preferences.save(data)?;
+                    remove.preferences.name.set(String::new());
+                    Ok("Preset removed".into())
+                })
+            }),
+        ))
+        .style(wrap),
+        row(presets).style(wrap),
+        row((
+            label("Extra undo · Ctrl+"),
+            super::transform::field("Extra undo shortcut", &undo),
+            label("Redo · Ctrl+"),
+            super::transform::field("Extra redo shortcut", &redo),
+            button("Apply keys").on_click(move || {
+                apply.preferences_action(|| {
+                    let mut settings = apply.preferences.data.peek()?;
+                    settings.undo = shortcut(&undo.peek())?;
+                    settings.redo = shortcut(&redo.peek())?;
+                    apply.preferences.save(settings)?;
+                    Ok("History shortcuts saved".into())
+                })
+            }),
+            label("Try K and Shift+K · blank removes"),
+        ))
+        .style(wrap),
+    ))
+}

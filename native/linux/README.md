@@ -13,6 +13,14 @@ The app starts with a white 1024 × 768 page. Draw with a pointer or a pressure-
 
 Enter a six-digit RGB color in Ink, with or without the leading #. The swatch previews it. Set the brush diameter from 1 to 64 px with the slider or [ and ]. E or the eraser tip erases whole strokes in vector mode and pixels on a paint layer. Press B to return to the brush. Escape cancels a stroke. Ctrl+Z undoes an edit. Ctrl+Y or Ctrl+Shift+Z redoes it.
 
+Use the wheel to zoom around the pointer, or Ctrl++ and Ctrl+− to zoom around the center, up to 16× the fit scale. Drag with the middle button to pan. Ctrl+0 fits the page. A recovered draft restores its zoom, position and Layers panel when the document ID and dimensions match. Opening a file starts at fit.
+
+Choose Tools → Presets & shortcuts to name and save up to 12 brushes. A preset includes the ink color, size, eraser, paint or vector mode, fill, alpha lock, softness and opacity. Choose a saved name to apply it. Paint presets require a visible paint layer. Enter an existing name to replace or remove a preset. Extra undo and redo keys accept a letter or Shift plus a letter, such as K and Shift+K. Use Ctrl with those keys. Blank fields remove assignments. Apply keys saves them without changing the built-in history keys. Settings are stored in brushes.json beside the recovery files. If that file cannot be read, Back up and reset preserves it before restoring defaults.
+
+Choose Tools → Shapes. Drag between the two corners or type their coordinates, then select Line, Rectangle, Ellipse or Curve to add a full-pressure vector outline. The curve runs from the first to the second corner. Its C1 and C2 handles appear in gold. Choose Done to return to drawing.
+
+Choose Tools → Select area. Drag or enter two opposite corners in whole canvas pixels. Copy area and Ctrl+C copy this region of the selected layer as a transparent PNG. Clear area removes pixels from a visible paint layer. Move area shifts those pixels by ΔX and ΔY and composites them over the destination. The box stays fixed. The entire destination must fit the page. Tools also contains Rename layer and Duplicate layer, which places a copy immediately above the original.
+
 Choose Layers or press L to show the stack, numbered from the bottom. New vector strokes appear at the top with color swatches. Paint layers have a checkerboard icon. Click a row or use Up and Down to select it. Home and End jump to the top and bottom. With the list focused, press Space to hide or show a layer, Ctrl+Up or Ctrl+Down to reorder it, or Delete to remove it. Press L again to return to the canvas.
 
 Choose + Paint or press Ctrl+Shift+N to add a transparent layer. P selects a visible paint layer. Adjust softness, opacity and Lock alpha to recolor existing pixels. Fill (G) colors the connected region of matching pixels. Choose Use vector ink or press V for new vector strokes.

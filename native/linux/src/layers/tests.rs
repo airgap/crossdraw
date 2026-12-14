@@ -16,8 +16,10 @@ fn mount(e: &Rc<Editor>) -> Harness {
         )
     });
     h.frame();
-    h.key(Key::Char('l'), Modifiers::default());
-    h.frame();
+    if !e.layers.open.peek() {
+        h.key(Key::Char('l'), Modifiers::default());
+        h.frame();
+    }
     assert_eq!(h.focused_name().as_deref(), Some("Ink layers"));
     h
 }
@@ -756,4 +758,212 @@ fn frame_capture_preview_visibility_history_recovery_and_gif_export() {
     assert!(reopened.frame_pixels(0).unwrap() == first);
     assert!(reopened.frame_pixels(1).unwrap() == second);
     assert!(reopened.matches_project(&e.drawing.borrow()));
+}
+
+fn tool(h: &mut Harness, item: usize) {
+    click(h, "Tools");
+    assert_eq!(h.popup_count(), 1);
+    for _ in 0..item {
+        h.key(Key::Named(NamedKey::Down), Modifiers::default());
+    }
+    h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+    h.frame();
+    assert_eq!(h.popup_count(), 0);
+}
+
+#[test]
+fn presets_and_extra_keys_survive_restart_respect_focus_and_never_edit_art() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "+ Paint");
+    e.color.set("#f23580".into());
+    e.diameter.set(37.);
+    e.paint.alpha_lock.set(true);
+    e.paint.opacity.set(61.);
+    e.paint.softness.set(45.);
+    e.eraser.set(true);
+    let revision = e.drawing.borrow().revision();
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Rose");
+    click(&mut h, "Save new");
+    assert!(
+        e.message.peek().contains("Preset saved"),
+        "{}",
+        e.message.peek()
+    );
+    e.color.set("#226611".into());
+    click(&mut h, "Save new");
+    assert!(e.message.peek().contains("already exists"));
+    replace_field(&mut h, "Extra undo shortcut", "s");
+    click(&mut h, "Apply keys");
+    assert!(e.message.peek().contains("reserved"));
+    replace_field(&mut h, "Extra undo shortcut", "k");
+    replace_field(&mut h, "Extra redo shortcut", "K");
+    click(&mut h, "Apply keys");
+    assert!(e.message.peek().contains("different"));
+    replace_field(&mut h, "Extra redo shortcut", "Shift+Ctrl+K");
+    click(&mut h, "Replace");
+    e.color.set("#f23580".into());
+    click(&mut h, "Replace");
+    click(&mut h, "Apply keys");
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    let mut h = mount(&e);
+    tool(&mut h, 1);
+    click(&mut h, "Rose");
+    assert_eq!(e.color.peek(), "#f23580");
+    assert_eq!(e.diameter.peek(), 37.);
+    assert_eq!(e.paint.opacity.peek(), 61.);
+    assert_eq!(e.paint.softness.peek(), 45.);
+    assert!(e.paint.alpha_lock.peek() && e.eraser.peek() && e.paint.enabled.peek());
+    ctrl(&mut h, Key::Char('k'));
+    assert_eq!(e.drawing.borrow().layer_count(), 2);
+    h.key(
+        Key::Char('K'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+    );
+    h.frame();
+    assert_eq!(e.drawing.borrow().layer_count(), 3);
+    tool(&mut h, 1);
+    click(&mut h, "Preset name");
+    ctrl(&mut h, Key::Char('k'));
+    assert_eq!(e.drawing.borrow().layer_count(), 3);
+    click(&mut h, "Done");
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().layer_count(), 2);
+}
+
+#[test]
+fn damaged_presets_preserve_art_and_original_settings_until_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("brushes.json");
+    std::fs::write(&file, b"{broken").unwrap();
+    std::fs::write(file.with_extension("json.bak"), b"older").unwrap();
+    let e = Editor::launch(dir.path(), None).unwrap();
+    let mut h = mount(&e);
+    tool(&mut h, 1);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
+    click(&mut h, "Back up and reset");
+    assert_eq!(
+        std::fs::read(file.with_extension("json.bak.1")).unwrap(),
+        b"{broken"
+    );
+    assert!(!e.dirty.get());
+    h.find("Preset name");
+}
+
+#[test]
+fn shapes_duplicate_rename_and_recover_exactly() {
+    let (dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+    let mut h = mount(&e);
+    tool(&mut h, 2);
+    e.color.set("#03406f".into());
+    for (i, shape) in ["Line", "Rectangle", "Ellipse", "Curve"]
+        .into_iter()
+        .enumerate()
+    {
+        click(&mut h, shape);
+        assert_eq!(e.drawing.borrow().layer_count(), i + 1);
+        assert_eq!(e.drawing.borrow().layer_rgb(i), Some(0x03406f));
+        assert_eq!(e.layers.index(&e.drawing.borrow()), Some(i));
+        let artwork = e.drawing.borrow().pixels().to_vec();
+        ctrl(&mut h, Key::Char('z'));
+        assert_eq!(e.drawing.borrow().layer_count(), i);
+        ctrl(&mut h, Key::Char('y'));
+        assert!(e.drawing.borrow().pixels() == artwork);
+    }
+    click(&mut h, "Done");
+    click(&mut h, "Hide Layers");
+    click(&mut h, "Layers");
+    h.key(Key::Named(NamedKey::Home), Modifiers::default());
+    h.frame();
+    let name = format!("4  {}", e.drawing.borrow().layer_name(3).unwrap());
+    click(&mut h, &name);
+    assert_eq!(
+        e.layers.index(&e.drawing.borrow()),
+        Some(3),
+        "selected original curve"
+    );
+    tool(&mut h, 5);
+    assert_eq!(e.drawing.borrow().layer_count(), 5);
+    assert_eq!(e.layers.index(&e.drawing.borrow()), Some(4));
+    tool(&mut h, 4);
+    replace_field(&mut h, "New layer name", "Fifth");
+    click(&mut h, "Apply name");
+    assert_eq!(e.drawing.borrow().layer_name(4), Some("Fifth"));
+    let saved = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    assert!(e.drawing.borrow().matches_project(&saved));
+    e.history(false);
+    e.history(false);
+    assert_eq!(e.drawing.borrow().layer_count(), 4);
+    e.history(true);
+    e.history(true);
+    assert!(e.drawing.borrow().matches_project(&saved));
+    let path = dir.path().join("shapes.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    assert!(crate::open(&path).unwrap().matches_project(&saved));
+}
+
+#[test]
+fn rectangular_clipboard_clear_and_shift_undo_exactly() {
+    let mut d = Drawing::new(128, 96).unwrap();
+    let mut rgba = vec![0; 128 * 96 * 4];
+    let pos = 4 * (48 * 128 + 64);
+    rgba[pos..pos + 4].copy_from_slice(&[12, 56, 78, 129]);
+    d.add_raster("Ink".into(), rgba.clone()).unwrap();
+    let (_dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    tool(&mut h, 3);
+    let canvas = e.paper.get();
+    h.click(Point {
+        x: canvas.x + canvas.w / 2.,
+        y: canvas.y + canvas.h / 2.,
+    });
+    h.frame();
+    assert_eq!(
+        e.geometry.selection(&e.drawing.borrow()).unwrap(),
+        [32, 24, 64, 48]
+    );
+    replace_field(&mut h, "End X", "2500");
+    click(&mut h, "Clear area");
+    assert!(e.message.peek().contains("within the canvas"));
+    assert!(!e.dirty.get());
+    replace_field(&mut h, "End X", "96");
+    click(&mut h, "Clear area");
+    assert_eq!(e.drawing.borrow().layer_pixels(0)[pos + 3], 0);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().layer_pixels(0) == rgba);
+    replace_field(&mut h, "Area offset X", "12");
+    click(&mut h, "Move area");
+    let moved = e.drawing.borrow().layer_pixels(0);
+    assert_eq!(&moved[pos + 48..pos + 52], &[12, 56, 78, 129]);
+    assert_eq!(moved[pos + 3], 0);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().layer_pixels(0) == rgba);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().layer_pixels(0) == moved);
+    let d = e.drawing.borrow();
+    assert_eq!(e.geometry.selection(&d).unwrap(), [32, 24, 64, 48]);
+    drop(d);
+    replace_field(&mut h, "Start X", "44");
+    replace_field(&mut h, "End X", "108");
+    click(&mut h, "Copy area");
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    ctrl(&mut h, Key::Char('v'));
+    assert_eq!(e.drawing.borrow().layer_count(), 2);
+    let pixel = 4 * (24 * 128 + 32);
+    assert_eq!(
+        &e.drawing.borrow().layer_pixels(1)[pixel..pixel + 4],
+        &[12, 56, 78, 129]
+    );
 }
