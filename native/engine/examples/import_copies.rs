@@ -152,7 +152,9 @@ impl Opened {
     /// Writes a native save and reopens it with the same reader.
     fn resave(&self) -> Result<Self, String> {
         match self {
-            Self::Single(d) => Drawing::decode(&d.encode()?).map(Box::new).map(Self::Single),
+            Self::Single(d) => Drawing::decode(&d.encode()?)
+                .map(Box::new)
+                .map(Self::Single),
             Self::Pages(p) => Pages::open(&p.encode()?).map(Self::Pages),
         }
     }
