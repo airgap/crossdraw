@@ -1,7 +1,15 @@
 import { JSDOM } from 'jsdom'
-import { describe, it, expect, afterAll, beforeAll } from 'bun:test'
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
-import { listDrafts, restoreLastDocument } from '@/io/session-persist'
+import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach } from 'bun:test'
+import { IDBDatabase as FakeDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import {
+  exportDraft,
+  listDrafts,
+  persistDesktopRecovery,
+  restoreLastDocument,
+  setupSessionPersist,
+  type RecoveryStatus,
+} from '@/io/session-persist'
+import { encodeDocument, parseDocument } from '@/io/file-format'
 import { isElectron, electronOpen, electronSaveAs, setupElectronBridge } from '@/io/electron-bridge'
 import { useEditorStore } from '@/store/editor.store'
 
@@ -703,5 +711,182 @@ describe('setupElectronBridge', () => {
     expect(autosaveClearCalled).toBe(true)
 
     globalThis.window = saved
+  })
+})
+
+describe('exportDraft', () => {
+  const originalDocument = globalThis.document
+  const { indexedDB: originalIndexedDB, IDBKeyRange: originalKeyRange } = globalThis
+  beforeAll(() => {
+    globalThis.document = new JSDOM().window.document
+  })
+  afterAll(() => {
+    globalThis.document = originalDocument
+  })
+  beforeEach(() => {
+    Object.assign(globalThis, { indexedDB: new IDBFactory(), IDBKeyRange })
+  })
+  afterEach(() => {
+    if (originalIndexedDB === undefined) Reflect.deleteProperty(globalThis, 'indexedDB')
+    else Object.assign(globalThis, { indexedDB: originalIndexedDB })
+    if (originalKeyRange === undefined) Reflect.deleteProperty(globalThis, 'IDBKeyRange')
+    else Object.assign(globalThis, { IDBKeyRange: originalKeyRange })
+  })
+
+  function draftDocument(title: string): any {
+    return {
+      id: 'export-doc',
+      metadata: {
+        title,
+        author: '',
+        created: '2026-01-01T00:00:00.000Z',
+        modified: '2026-01-01T00:00:00.000Z',
+        colorspace: 'srgb',
+        width: 100,
+        height: 100,
+      },
+      artboards: [
+        { id: 'ab1', name: 'Main', x: 0, y: 0, width: 100, height: 100, backgroundColor: '#ffffff', layers: [] },
+      ],
+      assets: { gradients: [], patterns: [], colors: [] },
+    }
+  }
+
+  async function persist(title: string) {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    const doc = draftDocument(title)
+    const bytes = encodeDocument(doc)
+    await persistDesktopRecovery(doc, bytes)
+    return bytes
+  }
+
+  async function session<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>) {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('crossdraw', 1)
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const tx = db.transaction('session', mode)
+        const req = run(tx.objectStore('session'))
+        tx.oncomplete = () => resolve(req.result)
+        tx.onabort = () => reject(tx.error)
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  it('exports the listed latest and previous revisions without touching the editor or recovery store', async () => {
+    const first = await persist('First')
+    const second = await persist('Second')
+    const [draft] = await listDrafts()
+    const state = useEditorStore.getState()
+    const keys = await session('readonly', (store) => store.getAllKeys())
+    const values = await session('readonly', (store) => store.getAll())
+
+    const latest = await exportDraft(draft!)
+    expect(latest!.name).toBe('Second.crow')
+    expect(latest!.type).toBe('application/x-crossdraw')
+    expect(new Uint8Array(await latest!.arrayBuffer())).toEqual(new Uint8Array(second))
+    const prior = await exportDraft(draft!, true)
+    expect(prior!.name).toBe('First.crow')
+    expect(new Uint8Array(await prior!.arrayBuffer())).toEqual(new Uint8Array(first))
+
+    expect(useEditorStore.getState()).toBe(state)
+    expect(await session('readonly', (store) => store.getAllKeys())).toEqual(keys)
+    expect(await session('readonly', (store) => store.getAll())).toEqual(values)
+  })
+
+  it('refuses a selection that is no longer the listed revision', async () => {
+    await persist('First')
+    await persist('Second')
+    const [stale] = await listDrafts()
+    const third = await persist('Third')
+
+    expect(await exportDraft(stale!)).toBeUndefined()
+    expect(await exportDraft(stale!, true)).toBeUndefined()
+    const [fresh] = await listDrafts()
+    expect(new Uint8Array(await (await exportDraft(fresh!))!.arrayBuffer())).toEqual(new Uint8Array(third))
+  })
+
+  it('rejects a swapped backup with the same timestamp and keeps older unchecksummed projects exportable', async () => {
+    await persist('First')
+    await persist('Second')
+    const [stale] = await listDrafts()
+    const backup = await session('readonly', (store) => store.get(['previous', 'export-doc']))
+    await persist('Third')
+    const replacement = await session('readonly', (store) => store.get(['previous', 'export-doc']))
+    replacement.info.time = backup.info.time
+    await session('readwrite', (store) => store.put(replacement, ['previous', 'export-doc']))
+    expect(await exportDraft(stale!, true)).toBeUndefined()
+    const current = await session('readonly', (store) => store.get(['info', 'export-doc']))
+    delete current.checksum
+    await session('readwrite', (store) => store.put(current, ['info', 'export-doc']))
+    const [legacy] = await listDrafts()
+    expect((await exportDraft(legacy!))!.name).toBe('Third.crow')
+  })
+
+  it('rejects a damaged latest revision instead of exporting the previous one', async () => {
+    await persist('First')
+    const second = await persist('Second')
+    const damaged = second.slice(0)
+    const view = new Uint8Array(damaged)
+    view[20] = view[20]! ^ 1
+    await session('readwrite', (store) => store.put(damaged, ['draft', 'export-doc']))
+    const [draft] = await listDrafts()
+
+    await expect(exportDraft(draft!)).rejects.toThrow('Draft checksum mismatch')
+    expect((await exportDraft(draft!, true))!.name).toBe('First.crow')
+  })
+
+  it('exports a memory-only revision that could not be checkpointed', async () => {
+    const savedWindow = globalThis.window
+    const dom = new JSDOM().window
+    ;(globalThis as any).window = dom
+    let settle = (_status: RecoveryStatus) => {}
+    const reported = (wanted: RecoveryStatus) =>
+      new Promise<void>((resolve) => {
+        settle = (status) => status === wanted && resolve()
+      })
+    const transaction = FakeDatabase.prototype.transaction
+    let saved: Promise<void> | undefined
+    try {
+      const stop = setupSessionPersist((status) => settle(status))
+      try {
+        useEditorStore.getState().newDocument({ title: 'Unsaved', width: 100, height: 100 })
+        const current = useEditorStore.getState().document
+        const prior = { ...current, metadata: { ...current.metadata, title: 'Durable' } }
+        const bytes = encodeDocument(prior)
+        await persistDesktopRecovery(prior, bytes)
+        FakeDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<typeof transaction>) {
+          if (args[1] === 'readwrite') throw new DOMException('Quota exceeded', 'QuotaExceededError')
+          return transaction.apply(this, args)
+        }
+        const failed = reported('Draft failed')
+        dom.dispatchEvent(new dom.Event('pagehide'))
+        await failed
+
+        const draft = (await listDrafts()).find((info) => info.memoryOnly)
+        expect(draft!.title).toBe('Unsaved')
+        const state = useEditorStore.getState()
+        const file = await exportDraft(draft!)
+        expect(file!.name).toBe('Unsaved.crow')
+        const previous = await exportDraft(draft!, true)
+        expect(previous!.name).toBe('Durable.crow')
+        expect(new Uint8Array(await previous!.arrayBuffer())).toEqual(new Uint8Array(bytes))
+        expect(parseDocument(await file!.arrayBuffer()).document.id).toBe(state.document.id)
+        expect(useEditorStore.getState()).toBe(state)
+        saved = reported('Draft saved')
+      } finally {
+        FakeDatabase.prototype.transaction = transaction
+        stop()
+      }
+      await saved
+      expect((await listDrafts()).some((info) => info.memoryOnly)).toBe(false)
+    } finally {
+      globalThis.window = savedWindow
+    }
   })
 })

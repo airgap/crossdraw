@@ -29,6 +29,7 @@ export type DraftInfo = {
   journal?: string[]
   checksum?: number
   previousTime?: number
+  previousChecksum?: number
   documentId?: string
   memoryOnly?: boolean
 }
@@ -106,11 +107,16 @@ export async function listDrafts(): Promise<DraftInfo[]> {
   const range = IDBKeyRange.bound(['info'], ['info', []])
   const drafts = await read<DraftInfo[]>((store) => store.getAll(range))
   const available = drafts.filter(({ id }) => !unsaved.has(id))
-  for (const { info } of unsaved.values()) available.push({ ...info, memoryOnly: true })
+  for (const { info } of unsaved.values()) {
+    const stored = drafts.find((d) => d.id === info.id)
+    available.push({ ...info, memoryOnly: true, previousTime: stored?.time, previousChecksum: stored?.checksum })
+  }
   return available.sort((a, b) => b.time - a.time)
 }
 
-async function checkpoint(info: DraftInfo, bytes: ArrayBuffer, sources?: ReturnType<typeof linkedSources>) {
+async function checkpoint(next: DraftInfo, bytes: ArrayBuffer, sources?: ReturnType<typeof linkedSources>) {
+  // Commit can fail after the old revision has been staged for rotation.
+  const info = { ...next }
   const db = await openDB()
   try {
     await new Promise<void>((resolve, reject) => {
@@ -136,6 +142,7 @@ async function checkpoint(info: DraftInfo, bytes: ArrayBuffer, sources?: ReturnT
         const old = metadata.result as DraftInfo | undefined
         if (old) {
           info.previousTime = old.previousTime
+          info.previousChecksum = old.previousChecksum
           const previous: Revision = { bytes: prior.result, info: old, sources: priorSources.result }
           try {
             checkRevision(previous)
@@ -151,6 +158,7 @@ async function checkpoint(info: DraftInfo, bytes: ArrayBuffer, sources?: ReturnT
             }
             store.put(previous, ['previous', info.id])
             info.previousTime = old.time
+            info.previousChecksum = old.checksum
           } catch (error) {
             // Never rotate a damaged revision over the last readable backup.
             addToast(`${translateLabel('Skipped damaged recovery revision.')} ${String(error)}`, 'warning')
@@ -182,6 +190,37 @@ async function previousRevision(id: string) {
   if (!previous || previous.info.id !== id) throw new Error('No earlier revision available')
   checkRevision(previous)
   return previous
+}
+
+// Recovery may fall back to a backup, but an export must match the selected revision.
+export async function exportDraft(draft: DraftInfo, previous = false): Promise<File | undefined> {
+  let revision: Revision | undefined
+  if (previous && !draft.memoryOnly)
+    revision = await read<Revision | undefined>((store) => store.get(['previous', draft.id]))
+  else if (!previous && draft.memoryOnly) revision = unsaved.get(draft.id)
+  else {
+    const db = await openDB()
+    try {
+      const store = db.transaction(STORE).objectStore(STORE)
+      const current = store.get(['draft', draft.id])
+      const metadata = store.get(['info', draft.id])
+      await new Promise<void>((resolve, reject) => {
+        store.transaction.oncomplete = () => resolve()
+        store.transaction.onabort = () => reject(store.transaction.error)
+      })
+      if (metadata.result) revision = { bytes: current.result, info: metadata.result }
+    } finally {
+      db.close()
+    }
+  }
+  const time = previous ? draft.previousTime : draft.time
+  if (!revision || time === undefined || revision.info.id !== draft.id || revision.info.time !== time) return
+  const expected = previous ? draft.previousChecksum : draft.checksum
+  if (expected !== undefined && expected !== revision.info.checksum) return
+  if ((revision.info.documentId ?? revision.info.id) !== (draft.documentId ?? draft.id)) return
+  checkRevision(revision)
+  const title = revision.info.title.replace(/[\\/:*?"<>|\u202a-\u202e\u2066-\u2069]/gu, '_')
+  return new File([revision.bytes], `${title}.crow`, { type: 'application/x-crossdraw' })
 }
 
 export async function restoreLastDocument(id?: string, previous = false): Promise<boolean> {

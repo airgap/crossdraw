@@ -1,7 +1,15 @@
 import { historyLabel } from '@/i18n/history'
 import { toolLabel } from './toolbar'
-import { draftKey, listDrafts, restoreLastDocument, type DraftInfo, type RecoveryStatus } from '@/io/session-persist'
-import { useLanguage, useMessages, useLabel } from '@/i18n'
+import {
+  draftKey,
+  exportDraft,
+  listDrafts,
+  restoreLastDocument,
+  type DraftInfo,
+  type RecoveryStatus,
+} from '@/io/session-persist'
+import { downloadBlob } from '@/io/raster-export'
+import { formatLabel, useLanguage, useMessages, useLabel } from '@/i18n'
 import { DocumentUnits } from './document-units'
 import { addToast } from '@/ui/toast'
 import { useEditorStore } from '@/store/editor.store'
@@ -55,6 +63,18 @@ function Drafts({ status }: { status: RecoveryStatus }) {
     }
   }
 
+  async function exportRevision(draft: DraftInfo, previous = false) {
+    try {
+      const file = await exportDraft(draft, previous)
+      if (file) return await downloadBlob(file, file.name)
+      dialog.current!.close()
+      addToast(t.exportStale, 'warning')
+    } catch (error) {
+      dialog.current!.close()
+      addToast(`${t.exportError} ${String(error)}`, 'error')
+    }
+  }
+
   return (
     <>
       <button
@@ -97,6 +117,17 @@ function Drafts({ status }: { status: RecoveryStatus }) {
               {draft.title} · {new Date(draft.time).toLocaleString(locale)}
               {draft.id === current && ' (' + t.current + ')'}
             </button>
+            <button
+              type="button"
+              disabled={connected}
+              aria-label={formatLabel(t.exportLabel, {
+                title: draft.title,
+                time: new Date(draft.time).toLocaleString(locale),
+              })}
+              onClick={() => exportRevision(draft)}
+            >
+              {t.export}
+            </button>
             {draft.journal?.length ? (
               <details>
                 <summary>{t.recent}</summary>
@@ -108,13 +139,28 @@ function Drafts({ status }: { status: RecoveryStatus }) {
               </details>
             ) : null}
             {draft.previousTime && (
-              <button
-                type="button"
-                disabled={connected || (status !== '' && status !== 'Draft saved')}
-                onClick={() => open(draft.id, true)}
-              >
-                {t.previous} · {new Date(draft.previousTime).toLocaleString(locale)}
-              </button>
+              <>
+                {!draft.memoryOnly && (
+                  <button
+                    type="button"
+                    disabled={connected || (status !== '' && status !== 'Draft saved')}
+                    onClick={() => open(draft.id, true)}
+                  >
+                    {t.previous} · {new Date(draft.previousTime).toLocaleString(locale)}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={connected}
+                  aria-label={formatLabel(t.exportPreviousLabel, {
+                    title: draft.title,
+                    time: new Date(draft.previousTime).toLocaleString(locale),
+                  })}
+                  onClick={() => exportRevision(draft, true)}
+                >
+                  {t.exportPrevious}
+                </button>
+              </>
             )}
           </div>
         ))}
