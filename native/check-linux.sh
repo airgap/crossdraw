@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p engine/target
+python3 verify-retention.py > engine/target/retained-apps.json
 python3 verify-inputs.py > engine/target/dependencies.json
 for crate in engine color text gpu linux windows android android/gpu-probe wasm; do
     cargo fmt --manifest-path "$crate/Cargo.toml" --check
