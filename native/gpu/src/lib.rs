@@ -1,12 +1,16 @@
 //! Tiled native ink composition. Frames use top-left, tightly packed RGBA8 over white.
+//! [`Presenter`] shows any frame's bytes unchanged in a native window surface.
 use std::{
     borrow::Cow,
-    sync::{Arc, OnceLock, PoisonError, RwLock, RwLockWriteGuard, mpsc},
+    sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc},
     time::Duration,
 };
 
 use crossdraw_engine::{Blend, Drawing};
 use wgpu::BufferUsages as Usage;
+
+mod present;
+pub use present::Presenter;
 
 const SIDE: usize = 256;
 const BATCH: usize = 8;
@@ -40,6 +44,27 @@ fn exclusive() -> RwLockWriteGuard<'static, ()> {
     DEVICE_LIFETIME
         .write()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Held while a device is in use. Never nest it or take `exclusive` inside it.
+fn shared() -> RwLockReadGuard<'static, ()> {
+    DEVICE_LIFETIME
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps the first device loss or uncaptured error for the next check.
+fn watch(device: &wgpu::Device) -> Arc<OnceLock<String>> {
+    let fault = Arc::new(OnceLock::new());
+    let lost = fault.clone();
+    device.set_device_lost_callback(move |reason, message| {
+        lost.get_or_init(|| format!("Device lost ({reason:?}) {message}"));
+    });
+    let errors = fault.clone();
+    device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+        errors.get_or_init(|| error.to_string());
+    }));
+    fault
 }
 
 pub struct Renderer {
@@ -136,15 +161,7 @@ impl Compute {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
-        let fault = Arc::new(OnceLock::new());
-        let lost = fault.clone();
-        device.set_device_lost_callback(move |reason, message| {
-            lost.get_or_init(|| format!("Device lost ({reason:?}) {message}"));
-        });
-        let errors = fault.clone();
-        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            errors.get_or_init(|| error.to_string());
-        }));
+        let fault = watch(&device);
         let shader = device.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Ink compositor"),
@@ -210,9 +227,7 @@ impl Compute {
     }
 
     fn render(&mut self, d: &Drawing) -> Result<Vec<u8>, String> {
-        let _guard = DEVICE_LIFETIME
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _guard = shared();
         self.device
             .poll(wgpu::PollType::Poll)
             .map_err(|e| e.to_string())?;
