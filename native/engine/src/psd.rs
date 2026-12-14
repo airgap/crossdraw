@@ -284,10 +284,36 @@ fn budget(width: usize, height: usize, count: usize) -> Result<usize, String> {
     Ok(bytes)
 }
 
-fn resources(mut data: Reader) -> Result<(Option<f64>, bool), String> {
+struct Resources {
+    dpi: Option<f64>,
+    thumbnail: bool,
+    // Lengths of every no-links 1026 group id list and every 1072 enabled list.
+    groups: Vec<usize>,
+    enabled: Vec<usize>,
+    // Some 1072 marks layers enabled instead of holding only zeros.
+    marked: bool,
+}
+
+impl Resources {
+    /// 1026 holds a two-byte group id and 1072 one enabled byte per layer record.
+    /// Marked enabled bytes are only kept verbatim while exactly one list of each
+    /// describes exactly `count` records and no layer is linked, because a copy
+    /// that edits pixels in place never changes the stack they describe.
+    fn check_links(&self, count: usize) -> Result<(), String> {
+        if self.marked && (self.groups != [2 * count] || self.enabled != [count]) {
+            return Err("PSD layer group resources do not match the layer stack".into());
+        }
+        Ok(())
+    }
+}
+
+fn resources(mut data: Reader) -> Result<Resources, String> {
     let mut dpi = None;
     let mut thumbnail = false;
     let mut profile = false;
+    let mut groups = Vec::new();
+    let mut enabled = Vec::new();
+    let mut marked = false;
     while !data.0.is_empty() {
         data.expect(b"8BIM")?;
         let id = data.word()?;
@@ -324,11 +350,23 @@ fn resources(mut data: Reader) -> Result<(Option<f64>, bool), String> {
             // carry no editable artwork.
             1033 | 1036 => thumbnail = true,
             1024 | 1057 | 1069 => {}
-            1026 | 1072 if value.0.iter().all(|&v| v == 0) => {}
+            1026 if value.0.iter().all(|&v| v == 0) => groups.push(value.0.len()),
+            1072 if value.0.iter().all(|&v| v == 0) => enabled.push(value.0.len()),
+            // Every layer enabled, as Photoshop stores it. Callers match the counts.
+            1072 if value.0.iter().all(|&v| v == 1) => {
+                enabled.push(value.0.len());
+                marked = true;
+            }
             _ => return Err(format!("Unsupported PSD image resource {id}")),
         }
     }
-    Ok((dpi, thumbnail))
+    Ok(Resources {
+        dpi,
+        thumbnail,
+        groups,
+        enabled,
+        marked,
+    })
 }
 
 fn section(out: &mut [u8], start: usize) {
@@ -357,7 +395,12 @@ impl Drawing {
         {
             return Err(UNSUPPORTED.into());
         }
-        let (dpi, _) = resources(file.block()?)?;
+        let resources = resources(file.block()?)?;
+        // A flat copy writes no layer group resources, so it cannot keep them.
+        if resources.marked {
+            return Err("Unsupported PSD image resource 1072".into());
+        }
+        let dpi = resources.dpi;
         let mut masks = file.block()?;
         let mut info = if masks.0.is_empty() {
             Reader(&[])

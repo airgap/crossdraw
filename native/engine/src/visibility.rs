@@ -1,0 +1,832 @@
+//! Show or hide existing layers, nested groups included, in a strict, uncompressed
+//! `.crow` v3 file.
+//!
+//! As with `MaskCopy`, the source is never re-encoded. Save rewrites only the MessagePack
+//! boolean marker of each changed layer's own `visible` field, so every other byte,
+//! unknown field, asset and raster chunk is kept, and descendants keep their own flags.
+//! The result must then decode to the source tree with only those booleans changed.
+//!
+//! A layer is addressed by its board ID plus the layer IDs from the board's top-level
+//! layer down to it.
+use crate::checked;
+use crate::crow::payload;
+use crate::lettering::{board_name, count_ids, locate, steps, unique, Step, MALFORMED};
+use rmp::Marker;
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+
+const NO_TARGET: &str = "Choose a board ID and a layer path";
+const NOT_FOUND: &str = "No layer at that path on that board";
+const LOCKED: &str = "The layer or an enclosing group is locked";
+const AMBIGUOUS: &str =
+    "The board or a layer ID on the path is missing or not unique in this document";
+const TIMELINE: &str = "Visibility editing supports static boards only";
+const UNSUPPORTED: &str = "Only layers that store visibility as true or false can be toggled";
+const UNTYPED: &str = "Layers without a type are not supported";
+const UNSAFE: &str = "Layer names must not contain control characters";
+const MAX_HISTORY: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisibilityLayerInfo {
+    pub board_id: String,
+    pub board_name: String,
+    /// Layer IDs from the board's top-level layer down to this one.
+    pub path: Vec<String>,
+    pub name: String,
+    /// The layer's `type`, such as "group", "vector" or "raster".
+    pub kind: String,
+    pub visible: bool,
+}
+
+/// Layers that `LayerVisibility` can edit, by board, then bottom to top, groups before
+/// their children.
+pub fn list_visibility_layers(bytes: &[u8]) -> Result<Vec<VisibilityLayerInfo>, String> {
+    let project = checked::read(payload(bytes)?)?;
+    Ok(scan(&project.document)?
+        .into_iter()
+        .filter(|e| e.refusal.is_none())
+        .map(|e| e.info)
+        .collect())
+}
+
+pub struct LayerVisibility {
+    source: Vec<u8>,
+    // Every layer on every board, editable or not, so refusals stay specific.
+    entries: Vec<Entry>,
+    // Every recorded edit flips one entry's boolean, so history holds entry indices.
+    undo: VecDeque<usize>,
+    redo: Vec<usize>,
+}
+
+impl LayerVisibility {
+    pub fn open(bytes: &[u8]) -> Result<Self, String> {
+        let project = checked::read(payload(bytes)?)?;
+        let entries = scan(&project.document)?;
+        Ok(Self {
+            source: bytes.to_vec(),
+            entries,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    /// Editable layers in `list_visibility_layers` order, with their current state.
+    pub fn layers(&self) -> Vec<VisibilityLayerInfo> {
+        self.entries
+            .iter()
+            .filter(|e| e.refusal.is_none())
+            .map(|e| e.info.clone())
+            .collect()
+    }
+
+    pub fn visible(&self, board_id: &str, path: &[String]) -> Result<bool, String> {
+        Ok(self.entries[self.find(board_id, path)?].info.visible)
+    }
+
+    /// Ok(false) when the layer is already in that state; history is then untouched.
+    pub fn set_visible(
+        &mut self,
+        board_id: &str,
+        path: &[String],
+        visible: bool,
+    ) -> Result<bool, String> {
+        let index = self.find(board_id, path)?;
+        if self.entries[index].info.visible == visible {
+            return Ok(false);
+        }
+        self.locate(index)?;
+        self.flip(index);
+        self.undo.push_back(index);
+        if self.undo.len() > MAX_HISTORY {
+            self.undo.pop_front();
+        }
+        self.redo.clear();
+        Ok(true)
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.entries.iter().any(|e| e.info.visible != e.original)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(index) = self.undo.pop_back() else {
+            return false;
+        };
+        self.flip(index);
+        self.redo.push(index);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(index) = self.redo.pop() else {
+            return false;
+        };
+        self.flip(index);
+        // Undo and redo together never exceed the cap, so this cannot overflow it.
+        self.undo.push_back(index);
+        true
+    }
+
+    /// A new file of the same length. The original states return the source bytes exactly.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        let mut out = self.source.clone();
+        let mut edits = Vec::new();
+        for entry in self.entries.iter().filter(|e| e.info.visible != e.original) {
+            // Every edited entry was located before its first change.
+            out[entry.at.ok_or(MALFORMED)?] = marker(entry.info.visible);
+            edits.push((
+                steps(entry.board, &entry.indices, "visible"),
+                entry.info.visible,
+            ));
+        }
+        if edits.is_empty() {
+            return Ok(out);
+        }
+        verify(&self.source, &out, &edits)?;
+        Ok(out)
+    }
+
+    fn find(&self, board_id: &str, path: &[String]) -> Result<usize, String> {
+        if board_id.is_empty() || path.is_empty() {
+            return Err(NO_TARGET.into());
+        }
+        let mut hits = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.info.board_id == board_id && e.info.path == path);
+        let (index, entry) = hits.next().ok_or(NOT_FOUND)?;
+        if hits.next().is_some() {
+            return Err(AMBIGUOUS.into());
+        }
+        if let Some(reason) = entry.refusal {
+            return Err(reason.into());
+        }
+        Ok(index)
+    }
+
+    // Finds the file offset of the entry's `visible` marker on its first edit.
+    fn locate(&mut self, index: usize) -> Result<(), String> {
+        let payload = payload(&self.source)?;
+        let entry = &mut self.entries[index];
+        if entry.at.is_some() {
+            return Ok(());
+        }
+        let span = locate(payload, &steps(entry.board, &entry.indices, "visible"))?;
+        // The byte walk must land on the boolean held by the validated tree.
+        if payload[span.clone()] != [marker(entry.original)] {
+            return Err(MALFORMED.into());
+        }
+        entry.at = Some(16 + span.start);
+        Ok(())
+    }
+
+    fn flip(&mut self, index: usize) {
+        let info = &mut self.entries[index].info;
+        info.visible = !info.visible;
+    }
+}
+
+fn marker(value: bool) -> u8 {
+    (if value { Marker::True } else { Marker::False }).to_u8()
+}
+
+// `out` must decode to the source tree with only the `visible` values at `edits` replaced.
+fn verify(source: &[u8], out: &[u8], edits: &[(Vec<Step>, bool)]) -> Result<(), String> {
+    let before = checked::read(payload(source)?)?;
+    let after = checked::read(payload(out)?).map_err(|e| format!("Readback failed: {e}"))?;
+    let mut expected = before.document;
+    for (steps, visible) in edits {
+        let mut target = &mut expected;
+        for step in steps {
+            target = match *step {
+                Step::Key(key) => target.get_mut(key),
+                Step::Index(index) => target.get_mut(index),
+            }
+            .ok_or(MALFORMED)?;
+        }
+        if !target.is_boolean() {
+            return Err(MALFORMED.into());
+        }
+        *target = Value::Bool(*visible);
+    }
+    let (a, b) = (&before.chunks, &after.chunks);
+    let chunks = a.len() == b.len()
+        && a.iter().zip(b).all(|((p, x), (q, y))| {
+            p == q && x.width == y.width && x.height == y.height && x.data == y.data
+        });
+    if after.document != expected || !chunks {
+        return Err("Readback differs from the requested edit".into());
+    }
+    Ok(())
+}
+
+struct Entry {
+    info: VisibilityLayerInfo,
+    board: usize,
+    // Layer indices from the board's top-level layers.
+    indices: Vec<usize>,
+    original: bool,
+    // File offset of the `visible` boolean marker, once located.
+    at: Option<usize>,
+    refusal: Option<&'static str>,
+}
+
+fn scan(doc: &Value) -> Result<Vec<Entry>, String> {
+    let mut scan = Scan {
+        ids: HashMap::new(),
+        entries: Vec::new(),
+        board: 0,
+        board_id: "",
+        board_name: "",
+        indices: Vec::new(),
+        path: Vec::new(),
+    };
+    count_ids(doc, &mut scan.ids);
+    for (index, board) in doc["artboards"]
+        .as_array()
+        .ok_or(MALFORMED)?
+        .iter()
+        .enumerate()
+    {
+        // Frames override layer visibility by ID and cels hold separate layer copies.
+        let refusal = if !board["animation"].is_null() {
+            Some(TIMELINE)
+        } else if !unique(&scan.ids, &board["id"]) {
+            Some(AMBIGUOUS)
+        } else {
+            None
+        };
+        scan.board = index;
+        scan.board_id = text(&board["id"]);
+        scan.board_name = board_name(board, scan.board_id)?;
+        scan.layers(&board["layers"], refusal)?;
+    }
+    Ok(scan.entries)
+}
+
+struct Scan<'v> {
+    ids: HashMap<&'v str, usize>,
+    entries: Vec<Entry>,
+    board: usize,
+    board_id: &'v str,
+    board_name: &'v str,
+    indices: Vec<usize>,
+    path: Vec<String>,
+}
+
+impl<'v> Scan<'v> {
+    fn layers(&mut self, layers: &'v Value, inherited: Option<&'static str>) -> Result<(), String> {
+        for (index, layer) in layers.as_array().ok_or(MALFORMED)?.iter().enumerate() {
+            // Each entry owns its board and ancestor path as well as the layer name.
+            if self.entries.len() == crate::MAX_STROKES {
+                return Err("Visibility editing supports at most 1024 layer records".into());
+            }
+            self.indices.push(index);
+            self.path.push(text(&layer["id"]).to_owned());
+            // A missing or non-boolean lock is treated as locked.
+            let locked = inherited.or((layer["locked"] != false).then_some(LOCKED));
+            let refusal = locked.or_else(|| self.refusal(layer));
+            let visible = layer["visible"] == true;
+            let info = VisibilityLayerInfo {
+                board_id: self.board_id.to_owned(),
+                board_name: self.board_name.to_owned(),
+                path: self.path.clone(),
+                name: text(&layer["name"]).to_owned(),
+                kind: text(&layer["type"]).to_owned(),
+                visible,
+            };
+            self.entries.push(Entry {
+                info,
+                board: self.board,
+                indices: self.indices.clone(),
+                original: visible,
+                at: None,
+                refusal,
+            });
+            if layer["type"] == "group" {
+                // Children inherit an ancestor's lock and ID ambiguity, never its own
+                // visibility, name or other data.
+                let ambiguous = (!unique(&self.ids, &layer["id"])).then_some(AMBIGUOUS);
+                self.layers(&layer["children"], locked.or(ambiguous))?;
+            }
+            self.indices.pop();
+            self.path.pop();
+        }
+        Ok(())
+    }
+
+    fn refusal(&self, layer: &Value) -> Option<&'static str> {
+        if !layer["type"].is_string() {
+            Some(UNTYPED)
+        } else if !layer["visible"].is_boolean() {
+            Some(UNSUPPORTED)
+        } else if text(&layer["name"]).chars().any(char::is_control) {
+            Some(UNSAFE)
+        } else if !unique(&self.ids, &layer["id"]) {
+            Some(AMBIGUOUS)
+        } else {
+            None
+        }
+    }
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checked::{Chunk, Project};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    const RGBA: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    const LEAF: &[&str] = &["panel", "inner", "v"];
+    const HIDDEN: &[&str] = &["panel", "inner", "h"];
+
+    fn file(document: Value) -> Vec<u8> {
+        let chunk = Chunk {
+            width: 2,
+            height: 1,
+            data: &RGBA,
+        };
+        let chunks = BTreeMap::from([("chunk", chunk)]);
+        crate::crow::write(&Project { document, chunks }).unwrap()
+    }
+
+    // A masked group holding a hidden group (a visible vector and a hidden text layer) and
+    // a raster, beside a locked fill, plus a second board. Unknown fields and assets sit at
+    // the root, on the group and inside the vector; the group's mask has its own `visible`.
+    fn base() -> Value {
+        json!({"id":"doc","metadata":{"title":"Visibility"},"future":{"keep":[1,2.5,"x"]},
+            "assets":{"gradients":[{"id":"g1","stops":[]}]},
+            "artboards":[
+                {"id":"board","name":"Page","width":2,"height":1,"layers":[
+                    {"id":"panel","type":"group","name":"Panel","visible":true,"locked":false,
+                        "extension":{"opaque":[1,2]},
+                        "mask":{"id":"pm","type":"vector","locked":false,"visible":true,"paths":[]},
+                        "children":[
+                            {"id":"inner","type":"group","name":"Inner","visible":false,
+                                "locked":false,"children":[
+                                {"id":"v","type":"vector","name":"Ink","visible":true,
+                                    "locked":false,"paths":[],"unknown":{"a":1}},
+                                {"id":"h","type":"text","name":"Note","visible":false,
+                                    "locked":false,"text":"Hi"}]},
+                            {"id":"paint","type":"raster","name":"Paint","visible":true,
+                                "locked":false,"imageChunkId":"chunk","width":2,"height":1}]},
+                    {"id":"bg","type":"fill","name":"Back","visible":true,"locked":true}]},
+                {"id":"second","name":"Cover","layers":[
+                    {"id":"c","type":"vector","name":"Cover ink","visible":false,
+                        "locked":false,"paths":[]}]}]})
+    }
+
+    fn panel(d: &mut Value) -> &mut Value {
+        &mut d["artboards"][0]["layers"][0]
+    }
+
+    fn inner(d: &mut Value) -> &mut Value {
+        &mut panel(d)["children"][0]
+    }
+
+    fn leaf(d: &mut Value) -> &mut Value {
+        &mut inner(d)["children"][0]
+    }
+
+    fn p(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|&id| id.to_owned()).collect()
+    }
+
+    fn changed(a: &[u8], b: &[u8]) -> Vec<usize> {
+        assert_eq!(a.len(), b.len());
+        (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+    }
+
+    fn at(v: &LayerVisibility, board: &str, path: &[&str]) -> usize {
+        v.entries[v.find(board, &p(path)).unwrap()].at.unwrap()
+    }
+
+    fn document(bytes: &[u8]) -> Value {
+        checked::read(&bytes[16..]).unwrap().document
+    }
+
+    #[test]
+    fn visibility_index_bounds_repeated_paths_across_boards() {
+        let mut doc = base();
+        doc["artboards"][0]["layers"] = Value::Array(vec![
+            doc["artboards"][0]["layers"][1].clone();
+            crate::MAX_STROKES
+        ]);
+        assert!(list_visibility_layers(&file(doc))
+            .unwrap_err()
+            .contains("1024"));
+    }
+
+    #[test]
+    fn lists_unlocked_groups_and_leaves_by_path() {
+        let bytes = file(base());
+        fn info(
+            board: &str,
+            board_name: &str,
+            path: &[&str],
+            name: &str,
+            kind: &str,
+            visible: bool,
+        ) -> VisibilityLayerInfo {
+            VisibilityLayerInfo {
+                board_id: board.into(),
+                board_name: board_name.into(),
+                path: p(path),
+                name: name.into(),
+                kind: kind.into(),
+                visible,
+            }
+        }
+        let expected = [
+            info("board", "Page", &["panel"], "Panel", "group", true),
+            info(
+                "board",
+                "Page",
+                &["panel", "inner"],
+                "Inner",
+                "group",
+                false,
+            ),
+            info("board", "Page", LEAF, "Ink", "vector", true),
+            info("board", "Page", HIDDEN, "Note", "text", false),
+            info(
+                "board",
+                "Page",
+                &["panel", "paint"],
+                "Paint",
+                "raster",
+                true,
+            ),
+            info("second", "Cover", &["c"], "Cover ink", "vector", false),
+        ];
+        assert_eq!(list_visibility_layers(&bytes).unwrap(), expected);
+        let v = LayerVisibility::open(&bytes).unwrap();
+        assert_eq!(v.layers(), expected);
+        assert_eq!(
+            v.visible("board", &p(&["bg"])).err().as_deref(),
+            Some(LOCKED)
+        );
+        assert_eq!(v.visible("board", &p(HIDDEN)), Ok(false));
+        assert_eq!(v.save().unwrap(), bytes);
+    }
+
+    #[test]
+    fn hiding_a_group_flips_one_byte_and_keeps_every_descendant_flag() {
+        let bytes = file(base());
+        let mut v = LayerVisibility::open(&bytes).unwrap();
+        let group = p(&["panel"]);
+        assert!(!v.is_modified() && !v.can_undo() && !v.can_redo());
+        assert_eq!(v.set_visible("board", &group, true), Ok(false));
+        assert!(!v.can_undo() && !v.is_modified());
+        assert_eq!(v.set_visible("board", &group, false), Ok(true));
+        assert_eq!(v.visible("board", &group), Ok(false));
+        assert!(v.is_modified() && v.can_undo());
+
+        let out = v.save().unwrap();
+        let at = at(&v, "board", &["panel"]);
+        assert_eq!(changed(&bytes, &out), [at]);
+        assert_eq!((bytes[at], out[at]), (0xc3, 0xc2));
+        assert_eq!(&bytes[at - 8..at], b"\xa7visible");
+        let project = checked::read(&out[16..]).unwrap();
+        let mut expected = base();
+        panel(&mut expected)["visible"] = false.into();
+        assert_eq!(project.document, expected);
+        // The group's own mask, the hidden inner group and its hidden child keep their flags.
+        assert_eq!(
+            project.document["artboards"][0]["layers"][0]["mask"]["visible"],
+            true
+        );
+        assert_eq!(project.chunks.len(), 1);
+        assert_eq!(project.chunks["chunk"].data, &RGBA[..]);
+        let states: Vec<bool> = list_visibility_layers(&out)
+            .unwrap()
+            .iter()
+            .map(|i| i.visible)
+            .collect();
+        assert_eq!(states, [false, false, true, false, true, false]);
+
+        let reopened = LayerVisibility::open(&out).unwrap();
+        assert_eq!(reopened.visible("board", &group), Ok(false));
+        assert_eq!(reopened.save().unwrap(), out);
+
+        assert!(v.undo() && !v.is_modified() && !v.undo());
+        assert_eq!(v.save().unwrap(), bytes);
+        assert!(v.redo() && !v.redo());
+        assert_eq!(v.save().unwrap(), out);
+    }
+
+    #[test]
+    fn nested_leaves_on_two_boards_edit_independently_with_undo_redo() {
+        let bytes = file(base());
+        let mut v = LayerVisibility::open(&bytes).unwrap();
+        assert_eq!(v.set_visible("board", &p(LEAF), false), Ok(true));
+        assert_eq!(v.set_visible("board", &p(HIDDEN), true), Ok(true));
+        assert_eq!(v.set_visible("second", &p(&["c"]), true), Ok(true));
+        let mut spots = [
+            at(&v, "board", LEAF),
+            at(&v, "board", HIDDEN),
+            at(&v, "second", &["c"]),
+        ];
+        spots.sort();
+        let all = v.save().unwrap();
+        assert_eq!(changed(&bytes, &all), spots);
+        let mut expected = base();
+        leaf(&mut expected)["visible"] = false.into();
+        inner(&mut expected)["children"][1]["visible"] = true.into();
+        expected["artboards"][1]["layers"][0]["visible"] = true.into();
+        assert_eq!(document(&all), expected);
+
+        // Undo reverts only the latest layer.
+        assert!(v.undo());
+        assert_eq!(v.visible("second", &p(&["c"])), Ok(false));
+        assert_eq!(v.visible("board", &p(HIDDEN)), Ok(true));
+        let two = v.save().unwrap();
+        expected["artboards"][1]["layers"][0]["visible"] = false.into();
+        assert_eq!(document(&two), expected);
+        assert_eq!(changed(&bytes, &two).len(), 2);
+
+        assert!(v.undo() && v.undo() && !v.undo());
+        assert!(!v.is_modified() && !v.can_undo() && v.can_redo());
+        assert_eq!(v.save().unwrap(), bytes);
+        assert!(v.redo() && v.redo() && v.redo() && !v.redo());
+        assert_eq!(v.save().unwrap(), all);
+
+        // A refused or no-op edit keeps the redo branch; a new edit drops it.
+        assert!(v.undo() && v.can_redo());
+        assert!(v.set_visible("board", &p(&["bg"]), false).is_err());
+        assert_eq!(v.set_visible("board", &p(LEAF), false), Ok(false));
+        assert!(v.can_redo());
+        assert_eq!(v.set_visible("board", &p(&["panel"]), false), Ok(true));
+        assert!(!v.can_redo() && !v.redo());
+        let out = v.save().unwrap();
+        panel(&mut expected)["visible"] = false.into();
+        assert_eq!(document(&out), expected);
+        assert_eq!(LayerVisibility::open(&out).unwrap().save().unwrap(), out);
+    }
+
+    #[test]
+    fn history_is_bounded_and_drops_the_oldest_edit() {
+        let bytes = file(base());
+        let mut v = LayerVisibility::open(&bytes).unwrap();
+        let path = p(LEAF);
+        // An odd number of flips from visible ends hidden.
+        for i in 0..=MAX_HISTORY {
+            assert_eq!(v.set_visible("board", &path, i % 2 == 1), Ok(true));
+        }
+        assert_eq!(v.visible("board", &path), Ok(false));
+        let mut undone = 0;
+        while v.undo() {
+            undone += 1;
+        }
+        assert_eq!(undone, MAX_HISTORY);
+        // The first edit fell out of history, so its hidden state remains.
+        assert_eq!(v.visible("board", &path), Ok(false));
+        assert!(v.is_modified());
+        let mut expected = base();
+        leaf(&mut expected)["visible"] = false.into();
+        assert_eq!(document(&v.save().unwrap()), expected);
+        let mut redone = 0;
+        while v.redo() {
+            redone += 1;
+        }
+        assert_eq!(redone, MAX_HISTORY);
+        assert_eq!(v.undo.len(), MAX_HISTORY);
+        assert_eq!(v.visible("board", &path), Ok(false));
+    }
+
+    #[test]
+    fn missing_or_misaddressed_paths_are_refused() {
+        let bytes = file(base());
+        let mut v = LayerVisibility::open(&bytes).unwrap();
+        let cases: &[(&str, &[&str], &str)] = &[
+            ("board", &[], NO_TARGET),
+            ("", &["panel"], NO_TARGET),
+            ("board", &["v"], NOT_FOUND),
+            ("board", &["panel", "v"], NOT_FOUND),
+            ("board", &["inner", "v"], NOT_FOUND),
+            ("board", &["panel", "inner", "v", "x"], NOT_FOUND),
+            ("board", &["panel", "paint", "v"], NOT_FOUND),
+            ("board", &["missing"], NOT_FOUND),
+            ("second", &["panel"], NOT_FOUND),
+            ("other", &["panel"], NOT_FOUND),
+            ("board", &["bg"], LOCKED),
+        ];
+        for &(board, path, reason) in cases {
+            assert_eq!(v.visible(board, &p(path)).err().as_deref(), Some(reason));
+            for state in [true, false] {
+                assert_eq!(
+                    v.set_visible(board, &p(path), state).err().as_deref(),
+                    Some(reason),
+                    "{board} {path:?}"
+                );
+            }
+        }
+        assert!(!v.can_undo() && !v.is_modified());
+        assert_eq!(v.save().unwrap(), bytes);
+
+        // Only groups contain addressable layers.
+        let mut doc = base();
+        panel(&mut doc)["children"][1]["children"] =
+            json!([{"id":"ghost","type":"vector","visible":true,"locked":false}]);
+        let ghost = LayerVisibility::open(&file(doc)).unwrap();
+        assert_eq!(
+            ghost
+                .visible("board", &p(&["panel", "paint", "ghost"]))
+                .err()
+                .as_deref(),
+            Some(NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn locked_ambiguous_animated_or_unsupported_targets_are_refused_and_unlisted() {
+        type Case = (fn(&mut Value), &'static [&'static str], &'static str);
+        let cases: &[Case] = &[
+            (|d| panel(d)["locked"] = true.into(), &["panel"], LOCKED),
+            (|d| panel(d)["locked"] = true.into(), LEAF, LOCKED),
+            (|d| inner(d)["locked"] = true.into(), LEAF, LOCKED),
+            (|d| inner(d)["locked"] = true.into(), HIDDEN, LOCKED),
+            (|d| leaf(d)["locked"] = true.into(), LEAF, LOCKED),
+            (|d| leaf(d)["locked"] = 0.into(), LEAF, LOCKED),
+            (
+                |d| {
+                    leaf(d).as_object_mut().unwrap().remove("locked");
+                },
+                LEAF,
+                LOCKED,
+            ),
+            (
+                |d| {
+                    inner(d).as_object_mut().unwrap().remove("locked");
+                },
+                LEAF,
+                LOCKED,
+            ),
+            (
+                |d| d["artboards"][0]["animation"] = json!({"frames":[]}),
+                &["panel"],
+                TIMELINE,
+            ),
+            (
+                |d| d["artboards"][0]["animation"] = json!({"frames":[],"cels":{}}),
+                LEAF,
+                TIMELINE,
+            ),
+            (
+                |d| {
+                    leaf(d).as_object_mut().unwrap().remove("visible");
+                },
+                LEAF,
+                UNSUPPORTED,
+            ),
+            (|d| leaf(d)["visible"] = "yes".into(), LEAF, UNSUPPORTED),
+            (
+                |d| inner(d)["visible"] = 0.into(),
+                &["panel", "inner"],
+                UNSUPPORTED,
+            ),
+            (
+                |d| {
+                    leaf(d).as_object_mut().unwrap().remove("type");
+                },
+                LEAF,
+                UNTYPED,
+            ),
+            (|d| leaf(d)["name"] = "A\nB".into(), LEAF, UNSAFE),
+            (
+                |d| panel(d)["children"][1]["mask"] = json!({"id":"v","type":"vector"}),
+                LEAF,
+                AMBIGUOUS,
+            ),
+            (|d| d["id"] = "v".into(), LEAF, AMBIGUOUS),
+            (|d| d["id"] = "inner".into(), LEAF, AMBIGUOUS),
+            (|d| d["id"] = "inner".into(), &["panel", "inner"], AMBIGUOUS),
+            (|d| d["id"] = "board".into(), &["panel"], AMBIGUOUS),
+            (
+                |d| {
+                    let copy = leaf(d).clone();
+                    inner(d)["children"].as_array_mut().unwrap().push(copy);
+                },
+                LEAF,
+                AMBIGUOUS,
+            ),
+            (
+                |d| {
+                    leaf(d).as_object_mut().unwrap().remove("id");
+                },
+                &["panel", "inner", ""],
+                AMBIGUOUS,
+            ),
+            (
+                |d| leaf(d)["id"] = "v\u{7}".into(),
+                &["panel", "inner", "v\u{7}"],
+                AMBIGUOUS,
+            ),
+        ];
+        for &(mutate, path, reason) in cases {
+            let mut doc = base();
+            mutate(&mut doc);
+            let bytes = file(doc);
+            let list = list_visibility_layers(&bytes).unwrap();
+            assert!(
+                list.iter()
+                    .all(|i| i.board_id != "board" || i.path != p(path)),
+                "{reason} {path:?}"
+            );
+            let mut v = LayerVisibility::open(&bytes).unwrap();
+            assert_eq!(v.layers(), list);
+            assert_eq!(v.visible("board", &p(path)).err().as_deref(), Some(reason));
+            assert_eq!(
+                v.set_visible("board", &p(path), false).err().as_deref(),
+                Some(reason),
+                "{path:?}"
+            );
+            assert_eq!(
+                v.set_visible("board", &p(path), true).err().as_deref(),
+                Some(reason)
+            );
+            assert!(!v.can_undo() && !v.is_modified());
+            assert_eq!(v.save().unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn an_inner_lock_leaves_the_enclosing_group_and_siblings_editable() {
+        let mut doc = base();
+        inner(&mut doc)["locked"] = true.into();
+        let bytes = file(doc.clone());
+        let mut v = LayerVisibility::open(&bytes).unwrap();
+        assert_eq!(v.set_visible("board", &p(&["panel"]), false), Ok(true));
+        assert_eq!(
+            v.set_visible("board", &p(&["panel", "paint"]), false),
+            Ok(true)
+        );
+        let out = v.save().unwrap();
+        assert_eq!(changed(&bytes, &out).len(), 2);
+        panel(&mut doc)["visible"] = false.into();
+        panel(&mut doc)["children"][1]["visible"] = false.into();
+        assert_eq!(document(&out), doc);
+    }
+
+    #[test]
+    fn malformed_truncated_or_unsupported_files_fail_closed() {
+        let bytes = file(base());
+        let mut cut = bytes.clone();
+        cut.pop();
+        assert!(list_visibility_layers(&cut).is_err());
+        assert!(LayerVisibility::open(&cut).is_err());
+        let mut extra = bytes.clone();
+        extra.push(0xc0);
+        let len = (extra.len() - 16) as u32;
+        extra[12..16].copy_from_slice(&len.to_le_bytes());
+        assert!(LayerVisibility::open(&extra).is_err());
+
+        type Mutate = fn(&mut Value);
+        let malformed: &[Mutate] = &[
+            |d| panel(d)["children"] = "x".into(),
+            |d| {
+                inner(d).as_object_mut().unwrap().remove("children");
+            },
+            |d| {
+                d.as_object_mut().unwrap().remove("artboards");
+            },
+            |d| d["artboards"][1]["layers"] = json!({}),
+            |d| d["artboards"][0]["name"] = "A\tB".into(),
+        ];
+        for mutate in malformed {
+            let mut doc = base();
+            mutate(&mut doc);
+            let bytes = file(doc);
+            assert_eq!(
+                list_visibility_layers(&bytes).err().as_deref(),
+                Some(MALFORMED)
+            );
+            assert_eq!(
+                LayerVisibility::open(&bytes).err().as_deref(),
+                Some(MALFORMED)
+            );
+        }
+
+        // Data the strict reader cannot hold is refused instead of being dropped on save.
+        let mut doc = base();
+        doc["future"]["long"] = "x".repeat(200).into();
+        let bytes = file(doc);
+        let error = LayerVisibility::open(&bytes).err().unwrap();
+        assert!(error.contains("Unsupported project string"), "{error}");
+        assert!(list_visibility_layers(&bytes).is_err());
+    }
+}

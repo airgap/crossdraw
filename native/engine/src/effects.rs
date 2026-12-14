@@ -44,6 +44,17 @@ pub enum Adjustment {
         density: f64,
         preserve_luminosity: bool,
     },
+    /// `channel-mixer` written as `channelMatrix`. Rows are output red, green and blue and
+    /// columns weigh input red, green and blue, so the first row is `rr, rg, rb`. Weights
+    /// are any finite number, as the web neither clamps nor bounds them.
+    ChannelMatrix {
+        rows: [[f64; 3]; 3],
+    },
+    /// `channel-mixer` written as `channelGray`: every output channel is the same weighted
+    /// sum of input red, green and blue.
+    ChannelGray {
+        weights: [f64; 3],
+    },
 }
 
 const KINDS: &[&str] = &[
@@ -53,7 +64,15 @@ const KINDS: &[&str] = &[
     "shadow-highlight",
     "photo-filter",
 ];
-const ADJUST_TYPES: &[&str] = &["invert", "desaturate", "posterize", "threshold", "vibrance"];
+const ADJUST_TYPES: &[&str] = &[
+    "invert",
+    "desaturate",
+    "posterize",
+    "threshold",
+    "vibrance",
+    "channel-mixer",
+];
+const MATRIX_FIELDS: &[&str] = &["rr", "rg", "rb", "gr", "gg", "gb", "br", "bg", "bb"];
 const FIELDS: &[&str] = &[
     "kind",
     "adjustType",
@@ -71,9 +90,16 @@ const FIELDS: &[&str] = &[
     "color",
     "density",
     "preserveLuminosity",
+    "channelMatrix",
+    "channelGray",
 ];
 const UNSUPPORTED: &str = "Unsupported color adjustment params";
 const COLOR: &str = "Photo filter colors must be lowercase #rrggbb";
+const CURVES: &str = "Channel mixer inputCurves and outputCurves are not supported";
+const MIXER_SOURCE: &str = "Channel mixers need exactly one of channelMatrix or channelGray";
+const MIXER_FIELDS: &str = "channelMatrix and channelGray belong only to channel-mixer adjustments";
+const WEIGHTS: &str = "Channel mixer weights must be finite numbers";
+const NOT_MIXER: &str = "Only channel mixer adjustments can be edited as a channel mixer";
 
 // The web parses with parseInt, which also takes uppercase or partly invalid digits, but
 // only lowercase #rrggbb is written back unchanged by serialization.
@@ -103,6 +129,10 @@ impl Adjustment {
             Self::PhotoFilter { .. } => "photo-filter",
             _ => "color-adjust",
         }
+    }
+
+    fn is_channel_mixer(self) -> bool {
+        matches!(self, Self::ChannelMatrix { .. } | Self::ChannelGray { .. })
     }
 
     // Documented web ranges from color-adjust.ts. The web silently rounds and clamps
@@ -152,6 +182,8 @@ impl Adjustment {
                 color <= 0xff_ffff && (0.0..=100.).contains(&density),
                 "Choose a photo filter color from #000000 to #ffffff and density from 0 to 100",
             ),
+            Self::ChannelMatrix { rows } => (rows.iter().flatten().all(|w| w.is_finite()), WEIGHTS),
+            Self::ChannelGray { weights } => (weights.iter().all(|w| w.is_finite()), WEIGHTS),
         };
         if !valid {
             return Err(message.into());
@@ -242,6 +274,14 @@ impl Adjustment {
                 }
                 mixed.map(clamp255)
             }
+            // applyChannelMixer sums left to right. An overflowing inf - inf sum is NaN,
+            // which both clamp255 here and the web's Uint8ClampedArray store as 0.
+            Self::ChannelMatrix { rows } => {
+                rows.map(|[wr, wg, wb]| clamp255(wr * r + wg * g + wb * b))
+            }
+            Self::ChannelGray {
+                weights: [wr, wg, wb],
+            } => [clamp255(wr * r + wg * g + wb * b); 3],
         }
     }
 }
@@ -254,7 +294,9 @@ impl Serialize for Adjustment {
             Self::Posterize { .. }
             | Self::Threshold { .. }
             | Self::BrightnessContrast { .. }
-            | Self::ShadowHighlight { .. } => 3,
+            | Self::ShadowHighlight { .. }
+            | Self::ChannelMatrix { .. }
+            | Self::ChannelGray { .. } => 3,
             Self::Vibrance { .. } | Self::Exposure { .. } | Self::PhotoFilter { .. } => 4,
         };
         let mut params = serializer.serialize_struct("Params", len)?;
@@ -307,8 +349,142 @@ impl Serialize for Adjustment {
                 params.serialize_field("density", &density)?;
                 params.serialize_field("preserveLuminosity", &preserve_luminosity)?;
             }
+            // Each form is written back as it was read, so web documents keep their shape.
+            Self::ChannelMatrix { rows } => {
+                params.serialize_field("adjustType", "channel-mixer")?;
+                params.serialize_field("channelMatrix", &Matrix(rows))?;
+            }
+            Self::ChannelGray { weights } => {
+                params.serialize_field("adjustType", "channel-mixer")?;
+                params.serialize_field("channelGray", &weights)?;
+            }
         }
         params.end()
+    }
+}
+
+/// The web `channelMatrix` object. Compact drafts store it as nine numbers in row order.
+struct Matrix([[f64; 3]; 3]);
+
+impl Serialize for Matrix {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut matrix = serializer.serialize_struct("ChannelMatrix", MATRIX_FIELDS.len())?;
+        for (&field, weight) in MATRIX_FIELDS.iter().zip(self.0.iter().flatten()) {
+            matrix.serialize_field(field, weight)?;
+        }
+        matrix.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Matrix {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_struct("ChannelMatrix", MATRIX_FIELDS, MatrixVisitor)
+    }
+}
+
+struct MatrixVisitor;
+
+impl<'de> Visitor<'de> for MatrixVisitor {
+    type Value = Matrix;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a channelMatrix object with rr, rg, rb, gr, gg, gb, br, bg and bb")
+    }
+
+    // Only the object form is accepted under the channelMatrix key, as the web reads
+    // m.rr and friends. A missing weight would render as NaN, so all nine are required.
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Matrix, A::Error> {
+        let mut weights = [None::<f64>; 9];
+        while let Some(key) = map.next_key::<String>()? {
+            let i = MATRIX_FIELDS
+                .iter()
+                .position(|f| *f == key)
+                .ok_or_else(|| de::Error::unknown_field(&key, MATRIX_FIELDS))?;
+            if weights[i].is_some() {
+                return Err(de::Error::duplicate_field(MATRIX_FIELDS[i]));
+            }
+            weights[i] = Some(map.next_value()?);
+        }
+        let mut rows = [[0.; 3]; 3];
+        for (i, weight) in weights.into_iter().enumerate() {
+            rows[i / 3][i % 3] =
+                weight.ok_or_else(|| de::Error::missing_field(MATRIX_FIELDS[i]))?;
+        }
+        Ok(Matrix(rows))
+    }
+}
+
+/// Reads up to `N` numbers and fails on any more, returning how many were present.
+fn weights<'de, A: SeqAccess<'de>, const N: usize>(
+    seq: &mut A,
+    expected: &dyn de::Expected,
+) -> Result<([f64; N], usize), A::Error> {
+    let mut out = [0.; N];
+    let mut len = 0;
+    while let Some(weight) = seq.next_element::<f64>()? {
+        if len == N {
+            return Err(de::Error::invalid_length(N + 1, expected));
+        }
+        out[len] = weight;
+        len += 1;
+    }
+    Ok((out, len))
+}
+
+/// The web `channelGray` tuple of exactly three weights.
+struct Gray([f64; 3]);
+
+impl<'de> Deserialize<'de> for Gray {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_seq(GrayVisitor)
+    }
+}
+
+struct GrayVisitor;
+
+impl<'de> Visitor<'de> for GrayVisitor {
+    type Value = Gray;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a channelGray array of three numbers")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Gray, A::Error> {
+        match weights::<A, 3>(&mut seq, &self)? {
+            (gray, 3) => Ok(Gray(gray)),
+            (_, len) => Err(de::Error::invalid_length(len, &self)),
+        }
+    }
+}
+
+/// The third compact draft element of a channel mixer: three numbers for `channelGray`
+/// or nine, in row order, for `channelMatrix`.
+struct CompactMixer(Adjustment);
+
+impl<'de> Deserialize<'de> for CompactMixer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_seq(CompactMixerVisitor)
+    }
+}
+
+struct CompactMixerVisitor;
+
+impl<'de> Visitor<'de> for CompactMixerVisitor {
+    type Value = CompactMixer;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("three channelGray or nine channelMatrix weights")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<CompactMixer, A::Error> {
+        let adjustment = match weights::<A, 9>(&mut seq, &self)? {
+            ([r, g, b, ..], 3) => Adjustment::ChannelGray { weights: [r, g, b] },
+            ([rr, rg, rb, gr, gg, gb, br, bg, bb], 9) => Adjustment::ChannelMatrix {
+                rows: [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]],
+            },
+            (_, len) => return Err(de::Error::invalid_length(len, &self)),
+        };
+        Ok(CompactMixer(adjustment))
     }
 }
 
@@ -364,9 +540,25 @@ struct Slots {
     color: Option<String>,
     density: Option<f64>,
     preserve_luminosity: Option<bool>,
+    channel_matrix: Option<Matrix>,
+    channel_gray: Option<Gray>,
 }
 
 impl Slots {
+    // The web lets channelGray silently override channelMatrix and falls back to the
+    // identity without either, so only one stored form reproduces itself unchanged.
+    fn mixer_error(&self) -> Option<&'static str> {
+        let mixer = self.kind.as_deref() == Some("color-adjust")
+            && self.adjust_type.as_deref() == Some("channel-mixer");
+        let forms =
+            usize::from(self.channel_matrix.is_some()) + usize::from(self.channel_gray.is_some());
+        match (mixer, forms) {
+            (true, 1) | (false, 0) => None,
+            (true, _) => Some(MIXER_SOURCE),
+            (false, _) => Some(MIXER_FIELDS),
+        }
+    }
+
     // Optional web fields that render through a default (levels ?? 4, vibranceAmount ?? 50,
     // vibranceSaturation ?? 0) are required here, because writing the default back would
     // change the document. Fields belonging to another adjustment are rejected.
@@ -384,6 +576,13 @@ impl Slots {
                 amount: self.vibrance_amount.take()?,
                 saturation: self.vibrance_saturation.take()?,
             },
+            ("color-adjust", Some("channel-mixer")) => {
+                match (self.channel_matrix.take(), self.channel_gray.take()) {
+                    (Some(Matrix(rows)), None) => Adjustment::ChannelMatrix { rows },
+                    (None, Some(Gray(weights))) => Adjustment::ChannelGray { weights },
+                    _ => return None,
+                }
+            }
             ("brightness-contrast", None) => Adjustment::BrightnessContrast {
                 brightness: self.brightness.take()?,
                 contrast: self.contrast.take()?,
@@ -407,6 +606,8 @@ impl Slots {
         let leftover = self.levels.is_some()
             || self.color.is_some()
             || self.preserve_luminosity.is_some()
+            || self.channel_matrix.is_some()
+            || self.channel_gray.is_some()
             || [
                 self.threshold_value,
                 self.vibrance_amount,
@@ -474,6 +675,7 @@ impl<'de> Visitor<'de> for ParamsVisitor {
                         amount: element(&mut seq, 2)?,
                         saturation: element(&mut seq, 3)?,
                     },
+                    "channel-mixer" => element::<CompactMixer, A>(&mut seq, 2)?.0,
                     other => return Err(de::Error::unknown_variant(other, ADJUST_TYPES)),
                 }
             }
@@ -509,8 +711,16 @@ impl<'de> Visitor<'de> for ParamsVisitor {
                 "preserveLuminosity" => {
                     once(&mut s.preserve_luminosity, &mut map, "preserveLuminosity")?
                 }
+                "channelMatrix" => once(&mut s.channel_matrix, &mut map, "channelMatrix")?,
+                "channelGray" => once(&mut s.channel_gray, &mut map, "channelGray")?,
+                // Curves change the render and are not modeled, so even empty ones are refused
+                // rather than dropped on save.
+                "inputCurves" | "outputCurves" => return Err(de::Error::custom(CURVES)),
                 other => return Err(de::Error::unknown_field(other, FIELDS)),
             }
+        }
+        if let Some(message) = s.mixer_error() {
+            return Err(de::Error::custom(message));
         }
         match s.adjustment() {
             Some(adjustment) => checked(adjustment),
@@ -627,6 +837,50 @@ impl super::Drawing {
         Ok(())
     }
 
+    /// The adjustment at `slot` in a layer's stack, first applied first, for editing.
+    pub fn adjustment(&self, index: usize, slot: usize) -> Option<Adjustment> {
+        Some(self.strokes.get(index)?.effects.get(slot)?.adjustment)
+    }
+
+    /// Replaces the weights of an existing channel mixer as one undo step. The effect keeps
+    /// its ID and enabled state and may switch between matrix and gray form. Rejected or
+    /// unchanged weights leave the document and history untouched.
+    pub fn set_channel_mixer(
+        &mut self,
+        index: usize,
+        slot: usize,
+        mixer: Adjustment,
+    ) -> Result<(), String> {
+        self.check_layer(index)?;
+        let current = self.strokes[index]
+            .effects
+            .get(slot)
+            .ok_or("Select an existing adjustment")?
+            .adjustment;
+        if !current.is_channel_mixer() || !mixer.is_channel_mixer() {
+            return Err(NOT_MIXER.into());
+        }
+        mixer.validate()?;
+        // Numeric equality merges positive and negative zero, but both signs survive the file format.
+        let same = match (current, mixer) {
+            (Adjustment::ChannelMatrix { rows: a }, Adjustment::ChannelMatrix { rows: b }) => {
+                a.map(|row| row.map(f64::to_bits)) == b.map(|row| row.map(f64::to_bits))
+            }
+            (Adjustment::ChannelGray { weights: a }, Adjustment::ChannelGray { weights: b }) => {
+                a.map(f64::to_bits) == b.map(f64::to_bits)
+            }
+            _ => false,
+        };
+        if same {
+            return Ok(());
+        }
+        let mut stack = self.strokes[index].effects.clone();
+        stack[slot].adjustment = mixer;
+        validate(&stack)?;
+        self.apply_layer_edit(super::Edit::Effects(index, stack));
+        Ok(())
+    }
+
     pub fn clear_adjustments(&mut self, index: usize) -> Result<(), String> {
         self.check_layer(index)?;
         if !self.strokes[index].effects.is_empty() {
@@ -671,6 +925,24 @@ mod tests {
             color,
             density,
             preserve_luminosity,
+        }
+    }
+
+    fn matrix(rows: [[f64; 3]; 3]) -> Adjustment {
+        Adjustment::ChannelMatrix { rows }
+    }
+
+    fn gray(weights: [f64; 3]) -> Adjustment {
+        Adjustment::ChannelGray { weights }
+    }
+
+    /// Applies `edit` to a copy of `base` and checks the effect is refused with `expected`.
+    fn rejects(base: &Value, edit: impl FnOnce(&mut Value), expected: &str) {
+        let mut value = base.clone();
+        edit(&mut value);
+        match serde_json::from_value::<Effect>(value.clone()) {
+            Ok(_) => panic!("accepted {value}"),
+            Err(e) => assert!(e.to_string().contains(expected), "{value}: {e}"),
         }
     }
 
@@ -1485,5 +1757,483 @@ mod tests {
         assert!(!reopened.matches_project(&saved));
         assert!(d.undo());
         assert_eq!(d.layer_pixels(i), lifted);
+    }
+
+    #[test]
+    fn channel_mixer_json_keeps_its_web_form() {
+        let rows = [[0.5, -0.25, 0.75], [-1.5, 2., 0.], [0.125, -0., 1.]];
+        let effect = Effect::new(matrix(rows)).unwrap();
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(
+            value,
+            json!({"id": effect.id, "type": "color-adjust", "enabled": true, "opacity": 1,
+                "params": {"kind": "color-adjust", "adjustType": "channel-mixer",
+                    "channelMatrix": {"rr": 0.5, "rg": -0.25, "rb": 0.75, "gr": -1.5,
+                        "gg": 2.0, "gb": 0.0, "br": 0.125, "bg": -0.0, "bb": 1.0}}})
+        );
+        let back: Effect = serde_json::from_value(value).unwrap();
+        assert!(back == effect);
+        // Even the sign of a zero weight survives.
+        let Adjustment::ChannelMatrix { rows: read } = back.adjustment else {
+            panic!("matrix read back as {:?}", back.adjustment);
+        };
+        assert!(read[2][1].is_sign_negative() && read[1][2].is_sign_positive());
+
+        let effect = Effect::new(gray([0.299, 0.587, -0.114])).unwrap();
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(
+            value,
+            json!({"id": effect.id, "type": "color-adjust", "enabled": true, "opacity": 1,
+                "params": {"kind": "color-adjust", "adjustType": "channel-mixer",
+                    "channelGray": [0.299, 0.587, -0.114]}})
+        );
+        assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
+
+        let identity = json!({"rr": 1, "rg": 0, "rb": 0, "gr": 0, "gg": 1, "gb": 0,
+            "br": 0, "bg": 0, "bb": 1});
+        for (params, form) in [
+            (
+                json!({"kind": "color-adjust", "adjustType": "channel-mixer",
+                    "channelMatrix": identity}),
+                "channelMatrix",
+            ),
+            (
+                json!({"channelMatrix": {"bb": -2.5, "bg": 0.001, "br": 3,
+                    "gb": -0.333, "gg": 0, "gr": 1e-9, "rb": 100, "rg": -100, "rr": 0.5},
+                    "adjustType": "channel-mixer", "kind": "color-adjust"}),
+                "channelMatrix",
+            ),
+            (
+                json!({"kind": "color-adjust", "adjustType": "channel-mixer",
+                    "channelGray": [1, 0, 0]}),
+                "channelGray",
+            ),
+            (
+                json!({"channelGray": [-0.5, 1.25, 0.25], "adjustType": "channel-mixer",
+                    "kind": "color-adjust"}),
+                "channelGray",
+            ),
+        ] {
+            let web = json!({"id": ID, "type": "color-adjust", "enabled": false, "opacity": 1,
+                "params": params});
+            let effect: Effect = serde_json::from_value(web.clone()).unwrap();
+            assert!(!effect.enabled && effect.id == ID);
+            let saved = serde_json::to_value(&effect).unwrap();
+            assert!(crate::checked::equivalent(&saved, &web), "{saved}");
+            assert_eq!(saved["params"].as_object().unwrap().len(), 3);
+            assert!(saved["params"].get(form).is_some(), "{saved}");
+        }
+    }
+
+    #[test]
+    fn channel_mixer_json_rejects_what_it_cannot_reproduce() {
+        let by_matrix = json!({"id": ID, "type": "color-adjust", "enabled": true, "opacity": 1,
+            "params": {"kind": "color-adjust", "adjustType": "channel-mixer",
+                "channelMatrix": {"rr": 1, "rg": 0, "rb": 0, "gr": 0, "gg": 1, "gb": 0,
+                    "br": 0, "bg": 0, "bb": 1}}});
+        let by_gray = json!({"id": ID, "type": "color-adjust", "enabled": true, "opacity": 1,
+            "params": {"kind": "color-adjust", "adjustType": "channel-mixer",
+                "channelGray": [0.3, 0.59, 0.11]}});
+        assert!(serde_json::from_value::<Effect>(by_matrix.clone()).is_ok());
+        assert!(serde_json::from_value::<Effect>(by_gray.clone()).is_ok());
+
+        for base in [&by_matrix, &by_gray] {
+            for (field, value, expected) in [
+                // Curves change the render, so even empty or null ones are refused.
+                ("inputCurves", json!({}), CURVES),
+                ("inputCurves", Value::Null, CURVES),
+                ("outputCurves", json!({"red": [[0, 0], [255, 255]]}), CURVES),
+                ("levels", json!(4), UNSUPPORTED),
+                ("vibranceAmount", json!(0), UNSUPPORTED),
+                ("adjustType", json!("vibrance"), MIXER_FIELDS),
+                ("adjustType", json!("channelMixer"), MIXER_FIELDS),
+                ("adjustType", Value::Null, "invalid type: null"),
+                ("kind", json!("exposure"), MIXER_FIELDS),
+                ("channelMixer", json!({}), "unknown field `channelMixer`"),
+            ] {
+                rejects(base, |v| v["params"][field] = value, expected);
+            }
+            let remove_type = |v: &mut Value| {
+                v["params"].as_object_mut().unwrap().remove("adjustType");
+            };
+            rejects(base, remove_type, MIXER_FIELDS);
+            rejects(
+                base,
+                |v| v["type"] = json!("exposure"),
+                "type matching params.kind",
+            );
+            rejects(base, |v| v["opacity"] = json!(0.5), "opacity 1");
+        }
+
+        // channelGray silently wins over channelMatrix on the web, so both are refused.
+        let gray_too = |v: &mut Value| v["params"]["channelGray"] = json!([1, 0, 0]);
+        rejects(&by_matrix, gray_too, MIXER_SOURCE);
+        let matrix_too = |v: &mut Value| {
+            v["params"]["channelMatrix"] = by_matrix["params"]["channelMatrix"].clone()
+        };
+        rejects(&by_gray, matrix_too, MIXER_SOURCE);
+        for form in ["channelMatrix", "channelGray"] {
+            let base = if form == "channelGray" {
+                &by_gray
+            } else {
+                &by_matrix
+            };
+            let remove = |v: &mut Value| {
+                v["params"].as_object_mut().unwrap().remove(form);
+            };
+            rejects(base, remove, MIXER_SOURCE);
+        }
+
+        for (field, weight, expected) in [
+            ("rr", Value::Null, "invalid type: null"),
+            ("gb", json!("0"), "invalid type: string"),
+            ("bg", json!(true), "invalid type: boolean"),
+            ("ba", json!(0), "unknown field `ba`"),
+            ("RR", json!(1), "unknown field `RR`"),
+        ] {
+            rejects(
+                &by_matrix,
+                |v| v["params"]["channelMatrix"][field] = weight,
+                expected,
+            );
+        }
+        let remove_bb = |v: &mut Value| {
+            v["params"]["channelMatrix"]
+                .as_object_mut()
+                .unwrap()
+                .remove("bb");
+        };
+        rejects(&by_matrix, remove_bb, "missing field `bb`");
+        for (value, expected) in [
+            (json!([1, 0, 0, 0, 1, 0, 0, 0, 1]), "invalid type: sequence"),
+            (json!({}), "missing field `rr`"),
+            (Value::Null, "invalid type: null"),
+        ] {
+            rejects(
+                &by_matrix,
+                |v| v["params"]["channelMatrix"] = value,
+                expected,
+            );
+        }
+
+        for (value, expected) in [
+            (json!([1, 0]), "invalid length 2"),
+            (json!([1, 0, 0, 0]), "invalid length 4"),
+            (json!([]), "invalid length 0"),
+            (json!([null, 0, 0]), "invalid type: null"),
+            (json!(["1", 0, 0]), "invalid type: string"),
+            (json!({"r": 1, "g": 0, "b": 0}), "invalid type: map"),
+            (json!("1,0,0"), "invalid type: string"),
+            (Value::Null, "invalid type: null"),
+        ] {
+            rejects(&by_gray, |v| v["params"]["channelGray"] = value, expected);
+        }
+
+        for (raw, field) in [
+            (
+                r#""channelMatrix":{"rr":1,"rg":0,"rb":0,"gr":0,"gg":1,"gb":0,"br":0,"bg":0,"bb":1,"rr":1}"#,
+                "duplicate field `rr`",
+            ),
+            (
+                r#""channelGray":[1,0,0],"channelGray":[1,0,0]"#,
+                "duplicate field `channelGray`",
+            ),
+        ] {
+            let text = format!(
+                r#"{{"id":"{ID}","type":"color-adjust","enabled":true,"opacity":1,"params":{{"kind":"color-adjust","adjustType":"channel-mixer",{raw}}}}}"#
+            );
+            let error = serde_json::from_str::<Effect>(&text)
+                .err()
+                .expect("duplicate accepted");
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn channel_mixer_weights_must_be_finite() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for i in 0..9 {
+                let mut rows = [[0.; 3]; 3];
+                rows[i / 3][i % 3] = bad;
+                assert_eq!(Effect::new(matrix(rows)).err().as_deref(), Some(WEIGHTS));
+            }
+            for i in 0..3 {
+                let mut weights = [0.; 3];
+                weights[i] = bad;
+                assert_eq!(Effect::new(gray(weights)).err().as_deref(), Some(WEIGHTS));
+            }
+        }
+        // The web does not bound weights, so every finite value is kept as is.
+        assert!(Effect::new(gray([f64::MAX, -f64::MAX, f64::MIN_POSITIVE])).is_ok());
+        assert!(Effect::new(matrix([[-1e9, 0., 1e9]; 3])).is_ok());
+
+        let mut effect = Effect::new(gray([1., 0., 0.])).unwrap();
+        for bad in [
+            gray([0., f64::NAN, 0.]),
+            matrix([[1., 0., 0.], [0., 1., 0.], [0., 0., f64::INFINITY]]),
+        ] {
+            effect.adjustment = bad;
+            assert!(serde_json::to_value(&effect).is_err());
+            assert!(rmp_serde::to_vec(&effect).is_err());
+            assert!(rmp_serde::to_vec_named(&effect).is_err());
+        }
+    }
+
+    #[test]
+    fn channel_mixer_compact_drafts_round_trip_positionally() {
+        let effects: Vec<Effect> = [
+            matrix([[0.5, -0.25, 0.75], [-1.5, 2., 0.], [0.125, -0., 1.]]),
+            gray([-0.5, 1.25, 0.25]),
+        ]
+        .into_iter()
+        .map(|a| Effect::new(a).unwrap())
+        .collect();
+        let compact = rmp_serde::to_vec(&effects).unwrap();
+        assert!(rmp_serde::from_slice::<Vec<Effect>>(&compact).unwrap() == effects);
+        let named = rmp_serde::to_vec_named(&effects).unwrap();
+        assert!(rmp_serde::from_slice::<Vec<Effect>>(&named).unwrap() == effects);
+
+        let mixed = rmp_serde::to_vec(&effects[0]).unwrap();
+        let positional = (
+            "color-adjust",
+            "channel-mixer",
+            [0.5, -0.25, 0.75, -1.5, 2., 0., 0.125, -0., 1.],
+        );
+        assert!(mixed.ends_with(&rmp_serde::to_vec(&positional).unwrap()));
+        let grayed = rmp_serde::to_vec(&effects[1]).unwrap();
+        let positional = ("color-adjust", "channel-mixer", [-0.5, 1.25, 0.25]);
+        assert!(grayed.ends_with(&rmp_serde::to_vec(&positional).unwrap()));
+
+        let id = effects[0].id.as_str();
+        fn wrap<P: serde::Serialize>(id: &str, kind: &str, params: P) -> Vec<u8> {
+            rmp_serde::to_vec(&(id, kind, true, 1, params)).unwrap()
+        }
+        let decode = |bytes: Vec<u8>| rmp_serde::from_slice::<Effect>(&bytes);
+        let (ca, cm) = ("color-adjust", "channel-mixer");
+        let effect = decode(wrap(id, ca, (ca, cm, [1, 0, 0]))).unwrap();
+        assert!(effect.adjustment == gray([1., 0., 0.]));
+        let effect = decode(wrap(id, ca, (ca, cm, [0, 0, 1, 0, 1, 0, 1, 0, 0]))).unwrap();
+        assert!(effect.adjustment == matrix([[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]]));
+
+        let named_matrix: std::collections::BTreeMap<&str, f64> =
+            MATRIX_FIELDS.iter().map(|&f| (f, 0.)).collect();
+        for bad in [
+            wrap(id, ca, (ca, cm)),
+            wrap(id, ca, (ca, cm, [1., 0.])),
+            wrap(id, ca, (ca, cm, [1., 0., 0., 0.])),
+            wrap(id, ca, (ca, cm, [0.; 8])),
+            wrap(id, ca, (ca, cm, [0.; 10])),
+            wrap(id, ca, (ca, cm, [0.; 0])),
+            wrap(id, ca, (ca, cm, [f64::NAN, 0., 0.])),
+            wrap(id, ca, (ca, cm, [0., 0., f64::NEG_INFINITY])),
+            wrap(
+                id,
+                ca,
+                (ca, cm, [1., 0., 0., 0., 1., 0., 0., 0., f64::INFINITY]),
+            ),
+            wrap(id, ca, (ca, cm, ["1", "0", "0"])),
+            wrap(id, ca, (ca, cm, 1.)),
+            wrap(id, ca, (ca, cm, &named_matrix)),
+            wrap(id, ca, (ca, cm, [1., 0., 0.], 4)),
+            wrap(id, ca, (ca, cm, [1., 0., 0.], [1., 0., 0.])),
+            wrap(id, ca, (ca, "channelMixer", [1., 0., 0.])),
+            wrap(id, "exposure", (ca, cm, [1., 0., 0.])),
+            rmp_serde::to_vec(&(id, ca, true, 0.5, (ca, cm, [1., 0., 0.]))).unwrap(),
+        ] {
+            assert!(decode(bad.clone()).is_err(), "{bad:02x?}");
+        }
+    }
+
+    #[test]
+    fn channel_mixer_math_matches_color_adjust_ts() {
+        let swap = matrix([[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]]);
+        assert_eq!(apply(swap, 0x123456), 0x563412);
+        // 100, 200, 50 mixes to 150, 300 clamped to 255, and 25 + 50 + 25.
+        let mix = matrix([[0.5, 0.5, 0.], [-1., 2., 0.], [0.25, 0.25, 0.5]]);
+        assert_eq!(apply(mix, 0x64c832), 0x96ff64);
+        // 18, 52, 86 mixes to 35, 86 and 60.5, which rounds up as Math.round does.
+        assert_eq!(apply(mix, 0x123456), 0x23563d);
+        assert_eq!(apply(gray([0.5, 0., 0.]), 0x010000), 0x010101);
+        assert_eq!(apply(gray([0.5, 0., 0.]), 0x030000), 0x020202);
+        assert_eq!(apply(gray([0.5, 0.25, -0.25]), 0x64c832), 0x585858);
+        // Negative sums clamp to black.
+        assert_eq!(apply(gray([-1., 0., 0.]), 0xff00ff), 0x000000);
+        assert_eq!(apply(gray([0., 0., -0.5]), 0x80ff40), 0);
+        // Overflowing weights give inf - inf = NaN, which the web stores as 0.
+        let huge = matrix([
+            [f64::MAX, -f64::MAX, 0.],
+            [f64::MAX, 0., 0.],
+            [-f64::MAX, 0., 0.],
+        ]);
+        assert_eq!(apply(huge, 0xffffff), 0x00ff00);
+        assert_eq!(apply(huge, 0x000000), 0x000000);
+
+        let identity = matrix([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+        let luma = [0.2126, 0.7152, 0.0722];
+        for r in (0..=255u32).step_by(15) {
+            for g in (0..=255u32).step_by(15) {
+                for b in (0..=255u32).step_by(15) {
+                    let rgb = r << 16 | g << 8 | b;
+                    assert_eq!(apply(identity, rgb), rgb);
+                    assert_eq!(apply(swap, rgb), b << 16 | g << 8 | r);
+                    // channelGray is the matrix with every row set to the same weights.
+                    assert_eq!(apply(gray(luma), rgb), apply(matrix([luma; 3]), rgb));
+                    assert_eq!(apply(gray(luma), rgb), apply(Adjustment::Desaturate, rgb));
+                    let mixed = apply(gray([0.3, -0.7, 1.9]), rgb).to_be_bytes();
+                    assert!(mixed[1] == mixed[2] && mixed[2] == mixed[3], "{rgb:06x}");
+                }
+            }
+        }
+        let mut effect = Effect::new(swap).unwrap();
+        effect.enabled = false;
+        assert_eq!(effect.apply(0x123456), 0x123456);
+    }
+
+    #[test]
+    fn a_weight_sign_edit_survives_save_and_undo() {
+        let mut d = crate::Drawing::new(1, 1).unwrap();
+        let i = d
+            .add_raster("Photo".into(), vec![100, 200, 50, 255])
+            .unwrap();
+        d.add_adjustment(i, gray([1., 0., 0.])).unwrap();
+        d.set_channel_mixer(i, 0, gray([1., -0., 0.])).unwrap();
+        let negative = |drawing: &crate::Drawing| {
+            let Some(Adjustment::ChannelGray { weights }) = drawing.adjustment(i, 0) else {
+                panic!("expected gray mixer")
+            };
+            weights[1].is_sign_negative()
+        };
+        assert!(negative(
+            &crate::Drawing::decode(&d.encode().unwrap()).unwrap()
+        ));
+        assert!(d.undo());
+        assert!(!negative(&d));
+        assert!(d.redo());
+        assert!(negative(&d));
+    }
+
+    #[test]
+    fn channel_mixer_edits_undo_redo_reopen_and_survive_rejections() {
+        let mut d = crate::Drawing::new(2, 1).unwrap();
+        let i = d
+            .add_raster("Photo".into(), vec![100, 200, 50, 255, 18, 52, 86, 200])
+            .unwrap();
+        let other = d
+            .add_raster("Other".into(), vec![1, 2, 3, 255, 4, 5, 6, 128])
+            .unwrap();
+        let before = d.layer_pixels(i);
+        let untouched = d.layer_pixels(other);
+
+        let swap = matrix([[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]]);
+        let mix = matrix([[0.5, 0.5, 0.], [-1., 2., 0.], [0.25, 0.25, 0.5]]);
+        let grey = gray([0.5, 0.25, -0.25]);
+        d.add_adjustment(i, swap).unwrap();
+        let swapped = d.layer_pixels(i);
+        assert_eq!(swapped, [50, 200, 100, 255, 86, 52, 18, 200]);
+        let id = d.strokes[i].effects[0].id.clone();
+
+        d.set_channel_mixer(i, 0, mix).unwrap();
+        let mixed = d.layer_pixels(i);
+        assert_eq!(mixed, [150, 255, 100, 255, 35, 86, 61, 200]);
+        assert_eq!(d.adjustment(i, 0), Some(mix));
+        // Switching to gray form edits the same effect rather than stacking another.
+        d.set_channel_mixer(i, 0, grey).unwrap();
+        let greyed = d.layer_pixels(i);
+        // 87.5 and 0.5 round up, as Math.round does.
+        assert_eq!(greyed, [88, 88, 88, 255, 1, 1, 1, 200]);
+        assert_eq!(d.adjustment_count(i), 1);
+        assert_eq!(d.strokes[i].effects[0].id, id);
+        assert!(d.strokes[i].effects[0].enabled);
+        let stack = d.strokes[i].effects.clone();
+
+        // Rejected edits change neither the layer nor history; an unchanged edit is a no-op.
+        let rejections = [
+            (i, 0, gray([f64::NAN, 0., 0.]), WEIGHTS),
+            (
+                i,
+                0,
+                matrix([[1., 0., f64::INFINITY], [0.; 3], [0.; 3]]),
+                WEIGHTS,
+            ),
+            (i, 0, Adjustment::Invert, NOT_MIXER),
+            (i, 0, exposure(1., 0., 1.), NOT_MIXER),
+            (i, 1, grey, "Select an existing adjustment"),
+            (other, 0, grey, "Select an existing adjustment"),
+            (7, 0, grey, "Select an existing ink layer"),
+        ];
+        for (layer, slot, adjustment, message) in rejections {
+            assert_eq!(
+                d.set_channel_mixer(layer, slot, adjustment),
+                Err(message.to_string()),
+                "{adjustment:?}"
+            );
+            assert!(d.strokes[i].effects == stack);
+            assert_eq!(d.layer_pixels(i), greyed);
+            assert_eq!(d.adjustment_count(other), 0);
+        }
+        assert_eq!(
+            d.add_adjustment(i, gray([0., f64::NEG_INFINITY, 0.])),
+            Err(WEIGHTS.to_string())
+        );
+        d.set_channel_mixer(i, 0, grey).unwrap();
+        assert!(d.strokes[i].effects == stack);
+        assert_eq!(d.adjustment(i, 1), None);
+        assert_eq!(d.adjustment(7, 0), None);
+
+        let saved = crate::Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(saved.matches_project(&d));
+        assert!(saved.strokes[i].effects == stack);
+        assert_eq!(saved.layer_pixels(i), greyed);
+        assert_eq!(saved.layer_pixels(other), untouched);
+
+        // Each accepted edit is one history step, and redo restores the same effect.
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), mixed);
+        assert_eq!(d.adjustment(i, 0), Some(mix));
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), swapped);
+        assert_eq!(d.adjustment(i, 0), Some(swap));
+        assert_eq!(d.strokes[i].effects[0].id, id);
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), before);
+        assert_eq!(d.adjustment_count(i), 0);
+        for expected in [&swapped, &mixed, &greyed] {
+            assert!(d.redo());
+            assert_eq!(&d.layer_pixels(i), expected);
+        }
+        assert!(!d.redo());
+        assert!(d.strokes[i].effects == stack);
+        assert!(d.matches_project(&saved));
+        assert_eq!(d.layer_pixels(other), untouched);
+
+        // Other adjustments cannot be rewritten through the channel mixer edit.
+        d.add_adjustment(other, Adjustment::Invert).unwrap();
+        let inverted = d.layer_pixels(other);
+        assert_eq!(
+            d.set_channel_mixer(other, 0, grey),
+            Err(NOT_MIXER.to_string())
+        );
+        assert_eq!(d.adjustment(other, 0), Some(Adjustment::Invert));
+        assert_eq!(d.layer_pixels(other), inverted);
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(other), untouched);
+        assert!(d.strokes[i].effects == stack);
+
+        // Crash recovery replays the mixer history through compact drafts.
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        crate::Recovery::open(&dir).unwrap().checkpoint(&d).unwrap();
+        let mut recovered = crate::Recovery::open(&dir)
+            .unwrap()
+            .restore()
+            .unwrap()
+            .unwrap();
+        assert!(recovered.matches_project(&d));
+        assert!(recovered.strokes[i].effects == stack);
+        assert!(recovered.undo());
+        assert_eq!(recovered.layer_pixels(i), mixed);
+        assert!(recovered.undo());
+        assert_eq!(recovered.layer_pixels(i), swapped);
+        assert_eq!(recovered.strokes[i].effects[0].id, id);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

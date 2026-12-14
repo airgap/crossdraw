@@ -18,9 +18,11 @@ Use Smudge on a visible paint layer to drag its existing colors. Brush pressure 
 
 On a visible paint layer, select a rectangle to flip it horizontally or vertically, turn it 90° in either direction or copy the region to its own layer. A turn keeps the top left fixed and swaps width and height. Paint extending past the original rectangle covers nearby pixels according to its alpha. Turns that extend beyond the canvas are refused. A copy keeps the original adjustments and blend mode and uses a full canvas of the raster budget. Each change takes one Undo step.
 
-Fill follows four connected neighbors on the selected paint layer. Fill Visible samples all visible layers. At tolerance 0 the visible reference includes white paper. At 24 or 64 it preserves transparency, so a white outline on clear pixels can stop the fill. The comparison weights each color channel by alpha. The engine and WASM `fill_region` also accept gap closing and expansion in pixels. These two controls are separate from host tolerance presets.
+Fill follows four connected neighbors on a paint layer. Fill Visible samples all visible layers. With tolerance, gap and expansion at zero the visible reference includes white paper. Changing any of them selects a transparent reference, so white outlines on clear pixels can stop the fill. Gap closes small breaks before filling and expansion extends the result under the outline. All three hosts expose both controls.
 
-The Rust and WASM lasso tools accept 3 to 2,048 on-canvas vertices. A pixel belongs to the selection when its center is inside the polygon by the even-odd rule. Cut and move edit raster layers. Copy can also sample vector ink. These polygon operations are available through the engine API.
+The polygon lasso accepts 3 to 2,048 on-canvas vertices. A pixel belongs to the selection when its center is inside the polygon by the even-odd rule. Cut and move edit raster layers. The engine can also copy vector ink. Linux and Windows use the system clipboard. Android keeps the selection in this document session and pastes onto a new full-size layer at the original coordinates. Reopening clears the Android selection.
+
+The engine and WASM support editable RGB channel mixers. Pass nine row-major weights to `Ink.add_channel_matrix` or three weights to `Ink.add_channel_gray`. The stored layer keeps its source pixels and the ordered adjustments participate in history.
 
 Insert a static 8-bit PNG to place a paint layer at the upper left. The editor rejects clipping and embedded profiles or orientation metadata. Android uses its document picker. On Linux use Ctrl+C for the composite and Ctrl+V to paste PNG. On Windows paste PNG with Ctrl+V or place a file with Ctrl+Shift+O.
 
@@ -78,6 +80,8 @@ The `illustration` command can also list, enable or disable existing vector mask
 
 The Rust and WASM `MaskCopy` editors use the same layer order. In WASM use the zero-based index from `MaskCopy.layers(file)`. Rust takes the board and layer IDs from `list_mask_layers`. In-memory Undo and Redo track each change. Edits require a static board, unambiguous IDs and unlocked ancestors, layer and mask. Only masks on groups and vector layers are listed.
 
+Use `VisibilityCopy.layers(file)` to list supported layers and groups on static boards. Open `new VisibilityCopy(file)` and call `set_visible(index, value)` using the zero-based list index. Undo and redo retain the other visibility flags, including those of children. Saving changes only the corresponding boolean bytes. Locked layers, ambiguous paths and animated boards are excluded.
+
 Use `CubicHandles.layers(file)` in WASM to find editable cubic segments. Open a segment by its list index and adjust either control point or the end anchor. Saving retains the surrounding project bytes. The host mask tools operate separately on existing vector masks in static projects. Try [the mask sample](fixtures/masks.crow) and save a new copy.
 
 ## Offline comparison
@@ -108,7 +112,7 @@ cargo run --manifest-path native/color/Cargo.toml --locked -- proof source.png p
 cargo run --manifest-path native/color/Cargo.toml --locked -- sample proof.png 0 0
 ```
 
-## Edit one layer of a grouped PSD
+## Edit layers of a grouped PSD
 
 The engine and WASM preview can also work on one pixel layer at a time in larger RGB stacks. Use the listed record index, including any folder markers in the numbering. Extract a pixel layer, edit that .crow file and write a new PSD from the exact original. Keep the original layer identity, dimensions, style and bounds. Start each later edit from the latest PSD copy.
 
@@ -116,7 +120,11 @@ The engine and WASM preview can also work on one pixel layer at a time in larger
 cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- list drawing.psd
 cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- extract drawing.psd 3 layer.crow
 cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- replace drawing.psd 3 layer.crow copy.psd
+cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- extract drawing.psd 1 sky.crow
+cargo run --manifest-path native/engine/Cargo.toml --locked --example psd_layer -- replace-many drawing.psd both.psd 1 sky.crow 3 layer.crow
 ```
+
+For a batch, extract every layer from the same input and use each index once. The CLI accepts up to 64 MiB of decoded edits. Each copy recomputes the flattened preview once. An RGB-only background must cover the full canvas at the bottom of the stack and remain opaque.
 
 This path accepts normal blending, visible opaque folders and an 8 MiB RGBA canvas. Decoded layer bounds must total at most 64 MiB and the PSD must fit 80 MiB. Unchanged copies are byte-identical. Edited copies preserve the other layer records and channel bytes and regenerate the composite on white. Files with embedded thumbnails are refused up front. The interactive WASM editor shows the stored pixel rectangle at full opacity so that edits stay inside it. Saving restores visibility, placement and opacity. Output requires a new filename on a filesystem that supports hard links.
 

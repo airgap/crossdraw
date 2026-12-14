@@ -29,9 +29,11 @@ mod recovery;
 mod selection;
 mod timeline;
 mod transform;
+mod visibility;
 pub use recovery::Recovery;
 pub use selection::SelectionTransform;
 pub use timeline::Timeline;
+pub use visibility::{list_visibility_layers, LayerVisibility, VisibilityLayerInfo};
 
 use serde::{Deserialize, Serialize};
 

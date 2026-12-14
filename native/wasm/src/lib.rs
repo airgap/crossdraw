@@ -164,6 +164,35 @@ fn list_length(value: &JsValue) -> Option<u32> {
         .map(|n| n as u32)
 }
 
+#[wasm_bindgen]
+extern "C" {
+    // js_sys::Array::is_array has no catch, and Array.isArray throws on a revoked proxy,
+    // which would unwind past the borrowed Ink and leave it locked.
+    #[wasm_bindgen(js_namespace = Array, js_name = isArray, catch)]
+    fn is_array(value: &JsValue) -> Result<bool, JsValue>;
+}
+
+// A &[f64] parameter would let the glue turn '1' and null into numbers and copy a list of
+// any length before the count is seen. Float32Array is refused because its weights were
+// already rounded away from what the caller chose. Finiteness is left to the engine, which
+// owns the message the web document rules use.
+fn mixer_weights<const N: usize>(values: &JsValue, name: &str) -> Result<[f64; N], String> {
+    let invalid = || format!("Expected {name} to be an array or Float64Array of {N} numbers");
+    let list = is_array(values).unwrap_or(false)
+        || (ArrayBuffer::is_view(values) && values.is_instance_of::<Float64Array>());
+    if !list || list_length(values) != Some(N as u32) {
+        return Err(invalid());
+    }
+    let mut weights = [0.; N];
+    for (i, weight) in (0..).zip(weights.iter_mut()) {
+        *weight = Reflect::get_u32(values, i)
+            .ok()
+            .and_then(|v| v.as_f64())
+            .ok_or_else(invalid)?;
+    }
+    Ok(weights)
+}
+
 const ADJUSTMENT_KINDS: &str =
     "Expected kind to be invert, desaturate, posterize, threshold, vibrance, exposure or brightness-contrast";
 
@@ -786,6 +815,33 @@ impl Ink {
         self.0.add_adjustment(index, adjustment)
     }
 
+    // Nine weights in row order: rr, rg, rb, gr, gg, gb, br, bg, bb. The web neither
+    // clamps nor bounds them, so any finite number is kept as given.
+    pub fn add_channel_matrix(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array")] weights: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let [rr, rg, rb, gr, gg, gb, br, bg, bb] =
+            mixer_weights::<9>(weights, "channel matrix weights")?;
+        let rows = [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]];
+        self.0
+            .add_adjustment(index, Adjustment::ChannelMatrix { rows })
+    }
+
+    // Red, green and blue weights shared by every output channel.
+    pub fn add_channel_gray(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array")] weights: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let weights = mixer_weights::<3>(weights, "channel gray weights")?;
+        self.0
+            .add_adjustment(index, Adjustment::ChannelGray { weights })
+    }
+
     pub fn clear_adjustments(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
@@ -1243,6 +1299,112 @@ impl MaskCopy {
 
     pub fn save(&self) -> Result<Vec<u8>, String> {
         self.0.save()
+    }
+}
+
+// Names from the outermost ancestor down, so equally named nested layers stay apart.
+// Ancestors precede their children in the list; an unlisted one shows its ID instead.
+fn visibility_labels(layers: &[crossdraw_engine::VisibilityLayerInfo]) -> Vec<JsValue> {
+    let mut names = std::collections::HashMap::new();
+    layers
+        .iter()
+        .map(|layer| {
+            names.insert(
+                (layer.board_id.as_str(), layer.path.as_slice()),
+                &layer.name,
+            );
+            let chain: Vec<&str> = (1..=layer.path.len())
+                .map(|n| {
+                    names
+                        .get(&(layer.board_id.as_str(), &layer.path[..n]))
+                        .map_or(layer.path[n - 1].as_str(), |name| name.as_str())
+                })
+                .collect();
+            JsValue::from_str(&format!("{} · {}", chain.join(" / "), layer.board_name))
+        })
+        .collect()
+}
+
+// Board ID and layer path per listed index, captured at open so lookups never rescan.
+type VisibilityTargets = Vec<(String, Vec<String>)>;
+
+fn visibility_target<'a>(
+    targets: &'a VisibilityTargets,
+    index: &JsValue,
+) -> Result<(&'a str, &'a [String]), String> {
+    let (board, path) = targets
+        .get(layer_index(index)?)
+        .ok_or("Choose a listed layer")?;
+    Ok((board.as_str(), path.as_slice()))
+}
+
+#[wasm_bindgen]
+pub struct VisibilityCopy {
+    edit: crossdraw_engine::LayerVisibility,
+    targets: VisibilityTargets,
+}
+
+#[wasm_bindgen]
+impl VisibilityCopy {
+    // Same order as the indices a VisibilityCopy of the same file accepts.
+    pub fn layers(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    ) -> Result<Vec<JsValue>, String> {
+        let file = file_bytes(file_view(file, "file")?);
+        Ok(visibility_labels(
+            &crossdraw_engine::list_visibility_layers(&file)?,
+        ))
+    }
+
+    #[wasm_bindgen(constructor)]
+    pub fn open(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    ) -> Result<VisibilityCopy, String> {
+        let file = file_bytes(file_view(file, "file")?);
+        let edit = crossdraw_engine::LayerVisibility::open(&file)?;
+        let targets = edit
+            .layers()
+            .into_iter()
+            .map(|layer| (layer.board_id, layer.path))
+            .collect();
+        Ok(VisibilityCopy { edit, targets })
+    }
+
+    pub fn visible(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<bool, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        self.edit.visible(board, path)
+    }
+
+    // True when the flag changed; an unchanged flag leaves history alone.
+    pub fn set_visible(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] visible: &JsValue,
+    ) -> Result<bool, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        let visible = flag(visible, "visible")?;
+        self.edit.set_visible(board, path, visible)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn modified(&self) -> bool {
+        self.edit.is_modified()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.edit.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.edit.redo()
+    }
+
+    // The source bytes exactly when no flag differs from the file.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        self.edit.save()
     }
 }
 

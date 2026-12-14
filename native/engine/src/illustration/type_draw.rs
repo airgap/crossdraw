@@ -20,6 +20,7 @@ const KEYS: &[&str] = &[
     "color",
     "textAlign",
     "lineHeight",
+    "paragraphSpacing",
     "letterSpacing",
     "wordSpacing",
     "baselineShift",
@@ -297,6 +298,10 @@ pub(super) fn paint(
     let text_width = number(layer, "textWidth", Some(0.0), 0.0..=LIMIT)?;
     let text_height = number(layer, "textHeight", Some(0.0), 0.0..=LIMIT)?;
     let gap = number(layer, "columnGap", Some(16.0), -LIMIT..=LIMIT)?;
+    // layoutText in text-layout.ts places every line, including the first line of each
+    // paragraph, on the plain lineHeight grid and never reads paragraphSpacing. The value
+    // is validated like the other metrics but, as in the browser export, adds no space.
+    number(layer, "paragraphSpacing", Some(0.0), -LIMIT..=LIMIT)?;
     let columns = match field(layer, "columns") {
         None => 1,
         Some(v) => v

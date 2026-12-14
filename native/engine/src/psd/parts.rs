@@ -3,6 +3,7 @@
 use super::{planes, record, resources, Layer, Reader, INVALID, LIMIT, UNSUPPORTED};
 use crate::{Blend, Drawing, Stroke, MAX_RASTER, MAX_STROKES};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 // Checked from record bounds before any channel is decoded.
 const MAX_STACK: usize = 64 * 1024 * 1024;
@@ -10,10 +11,11 @@ const MAX_STACK: usize = 64 * 1024 * 1024;
 const MAX_FILE: usize = 80 * 1024 * 1024;
 const STACK: &str = "PSD layers exceed the 64 MiB decoded stack budget";
 const UNBALANCED: &str = "Unbalanced PSD layer groups";
+const OVERSIZE: &str = "Edited PSD copy would exceed the 80 MiB file limit";
 
 /// One layer record, bottom first. `section` is the PSD lsct code: 0 pixel layer,
 /// 1 open folder, 2 closed folder, 3 the end marker below a folder's children.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PsdPart {
     pub name: String,
     pub section: u32,
@@ -38,6 +40,11 @@ struct Stack<'a> {
     info_size: usize,
     used: usize,
     composite: usize,
+}
+
+// `parse` admits a record without transparency only as a full-canvas Background.
+fn opaque(layer: &Layer) -> bool {
+    layer.channels.len() == 3
 }
 
 // Sub-readers borrow the file, so a position is the distance from its start.
@@ -67,8 +74,8 @@ fn parse(bytes: &[u8]) -> Result<Stack<'_>, String> {
     {
         return Err(LIMIT.into());
     }
-    let (dpi, thumbnail) = resources(file.block()?)?;
-    if thumbnail {
+    let resources = resources(file.block()?)?;
+    if resources.thumbnail {
         return Err("Cannot refresh embedded PSD thumbnails in a layered copy".into());
     }
     let masks = offset(bytes, &file);
@@ -80,6 +87,7 @@ fn parse(bytes: &[u8]) -> Result<Stack<'_>, String> {
     if !(1..=MAX_STROKES as i16).contains(&count) {
         return Err("PSD merged transparency or layer count is unsupported".into());
     }
+    resources.check_links(count as usize)?;
     let mut layers = Vec::with_capacity(count as usize);
     let mut records = Vec::with_capacity(count as usize);
     let mut stack = 0;
@@ -91,8 +99,13 @@ fn parse(bytes: &[u8]) -> Result<Stack<'_>, String> {
             return Err(STACK.into());
         }
         // `record` refuses duplicate ids and missing RGB, so four entries are exactly
-        // A, R, G and B in any order; every later step places planes by id.
-        if layer.channels.len() != 4 {
+        // A, R, G and B in any order; every later step places planes by id. Only
+        // Photoshop's Background, a full-canvas bottom pixel layer, may store just
+        // R, G and B; it then reads as opaque and must save that way.
+        let background = layers.is_empty()
+            && layer.section.is_none()
+            && [layer.left, layer.top, layer.width, layer.height] == [0, 0, width, height];
+        if layer.channels.len() != 4 && !(background && layer.channels.len() == 3) {
             return Err("PSD layers must store transparency, red, green and blue channels".into());
         }
         if layer.blend != Blend::Normal {
@@ -150,7 +163,7 @@ fn parse(bytes: &[u8]) -> Result<Stack<'_>, String> {
         width,
         height,
         channels,
-        dpi,
+        dpi: resources.dpi,
         layers,
         parents,
         records,
@@ -186,11 +199,39 @@ impl Stack<'_> {
 
     fn read_pixels(&self, index: usize, rgba: &mut [u8]) -> Result<(), String> {
         let layer = &self.layers[index];
+        let origin = 4 * (layer.top * self.width + layer.left);
+        self.read_into(index, rgba, self.width, origin)
+    }
+
+    // The record's own pixels without the canvas around them.
+    fn read_local(&self, index: usize) -> Result<Vec<u8>, String> {
+        let layer = &self.layers[index];
+        let mut rgba = vec![0; layer.width * layer.height * 4];
+        self.read_into(index, &mut rgba, layer.width, 0)?;
+        Ok(rgba)
+    }
+
+    fn read_into(
+        &self,
+        index: usize,
+        rgba: &mut [u8],
+        stride: usize,
+        origin: usize,
+    ) -> Result<(), String> {
+        let layer = &self.layers[index];
+        // Callers may share one canvas, so the missing plane is written too.
+        if opaque(layer) {
+            for y in 0..layer.height {
+                for x in 0..layer.width {
+                    rgba[origin + 4 * (y * stride + x) + 3] = 255;
+                }
+            }
+        }
         let mut data = Reader(&self.bytes[self.data[index]..]);
         for &(id, size) in &layer.channels {
             let plane = planes(Reader(data.take(size)?), layer.width, layer.height)?;
             for (y, row) in plane.chunks_exact(layer.width.max(1)).enumerate() {
-                let start = 4 * ((layer.top + y) * self.width + layer.left);
+                let start = origin + 4 * y * stride;
                 for (x, &value) in row.iter().enumerate() {
                     rgba[start + 4 * x + id] = value;
                 }
@@ -215,7 +256,11 @@ fn pack(row: &[u8], out: &mut Vec<u8>) {
             continue;
         }
         let start = i;
-        while i < row.len() && i - start < 128 && row.get(i + 1) != Some(&row[i]) {
+        // Splitting a literal to encode a pair can cost more than the pair saves.
+        while i < row.len()
+            && i - start < 128
+            && !(row.get(i + 1) == Some(&row[i]) && row.get(i + 2) == Some(&row[i]))
+        {
             i += 1;
         }
         out.push((i - start - 1) as u8);
@@ -236,6 +281,116 @@ fn rle(out: &mut Vec<u8>, rows: usize, mut row: impl FnMut(usize, &mut Vec<u8>))
         let n = (out.len() - start) as u16;
         out[table + 2 * y..][..2].copy_from_slice(&n.to_be_bytes());
     }
+}
+
+// `edits` are distinct changed pixel layers sorted by index, each at its record
+// bounds. Every other byte of the layer section is copied from the original.
+fn splice(stack: &Stack, edits: &[(usize, Vec<u8>)], limit: usize) -> Result<Vec<u8>, String> {
+    if edits.is_empty() {
+        return Ok(stack.bytes.to_vec());
+    }
+    let (w, h) = (stack.width, stack.height);
+    let b = stack.bytes;
+    let old = |i: usize| stack.layers[i].channels.iter().map(|c| c.1).sum::<usize>();
+    let mut fresh = Vec::with_capacity(edits.len());
+    let mut used = stack.used - stack.info;
+    for (index, rgba) in edits {
+        let layer = &stack.layers[*index];
+        let mut data = Vec::new();
+        let mut lengths = Vec::with_capacity(4);
+        for &(id, _) in &layer.channels {
+            let start = data.len();
+            rle(&mut data, layer.height, |y, line| {
+                line.extend(
+                    rgba[4 * y * layer.width..][..4 * layer.width]
+                        .chunks_exact(4)
+                        .map(|p| p[id]),
+                );
+            });
+            lengths.push(u32::try_from(data.len() - start).map_err(|_| LIMIT)?);
+        }
+        used = used - old(*index) + data.len();
+        fresh.push((data, lengths));
+    }
+    let align = [4, 2, 1]
+        .into_iter()
+        .find(|a| stack.info_size.is_multiple_of(*a))
+        .unwrap();
+    let info_size = used.next_multiple_of(align);
+    let tail = &b[stack.info + stack.info_size..stack.composite];
+    // The size is known before the preview is drawn and again before any copy is built.
+    let fits = |n: usize| {
+        if n > limit {
+            Err(OVERSIZE.to_string())
+        } else {
+            Ok(())
+        }
+    };
+    let layered = stack.masks + 8 + info_size + tail.len();
+    fits(layered)?;
+    let mut preview = vec![255; w * h * 4];
+    let mut canvas = Stroke::raster(String::new(), vec![0; w * h * 4]);
+    for (i, l) in stack.layers.iter().enumerate() {
+        if l.section.is_some() || l.hidden || l.width == 0 || l.height == 0 {
+            continue;
+        }
+        let raster = canvas.raster.as_mut().unwrap();
+        // Every channel inside the clip is replaced, so all layers can share one canvas.
+        match edits.binary_search_by_key(&i, |e| e.0) {
+            Ok(k) => {
+                for (y, row) in edits[k].1.chunks_exact(4 * l.width).enumerate() {
+                    let at = 4 * ((l.top + y) * w + l.left);
+                    raster[at..at + row.len()].copy_from_slice(row);
+                }
+            }
+            Err(_) => stack.read_pixels(i, raster)?,
+        }
+        let clip = [l.left, l.top, l.left + l.width, l.top + l.height];
+        canvas.composite(&mut preview, w as u32, clip, l.opacity);
+    }
+    let mut merged = Vec::new();
+    rle(&mut merged, h * stack.channels, |y, line| match y / h {
+        3 => line.resize(w, 255),
+        c => line.extend(
+            preview[4 * w * (y % h)..][..4 * w]
+                .chunks_exact(4)
+                .map(|p| p[c]),
+        ),
+    });
+    drop(preview);
+    fits(layered + merged.len())?;
+    let masks = u32::try_from(4 + info_size + tail.len()).map_err(|_| LIMIT)?;
+    let mut out = Vec::with_capacity(layered + merged.len());
+    out.extend_from_slice(&b[..stack.masks]);
+    out.extend_from_slice(&masks.to_be_bytes());
+    out.extend_from_slice(&(info_size as u32).to_be_bytes());
+    let info = out.len();
+    out.extend_from_slice(&b[stack.info..stack.data[0]]);
+    let mut cursor = stack.data[0];
+    for ((index, _), (data, lengths)) in edits.iter().zip(&fresh) {
+        // Each channel entry is a 2-byte id and a 4-byte length after bounds and count.
+        let fields = info + stack.records[*index] - stack.info + 18;
+        for (k, n) in lengths.iter().enumerate() {
+            out[fields + 6 * k + 2..][..4].copy_from_slice(&n.to_be_bytes());
+        }
+        out.extend_from_slice(&b[cursor..stack.data[*index]]);
+        out.extend_from_slice(data);
+        cursor = stack.data[*index] + old(*index);
+    }
+    out.extend_from_slice(&b[cursor..stack.used]);
+    out.resize(info + info_size, 0);
+    out.extend_from_slice(tail);
+    out.extend_from_slice(&merged);
+    // A copy this workflow cannot reopen, or that lost an edit, must never reach disk.
+    {
+        let after = parse(&out)?;
+        for (index, rgba) in edits {
+            if after.read_local(*index)? != *rgba {
+                return Err(format!("PSD layer {index} readback differs from the edit"));
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl Drawing {
@@ -303,6 +458,24 @@ impl Drawing {
         self.replace_part(original, index, true)
     }
 
+    /// Saves several layers taken with `decode_psd_part` from one file in a single
+    /// pass. Each edit stays bound to its own record and these exact bytes, so a
+    /// cached edit cannot land on a newer copy, and any refusal saves nothing.
+    pub fn encode_psd_parts(
+        original: &[u8],
+        edits: &[(usize, &Drawing)],
+    ) -> Result<Vec<u8>, String> {
+        Self::replace_parts(original, edits, false, MAX_FILE)
+    }
+
+    /// As `encode_psd_parts`, for edits taken with `decode_psd_region`.
+    pub fn encode_psd_regions(
+        original: &[u8],
+        edits: &[(usize, &Drawing)],
+    ) -> Result<Vec<u8>, String> {
+        Self::replace_parts(original, edits, true, MAX_FILE)
+    }
+
     fn replace_part(
         &self,
         original: &[u8],
@@ -310,6 +483,52 @@ impl Drawing {
         isolated: bool,
     ) -> Result<Vec<u8>, String> {
         let stack = parse(original)?;
+        let edits: Vec<_> = self
+            .prepare(&stack, index, isolated)?
+            .map(|rgba| (index, rgba))
+            .into_iter()
+            .collect();
+        splice(&stack, &edits, MAX_FILE)
+    }
+
+    fn replace_parts(
+        original: &[u8],
+        edits: &[(usize, &Drawing)],
+        isolated: bool,
+        limit: usize,
+    ) -> Result<Vec<u8>, String> {
+        if edits.is_empty() {
+            return Err("Choose at least one PSD layer to save".into());
+        }
+        // Refused before the file is parsed or any edit is hashed.
+        let mut indexes: Vec<_> = edits.iter().map(|e| e.0).collect();
+        indexes.sort_unstable();
+        if let Some(pair) = indexes.windows(2).find(|p| p[0] == p[1]) {
+            return Err(format!(
+                "PSD layer {} is listed more than once in one save",
+                pair[0]
+            ));
+        }
+        let stack = parse(original)?;
+        let mut changed = Vec::with_capacity(edits.len());
+        for &(index, drawing) in edits {
+            let prepared = drawing
+                .prepare(&stack, index, isolated)
+                .map_err(|e| format!("PSD layer {index}: {e}"))?;
+            changed.extend(prepared.map(|rgba| (index, rgba)));
+        }
+        changed.sort_unstable_by_key(|e| e.0);
+        splice(&stack, &changed, limit)
+    }
+
+    // Checks one edit against the parsed original and returns its pixels at the
+    // record bounds, or `None` when nothing changed. Bounded by the stack budget.
+    fn prepare(
+        &self,
+        stack: &Stack,
+        index: usize,
+        isolated: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
         let layer = stack.pixel_layer(index)?;
         let (w, h) = (stack.width, stack.height);
         if self.has_pending() {
@@ -348,100 +567,38 @@ impl Drawing {
         if stroke.id != stack.source_id(index, isolated) {
             return Err("Choose the original PSD file and layer used for this edit".into());
         }
-        let expanded;
-        let (stroke, rgba) = if isolated && (w, h) != (width, height) {
-            let mut full = vec![0; w * h * 4];
-            for (y, row) in rgba.chunks_exact(4 * width).enumerate() {
-                let at = 4 * ((layer.top + y) * w + layer.left);
-                full[at..at + row.len()].copy_from_slice(row);
-            }
-            expanded = Stroke::raster(String::new(), full);
-            (&expanded, expanded.raster.as_ref().unwrap())
+        let local = if isolated {
+            Cow::Borrowed(&rgba[..])
         } else {
-            (stroke, rgba)
-        };
-        let mut scratch = vec![0; w * h * 4];
-        stack.read_pixels(index, &mut scratch)?;
-        if rgba == &scratch {
-            return Ok(original.to_vec());
-        }
-        let inside = |i: usize| {
-            (layer.left..layer.left + layer.width).contains(&(i % w))
-                && (layer.top..layer.top + layer.height).contains(&(i / w))
-        };
-        if rgba
-            .chunks_exact(4)
-            .enumerate()
-            .any(|(i, p)| !inside(i) && p.iter().any(|&v| v != 0))
-        {
-            return Err("Edits outside the original PSD layer bounds cannot be saved".into());
-        }
-        let mut fresh = Vec::new();
-        let mut lengths = Vec::with_capacity(4);
-        for &(id, _) in &layer.channels {
-            let start = fresh.len();
-            rle(&mut fresh, layer.height, |y, line| {
-                let at = 4 * ((layer.top + y) * w + layer.left);
-                line.extend(
-                    rgba[at..at + 4 * layer.width]
-                        .chunks_exact(4)
-                        .map(|p| p[id]),
-                );
-            });
-            lengths.push((fresh.len() - start) as u32);
-        }
-        let mut preview = vec![255; w * h * 4];
-        let mut other = Stroke::raster(String::new(), scratch);
-        for (i, l) in stack.layers.iter().enumerate() {
-            if l.section.is_some() || l.hidden || l.width == 0 || l.height == 0 {
-                continue;
-            }
-            let clip = [l.left, l.top, l.left + l.width, l.top + l.height];
-            let src = if i == index {
-                stroke
-            } else {
-                // Every channel inside the clip is replaced, so adjacent layers can reuse memory.
-                stack.read_pixels(i, other.raster.as_mut().unwrap())?;
-                &other
+            let inside = |i: usize| {
+                (layer.left..layer.left + layer.width).contains(&(i % w))
+                    && (layer.top..layer.top + layer.height).contains(&(i / w))
             };
-            src.composite(&mut preview, w as u32, clip, l.opacity);
+            if rgba
+                .chunks_exact(4)
+                .enumerate()
+                .any(|(i, p)| !inside(i) && p.iter().any(|&v| v != 0))
+            {
+                return Err("Edits outside the original PSD layer bounds cannot be saved".into());
+            }
+            let mut local = Vec::with_capacity(layer.width * layer.height * 4);
+            for y in layer.top..layer.top + layer.height {
+                local.extend_from_slice(&rgba[4 * (y * w + layer.left)..][..4 * layer.width]);
+            }
+            Cow::Owned(local)
+        };
+        // The record has no plane that could hold the alpha, so it would be lost.
+        if opaque(layer) && local.chunks_exact(4).any(|p| p[3] != 255) {
+            return Err(
+                "The PSD Background has no transparency channel, so every pixel must stay opaque"
+                    .into(),
+            );
         }
-        let b = stack.bytes;
-        let old: usize = layer.channels.iter().map(|c| c.1).sum();
-        let used = stack.used - stack.info - old + fresh.len();
-        let align = [4, 2, 1]
-            .into_iter()
-            .find(|a| stack.info_size % a == 0)
-            .unwrap();
-        let info_size = used.next_multiple_of(align);
-        let tail = &b[stack.info + stack.info_size..stack.composite];
-        let masks = u32::try_from(4 + info_size + tail.len()).map_err(|_| LIMIT)?;
-        let mut out = Vec::with_capacity(b.len() + fresh.len() + w * h * stack.channels / 2);
-        out.extend_from_slice(&b[..stack.masks]);
-        out.extend_from_slice(&masks.to_be_bytes());
-        out.extend_from_slice(&(info_size as u32).to_be_bytes());
-        let info = out.len();
-        out.extend_from_slice(&b[stack.info..stack.data[index]]);
-        // Each channel entry is a 2-byte id and a 4-byte length after bounds and count.
-        let fields = info + stack.records[index] - stack.info + 18;
-        for (k, n) in lengths.iter().enumerate() {
-            out[fields + 6 * k + 2..][..4].copy_from_slice(&n.to_be_bytes());
+        // Unchanged layers keep their exact stored bytes and are never re-encoded.
+        if *local == stack.read_local(index)?[..] {
+            return Ok(None);
         }
-        out.extend_from_slice(&fresh);
-        out.extend_from_slice(&b[stack.data[index] + old..stack.used]);
-        out.resize(info + info_size, 0);
-        out.extend_from_slice(tail);
-        rle(&mut out, h * stack.channels, |y, line| match y / h {
-            3 => line.resize(w, 255),
-            c => line.extend(
-                preview[4 * w * (y % h)..][..4 * w]
-                    .chunks_exact(4)
-                    .map(|p| p[c]),
-            ),
-        });
-        // A copy this workflow cannot reopen must never reach disk.
-        parse(&out)?;
-        Ok(out)
+        Ok(Some(local.into_owned()))
     }
 }
 
@@ -487,20 +644,38 @@ mod tests {
     }
 
     fn build_with(w: usize, h: usize, specs: &[Spec], pixels: bool, order: &[Channel]) -> Vec<u8> {
-        let mut out = b"8BPS\0\x01\0\0\0\0\0\0\0\x04".to_vec();
+        // The sample's 350 dpi and active layer resources.
+        let mut res =
+            b"8BIM\x03\xed\0\0\0\0\0\x10\x01\x5e\0\0\0\x01\0\x02\x01\x5e\0\0\0\x01\0\x02".to_vec();
+        res.extend_from_slice(b"8BIM\x04\x00\0\0\0\0\0\x02\0\x03");
+        build_doc(w, h, (4, &res), specs, pixels, order, order)
+    }
+
+    // `doc` is the header channel count and the image resource bytes. The bottom
+    // record stores `bottom` channels and every other record `rest`.
+    fn build_doc(
+        w: usize,
+        h: usize,
+        doc: (usize, &[u8]),
+        specs: &[Spec],
+        pixels: bool,
+        bottom: &[Channel],
+        rest: &[Channel],
+    ) -> Vec<u8> {
+        let (channels, resources) = doc;
+        let mut out = b"8BPS\0\x01\0\0\0\0\0\0".to_vec();
+        out.extend_from_slice(&(channels as u16).to_be_bytes());
         out.extend_from_slice(&(h as u32).to_be_bytes());
         out.extend_from_slice(&(w as u32).to_be_bytes());
-        out.extend_from_slice(&[0, 8, 0, 3, 0, 0, 0, 0, 0, 0, 0, 42]);
-        // The sample's 350 dpi and active layer resources.
-        out.extend_from_slice(
-            b"8BIM\x03\xed\0\0\0\0\0\x10\x01\x5e\0\0\0\x01\0\x02\x01\x5e\0\0\0\x01\0\x02",
-        );
-        out.extend_from_slice(b"8BIM\x04\x00\0\0\0\0\0\x02\0\x03");
+        out.extend_from_slice(&[0, 8, 0, 3, 0, 0, 0, 0]);
+        out.extend_from_slice(&(resources.len() as u32).to_be_bytes());
+        out.extend_from_slice(resources);
         let masks = out.len();
         out.extend_from_slice(&[0; 8]);
         out.extend_from_slice(&(specs.len() as u16).to_be_bytes());
         let mut data = Vec::new();
         for (i, &(name, section, [l, t, r, b])) in specs.iter().enumerate() {
+            let order = if i == 0 { bottom } else { rest };
             for v in [t, l, b, r] {
                 out.extend_from_slice(&(v as u32).to_be_bytes());
             }
@@ -559,9 +734,46 @@ mod tests {
         close(&mut out, masks);
         if pixels {
             out.extend_from_slice(&[0, 0]);
-            out.resize(out.len() + w * h * 4, 255);
+            out.resize(out.len() + w * h * channels, 255);
         }
         out
+    }
+
+    fn resource(id: u16, value: &[u8]) -> Vec<u8> {
+        let mut out = b"8BIM".to_vec();
+        out.extend_from_slice(&id.to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value);
+        if value.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn links(groups: &[u8], enabled: &[u8]) -> Vec<u8> {
+        [resource(1026, groups), resource(1072, enabled)].concat()
+    }
+
+    const LAYERS: usize = 13;
+    const RGB: [Channel; 3] = [(0, 0, false), (1, 1, false), (2, 2, false)];
+
+    // Mirrors the designated sample: thirteen full-canvas layers, the bottom one
+    // an RGB-only Background under RGBA layers.
+    fn sample_specs() -> Vec<Spec> {
+        let mut specs = vec![("レイヤー", None, FULL); LAYERS];
+        specs[0].0 = "背景";
+        specs
+    }
+
+    // A three-channel header with the given resources only.
+    fn background(resources: &[u8]) -> Vec<u8> {
+        build_doc(W, H, (3, resources), &sample_specs(), true, &RGB, &ORDER)
+    }
+
+    // The sample's no-links group ids and all-enabled bytes.
+    fn sample() -> Vec<u8> {
+        background(&links(&[0; 2 * LAYERS], &[1; LAYERS]))
     }
 
     // Opacity byte of record k; its flags are two bytes later.
@@ -575,6 +787,17 @@ mod tests {
 
     fn last(bytes: &[u8], tag: &[u8]) -> usize {
         bytes.windows(4).rposition(|x| x == tag).unwrap()
+    }
+
+    #[test]
+    fn short_pairs_do_not_inflate_packed_rows() {
+        let bytes: Vec<u8> = [4, 5, 5].into_iter().cycle().take(8192).collect();
+        let mut encoded = Vec::new();
+        pack(&bytes, &mut encoded);
+        assert!(encoded.len() <= bytes.len() + bytes.len().div_ceil(128));
+        let mut decoded = vec![0; bytes.len()];
+        super::super::unpack_row(Reader(&encoded), &mut decoded).unwrap();
+        assert_eq!(decoded, bytes);
     }
 
     #[test]
@@ -1016,5 +1239,452 @@ mod tests {
         let err = Drawing::psd_parts(&build(1024, 2049, &specs[..1], false)).unwrap_err();
         assert!(err.contains("8 MiB"));
         assert!(Drawing::psd_parts(&vec![0; MAX_FILE + 1]).is_err());
+    }
+
+    fn edit(d: &mut Drawing, at: usize, px: [u8; 4]) {
+        d.strokes[0].raster.as_mut().unwrap()[4 * at..][..4].copy_from_slice(&px);
+        d.replay();
+    }
+
+    // The merged preview must match the saved layers with their PSD styles.
+    fn assert_preview(out: &[u8]) {
+        let after = parse(out).unwrap();
+        let preview = planes(Reader(&out[after.composite..]), W, H * after.channels).unwrap();
+        let mut composite = Drawing::new(W as u32, H as u32).unwrap();
+        for (i, l) in after.layers.iter().enumerate() {
+            if l.section.is_none() {
+                let part = Drawing::decode_psd_part(out, i).unwrap();
+                composite.strokes.extend(part.strokes);
+            }
+        }
+        composite.replay();
+        for (p, px) in composite.pixels().chunks_exact(4).enumerate() {
+            for c in 0..3 {
+                assert_eq!(preview[c * W * H + p], px[c]);
+            }
+            if after.channels == 4 {
+                assert_eq!(preview[3 * W * H + p], 255);
+            }
+        }
+    }
+
+    #[test]
+    fn batch_saves_several_layers_once_and_preserves_the_rest() {
+        let raw = [(0, 0, true), (1, 1, true), (2, 2, true), (-1, 3, true)];
+        for order in [&ORDER, &raw] {
+            let mut psd = build_with(W, H, &SAMPLE, true, order);
+            let s = style(&psd, 0);
+            psd[s] = 128;
+            let s = style(&psd, 1);
+            psd[s + 2] |= 2;
+            let pristine = psd.clone();
+            let part = |i| Drawing::decode_psd_part(&psd, i).unwrap();
+            let (d0, mut d1, mut d3) = (part(0), part(1), part(3));
+            edit(&mut d1, 2 * W + 3, [1, 2, 3, 4]);
+            edit(&mut d3, W + 1, [0; 4]);
+            edit(&mut d3, 2 * W + 3, [9, 8, 7, 6]);
+            // Caller order is free and an untouched entry costs no re-encoding.
+            let out = Drawing::encode_psd_parts(&psd, &[(3, &d3), (0, &d0), (1, &d1)]).unwrap();
+            assert_eq!(psd, pristine);
+            let (before, after) = (parse(&psd).unwrap(), parse(&out).unwrap());
+            assert_eq!(out[..COUNT - 8], psd[..COUNT - 8]);
+            assert_eq!(
+                out[after.data[0]..after.data[1]],
+                psd[before.data[0]..before.data[1]]
+            );
+            // Records differ only in the edited layers' channel lengths.
+            let mut expect = psd[COUNT..before.data[0]].to_vec();
+            for i in [1, 3] {
+                let fields = before.records[i] - COUNT + 18;
+                for (k, &(_, n)) in after.layers[i].channels.iter().enumerate() {
+                    expect[fields + 6 * k + 2..][..4].copy_from_slice(&(n as u32).to_be_bytes());
+                }
+            }
+            assert_eq!(out[COUNT..after.data[0]], expect[..]);
+            assert_eq!(
+                Drawing::psd_parts(&out).unwrap(),
+                Drawing::psd_parts(&psd).unwrap()
+            );
+            for (i, d) in [(1, &d1), (3, &d3)] {
+                let saved = Drawing::decode_psd_part(&out, i).unwrap();
+                assert_eq!(saved.layer_pixels(0), d.layer_pixels(0));
+            }
+            let saved = Drawing::decode_psd_part(&out, 0).unwrap();
+            assert_eq!(saved.layer_pixels(0), d0.layer_pixels(0));
+            assert_preview(&out);
+
+            // One pass equals saving the same pixels layer by layer from fresh extractions.
+            let mid = d1.encode_psd_part(&psd, 1).unwrap();
+            let mut again = Drawing::decode_psd_part(&mid, 3).unwrap();
+            again.strokes[0].raster = d3.strokes[0].raster.clone();
+            again.replay();
+            let seq = again.encode_psd_part(&mid, 3).unwrap();
+            let s = parse(&seq).unwrap();
+            assert_eq!(out[COUNT..after.used], seq[COUNT..s.used]);
+            assert_eq!(out[after.composite..], seq[s.composite..]);
+
+            let same = Drawing::encode_psd_parts(&psd, &[(0, &d0), (3, &part(3))]).unwrap();
+            assert_eq!(same, psd);
+        }
+    }
+
+    #[test]
+    fn batch_regions_stay_bound_to_region_extractions() {
+        let psd = build(W, H, &SAMPLE, true);
+        let region = |i| Drawing::decode_psd_region(&psd, i).unwrap();
+        let (mut r0, mut r3) = (region(0), region(3));
+        edit(&mut r3, 0, [0, 255, 0, 255]);
+        edit(&mut r0, W * H - 1, [5, 6, 7, 8]);
+        let out = Drawing::encode_psd_regions(&psd, &[(0, &r0), (3, &r3)]).unwrap();
+        let p3 = Drawing::decode_psd_part(&out, 3).unwrap().layer_pixels(0);
+        assert_eq!(p3[4 * (W + 1)..][..4], [0, 255, 0, 255]);
+        let p0 = Drawing::decode_psd_part(&out, 0).unwrap().layer_pixels(0);
+        assert_eq!(p0, r0.layer_pixels(0));
+        assert_eq!(
+            Drawing::decode_psd_part(&out, 1).unwrap().layer_pixels(0),
+            Drawing::decode_psd_part(&psd, 1).unwrap().layer_pixels(0)
+        );
+        assert_eq!(
+            Drawing::psd_parts(&out).unwrap(),
+            Drawing::psd_parts(&psd).unwrap()
+        );
+        assert_preview(&out);
+        // A full-canvas region has the part's shape but not its binding, and vice versa.
+        let err = Drawing::encode_psd_parts(&psd, &[(0, &r0)]).unwrap_err();
+        assert!(err.starts_with("PSD layer 0: Choose the original"), "{err}");
+        let mut p0 = Drawing::decode_psd_part(&psd, 0).unwrap();
+        edit(&mut p0, 0, [1; 4]);
+        let err = Drawing::encode_psd_regions(&psd, &[(0, &p0)]).unwrap_err();
+        assert!(err.starts_with("PSD layer 0: Choose the original"), "{err}");
+    }
+
+    #[test]
+    fn batch_refuses_duplicate_and_misbound_entries_before_saving() {
+        let psd = build(W, H, &SAMPLE, true);
+        let part = |i| Drawing::decode_psd_part(&psd, i).unwrap();
+        let (d0, mut a, b, mut c) = (part(0), part(1), part(1), part(3));
+        edit(&mut a, 0, [1, 2, 3, 4]);
+        edit(&mut c, W + 1, [4, 3, 2, 1]);
+        let duplicates: [&[(usize, &Drawing)]; 3] = [
+            &[(1, &a), (1, &b)],
+            &[(1, &a), (1, &a)],
+            &[(3, &c), (1, &a), (3, &c)],
+        ];
+        for edits in duplicates {
+            let err = Drawing::encode_psd_parts(&psd, edits).unwrap_err();
+            assert!(err.contains("listed more than once"), "{err}");
+        }
+        // Refused before the file is read, so unreadable bytes give the same answer.
+        let err = Drawing::encode_psd_parts(b"not a psd", &[(1, &a), (1, &b)]).unwrap_err();
+        assert!(err.contains("listed more than once"), "{err}");
+        let err = Drawing::encode_psd_parts(&psd, &[]).unwrap_err();
+        assert!(err.contains("at least one"), "{err}");
+        let cases: [(&[(usize, &Drawing)], &str); 5] = [
+            (&[(1, &a), (0, &a)], "PSD layer 0: PSD layer name"),
+            (&[(1, &d0), (0, &a)], "PSD layer 1: PSD layer name"),
+            (&[(1, &a), (2, &c)], "PSD layer 2: Choose a PSD pixel layer"),
+            (&[(1, &a), (9, &c)], "PSD layer 9: Choose a PSD pixel layer"),
+            (&[(3, &c), (1, &a), (0, &d0)], ""),
+        ];
+        for &(edits, want) in &cases[..4] {
+            let err = Drawing::encode_psd_parts(&psd, edits).unwrap_err();
+            assert!(err.starts_with(want), "{err}");
+        }
+        assert!(Drawing::encode_psd_parts(&psd, cases[4].0).is_ok());
+        // Same-named records still bind each edit to its own index.
+        let twins = build(W, H, &[("same", None, FULL); 2], true);
+        let (mut t0, mut t1) = (
+            Drawing::decode_psd_part(&twins, 0).unwrap(),
+            Drawing::decode_psd_part(&twins, 1).unwrap(),
+        );
+        edit(&mut t0, 0, [1; 4]);
+        edit(&mut t1, 0, [2; 4]);
+        let err = Drawing::encode_psd_parts(&twins, &[(0, &t1), (1, &t0)]).unwrap_err();
+        assert!(err.starts_with("PSD layer 0: Choose the original"), "{err}");
+        let out = Drawing::encode_psd_parts(&twins, &[(1, &t1), (0, &t0)]).unwrap();
+        for (i, t) in [(0, &t0), (1, &t1)] {
+            assert_eq!(
+                Drawing::decode_psd_part(&out, i).unwrap().layer_pixels(0),
+                t.layer_pixels(0)
+            );
+        }
+        // A refusal after valid entries still saves nothing.
+        let mut outside = part(3);
+        edit(&mut outside, 0, [0, 0, 0, 1]);
+        let err = Drawing::encode_psd_parts(&psd, &[(1, &a), (3, &outside)]).unwrap_err();
+        assert!(err.starts_with("PSD layer 3: Edits outside"), "{err}");
+        let mut renamed = part(0);
+        renamed.rename_layer(0, "other".into()).unwrap();
+        let err = Drawing::encode_psd_parts(&psd, &[(1, &a), (0, &renamed)]).unwrap_err();
+        assert!(err.starts_with("PSD layer 0: PSD layer name"), "{err}");
+    }
+
+    #[test]
+    fn batch_refuses_cached_edits_after_the_file_changes() {
+        let psd = build(W, H, &SAMPLE, true);
+        let part = |bytes: &[u8], i| Drawing::decode_psd_part(bytes, i).unwrap();
+        let (mut d0, mut d1, mut d3) = (part(&psd, 0), part(&psd, 1), part(&psd, 3));
+        edit(&mut d0, 0, [1, 1, 1, 1]);
+        edit(&mut d1, 1, [2, 2, 2, 2]);
+        edit(&mut d3, W + 2, [3, 3, 3, 3]);
+        // A cache keeps edits as reopened projects.
+        let cached = [&d0, &d1, &d3].map(|d| Drawing::decode(&d.encode().unwrap()).unwrap());
+        let v1 = Drawing::encode_psd_parts(&psd, &[(0, &cached[0]), (1, &cached[1])]).unwrap();
+        // The third edit was taken from the older bytes, so it cannot land on v1,
+        // nor can the edits v1 already holds be replayed onto it.
+        let err = Drawing::encode_psd_parts(&v1, &[(3, &cached[2])]).unwrap_err();
+        assert!(err.starts_with("PSD layer 3: Choose the original"), "{err}");
+        let mut fresh = part(&v1, 3);
+        edit(&mut fresh, W + 2, [3, 3, 3, 3]);
+        let err = Drawing::encode_psd_parts(&v1, &[(3, &fresh), (1, &cached[1])]).unwrap_err();
+        assert!(err.starts_with("PSD layer 1: Choose the original"), "{err}");
+        // One changed byte anywhere makes every cached edit stale.
+        let mut touched = psd.clone();
+        let end = parse(&psd).unwrap().data[1];
+        touched[end - 1] ^= 1;
+        assert!(Drawing::psd_parts(&touched).is_ok());
+        let err =
+            Drawing::encode_psd_parts(&touched, &[(3, &cached[2]), (0, &cached[0])]).unwrap_err();
+        assert!(err.starts_with("PSD layer 3: Choose the original"), "{err}");
+        // Fresh extractions from v1 still save, keeping v1's earlier edits.
+        let v2 = Drawing::encode_psd_parts(&v1, &[(3, &fresh)]).unwrap();
+        for (i, d) in [(0, &d0), (1, &d1), (3, &d3)] {
+            assert_eq!(
+                Drawing::decode_psd_part(&v2, i).unwrap().layer_pixels(0),
+                d.layer_pixels(0)
+            );
+        }
+        assert_preview(&v2);
+    }
+
+    #[test]
+    fn batch_preflights_the_output_size_before_building_it() {
+        let psd = build(W, H, &SAMPLE, true);
+        let part = |i| Drawing::decode_psd_part(&psd, i).unwrap();
+        let (mut d1, mut d3) = (part(1), part(3));
+        let raster = d1.strokes[0].raster.as_mut().unwrap();
+        for (p, v) in raster.iter_mut().enumerate() {
+            *v = (p * 37 % 251) as u8;
+        }
+        d1.replay();
+        edit(&mut d3, W + 1, [7, 7, 7, 7]);
+        let edits = [(1, &d1), (3, &d3)];
+        let out = Drawing::encode_psd_parts(&psd, &edits).unwrap();
+        assert_eq!(
+            Drawing::replace_parts(&psd, &edits, false, out.len()).unwrap(),
+            out
+        );
+        // Short by one byte, with no room for the preview, and none for the layers.
+        let composite = parse(&out).unwrap().composite;
+        for limit in [out.len() - 1, composite, composite - 1, COUNT] {
+            let err = Drawing::replace_parts(&psd, &edits, false, limit).unwrap_err();
+            assert_eq!(err, OVERSIZE);
+        }
+        // Nothing to splice means the original bytes, which already passed the file limit.
+        let same = [(1, &part(1))];
+        assert_eq!(Drawing::replace_parts(&psd, &same, false, 0).unwrap(), psd);
+    }
+
+    #[test]
+    fn rgb_only_background_reads_opaque_and_saves_beside_link_metadata() {
+        let psd = sample();
+        let before = parse(&psd).unwrap();
+        assert_eq!(before.channels, 3);
+        assert_eq!(before.layers[0].channels.len(), 3);
+        assert!(before.layers[1..].iter().all(|l| l.channels.len() == 4));
+        let parts = Drawing::psd_parts(&psd).unwrap();
+        assert_eq!(parts.len(), LAYERS);
+        for p in &parts {
+            assert_eq!(
+                (p.section, p.parent, p.hidden, p.opacity),
+                (0, None, false, 255)
+            );
+            assert_eq!(p.bounds, [0, 0, W as u32, H as u32]);
+        }
+        // The flat import drops layer group resources, so it still refuses them.
+        let err = Drawing::decode_psd(&psd).err().unwrap();
+        assert!(err.contains("1072"), "{err}");
+
+        let mut d0 = Drawing::decode_psd_part(&psd, 0).unwrap();
+        let region = Drawing::decode_psd_region(&psd, 0).unwrap();
+        assert_eq!(d0.layer_name(0), Some("背景"));
+        assert_eq!(region.layer_pixels(0), d0.layer_pixels(0));
+        for (p, px) in d0.layer_pixels(0).chunks_exact(4).enumerate() {
+            let [r, g, b, _] = paint(0, p % W, p / W);
+            assert_eq!(px, &[r, g, b, 255]);
+        }
+        let d1 = Drawing::decode_psd_part(&psd, 1).unwrap();
+        for (p, px) in d1.layer_pixels(0).chunks_exact(4).enumerate() {
+            assert_eq!(px, &paint(1, p % W, p / W));
+        }
+        // Untouched extractions save the original bytes.
+        assert_eq!(d0.encode_psd_part(&psd, 0).unwrap(), psd);
+        assert_eq!(region.encode_psd_region(&psd, 0).unwrap(), psd);
+
+        edit(&mut d0, 2 * W + 3, [1, 2, 3, 255]);
+        let mut d5 = Drawing::decode_psd_part(&psd, 5).unwrap();
+        edit(&mut d5, W + 1, [9, 8, 7, 6]);
+        let out = Drawing::encode_psd_parts(&psd, &[(5, &d5), (0, &d0)]).unwrap();
+        let after = parse(&out).unwrap();
+        // Header and resources, link metadata included, are byte identical.
+        assert_eq!(after.masks, before.masks);
+        assert_eq!(out[..before.masks], psd[..before.masks]);
+        assert_eq!(after.channels, 3);
+        assert_eq!(after.layers[0].channels.len(), 3);
+        // Records differ only in the edited channel lengths.
+        let mut expect = psd[before.info..before.data[0]].to_vec();
+        for i in [0, 5] {
+            let fields = before.records[i] - before.info + 18;
+            for (k, &(_, n)) in after.layers[i].channels.iter().enumerate() {
+                expect[fields + 6 * k + 2..][..4].copy_from_slice(&(n as u32).to_be_bytes());
+            }
+        }
+        assert_eq!(out[after.info..after.data[0]], expect[..]);
+        // Every other layer keeps its exact stored bytes.
+        assert_eq!(
+            out[after.data[1]..after.data[5]],
+            psd[before.data[1]..before.data[5]]
+        );
+        assert_eq!(
+            out[after.data[6]..after.used],
+            psd[before.data[6]..before.used]
+        );
+        for (i, d) in [(0, &d0), (5, &d5)] {
+            let saved = Drawing::decode_psd_part(&out, i).unwrap();
+            assert_eq!(saved.layer_pixels(0), d.layer_pixels(0));
+            assert_eq!(saved.encode_psd_part(&out, i).unwrap(), out);
+        }
+        assert_eq!(Drawing::psd_parts(&out).unwrap(), parts);
+        assert_preview(&out);
+    }
+
+    #[test]
+    fn rgb_only_background_refuses_any_transparency() {
+        let psd = sample();
+        let part = || Drawing::decode_psd_part(&psd, 0).unwrap();
+        for alpha in [0, 1, 254] {
+            let mut d = part();
+            edit(&mut d, W + 2, [10, 20, 30, alpha]);
+            let err = d.encode_psd_part(&psd, 0).unwrap_err();
+            assert!(err.contains("opaque"), "{err}");
+            let mut r = Drawing::decode_psd_region(&psd, 0).unwrap();
+            edit(&mut r, W + 2, [10, 20, 30, alpha]);
+            let err = r.encode_psd_region(&psd, 0).unwrap_err();
+            assert!(err.contains("opaque"), "{err}");
+        }
+        // Transparency stays editable on the RGBA layers above.
+        let mut d1 = Drawing::decode_psd_part(&psd, 1).unwrap();
+        edit(&mut d1, 0, [1, 2, 3, 0]);
+        assert!(d1.encode_psd_part(&psd, 1).is_ok());
+        // A refused Background in a batch saves nothing, even beside a valid edit.
+        let mut d0 = part();
+        edit(&mut d0, 0, [0; 4]);
+        let err = Drawing::encode_psd_parts(&psd, &[(1, &d1), (0, &d0)]).unwrap_err();
+        assert!(
+            err.starts_with("PSD layer 0:") && err.contains("opaque"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn link_metadata_is_kept_only_for_an_unlinked_matching_stack() {
+        let zeros = [0; 2 * LAYERS];
+        let ones = [1; LAYERS];
+        // Unmarked metadata is accepted as before, and resource order is free.
+        for res in [
+            Vec::new(),
+            resource(1026, &zeros),
+            links(&zeros, &[0; 3]),
+            links(&[0; 6], &[0; LAYERS]),
+            [resource(1072, &ones), resource(1026, &zeros)].concat(),
+        ] {
+            let psd = background(&res);
+            assert_eq!(Drawing::psd_parts(&psd).unwrap().len(), LAYERS);
+            assert!(Drawing::decode_psd_part(&psd, 0).is_ok());
+        }
+        let mut linked = zeros;
+        linked[7] = 1;
+        let mut mixed = ones;
+        mixed[4] = 0;
+        let mut two = ones;
+        two[2] = 2;
+        let marked = links(&zeros, &ones);
+        let refused = [
+            resource(1072, &ones),
+            links(&zeros[2..], &ones),
+            links(&[0; 2 * LAYERS + 2], &ones),
+            links(&zeros, &ones[1..]),
+            links(&zeros, &[1; LAYERS + 1]),
+            links(&[0; LAYERS], &ones),
+            links(&linked, &ones),
+            links(&zeros, &mixed),
+            links(&zeros, &two),
+            [marked.clone(), resource(1072, &ones)].concat(),
+            [marked.clone(), resource(1072, &[0; LAYERS])].concat(),
+            [marked.clone(), resource(1026, &zeros)].concat(),
+            [marked.clone(), resource(4000, &[0; 2])].concat(),
+            [marked, resource(1036, &[0; 2])].concat(),
+        ];
+        for (i, res) in refused.iter().enumerate() {
+            let psd = background(res);
+            assert!(Drawing::psd_parts(&psd).is_err(), "case {i}");
+            assert!(Drawing::decode_psd_part(&psd, 0).is_err(), "case {i}");
+            assert!(Drawing::decode_psd_region(&psd, 0).is_err(), "case {i}");
+        }
+        // The flat import keeps refusing marked bytes it would not write back.
+        let one =
+            |res: &[u8]| build_doc(W, H, (3, res), &[("a", None, FULL)], true, &ORDER, &ORDER);
+        assert!(Drawing::decode_psd(&one(&resource(1026, &[0; 2]))).is_ok());
+        let err = Drawing::decode_psd(&one(&links(&[0; 2], &[1])))
+            .err()
+            .unwrap();
+        assert!(err.contains("1072"), "{err}");
+        assert_eq!(
+            Drawing::psd_parts(&one(&links(&[0; 2], &[1])))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn rgb_only_records_are_refused_except_as_a_full_canvas_bottom() {
+        let psd = sample();
+        for n in 0..psd.len() {
+            assert!(Drawing::psd_parts(&psd[..n]).is_err(), "truncated at {n}");
+        }
+        let mut v = psd.clone();
+        v.push(0);
+        assert!(Drawing::psd_parts(&v).is_err());
+        let res = links(&[0; 2 * LAYERS], &[1; LAYERS]);
+        let doc = |specs: &[Spec], bottom: &[Channel], rest: &[Channel]| {
+            build_doc(W, H, (3, &res), specs, true, bottom, rest)
+        };
+        let mut partial = sample_specs();
+        partial[0].2 = [0, 0, W, H - 1];
+        let mut shifted = sample_specs();
+        shifted[0].2 = [1, 0, W, H];
+        let mut marker = sample_specs();
+        marker[0] = ("", Some(3), NONE);
+        let missing: [Channel; 3] = [(0, 0, false), (1, 1, false), (-1, 3, false)];
+        let cases: [(Vec<u8>, &str); 6] = [
+            (doc(&partial, &RGB, &ORDER), "must store transparency"),
+            (doc(&shifted, &RGB, &ORDER), "must store transparency"),
+            (doc(&marker, &RGB, &ORDER), "must store transparency"),
+            (
+                doc(&sample_specs(), &ORDER, &RGB),
+                "must store transparency",
+            ),
+            (doc(&sample_specs(), &RGB, &RGB), "must store transparency"),
+            (
+                doc(&sample_specs(), &missing, &ORDER),
+                "Missing PSD RGB channel",
+            ),
+        ];
+        for (i, (psd, want)) in cases.iter().enumerate() {
+            let err = Drawing::psd_parts(psd).unwrap_err();
+            assert!(err.contains(want), "case {i}: {err}");
+            assert!(Drawing::decode_psd_part(psd, 0).is_err(), "case {i}");
+        }
     }
 }
