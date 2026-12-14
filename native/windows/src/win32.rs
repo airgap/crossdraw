@@ -1,11 +1,14 @@
+mod brush;
 mod clipboard;
 mod dialog;
 mod handles;
 mod lettering;
 mod mask;
 mod panel;
+mod pen;
 mod presets;
 mod spanish;
+mod visibility;
 mod workspace;
 use crate::editor::{
     Editor, Format, FrameAction, LayerAction, Page, Region, Sample, SelectionAction, Session,
@@ -107,8 +110,10 @@ const PASTE: usize = 47;
 const SMUDGE: usize = 48;
 const FILL_VISIBLE: usize = 49;
 const MASK: usize = 50;
-const PAINT_TOOLS: [(usize, &str); 10] = [
+const DYNAMICS: usize = 68;
+const PAINT_TOOLS: [(usize, &str); 11] = [
     (PAINT, "&Paint pixels\tP"),
+    (DYNAMICS, "Text&ured paint…"),
     (PIXEL_ERASE, "Erase pi&xels\tX"),
     (SMUDGE, "S&mudge pixels\tM"),
     (FILL, "&Fill selected layer\tF"),
@@ -141,6 +146,7 @@ const EXPANSIONS: [(usize, u8, &str); 3] = [
     (EXPAND_FIRST + 2, 2, "&2 px"),
 ];
 const HANDLES: usize = 66;
+const VISIBILITY_COPY: usize = 67;
 const LASSO: usize = 60;
 const LASSO_COPY: usize = 61;
 const LASSO_CUT: usize = 62;
@@ -424,7 +430,7 @@ thread_local! {
     static DRAG:Cell<Option<(i32,i32)>>=const {Cell::new(None)};
     static TOUCH: RefCell<crate::view::Touch> = RefCell::default();
     static COLORS: Cell<[u32;16]> = const {Cell::new([0xffffff;16])};
-    static HOVER: Cell<Option<(i32,i32)>> = const {Cell::new(None)};
+    static HOVER: Cell<Option<pen::Hover>> = const {Cell::new(None)};
     static PAINT_WARNED: Cell<bool> = const {Cell::new(false)};
     static APP: OnceCell<RefCell<Session>> = const {OnceCell::new()};
 }
@@ -587,6 +593,12 @@ pub fn run() -> Result<(), String> {
         menu_text(file, MF_STRING, LETTERING, tr("&Edit lettering in copy…"))?;
         menu_text(file, MF_STRING, MASK, tr("Edit vector mas&k in copy…"))?;
         menu_text(file, MF_STRING, HANDLES, tr("Edit cubic &handles in copy…"))?;
+        menu_text(
+            file,
+            MF_STRING,
+            VISIBILITY_COPY,
+            tr("Edit layer visi&bility and opacity in copy…"),
+        )?;
         for (id, _, label, _, _) in EXPORTS {
             menu_text(file, MF_STRING, id, tr(label))?;
         }
@@ -761,7 +773,10 @@ pub fn run() -> Result<(), String> {
 }
 
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
-    let save = !matches!(action, OPEN | PLACE | LETTERING | MASK | HANDLES);
+    let save = !matches!(
+        action,
+        OPEN | PLACE | LETTERING | MASK | HANDLES | VISIBILITY_COPY
+    );
     // Only the description before each NUL is translated; the patterns after it
     // are what the dialog matches against.
     let (filter, ext, title) = match action {
@@ -779,6 +794,11 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
             "Choose a drawing to edit lettering",
+        ),
+        VISIBILITY_COPY => (
+            format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
+            "crow",
+            "Choose a drawing to edit layer visibility and opacity",
         ),
         MASK => (
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
@@ -1120,6 +1140,7 @@ unsafe fn refresh(hwnd: HWND) {
         Tool::Brush => trf("Brush {0} px · #{1}", &[&px, &hex]),
         Tool::StrokeEraser => tr("Stroke Eraser").to_owned(),
         Tool::Paint => trf("Paint #{0} · {1}", &[&hex, &paint]),
+        Tool::DynamicPaint(d) => trf("{0} · Paint #{1} · {2}", &[brush::name(d), &hex, &paint]),
         Tool::PixelEraser => trf("Pixel Eraser · {0}", &[&paint]),
         Tool::Smudge => trf(
             "Smudge {0} px · strength {1}% · softness {2}%{3}",
@@ -1224,6 +1245,10 @@ unsafe fn refresh(hwnd: HWND) {
         (BRUSH, active(Tool::Brush)),
         (ERASER, active(Tool::StrokeEraser)),
         (PAINT, active(Tool::Paint)),
+        (
+            DYNAMICS,
+            picking.is_none() && matches!(mode, Tool::DynamicPaint(_)),
+        ),
         (PIXEL_ERASE, active(Tool::PixelEraser)),
         (SMUDGE, active(Tool::Smudge)),
         (FILL, active(Tool::Fill)),
@@ -1245,6 +1270,7 @@ unsafe fn refresh(hwnd: HWND) {
         (SMALLER, size > 1.),
         (LARGER, size < 64.),
         (PAINT, raster),
+        (DYNAMICS, raster),
         (PIXEL_ERASE, raster),
         (SMUDGE, raster),
         (FILL, raster),
@@ -1442,7 +1468,7 @@ unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
 
 unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     finish_pan(hwnd);
-    if (workspace::HIDE..=workspace::SPANISH).contains(&id) {
+    if (workspace::HIDE..=workspace::THUMB).contains(&id) {
         if with_editor(|e| e.in_contact()) {
             return Ok(());
         }
@@ -1468,19 +1494,13 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,LETTERING|MASK|HANDLES|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT|BLACK_WHITE)
+    if matches!(id,LETTERING|MASK|HANDLES|VISIBILITY_COPY|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT|BLACK_WHITE)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
     }
     // Opening a modal picker during contact would interrupt capture. The engine
     // snapshots other tool settings at the start of each stroke.
-    if matches!(
-        id,
-        BRUSH | ERASER | PAINT | PIXEL_ERASE | SMUDGE | FILL | FILL_VISIBLE
-    ) {
-        hover(hwnd, None);
-    }
     if id == COLOR && with_editor(|e| e.in_contact()) {
         return Ok(());
     }
@@ -1530,6 +1550,11 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                     return Err(tr("No editable text layers. Choose an uncompressed .crow v3 drawing with unlocked text.").into());
                 }
                 lettering::edit(hwnd, &source, &layers)?;
+            }
+        }
+        VISIBILITY_COPY => {
+            if let Some(path) = choose(hwnd, VISIBILITY_COPY)? {
+                visibility::edit(hwnd, &Editor::read_input(&path)?)?;
             }
         }
         MASK => {
@@ -1638,6 +1663,21 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             }
             if let Some(path) = choose(hwnd, id)? {
                 with_editor(|e| e.write(&path, format))?;
+            }
+        }
+        DYNAMICS => {
+            if with_editor(|e| e.in_contact()) {
+                return Ok(());
+            }
+            if with_editor(|e| e.paint_target().is_none()) {
+                return Err(tr("Select a visible raster layer or add one with Ctrl+N.").into());
+            }
+            if let Some(d) = brush::choose(hwnd, with_editor(|e| e.tool))? {
+                with_editor(|e| {
+                    e.point = None;
+                    e.lasso = None;
+                    e.tool = Tool::DynamicPaint(d);
+                });
             }
         }
         COLOR => choose_color(hwnd)?,
@@ -1804,9 +1844,31 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     Ok(())
 }
 
-unsafe fn hover(hwnd: HWND, pos: Option<(i32, i32)>) {
-    if HOVER.with(|v| v.replace(pos)) != pos {
+unsafe fn hover(hwnd: HWND, pos: Option<pen::Hover>) {
+    let previous = HOVER.replace(pos);
+    if previous == pos {
+        return;
+    }
+    let Ok([width, height]) = viewport(hwnd) else {
         InvalidateRect(hwnd, null(), 0);
+        return;
+    };
+    let radius = with_editor(|e| {
+        let page = e.page(width, height);
+        // Clipping a halftone stretch to the cursor changes the sampling origin,
+        // leaving a discolored trail even when the underlying artwork is unchanged.
+        if page.width < e.drawing.width() as i32 || page.height < e.drawing.height() as i32 {
+            return None;
+        }
+        let scale = page.width as f32 / e.drawing.width() as f32;
+        Some((e.drawing.brush().1.max(12.) * 0.5 * scale).round().max(2.) as i32)
+    });
+    let Some(radius) = radius else {
+        InvalidateRect(hwnd, null(), 0);
+        return;
+    };
+    for cursor in previous.into_iter().chain(pos) {
+        InvalidateRect(hwnd, &cursor.bounds(radius), 0);
     }
 }
 
@@ -1825,16 +1887,14 @@ unsafe fn lasso_pointer(hwnd: HWND, id: u32) -> Result<(), String> {
             }
             // The eraser end and barrel button erase in paint tools. A vertex would
             // silently reshape the outline instead.
-            if pen.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED | PEN_FLAG_BARREL) != 0 {
+            if pen::erasing(&pen) {
                 return Ok(());
             }
         }
         PT_MOUSE if info.pointerFlags & POINTER_FLAG_FIRSTBUTTON != 0 => {}
         _ => return Ok(()),
     }
-    if info.pointerFlags & (POINTER_FLAG_INCONTACT | POINTER_FLAG_CANCELED)
-        != POINTER_FLAG_INCONTACT
-    {
+    if info.pointerFlags & (POINTER_FLAG_INCONTACT | pen::INTERRUPTED) != POINTER_FLAG_INCONTACT {
         return Ok(());
     }
     let mut pos = info.ptPixelLocation;
@@ -1849,7 +1909,7 @@ unsafe fn lasso_pointer(hwnd: HWND, id: u32) -> Result<(), String> {
 
 unsafe fn touch(hwnd: HWND, msg: u32, info: &POINTER_INFO) -> Result<(), String> {
     let required = POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE;
-    if msg == WM_POINTERUP || info.pointerFlags & (required | POINTER_FLAG_CANCELED) != required {
+    if msg == WM_POINTERUP || info.pointerFlags & (required | pen::INTERRUPTED) != required {
         TOUCH.with_borrow_mut(crate::view::Touch::reset);
         return Ok(());
     }
@@ -1881,6 +1941,11 @@ unsafe fn touch(hwnd: HWND, msg: u32, info: &POINTER_INFO) -> Result<(), String>
 }
 
 unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
+    // A late packet from another contact may already have expired in Windows.
+    // Its failed lookup must never cancel the stroke that owns the canvas.
+    if with_editor(|e| e.in_contact() && !e.owns(id)) {
+        return Ok(());
+    }
     let down = msg == WM_POINTERDOWN;
     let up = msg == WM_POINTERUP;
     let mut info = POINTER_INFO::default();
@@ -1901,11 +1966,15 @@ unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
     if !down && !with_editor(|e| e.owns(id)) {
         if !up && !with_editor(|e| e.in_contact()) && info.pointerType == PT_PEN {
             let mut point = info.ptPixelLocation;
-            let flags = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CANCELED;
+            let flags = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | pen::INTERRUPTED;
             if info.pointerFlags & flags == POINTER_FLAG_INRANGE
                 && ScreenToClient(hwnd, &mut point) != 0
             {
-                hover(hwnd, Some((point.x, point.y)));
+                let mut pen = POINTER_PEN_INFO::default();
+                if GetPointerPenInfo(id, &mut pen) == 0 {
+                    return Err(last_error());
+                }
+                hover(hwnd, Some(pen::Hover::stylus(point, &pen)));
             } else {
                 hover(hwnd, None);
             }
@@ -1915,24 +1984,16 @@ unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
     hover(hwnd, None);
     let [width, height] = viewport(hwnd)?;
     let page = with_editor(|e| e.page(width, height));
-    let mut samples = Vec::new();
-    let mut record =
-        |p: &POINTER_INFO, pressure: Option<u32>, pen_flags: u32| -> Result<(), String> {
-            let mut pos = p.ptPixelLocation;
-            if ScreenToClient(hwnd, &mut pos) == 0 {
-                return Err(last_error());
-            }
-            samples.push(Sample {
-                x: pos.x,
-                y: pos.y,
-                pressure,
-                pen_eraser: pen_flags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED | PEN_FLAG_BARREL)
-                    != 0,
-                canceled: p.pointerFlags & POINTER_FLAG_CANCELED != 0,
-                contact: p.pointerFlags & POINTER_FLAG_INCONTACT != 0,
-            });
-            Ok(())
-        };
+    // Per-monitor v2 gives us physical pixels throughout a history packet.
+    // Query the origin once so every point uses the same client transform.
+    let mut origin = POINT::default();
+    if ClientToScreen(hwnd, &mut origin) == 0 {
+        return Err(last_error());
+    }
+    let local = |p: &POINTER_INFO| POINT {
+        x: p.ptPixelLocation.x - origin.x,
+        y: p.ptPixelLocation.y - origin.y,
+    };
     match info.pointerType {
         PT_PEN => {
             let mut count = info.historyCount.max(1);
@@ -1943,24 +2004,22 @@ unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
             if count == 0 || count as usize > pens.len() {
                 return Err(tr("Incomplete pen history").into());
             }
-            for p in &pens[..count as usize] {
-                record(
-                    &p.pointerInfo,
-                    (p.penMask & PEN_MASK_PRESSURE != 0).then_some(p.pressure),
-                    p.penFlags,
-                )?;
-            }
+            let samples: Vec<_> = pens[..count as usize]
+                .iter()
+                .map(|p| pen::sample(local(&p.pointerInfo), p.pointerInfo.pointerFlags, Some(p)))
+                .collect();
+            edit(|e| e.pointer(id, down, up, &page, &samples))?;
         }
         PT_MOUSE => {
             if down && info.pointerFlags & POINTER_FLAG_FIRSTBUTTON == 0 {
                 return Ok(());
             }
-            record(&info, None, 0)?;
+            let sample = pen::sample(local(&info), info.pointerFlags, None);
+            edit(|e| e.pointer(id, down, up, &page, &[sample]))?;
         }
         // Consuming touch prevents palm contacts from being promoted to mouse strokes.
         _ => return Ok(()),
     }
-    edit(|e| e.pointer(id, down, up, &page, &samples))?;
     if up || !with_editor(|e| e.owns(id)) {
         refresh(hwnd)
     } else {
@@ -2087,6 +2146,14 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // Promoted pen and touch events would reset gestures or move a mouse pan.
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MOUSEMOVE
+    ) && GetMessageExtraInfo() as u32 & 0xffff_ff00 == 0xff51_5700
+    {
+        return 0;
+    }
     let id = (w & 0xffff) as u32;
     if matches!(
         msg,
@@ -2175,10 +2242,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
-            // Ignore compatibility messages synthesized from pen or touch input.
-            if GetMessageExtraInfo() as u32 & 0xffff_ff00 == 0xff51_5700 {
-                return 0;
-            }
             if msg == WM_LBUTTONDOWN && with_editor(|e| e.lasso.is_some() && !e.in_contact()) {
                 hover(hwnd, None);
                 let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
@@ -2194,7 +2257,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 if msg == WM_MOUSEMOVE
                     && with_editor(|e| {
                         !e.in_contact()
-                            && matches!(e.tool, Tool::Paint | Tool::PixelEraser | Tool::Smudge)
+                            && e.lasso.is_none()
+                            && !matches!(e.tool, Tool::Fill | Tool::FillVisible)
                     })
                 {
                     let mut track = TRACKMOUSEEVENT {
@@ -2204,7 +2268,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         dwHoverTime: 0,
                     };
                     if TrackMouseEvent(&mut track) != 0 {
-                        hover(hwnd, Some((l as i16 as i32, (l >> 16) as i16 as i32)));
+                        hover(
+                            hwnd,
+                            Some(pen::Hover::mouse(l as i16 as i32, (l >> 16) as i16 as i32)),
+                        );
                     }
                 } else {
                     hover(hwnd, None);
@@ -2223,6 +2290,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 x: l as i16 as i32,
                 y: (l >> 16) as i16 as i32,
                 pressure: None,
+                tilt: [0, 0],
                 canceled: false,
                 contact: true,
                 pen_eraser: false,
@@ -2263,6 +2331,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_MOUSELEAVE | WM_POINTERLEAVE => hover(hwnd, None),
+        WM_NCMOUSEMOVE => {
+            hover(hwnd, None);
+            return DefWindowProcW(hwnd, msg, w, l);
+        }
         WM_POINTERENTER | WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
             if let Err(error) = pointer(hwnd, msg, id) {
                 with_editor(Editor::cancel);
@@ -2553,8 +2625,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         })
                         .collect();
                     let indicator = indicator.or(outline.last().map(|p| (p.x, p.y)));
-                    let diameter =
-                        e.drawing.brush().1 * page.width as f32 / e.drawing.width() as f32;
                     let rendered = blit(dc, page, &e.drawing, e.drawing.pixels());
                     if let Some(&first) = outline.first() {
                         let mut closed = outline;
@@ -2570,29 +2640,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         Polyline(dc, closed.as_ptr(), closed.len() as i32);
                         SelectObject(dc, pen);
                     }
-                    if let Some((x, y)) = HOVER.with(Cell::get).filter(|&(x, y)| {
-                        e.lasso.is_none()
-                            && matches!(e.tool, Tool::Paint | Tool::PixelEraser | Tool::Smudge)
-                            && e.paint_target().is_some()
-                            && x >= bounds.left
-                            && x < bounds.right
-                            && y >= bounds.top
-                            && y < bounds.bottom
-                    }) {
-                        let radius = (diameter * 0.5).round().max(2.) as i32;
-                        let brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-                        let pen = SelectObject(dc, GetStockObject(BLACK_PEN));
-                        Ellipse(
-                            dc,
-                            x - radius - 1,
-                            y - radius - 1,
-                            x + radius + 2,
-                            y + radius + 2,
-                        );
-                        SelectObject(dc, GetStockObject(WHITE_PEN));
-                        Ellipse(dc, x - radius, y - radius, x + radius + 1, y + radius + 1);
-                        SelectObject(dc, pen);
-                        SelectObject(dc, brush);
+                    if let Some(cursor) = HOVER.get() {
+                        cursor.draw(dc, e, bounds);
                     }
                     if let Some((x, y)) = indicator {
                         for (size, brush) in [(5, BLACK_BRUSH), (4, WHITE_BRUSH)] {

@@ -1,8 +1,8 @@
 use crate::lasso::Lasso;
 use crate::view::View;
 use crossdraw_engine::{
-    Adjustment, Blend, Drawing, FloodOptions, Lettering, MaskCopy, PaintOptions, Recovery,
-    SelectionTransform, TextLayerInfo,
+    Adjustment, Blend, Drawing, Dynamics, FloodOptions, Lettering, MaskCopy, PaintOptions,
+    Recovery, SelectionTransform, TextLayerInfo,
 };
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -74,6 +74,7 @@ pub struct Sample {
     pub x: i32,
     pub y: i32,
     pub pressure: Option<u32>,
+    pub tilt: [i32; 2],
     pub canceled: bool,
     pub contact: bool,
     pub pen_eraser: bool,
@@ -250,11 +251,12 @@ pub enum LayerAction {
     Delete,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     Brush,
     StrokeEraser,
     Paint,
+    DynamicPaint(Dynamics),
     PixelEraser,
     Fill,
     Smudge,
@@ -741,7 +743,8 @@ impl Editor {
             let y = y as f32 * self.drawing.height() as f32 / page.height as f32;
             let pressure = p.pressure.map_or(0.5, |v| v.min(1024) as f32 / 1024.);
             if self.started {
-                self.drawing.push(x, y, pressure);
+                self.drawing
+                    .push_pen(x, y, pressure, p.tilt[0] as f32, p.tilt[1] as f32);
             } else {
                 match self.tool {
                     Tool::StrokeEraser => self.drawing.begin_erase(x, y),
@@ -777,10 +780,19 @@ impl Editor {
                             self.dirty |= self.drawing.revision() != before;
                             return Ok(());
                         }
-                        let result = if mode == Tool::Smudge && !p.pen_eraser {
-                            self.drawing.begin_smudge(i, x, y, pressure, options)
-                        } else {
-                            self.drawing.begin_raster(i, x, y, pressure, options)
+                        let result = match mode {
+                            Tool::Smudge if !p.pen_eraser => {
+                                self.drawing.begin_smudge(i, x, y, pressure, options)
+                            }
+                            Tool::DynamicPaint(dynamics) if !p.pen_eraser => {
+                                self.drawing.begin_preset(
+                                    i,
+                                    [x, y, pressure, p.tilt[0] as f32, p.tilt[1] as f32],
+                                    options,
+                                    dynamics,
+                                )
+                            }
+                            _ => self.drawing.begin_raster(i, x, y, pressure, options),
                         };
                         if let Err(error) = result {
                             self.cancel();
@@ -913,7 +925,10 @@ impl Editor {
     }
     pub fn write(&self, path: &Path, format: Format) -> Result<(), String> {
         let data = match format {
-            Format::Project => self.drawing.encode()?,
+            Format::Project => {
+                Self::crow_path(path, "drawing")?;
+                self.drawing.encode()?
+            }
             Format::Png => self.drawing.png()?,
             Format::Svg => self.drawing.svg()?,
             Format::TransparentPng => self.drawing.transparent_png()?,
@@ -953,6 +968,15 @@ impl Editor {
         Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
     }
 
+    pub fn visibility_copy(
+        path: &Path,
+        copy: &crossdraw_engine::LayerVisibility,
+    ) -> Result<(), String> {
+        Self::crow_path(path, "layer")?;
+        let data = copy.save()?;
+        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+    }
+
     pub fn mask_copy(path: &Path, mask: &MaskCopy) -> Result<(), String> {
         Self::crow_path(path, "mask")?;
         let data = mask.save()?;
@@ -970,13 +994,9 @@ impl Editor {
     }
 
     fn crow_path(path: &Path, copy: &str) -> Result<(), String> {
-        // A colon in the filename can create a stream on an existing file on NTFS.
         if !path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("crow"))
-            || path
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().contains(':'))
         {
             return Err(format!("Choose a new .crow file for the {copy} copy."));
         }
@@ -988,6 +1008,13 @@ impl Editor {
         data: &[u8],
         verify: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> Result<(), String> {
+        // On NTFS, CREATE_NEW can create a stream on an existing file.
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains(':'))
+        {
+            return Err("Choose a new file name without a colon.".into());
+        }
         // A failed save must never truncate a previous drawing.
         let mut options = File::options();
         options.read(true).write(true).create_new(true);
@@ -1076,6 +1103,7 @@ mod tests {
             x,
             y: 40,
             pressure: Some(p),
+            tilt: [0, 0],
             contact: true,
             pen_eraser: false,
             canceled: false,
@@ -1958,6 +1986,12 @@ mod tests {
             backdrop: Backdrop::Dark,
             spanish: true,
         };
+        let rail = Workspace {
+            dock: Dock::Thumb,
+            ..layout
+        };
+        rail.save(&workspace)?;
+        assert_eq!(Workspace::load(&workspace)?, rail);
         layout.save(&workspace)?;
         assert_eq!(Workspace::load(&workspace)?, layout);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -3153,6 +3187,32 @@ mod tests {
     }
 
     #[test]
+    fn save_copy_and_exports_refuse_streams_without_clearing_recovery() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut session = dir.session();
+        session.edit(|e| e.pointer(7, true, true, &e.page(64, 64), &[sample(17, 768)]))?;
+        let original = dir.0.join("original.crow");
+        let data = include_bytes!("../../fixtures/masks.crow");
+        std::fs::write(&original, data).unwrap();
+        let stream = dir.0.join("original.crow:second.crow");
+        assert!(session.save_copy(&stream).is_err());
+        assert!(!stream.exists());
+        let export = dir.0.join("original.crow:export.png");
+        assert!(session.editor.write(&export, Format::Png).is_err());
+        assert!(!export.exists());
+        let wrong = dir.0.join("project.png");
+        assert!(session.save_copy(&wrong).is_err());
+        assert!(!wrong.exists());
+        assert_eq!(std::fs::read(original).unwrap(), data);
+        assert!(session.editor.dirty);
+        let draft = session.recovery.restore()?.unwrap();
+        assert!(session.editor.drawing.matches_project(&draft));
+        session.save_copy(&dir.0.join("second.CROW"))?;
+        assert!(!session.editor.dirty && session.recovery.restore()?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn launch_with_long_unicode_path_matches_save_copy() {
         let mut e = editor();
         e.pointer(7, true, true, &e.page(64, 64), &[sample(8, 1024)])
@@ -3548,6 +3608,105 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_paint_uses_history_tilt_and_restores_presets() -> Result<(), String> {
+        use crate::preferences::{Preferences, Preset};
+        use crossdraw_engine::{Calibration, Texture};
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let page = s.editor.page(64, 64);
+        let settings = Dynamics {
+            spacing: 0.375,
+            smoothing: 35.,
+            calibration: Calibration::Light,
+            tilt_boost: 75.,
+            texture: Some(Texture::Burlap),
+            texture_scale: 150.,
+            texture_depth: 95.,
+        };
+        s.editor.brush(0x845301, 22.)?;
+        s.editor.tool = Tool::DynamicPaint(settings);
+        s.editor.options.opacity = 0.63;
+        s.editor.options.softness = 0.37;
+        let saved = Preset::capture("Lino".into(), &s.editor);
+        let path = dir.0.join("preferences.json");
+        let mut prefs = Preferences::default();
+        prefs.presets.push(saved.clone());
+        prefs.save(&path)?;
+        let loaded = Preferences::load(&path)?;
+        assert_eq!(loaded.presets, [saved]);
+        let preset = &loaded.presets[0];
+        assert!(!preset.available(&s.editor));
+        assert!(preset.apply(&mut s.editor).is_err());
+        s.editor.new_raster()?;
+        preset.apply(&mut s.editor)?;
+        assert_eq!(s.editor.tool, Tool::DynamicPaint(settings));
+        prefs.presets[0].tool = Tool::DynamicPaint(Dynamics {
+            smoothing: 91.,
+            ..settings
+        });
+        assert!(prefs.save(&path).is_err());
+        assert_eq!(Preferences::load(&path)?, loaded);
+
+        let stroke = |tilt| {
+            [
+                sample(54, 384),
+                Sample {
+                    tilt,
+                    ..sample(30, 512)
+                },
+                Sample {
+                    tilt: [24, -32],
+                    ..sample(9, 384)
+                },
+            ]
+        };
+        let start = s.editor.drawing.layer_pixels(0);
+        s.edit(|e| e.pointer(1, true, true, &page, &stroke([0, 0])))?;
+        let upright = s.editor.drawing.layer_pixels(0);
+        assert_ne!(upright, start);
+        assert!(s.editor.drawing.undo());
+        let angled = stroke([36, -48]);
+        s.edit(|e| e.pointer(2, true, false, &page, &angled))?;
+        s.editor.cancel();
+        assert_eq!(s.editor.drawing.layer_pixels(0), start);
+        s.edit(|e| e.pointer(3, true, true, &page, &angled))?;
+        let tilted = s.editor.drawing.layer_pixels(0);
+        assert_ne!(tilted, upright);
+        let mut expected = Drawing::new(64, 32)?;
+        expected.new_raster()?;
+        expected.set_brush(0x845301, 22.)?;
+        expected.begin_preset(0, [9., 24., 0.375, 24., -32.], s.editor.options, settings)?;
+        expected.push_pen(30., 24., 0.5, 36., -48.);
+        expected.push_pen(54., 24., 0.375, 0., 0.);
+        assert!(expected.end());
+        assert_eq!(tilted, expected.layer_pixels(0));
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.layer_pixels(0), start);
+        s.editor.history(true);
+        assert_eq!(s.editor.drawing.layer_pixels(0), tilted);
+        let path = dir.0.join("tilt.crow");
+        s.save_copy(&path)?;
+        let mut copy = Editor::read(&path)?;
+        assert_eq!(copy.drawing.layer_pixels(0), tilted);
+        preset.apply(&mut copy)?;
+        copy.pointer(
+            4,
+            true,
+            true,
+            &page,
+            &[Sample {
+                pen_eraser: true,
+                ..sample(30, 1024)
+            }],
+        )?;
+        assert_ne!(copy.drawing.layer_pixels(0), tilted);
+        assert_eq!(copy.tool, Tool::DynamicPaint(settings));
+        copy.history(false);
+        assert_eq!(copy.drawing.layer_pixels(0), tilted);
+        Ok(())
+    }
+
+    #[test]
     fn smudge_preserves_locked_alpha_and_recovers_as_one_gesture() -> Result<(), String> {
         use crate::preferences::Preset;
         let dir = Sandbox::new();
@@ -3713,6 +3872,31 @@ mod tests {
             .is_err());
         assert!(!s.editor.in_contact());
         assert_eq!(s.editor.drawing.layer_pixels(0), ink);
+    }
+
+    #[test]
+    fn layer_copy_is_exclusive_and_reopens_with_nested_opacity() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let source = include_bytes!("../../fixtures/masks.crow");
+        let mut copy = crossdraw_engine::LayerVisibility::open(source)?;
+        let layers = copy.layers();
+        let target = &layers[1];
+        assert_eq!(target.path.len(), 2);
+        copy.set_visible(&target.board_id, &target.path, false)?;
+        copy.set_opacity(&target.board_id, &target.path, 0.375)?;
+        let path = dir.0.join("Étude 層.crow");
+        Editor::visibility_copy(&path, &copy)?;
+        let data = std::fs::read(&path).unwrap();
+        let cold = crossdraw_engine::LayerVisibility::open(&data)?;
+        assert!(!cold.visible(&target.board_id, &target.path)?);
+        assert_eq!(cold.opacity(&target.board_id, &target.path)?, Some(0.375));
+        assert!(copy.undo() && copy.undo());
+        assert_eq!(copy.save()?, source);
+        for name in ["Étude 層.crow", "original.png", "name:stream.crow"] {
+            assert!(Editor::visibility_copy(&dir.0.join(name), &copy).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        Ok(())
     }
 
     #[test]

@@ -7,6 +7,8 @@
 #include <msiquery.h>
 #include <msidefs.h>
 #include <stdio.h>
+#include <string.h>
+#include <wchar.h>
 
 #define CHECK(call) do { \
     UINT rc = (call); \
@@ -15,6 +17,67 @@
         return 1; \
     } \
 } while (0)
+
+// Reopen the file before offering it for installation. A successful import
+// alone does not establish which rows and executable the installer will read.
+static int verify(int argc, wchar_t **argv) {
+    MSIHANDLE db = 0, summary = 0, view = 0, row = 0;
+    CHECK(MsiOpenDatabaseW(argv[1], MSIDBOPEN_READONLY, &db));
+    CHECK(MsiGetSummaryInformationW(db, NULL, 0, &summary));
+    wchar_t code[40];
+    DWORD length = ARRAYSIZE(code);
+    UINT type = 0;
+    CHECK(MsiSummaryInfoGetPropertyW(summary, PID_REVNUMBER, &type, NULL, NULL, code, &length));
+    CHECK(MsiCloseHandle(summary));
+    if (type != VT_LPSTR || wcscmp(code, argv[2])) {
+        fprintf(stderr, "Installer package ID changed during readback\n");
+        return 1;
+    }
+
+    for (int i = 3; i < argc; i++) {
+        wchar_t table[64];
+        size_t len = wcslen(argv[i]);
+        if (len <= 4 || len - 4 >= ARRAYSIZE(table) || wcscmp(argv[i] + len - 4, L".idt")) {
+            fprintf(stderr, "Invalid table filename\n");
+            return 1;
+        }
+        if (wmemcpy_s(table, ARRAYSIZE(table), argv[i], len - 4)) {
+            fprintf(stderr, "Could not copy the installer table name\n");
+            return 1;
+        }
+        table[len - 4] = 0;
+        CHECK(MsiDatabaseExportW(db, table, L"check", argv[i]));
+    }
+
+    CHECK(MsiDatabaseOpenViewW(db, L"SELECT `Data` FROM `_Streams` WHERE `Name`='app.cab'", &view));
+    CHECK(MsiViewExecute(view, 0));
+    CHECK(MsiViewFetch(view, &row));
+    FILE *expected = NULL;
+    if (fopen_s(&expected, "app.cab", "rb")) {
+        fprintf(stderr, "Could not reopen the original cabinet\n");
+        return 1;
+    }
+    char before[16384], after[16384];
+    for (;;) {
+        DWORD n = sizeof(after);
+        CHECK(MsiRecordReadStream(row, 1, after, &n));
+        if (!n) break;
+        if (fread(before, 1, n, expected) != n || memcmp(before, after, n)) {
+            fprintf(stderr, "Installer cabinet differs from the source\n");
+            return 1;
+        }
+    }
+    if (fgetc(expected) != EOF || ferror(expected)) {
+        fprintf(stderr, "Installer cabinet is incomplete\n");
+        return 1;
+    }
+    fclose(expected);
+    CHECK(MsiCloseHandle(row));
+    CHECK(MsiViewClose(view));
+    CHECK(MsiCloseHandle(view));
+    CHECK(MsiCloseHandle(db));
+    return 0;
+}
 
 int wmain(int argc, wchar_t **argv) {
     if (argc < 4) {
@@ -53,5 +116,5 @@ int wmain(int argc, wchar_t **argv) {
     CHECK(MsiCloseHandle(row));
     CHECK(MsiDatabaseCommit(db));
     CHECK(MsiCloseHandle(db));
-    return 0;
+    return verify(argc, argv);
 }

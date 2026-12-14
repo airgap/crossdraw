@@ -58,6 +58,15 @@ class PreviewInstaller(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(package.PackageError):
                 package.tables("0.1.1", 200, invalid)
 
+    def test_readback_requires_exact_table_schema_and_all_records(self):
+        source = package.render_idt("Property", package.tables("0.1.2", 100)["Property"])
+        lines = source.splitlines()
+        reordered = "\n".join([*lines[:3], *reversed(lines[3:])])
+        package.verify_table("Property", source, reordered)
+        for changed in [lines[1:], lines[:-1], [*lines, lines[-1]], [*lines[:3], "ProductCode\tchanged", *lines[4:]]]:
+            with self.subTest(changed=changed), self.assertRaises(package.PackageError):
+                package.verify_table("Property", source, "\n".join(changed))
+
     def test_bad_input_never_publishes_or_overwrites_an_installer(self):
         with tempfile.TemporaryDirectory() as scratch:
             exe = Path(scratch) / package.EXE_NAME

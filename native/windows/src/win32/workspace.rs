@@ -9,7 +9,8 @@ const SYSTEM: usize = 733;
 const LIGHT: usize = 734;
 const DARK: usize = 735;
 const ENGLISH: usize = 736;
-pub(super) const SPANISH: usize = 737;
+const SPANISH: usize = 737;
+pub(super) const THUMB: usize = 738;
 
 thread_local! {
     // Native menus and dialog captions must use one language for their whole lifetime.
@@ -69,7 +70,12 @@ pub(super) unsafe fn menu(view: HMENU) -> Result<(), String> {
     for (title, items) in [
         (
             "Tool &panel",
-            &[(HIDE, "&Hidden"), (RIGHT, "&Right"), (BOTTOM, "&Bottom")][..],
+            &[
+                (HIDE, "&Hidden"),
+                (RIGHT, "&Right"),
+                (BOTTOM, "&Bottom"),
+                (THUMB, "&Thumb rail"),
+            ][..],
         ),
         (
             "Workspace &color",
@@ -99,6 +105,7 @@ pub(super) unsafe fn checks(menu: HMENU) {
         (HIDE, dock == Dock::Hidden),
         (RIGHT, dock == Dock::Right),
         (BOTTOM, dock == Dock::Bottom),
+        (THUMB, dock == Dock::Thumb),
         (SYSTEM, backdrop == Backdrop::System),
         (LIGHT, backdrop == Backdrop::Light),
         (DARK, backdrop == Backdrop::Dark),
@@ -129,6 +136,7 @@ pub(super) unsafe fn change(hwnd: HWND, id: usize) -> Result<(), String> {
         HIDE => next.dock = Dock::Hidden,
         RIGHT => next.dock = Dock::Right,
         BOTTOM => next.dock = Dock::Bottom,
+        THUMB => next.dock = Dock::Thumb,
         SYSTEM => next.backdrop = Backdrop::System,
         LIGHT => next.backdrop = Backdrop::Light,
         DARK => next.backdrop = Backdrop::Dark,

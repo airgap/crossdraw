@@ -1,5 +1,6 @@
 use super::*;
 use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETSEL};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 const EDIT: i32 = 42;
 thread_local! {static RESPONSE:Cell<[u16;129]>=const {Cell::new([0;129])};}
 
@@ -87,9 +88,37 @@ pub(super) unsafe fn prompt(
     }
 }
 
+// Single-line EDIT controls do not consistently implement Select All.
+pub(super) unsafe extern "system" fn select_all(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_CHAR
+        && w == 1
+        && GetKeyState(VK_CONTROL as i32) < 0
+        && GetKeyState(VK_MENU as i32) >= 0
+        && GetKeyState(VK_SHIFT as i32) >= 0
+    {
+        SendMessageW(hwnd, EM_SETSEL, 0, -1);
+        return 0;
+    }
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(select_all), id);
+    }
+    DefSubclassProc(hwnd, msg, w, l)
+}
+
 unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> isize {
     match msg {
         WM_INITDIALOG => {
+            if SetWindowSubclass(GetDlgItem(hwnd, EDIT), Some(select_all), 1, 0) == 0 {
+                EndDialog(hwnd, -1);
+                return 1;
+            }
             // An extra unit lets us refuse a long paste before a clipped coordinate looks valid.
             SendDlgItemMessageW(hwnd, EDIT, EM_SETLIMITTEXT, 129, 0);
             SendDlgItemMessageW(hwnd, EDIT, EM_SETSEL, 0, -1);
@@ -114,6 +143,8 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, _l: LPARAM) ->
                             hwnd,
                             tr("This value is too long to edit without truncation."),
                         );
+                        SendMessageW(hwnd, WM_NEXTDLGCTL, GetDlgItem(hwnd, EDIT) as usize, 1);
+                        SendDlgItemMessageW(hwnd, EDIT, EM_SETSEL, 0, -1);
                         return 1;
                     }
                     RESPONSE.set(std::array::from_fn(|i| value[i]));

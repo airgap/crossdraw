@@ -153,7 +153,7 @@ pub(super) unsafe fn pick(
         [420, 170],
         &[
             ("Static", 0xffff, [8, 6, 404, 10], 0, heading),
-            ("ListBox", LIST as u16, [8, 18, 404, 124], list, ""),
+            ("ListBox", LIST as u16, [8, 18, 404, 124], list, heading),
             (
                 "Button",
                 IDOK as u16,

@@ -275,6 +275,13 @@ def builder_command(builder: Path, wine: str | None) -> list[str]:
     return [wine_path, str(builder)]
 
 
+def verify_table(table: str, expected: str, exported: str) -> None:
+    # Windows Installer returns records in database order, independent of import order.
+    source, stored = expected.splitlines(), exported.splitlines()
+    if source[:3] != stored[:3] or sorted(source[3:]) != sorted(stored[3:]):
+        raise PackageError(f"Installer table {table} changed during readback")
+
+
 def build(exe: Path, version: str, builder: Path, output: Path,
           wine: str | None = None, previous: str | None = None) -> tuple[str, str]:
     version = normalize_version(version)
@@ -295,12 +302,16 @@ def build(exe: Path, version: str, builder: Path, output: Path,
     with tempfile.TemporaryDirectory(dir=output.parent, prefix="crossdraw-msi-") as scratch:
         work = Path(scratch)
         write_cab(work / CABINET, FILE_ID, payload)
-        names = []
-        for table, rows in tables(version, len(payload), previous).items():
-            name = f"{table}.idt"
-            (work / name).write_text(render_idt(table, rows), encoding="ascii", newline="")
-            names.append(name)
+        check = work / "check"
+        check.mkdir()
+        contents = tables(version, len(payload), previous)
+        for table, rows in contents.items():
+            (work / f"{table}.idt").write_text(render_idt(table, rows), encoding="ascii", newline="")
+        names = [f"{table}.idt" for table in contents]
         subprocess.run([*command, PACKAGE, package_code, *names], check=True, cwd=work)
+        for table, rows in contents.items():
+            exported = (check / f"{table}.idt").read_text(encoding="ascii")
+            verify_table(table, render_idt(table, rows), exported)
         # Publish the completed file in one step. Only Windows rename refuses
         # an existing destination if another build won the race.
         if os.name == "nt":

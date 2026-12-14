@@ -1,0 +1,48 @@
+pipeline {
+    agent { label 'windows-x64-interactive' }
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+    }
+    environment {
+        CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
+        CARGO_TARGET_DIR = "${WORKSPACE}\\native\\windows\\target"
+    }
+    stages {
+        stage('Locked inputs') {
+            steps {
+                dir('native/windows') {
+                    bat 'cargo fmt --check'
+                    bat 'cargo fetch --locked --target %CARGO_BUILD_TARGET%'
+                    bat 'cargo clippy --frozen --all-targets -- -D warnings'
+                    bat 'python -B -m unittest discover -s installer'
+                }
+            }
+        }
+        stage('Windows tests') {
+            steps {
+                dir('native/windows') {
+                    bat 'cargo test --release --frozen'
+                    bat 'cargo build --release --frozen --bin crossdraw-windows --example desktop_smoke'
+                }
+            }
+        }
+        stage('Desktop and recovery') {
+            steps {
+                dir('native/windows') {
+                    bat '"%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\examples\\desktop_smoke.exe"'
+                    bat 'certutil -hashfile "%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\crossdraw-windows.exe" SHA256'
+                }
+            }
+        }
+        stage('Preview package readback') {
+            steps {
+                dir("native/windows/target/ci-msi-${env.BUILD_NUMBER}") {
+                    bat 'cl /nologo /std:c17 /W4 /WX /O2 ..\\..\\installer\\mkdb.c msi.lib'
+                    bat 'python -B ..\\..\\installer\\package.py --exe "%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\crossdraw-windows.exe" --builder mkdb.exe --version 0.1.1 --previous-version 0.1.0 --output check.msi'
+                    bat 'del /q mkdb.obj mkdb.exe check.msi'
+                }
+            }
+        }
+    }
+}

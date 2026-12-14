@@ -105,9 +105,12 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
             )
         } else {
             // Other tools are named by `Debug`, which doubles as the table key.
-            let tool = format!("{:?}", preset.tool);
+            let tool = match preset.tool {
+                Tool::DynamicPaint(d) => brush::name(d).to_owned(),
+                other => tr(&format!("{other:?}")).to_owned(),
+            };
             (
-                format!("{} · #{:06X} · {diameter} px", tr(&tool), preset.rgb),
+                format!("{tool} · #{:06X} · {diameter} px", preset.rgb),
                 "Opacity {0}% · softness {1}%{2}",
             )
         };

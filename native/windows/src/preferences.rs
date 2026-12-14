@@ -38,6 +38,9 @@ impl Preset {
         if name.is_empty() || name.trim()!=name || name.encode_utf16().count()>48 || name.chars().any(|c|c.is_control() || matches!(c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')) {
             return Err("Enter a visible preset name of at most 48 characters.".into());
         }
+        if let Tool::DynamicPaint(dynamics) = self.tool {
+            dynamics.validate()?;
+        }
         if self.rgb > 0xffffff
             || !(1.0..=64.0).contains(&self.diameter)
             || !(0.1..=1.).contains(&self.opacity)
@@ -51,7 +54,12 @@ impl Preset {
     pub fn available(&self, editor: &Editor) -> bool {
         !matches!(
             self.tool,
-            Tool::Paint | Tool::PixelEraser | Tool::Smudge | Tool::Fill | Tool::FillVisible
+            Tool::Paint
+                | Tool::DynamicPaint(_)
+                | Tool::PixelEraser
+                | Tool::Smudge
+                | Tool::Fill
+                | Tool::FillVisible
         ) || editor.paint_target().is_some()
     }
 
@@ -138,6 +146,7 @@ pub enum Dock {
     Hidden,
     Right,
     Bottom,
+    Thumb,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone, Copy)]

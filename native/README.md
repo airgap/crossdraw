@@ -220,11 +220,27 @@ Follow [the Wayland build instructions](linux/README.md) for the required Gravit
 
 Choose **File → Edit lettering in copy…**, open a .crow file and pick the board and text layer. Ctrl+Z and Ctrl+Y undo and redo typing inside the dialog. Save Copy writes to a new file. The dialog uses Windows Rich Edit in plain text mode. Glyph coverage depends on the installed fonts.
 
-Build on a Windows x64 development machine with the Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The Win32 host uses pointer history, GDI and native file dialogs. Press C for color. Use the Layers menu or Page Up and Page Down to select strokes. Ctrl+H toggles visibility. Ctrl+Page Up and Ctrl+Page Down reorder the selection. Delete removes it. Drafts live under `%LOCALAPPDATA%\Crossdraw\InkPreview\Recovery`. Ctrl+O opens an ink project. You can also supply one project path on the command line. Save Copy requires a new filename.
+Build on a Windows x64 development machine with the Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The Win32 host uses pointer history, GDI and native file dialogs. Press C for color. Use the Layers menu or Page Up and Page Down to select strokes. Ctrl+H toggles visibility. Ctrl+Page Up and Ctrl+Page Down reorder the selection. Delete removes it. Drafts live under `%LOCALAPPDATA%\Crossdraw\InkPreview\Recovery`. Ctrl+O opens an ink project. You can also supply one project path on the command line. Save Copy requires a new .crow filename.
 
-```sh
-cargo test --locked --manifest-path native/windows/Cargo.toml
-cargo build --locked --release --manifest-path native/windows/Cargo.toml --target x86_64-pc-windows-msvc
+Choose **File → Edit layer visibility and opacity in copy…** to edit an uncompressed .crow v3 project while keeping the current canvas open. Choose a layer by board, check Visible or enter an opacity percentage. The list indents grouped layers. Hidden groups still hide their children. Locked layers and animated boards are excluded. Opacity is disabled for layers without a stored value. Ctrl+Z and Ctrl+Y select the layer changed by each history step. Save Copy writes a new .crow file.
+
+On a visible raster layer, choose **Tools → Textured paint…** for Canvas, Burlap, Noise, Brick, Crosshatch or Smooth. Choose a pressure response and set dab spacing, smoothing and tilt boost. Pattern scale is disabled for Noise and Smooth. Smooth also disables texture depth. The brush uses the current paint color, size, opacity, softness and alpha lock. Ctrl+Shift+B saves it as a preset. Press P to return to regular paint.
+
+Choose **View → Tool panel → Thumb rail** to reach Undo, Redo, Brush, Stroke eraser and brush size controls near the lower-right corner. Tab cycles through the enabled controls. Escape returns to the canvas. The rail hides automatically when the window is too small and returns when space allows. Before returning to preview 0.1.2, choose Hidden, Right or Bottom. That build cannot read the Thumb layout or saved textured paint presets. It warns, leaves those files intact and disables affected settings. Reopen the newer build to use them again. Projects live separately.
+
+Use an isolated interactive x64 Windows desktop with Python 3.11 or later, Rustfmt and Clippy. The smoke test briefly takes the foreground, creates a private project and recovery folder, and terminates its own editor processes to test crash recovery. Run these commands in PowerShell from the repository root.
+
+```powershell
+cargo fmt --check --manifest-path native/windows/Cargo.toml
+cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc --manifest-path native/windows/Cargo.toml -- -D warnings
+python -B -m unittest discover -s native/windows/installer
+cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path native/windows/Cargo.toml
+cargo build --locked --release --manifest-path native/windows/Cargo.toml --target x86_64-pc-windows-msvc --bin crossdraw-windows --example desktop_smoke
+native\windows\target\x86_64-pc-windows-msvc\release\examples\desktop_smoke.exe
 ```
 
-Running the Windows crate's tests on Linux exercises the portable editor state and file operations. Check the executable separately on Windows for pointer capture, pressure input, rendering and file dialogs.
+If you set `CARGO_TARGET_DIR`, use that directory in place of `native\windows\target`. The smoke test checks a Unicode launch path longer than 260 characters, exclusive draft ownership, pointer cancellation, a stale second contact, Undo and Redo, the painted screen pixel, recovery and source preservation. On the restored canvas it checks Tab and Escape focus, enabled labels and Undo and Redo from the rail. It needs an unlocked desktop with the editor visible.
+
+The standalone [Windows Jenkins pipeline](windows/Jenkinsfile) runs these checks and records the executable digest. Configure a separate Pipeline from SCM job using `native/windows/Jenkinsfile` and a disposable single-executor agent labeled `windows-x64-interactive`. Start the agent with the Visual Studio x64 developer environment. It fetches locked dependencies before frozen builds, then builds a disposable test MSI and reads back the package ID, database tables and embedded cabinet. It does not install, sign or publish the editor.
+
+A clean Windows machine still needs an installation cycle with the previous preview MSI and the candidate. Confirm the Start menu and Explorer **Open with** both launch the project, the existing default association survives, and upgrades, uninstall and rollback preserve projects and presets. Test Windows file dialogs, screen readers and keyboard focus. On a pen display, check pressure, barrel and eraser behavior, hover, palm rejection, capture loss and movement across monitors with different scale settings. Linux runs the portable tests. Wine can exercise the Win32 desktop smoke test separately.

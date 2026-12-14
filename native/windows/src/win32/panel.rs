@@ -17,6 +17,7 @@ const BUTTONS: [(usize, &str, bool); 12] = [
     (SMUDGE, "Smudge", true),
 ];
 const COUNT: usize = BUTTONS.len();
+const RAIL_COUNT: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Metrics {
@@ -50,6 +51,16 @@ struct Plan {
     metrics: Metrics,
 }
 
+impl Plan {
+    fn visible(self) -> usize {
+        match self.edge {
+            Dock::Hidden => 0,
+            Dock::Thumb => RAIL_COUNT,
+            Dock::Right | Dock::Bottom => COUNT,
+        }
+    }
+}
+
 fn plan(dock: Dock, client: [i32; 2], m: Metrics) -> Plan {
     let hidden = Plan {
         edge: Dock::Hidden,
@@ -58,13 +69,26 @@ fn plan(dock: Dock, client: [i32; 2], m: Metrics) -> Plan {
         viewport: client,
         metrics: m,
     };
+    let [w, h] = client;
+    let span = |n: i32, size: i32| 2 * m.margin + n * size + (n - 1) * m.gap;
     let order = match dock {
         Dock::Hidden => return hidden,
+        Dock::Thumb => {
+            let width = w - span(1, m.button[0]);
+            return if width >= m.min[0] && h >= span(RAIL_COUNT as i32, m.button[1]) {
+                Plan {
+                    edge: dock,
+                    lines: 1,
+                    viewport: [width, h],
+                    ..hidden
+                }
+            } else {
+                hidden
+            };
+        }
         Dock::Right => [Dock::Right, Dock::Bottom],
         Dock::Bottom => [Dock::Bottom, Dock::Right],
     };
-    let [w, h] = client;
-    let span = |n: i32, size: i32| 2 * m.margin + n * size + (n - 1) * m.gap;
     for edge in order {
         for lines in 1..=2 {
             let across = (COUNT as i32 + lines - 1) / lines;
@@ -101,6 +125,10 @@ fn place(p: &Plan, i: usize) -> [i32; 4] {
     let [bw, bh] = m.button;
     let per_line = match p.edge {
         Dock::Hidden => return [0; 4],
+        Dock::Thumb => {
+            let y = p.client[1] - m.margin - bh - (RAIL_COUNT - 1 - i) as i32 * (bh + m.gap);
+            return [p.viewport[0] + m.margin, y, bw, bh];
+        }
         Dock::Right => p.lines,
         Dock::Bottom => (COUNT as i32 + p.lines - 1) / p.lines,
     };
@@ -176,10 +204,8 @@ fn index_of(s: &State, hwnd: HWND) -> Option<usize> {
 }
 
 unsafe fn available(s: &State) -> [bool; COUNT] {
-    if !s.plan.is_some_and(|p| p.edge != Dock::Hidden) {
-        return [false; COUNT];
-    }
-    s.buttons.map(|b| IsWindowEnabled(b) != 0)
+    let visible = s.plan.map_or(0, Plan::visible);
+    std::array::from_fn(|i| i < visible && IsWindowEnabled(s.buttons[i]) != 0)
 }
 
 unsafe fn navigate(hwnd: HWND, s: &State, target: Option<usize>) {
@@ -363,38 +389,35 @@ pub(super) unsafe fn layout(hwnd: HWND) -> Result<(), String> {
     HOT.set(None);
     s.plan = Some(p);
     PANEL.set(Some(s));
-    if p.edge == Dock::Hidden {
-        if index_of(&s, GetFocus()).is_some() {
-            SetFocus(hwnd);
-        }
-        for &b in &s.buttons {
-            ShowWindow(b, SW_HIDE);
-        }
-    } else {
-        for (i, &b) in s.buttons.iter().enumerate() {
-            let [x, y, w, h] = place(&p, i);
-            if SetWindowPos(
-                b,
-                null_mut(),
-                x,
-                y,
-                w,
-                h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            ) == 0
-            {
-                let error = last_error();
-                if index_of(&s, GetFocus()).is_some() {
-                    SetFocus(hwnd);
-                }
-                for &child in &s.buttons {
-                    ShowWindow(child, SW_HIDE);
-                }
-                // Forces a full retry on the next layout call.
-                s.plan = None;
-                PANEL.set(Some(s));
-                return Err(format!("Tool panel layout failed: {error}"));
+    if index_of(&s, GetFocus()).is_some_and(|i| i >= p.visible()) {
+        SetFocus(hwnd);
+    }
+    for &b in &s.buttons[p.visible()..] {
+        ShowWindow(b, SW_HIDE);
+    }
+    for (i, &b) in s.buttons[..p.visible()].iter().enumerate() {
+        let [x, y, w, h] = place(&p, i);
+        if SetWindowPos(
+            b,
+            null_mut(),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        ) == 0
+        {
+            let error = last_error();
+            if index_of(&s, GetFocus()).is_some() {
+                SetFocus(hwnd);
             }
+            for &child in &s.buttons {
+                ShowWindow(child, SW_HIDE);
+            }
+            // Forces a full retry on the next layout call.
+            s.plan = None;
+            PANEL.set(Some(s));
+            return Err(format!("Tool panel layout failed: {error}"));
         }
     }
     // A dock change without a resize still moves the viewport edge.
@@ -515,7 +538,9 @@ unsafe fn track(hwnd: HWND, msg: &MSG) {
     if msg.message == WM_MOUSELEAVE && index != previous {
         return;
     }
-    let next = index.filter(|&i| msg.message == WM_MOUSEMOVE && s.enabled & (1 << i) != 0);
+    let next = index.filter(|&i| {
+        i < plan.visible() && msg.message == WM_MOUSEMOVE && s.enabled & (1 << i) != 0
+    });
     if previous == next {
         return;
     }
@@ -705,6 +730,26 @@ mod tests {
     }
 
     #[test]
+    fn thumb_rail_is_reachable_from_the_lower_right() {
+        let m = standard();
+        let p = plan(Dock::Thumb, [400, 300], m);
+        assert_eq!(p.viewport, [284, 300]);
+        assert_eq!(
+            BUTTONS[..p.visible()]
+                .iter()
+                .map(|b| b.0)
+                .collect::<Vec<_>>(),
+            [UNDO, REDO, BRUSH, ERASER, SMALLER, LARGER]
+        );
+        assert_eq!(place(&p, 0), [292, 32, 100, 40]);
+        assert_eq!(place(&p, 5), [292, 252, 100, 40]);
+        assert_eq!(plan(Dock::Thumb, [356, 276], m).edge, Dock::Thumb);
+        for client in [[355, 276], [356, 275]] {
+            assert_eq!(plan(Dock::Thumb, client, m).visible(), 0);
+        }
+    }
+
+    #[test]
     fn panel_never_overlaps_or_starves_the_viewport() {
         for (dpi, font) in [
             (96, -12),
@@ -715,7 +760,7 @@ mod tests {
             (288, -36),
         ] {
             let m = Metrics::new(dpi, font);
-            for dock in [Dock::Right, Dock::Bottom] {
+            for dock in [Dock::Right, Dock::Bottom, Dock::Thumb] {
                 for w in (0..=2600).step_by(37) {
                     for h in (0..=1800).step_by(29) {
                         let p = plan(dock, [w, h], m);
@@ -724,7 +769,15 @@ mod tests {
                             continue;
                         }
                         assert!(p.viewport[0] >= m.min[0] && p.viewport[1] >= m.min[1]);
-                        let rects: Vec<_> = (0..COUNT).map(|i| place(&p, i)).collect();
+                        assert_eq!(
+                            p.visible(),
+                            if dock == Dock::Thumb {
+                                RAIL_COUNT
+                            } else {
+                                COUNT
+                            }
+                        );
+                        let rects: Vec<_> = (0..p.visible()).map(|i| place(&p, i)).collect();
                         for (i, &[x, y, bw, bh]) in rects.iter().enumerate() {
                             assert!([bw, bh] == m.button);
                             assert!(x >= 0 && y >= 0 && x + bw <= w && y + bh <= h);
