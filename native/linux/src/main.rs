@@ -1673,12 +1673,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tablets = tablet::Tablets::new(editor.clone());
     conn.display().get_registry(&queue.handle(), ());
     loop {
+        // Dismissal and the tablet contact that caused it can arrive in the same batch.
+        let had_popup = activity.peek().popup_count > 0;
         app.dispatch(None)?;
         if app.is_done() {
             break;
         }
+        let current = activity.peek();
+        tablets.popup = had_popup || current.popup_count > 0;
         queue.dispatch_pending(&mut tablets)?;
-        let active = activity.peek().keyboard_focused;
+        let active = current.keyboard_focused;
         if focused && !active {
             editor.cancel()
         }

@@ -3,7 +3,7 @@ use gravitas_ui::geometry::Point;
 use std::{collections::HashMap, rc::Rc};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
-    protocol::{wl_registry, wl_seat::WlSeat},
+    protocol::{wl_registry, wl_seat::WlSeat, wl_surface::WlSurface},
 };
 use wayland_protocols::wp::tablet::zv2::client::{
     zwp_tablet_manager_v2::ZwpTabletManagerV2 as Manager,
@@ -18,6 +18,7 @@ use wayland_protocols::wp::tablet::zv2::client::{
 
 pub struct Tablets {
     editor: Rc<Editor>,
+    pub(super) popup: bool,
     manager: Option<Manager>,
     seats: HashMap<u32, WlSeat>,
     tools: HashMap<u32, Pen>,
@@ -27,6 +28,7 @@ impl Tablets {
     pub fn new(editor: Rc<Editor>) -> Self {
         Self {
             editor,
+            popup: false,
             manager: None,
             seats: HashMap::new(),
             tools: HashMap::new(),
@@ -43,9 +45,62 @@ struct Pen {
     eraser: bool,
     down: bool,
     starting: bool,
+    seat: u32,
+    // Popup contacts and main-window hover can both start while a menu is open.
+    pending_surface: Option<WlSurface>,
+    suppressed: bool,
 }
 
 impl Pen {
+    fn route(&mut self, editor: &Editor, id: u32, event: tool::Event, popup: bool) {
+        if !popup && let Some(surface) = self.pending_surface.take() {
+            self.suppressed = !surface.is_alive();
+        }
+        match event {
+            tool::Event::ProximityIn { surface, .. } => {
+                // The UI queue may have closed the popup in the same Wayland dispatch.
+                self.suppressed = !surface.is_alive();
+                self.pending_surface = popup.then_some(surface);
+                if self.suppressed || popup {
+                    self.finish(editor, id, true);
+                }
+            }
+            tool::Event::ProximityOut | tool::Event::Removed => {
+                self.suppressed = false;
+                self.pending_surface = None;
+                self.finish(editor, id, true);
+            }
+            tool::Event::Type { .. } | tool::Event::Capability { .. } => {
+                self.handle(editor, id, event)
+            }
+            _ if self.suppressed => {}
+            _ if popup => self.finish(editor, id, true),
+            _ => self.handle(editor, id, event),
+        }
+    }
+
+    fn finish(&mut self, editor: &Editor, id: u32, cancel: bool) {
+        let owner = if self.eraser {
+            Input::Eraser(id)
+        } else {
+            Input::Pen(id)
+        };
+        // The marker may belong to another input that is still drawing.
+        if cancel && self.position.take().is_some() && editor.owner.get().is_none_or(|o| o == owner)
+        {
+            editor.paint.hover.set(None);
+        }
+        if self.down {
+            editor.finish(owner, cancel);
+        }
+        self.down = false;
+        self.starting = false;
+        self.release_force = 0.;
+        if self.pressure.is_some() {
+            self.pressure = Some(0.)
+        }
+    }
+
     fn handle(&mut self, editor: &Editor, id: u32, event: tool::Event) {
         let owner = if self.eraser {
             Input::Eraser(id)
@@ -66,6 +121,9 @@ impl Pen {
                 })
             }
             tool::Event::Frame { .. } if !self.down => {
+                if editor.owner.get().is_some() || self.position.is_none() {
+                    return;
+                }
                 let origin = editor.origin.get();
                 editor.paint.hover.set(self.position.map(|p| Point {
                     x: p.x - origin.x,
@@ -113,24 +171,20 @@ impl Pen {
             }
             _ => {}
         }
-        if matches!(
-            event,
-            tool::Event::Up | tool::Event::ProximityOut | tool::Event::Removed
-        ) {
-            let cancel = !matches!(event, tool::Event::Up);
-            self.release_force = 0.;
-            editor.finish(owner, cancel);
-            self.down = false;
-            self.starting = false;
-            if cancel {
-                editor.paint.hover.set(None);
-                self.position = None;
-            }
-            if self.pressure.is_some() {
-                self.pressure = Some(0.)
-            }
+        if matches!(event, tool::Event::Up) {
+            self.finish(editor, id, false);
         }
     }
+}
+
+fn drop_seat(tools: &mut HashMap<u32, Pen>, editor: &Editor, seat: u32) {
+    tools.retain(|&id, pen| {
+        if pen.seat != seat {
+            return true;
+        }
+        pen.finish(editor, id, true);
+        false
+    });
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Tablets {
@@ -148,7 +202,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Tablets {
             } if interface == WlSeat::interface().name => {
                 let seat = reg.bind::<WlSeat, _, _>(name, 1, q, ());
                 if let Some(m) = &state.manager {
-                    m.get_tablet_seat(&seat, q, ());
+                    m.get_tablet_seat(&seat, q, name);
                 }
                 state.seats.insert(name, seat);
             }
@@ -156,13 +210,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Tablets {
                 name, interface, ..
             } if interface == Manager::interface().name => {
                 let m = reg.bind::<Manager, _, _>(name, 1, q, ());
-                for seat in state.seats.values() {
-                    m.get_tablet_seat(seat, q, ());
+                for (&name, seat) in &state.seats {
+                    m.get_tablet_seat(seat, q, name);
                 }
                 state.manager = Some(m);
             }
             wl_registry::Event::GlobalRemove { name } => {
-                state.seats.remove(&name);
+                if state.seats.remove(&name).is_some() {
+                    drop_seat(&mut state.tools, &state.editor, name);
+                }
             }
             _ => {}
         }
@@ -180,11 +236,10 @@ impl Dispatch<ZwpTabletToolV2, ()> for Tablets {
     ) {
         let id = proxy.id().protocol_id();
         let removed = matches!(event, tool::Event::Removed);
-        state
-            .tools
-            .entry(id)
-            .or_default()
-            .handle(&state.editor, id, event);
+        // Tools of a removed seat stay inert until the compositor retires them.
+        if let Some(pen) = state.tools.get_mut(&id) {
+            pen.route(&state.editor, id, event, state.popup);
+        }
         if removed {
             state.tools.remove(&id);
             proxy.destroy();
@@ -192,15 +247,26 @@ impl Dispatch<ZwpTabletToolV2, ()> for Tablets {
     }
 }
 
-impl Dispatch<ZwpTabletSeatV2, ()> for Tablets {
+impl Dispatch<ZwpTabletSeatV2, u32> for Tablets {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &ZwpTabletSeatV2,
-        _: seat::Event,
-        _: &(),
+        event: seat::Event,
+        seat: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let seat::Event::ToolAdded { id } = event
+            && state.seats.contains_key(seat)
+        {
+            state.tools.insert(
+                id.id().protocol_id(),
+                Pen {
+                    seat: *seat,
+                    ..Pen::default()
+                },
+            );
+        }
     }
     event_created_child!(Tablets,ZwpTabletSeatV2,[
         seat::EVT_TABLET_ADDED_OPCODE=>(ZwpTabletV2,()),
@@ -268,7 +334,7 @@ mod tests {
             Pressure { pressure: 0 },
             Frame { time: 1 },
         ] {
-            pen.handle(&editor, 7, e)
+            pen.route(&editor, 7, e, false)
         }
         assert_eq!(editor.paint.hover.peek(), Some(Point { x: 50., y: 88. }));
         assert!(!editor.dirty.get());
@@ -284,7 +350,7 @@ mod tests {
             Up,
             Frame { time: 5 },
         ] {
-            pen.handle(&editor, 7, e)
+            pen.route(&editor, 7, e, false)
         }
         let mut expected = Drawing::new(320, 240).unwrap();
         expected.begin(20., 40., 8192. / 65535.);
@@ -298,7 +364,7 @@ mod tests {
             Frame { time: 6 },
             ProximityOut,
         ] {
-            pen.handle(&editor, 7, e)
+            pen.route(&editor, 7, e, false)
         }
         assert_eq!(editor.drawing.borrow().pixels(), expected.pixels());
         assert!(editor.owner.get().is_none());
@@ -326,7 +392,7 @@ mod tests {
             Motion { x: 145., y: 40. },
             Frame { time: 2 },
         ] {
-            pen.handle(&editor, 9, event);
+            pen.route(&editor, 9, event, false);
         }
         let mut expected = Drawing::new(160, 80).unwrap();
         expected.begin(8., 40., 1.);
@@ -376,7 +442,7 @@ mod tests {
                 terminal,
                 Frame { time: 5 },
             ] {
-                eraser.handle(&editor, 8, event);
+                eraser.route(&editor, 8, event, false);
             }
             assert_eq!(editor.dirty.get(), committed);
             if !committed {
@@ -388,5 +454,122 @@ mod tests {
         assert!(editor.drawing.borrow().pixels().iter().all(|&b| b == 255));
         editor.history(false);
         assert_eq!(editor.drawing.borrow().pixels(), ink);
+    }
+
+    #[test]
+    fn popup_contact_stays_blocked_after_dismissal_until_proximity_out() {
+        let (_dir, editor) = super::super::test_editor(Drawing::new(160, 80).unwrap());
+        editor.paper.set(Rect {
+            x: 0.,
+            y: 0.,
+            w: 160.,
+            h: 80.,
+        });
+        let blank = editor.drawing.borrow().pixels().to_vec();
+        let mut pen = Pen {
+            suppressed: true,
+            ..Pen::default()
+        };
+        for (event, popup) in [
+            (Motion { x: 20., y: 40. }, true),
+            (Down { serial: 1 }, true),
+            (Pressure { pressure: 65535 }, true),
+            (Frame { time: 1 }, true),
+            (
+                Type {
+                    tool_type: WEnum::Value(tool::Type::Eraser),
+                },
+                true,
+            ),
+            // The menu closes on activation while the tip is still down.
+            (Motion { x: 90., y: 40. }, false),
+            (Frame { time: 2 }, false),
+            (Up, false),
+            (Frame { time: 3 }, false),
+        ] {
+            pen.route(&editor, 3, event, popup);
+        }
+        assert!(pen.eraser);
+        assert_eq!(editor.drawing.borrow().pixels(), blank);
+        assert!(!editor.dirty.get());
+        assert!(editor.owner.get().is_none());
+        assert!(editor.paint.hover.peek().is_none());
+        for event in [ProximityOut, Motion { x: 30., y: 40. }, Frame { time: 4 }] {
+            pen.route(&editor, 3, event, false);
+        }
+        assert_eq!(editor.paint.hover.peek(), Some(Point { x: 30., y: 40. }));
+    }
+
+    #[test]
+    fn opening_popup_cancels_stroke_and_keeps_other_owner_marker() {
+        let (_dir, editor) = super::super::test_editor(Drawing::new(160, 80).unwrap());
+        editor.paper.set(Rect {
+            x: 0.,
+            y: 0.,
+            w: 160.,
+            h: 80.,
+        });
+        let blank = editor.drawing.borrow().pixels().to_vec();
+        let mut pen = Pen::default();
+        for event in [
+            Motion { x: 8., y: 40. },
+            Down { serial: 1 },
+            Pressure { pressure: 65535 },
+            Frame { time: 1 },
+            Motion { x: 84., y: 40. },
+            Frame { time: 2 },
+        ] {
+            pen.route(&editor, 4, event, false);
+        }
+        assert!(editor.owner.get() == Some(Input::Pen(4)));
+        pen.route(&editor, 4, Frame { time: 3 }, true);
+        assert!(editor.owner.get().is_none());
+        assert_eq!(editor.drawing.borrow().pixels(), blank);
+        let mut other = Pen::default();
+        for event in [Motion { x: 50., y: 20. }, Frame { time: 4 }] {
+            other.route(&editor, 5, event, false);
+        }
+        editor.owner.set(Some(Input::Pointer));
+        other.route(&editor, 5, Motion { x: 60., y: 20. }, true);
+        assert_eq!(editor.paint.hover.peek(), Some(Point { x: 50., y: 20. }));
+    }
+
+    #[test]
+    fn removing_a_seat_cancels_only_its_tools() {
+        let (_dir, editor) = super::super::test_editor(Drawing::new(160, 80).unwrap());
+        editor.paper.set(Rect {
+            x: 0.,
+            y: 0.,
+            w: 160.,
+            h: 80.,
+        });
+        let blank = editor.drawing.borrow().pixels().to_vec();
+        let mut tools = HashMap::new();
+        for (id, seat) in [(1, 10), (2, 20)] {
+            tools.insert(
+                id,
+                Pen {
+                    seat,
+                    ..Pen::default()
+                },
+            );
+        }
+        for event in [
+            Motion { x: 8., y: 40. },
+            Down { serial: 1 },
+            Pressure { pressure: 65535 },
+            Frame { time: 1 },
+            Motion { x: 84., y: 40. },
+            Frame { time: 2 },
+        ] {
+            tools.get_mut(&1).unwrap().route(&editor, 1, event, false);
+        }
+        drop_seat(&mut tools, &editor, 20);
+        assert!(tools.contains_key(&1) && !tools.contains_key(&2));
+        assert!(editor.owner.get() == Some(Input::Pen(1)));
+        drop_seat(&mut tools, &editor, 10);
+        assert!(tools.is_empty());
+        assert!(editor.owner.get().is_none());
+        assert_eq!(editor.drawing.borrow().pixels(), blank);
     }
 }
