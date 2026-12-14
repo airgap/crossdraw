@@ -50,6 +50,17 @@ const STORAGE_KEY = 'crossdraw:auth-session'
 const VERIFIER_KEY = 'crossdraw:auth-verifier'
 const CONFIG_KEY = 'crossdraw:auth-config'
 
+/** localStorage key holding the session (watched for cross-tab account changes). */
+export const AUTH_SESSION_STORAGE_KEY = STORAGE_KEY
+/** Dispatched on `window` whenever the signed-in session changes. */
+export const AUTH_CHANGED_EVENT = 'crossdraw:auth-changed'
+
+function notifyAuthChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(AUTH_CHANGED_EVENT))
+  }
+}
+
 // ── Default config ──
 
 const DEFAULT_CONFIG: AuthConfig = {
@@ -142,6 +153,8 @@ function base64UrlEncode(buffer: Uint8Array): string {
 // ── Session state ──
 
 let currentSession: AuthSession | null = null
+/** Shared refresh so concurrent callers don't spend a rotating refresh token twice. */
+let refreshInFlight: Promise<AuthSession | null> | null = null
 
 function loadSession(): AuthSession | null {
   if (typeof localStorage === 'undefined') return null
@@ -174,6 +187,24 @@ function saveSession(session: AuthSession | null): void {
 }
 
 currentSession = loadSession()
+
+// Another tab can log in, out, or switch accounts; follow it so requests here never
+// keep using an identity the user has left.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key !== null && event.key !== STORAGE_KEY) return
+    const next = loadSession()
+    if (
+      next?.accessToken === currentSession?.accessToken &&
+      next?.user.id === currentSession?.user.id &&
+      next?.user.email === currentSession?.user.email
+    )
+      return
+    currentSession = next
+    refreshInFlight = null
+    notifyAuthChanged()
+  })
+}
 
 // ── Public API ──
 
@@ -273,26 +304,83 @@ export async function handleCallback(code: string): Promise<AuthSession> {
 
   currentSession = session
   saveSession(session)
-  window.dispatchEvent(new Event('crossdraw:auth-changed'))
+  refreshInFlight = null
+  notifyAuthChanged()
   return session
 }
 
 /** Refresh the access token using the refresh token. */
-export async function refreshToken(): Promise<AuthSession | null> {
-  if (!currentSession?.refreshToken) return null
+export function refreshToken(): Promise<AuthSession | null> {
+  if (!currentSession?.refreshToken) return Promise.resolve(null)
+  if (refreshInFlight) return refreshInFlight
+  const started = currentSession
+  const run = withRefreshLock(() => refreshSession(started)).finally(() => {
+    if (refreshInFlight === run) refreshInFlight = null
+  })
+  refreshInFlight = run
+  return run
+}
 
+/** Exact account comparison: ids when either side has one, otherwise emails. */
+function sameAccount(a: AuthUser, b: AuthUser): boolean {
+  return a.id || b.id ? a.id === b.id : a.email === b.email
+}
+
+/**
+ * Tabs share one session in localStorage, and the server rotates refresh tokens, so only
+ * one tab may spend a refresh token at a time. Web Locks serialize refreshes across tabs;
+ * without them, the storage re-check in refreshSession is the only (best-effort) guard.
+ */
+async function withRefreshLock<T>(work: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  return locks ? await locks.request('crossdraw:auth-refresh', work) : work()
+}
+
+function refreshedByAnotherTab(started: AuthSession): AuthSession | null {
+  return currentSession && sameAccount(started.user, currentSession.user) && currentSession.expiresAt > Date.now()
+    ? currentSession
+    : null
+}
+
+/**
+ * Follow a session another tab stored after `started` was loaded here.
+ * Returns undefined when storage still holds `started`, so this tab must refresh itself.
+ */
+function followStoredSession(started: AuthSession): AuthSession | null | undefined {
+  if (currentSession !== started) return refreshedByAnotherTab(started)
+  const stored = loadSession()
+  if (stored && stored.accessToken === started.accessToken && stored.refreshToken === started.refreshToken)
+    return undefined
+  // Another tab refreshed, logged out or switched accounts. Adopt its state rather than
+  // logging out (which would clear the shared session and sign that tab out too).
+  currentSession = stored
+  notifyAuthChanged()
+  return stored && sameAccount(stored.user, started.user) ? stored : null
+}
+
+async function refreshSession(started: AuthSession): Promise<AuthSession | null> {
+  // While this tab waited for the lock, another may already have rotated the token.
+  const before = followStoredSession(started)
+  if (before !== undefined) return before
   try {
     const response = await fetch(config.tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
-        refresh_token: currentSession.refreshToken,
+        refresh_token: started.refreshToken,
         client_id: config.clientId,
       }),
     })
 
+    // A logout or account switch during the refresh wins over the stale result.
+    if (currentSession !== started) return refreshedByAnotherTab(started)
+
     if (!response.ok) {
+      // The token may have been rejected only because another tab (without Web Locks)
+      // rotated it first; its session is still valid.
+      const after = followStoredSession(started)
+      if (after !== undefined) return after
       // Refresh failed — user needs to re-login
       logout()
       return null
@@ -305,6 +393,12 @@ export async function refreshToken(): Promise<AuthSession | null> {
     }
 
     const user = await fetchUserInfo(tokenData.access_token)
+    if (currentSession !== started) return refreshedByAnotherTab(started)
+    // A refresh must never silently swap the signed-in account.
+    if (!sameAccount(started.user, user)) {
+      logout()
+      return null
+    }
 
     const session: AuthSession = {
       user,
@@ -315,9 +409,11 @@ export async function refreshToken(): Promise<AuthSession | null> {
 
     currentSession = session
     saveSession(session)
-    window.dispatchEvent(new Event('crossdraw:auth-changed'))
+    notifyAuthChanged()
     return session
-  } catch {
+  } catch (err) {
+    // Network or userinfo failure: keep the session (it may still work) but report it.
+    console.warn('Token refresh failed:', err instanceof Error ? err.message : String(err))
     return null
   }
 }
@@ -338,8 +434,9 @@ export async function ensureValidToken(): Promise<string | null> {
 /** Log out: clear session and notify listeners. */
 export function logout(): void {
   currentSession = null
+  refreshInFlight = null
   saveSession(null)
-  window.dispatchEvent(new Event('crossdraw:auth-changed'))
+  notifyAuthChanged()
 }
 
 // ── Email OTP (built-in) auth ──
@@ -403,7 +500,8 @@ export async function attemptOtp(email: string, code: string, token: string): Pr
 
   currentSession = session
   saveSession(session)
-  window.dispatchEvent(new Event('crossdraw:auth-changed'))
+  refreshInFlight = null
+  notifyAuthChanged()
   return session
 }
 
@@ -456,7 +554,8 @@ export async function submitRegistrationOtp(
 
   currentSession = session
   saveSession(session)
-  window.dispatchEvent(new Event('crossdraw:auth-changed'))
+  refreshInFlight = null
+  notifyAuthChanged()
   return session
 }
 

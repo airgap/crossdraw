@@ -113,7 +113,7 @@ async function importJWKAsKey(jwk: JWK): Promise<CryptoKey> {
   throw new Error(`Unsupported key type: ${jwk.kty}`)
 }
 
-function getAlgorithm(jwk: JWK): AlgorithmIdentifier | RsaPssParams | EcdsaParams {
+function getAlgorithm(jwk: JWK) {
   if (jwk.kty === 'RSA') {
     return { name: 'RSASSA-PKCS1-v1_5' }
   }

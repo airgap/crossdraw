@@ -11,7 +11,7 @@
  *   crossdraw-server --host 127.0.0.1 --port 9000
  */
 
-import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, unlinkSync } from 'fs'
+import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, unlinkSync, renameSync } from 'fs'
 import { join, extname, resolve } from 'path'
 import { createHash } from 'crypto'
 import { authenticateRequest } from './auth'
@@ -150,16 +150,21 @@ export function loadIndex(): FileIndex {
   if (!existsSync(INDEX_PATH)) {
     return { files: [] }
   }
-  try {
-    const raw = readFileSync(INDEX_PATH, 'utf-8')
-    return JSON.parse(raw) as FileIndex
-  } catch {
-    return { files: [] }
-  }
+  // Fail closed: treating a corrupt index as empty would let the next write wipe every entry.
+  const parsed = JSON.parse(readFileSync(INDEX_PATH, 'utf-8')) as Partial<FileIndex> | null
+  if (!parsed || !Array.isArray(parsed.files)) throw new Error(`Invalid file index: ${INDEX_PATH}`)
+  return { files: parsed.files }
 }
 
 export function saveIndex(index: FileIndex): void {
-  writeFileSync(INDEX_PATH, JSON.stringify(index, null, 2), 'utf-8')
+  writeFileAtomic(INDEX_PATH, JSON.stringify(index, null, 2))
+}
+
+/** Write via temp file + rename so readers and crashes never see a half-written file. */
+function writeFileAtomic(path: string, data: string | Uint8Array): void {
+  const tmp = `${path}.${generateId()}.tmp`
+  writeFileSync(tmp, data)
+  renameSync(tmp, path)
 }
 
 export function addFileEntry(index: FileIndex, entry: CloudFileMetadata): FileIndex {
@@ -320,6 +325,9 @@ function withCors(res: Response, req: Request): Response {
   const origin = getAllowedOrigin(req)
   if (origin) {
     res.headers.set('Access-Control-Allow-Origin', origin)
+    res.headers.set('Access-Control-Expose-Headers', 'ETag')
+    // Every /api response passes through here exactly once (including preflights).
+    if (origin !== '*') res.headers.set('Vary', 'Origin')
   }
   return res
 }
@@ -327,11 +335,200 @@ function withCors(res: Response, req: Request): Response {
 function corsHeaders(req: Request): Record<string, string> {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
+    'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization, X-File-Name, If-Match',
   }
   const origin = getAllowedOrigin(req)
   if (origin) headers['Access-Control-Allow-Origin'] = origin
   return headers
+}
+
+// ── Cloud file access control ───────────────────────────────────
+//
+// A JWT identity owns the files it uploads (ownerId = JWT subject) and sees nothing else.
+// The legacy API key and anonymous dev mode keep one shared workspace made of ownerless
+// files; JWTs can never reach it. Files of other owners answer 404, never 403, so ids
+// do not reveal that a file exists.
+
+/** ownerId null = legacy shared workspace. */
+interface FileScope {
+  ownerId: string | null
+}
+
+async function resolveFileScope(req: Request): Promise<FileScope | null> {
+  const result = await authenticateRequest(req)
+  if (!result.authenticated) return null
+  const userId: unknown = result.user.id
+  // authenticateRequest validates a Bearer token whenever one is sent, ahead of the API key,
+  // so a Bearer header here means the identity is a verified JWT subject.
+  if (req.headers.get('Authorization')?.startsWith('Bearer ')) {
+    return typeof userId === 'string' && userId !== '' ? { ownerId: userId } : null
+  }
+  if (userId === '__api-key__' || userId === '__anonymous__') return { ownerId: null }
+  return null
+}
+
+function entryOwner(entry: CloudFileMetadata): string | null {
+  return typeof entry.ownerId === 'string' && entry.ownerId !== '' ? entry.ownerId : null
+}
+
+function findVisibleEntry(index: FileIndex, id: string, scope: FileScope): CloudFileMetadata | undefined {
+  return index.files.find((f) => f.id === id && entryOwner(f) === scope.ownerId)
+}
+
+/** Response body for clients: an explicit allowlist, so ownerId stays server-side. */
+function toPublicEntry(e: CloudFileMetadata): Omit<CloudFileMetadata, 'ownerId'> {
+  return { id: e.id, name: e.name, size: e.size, createdAt: e.createdAt, updatedAt: e.updatedAt, checksum: e.checksum }
+}
+
+function quoteETag(checksum: string): string {
+  return `"${checksum}"`
+}
+
+function withETag(res: Response, entry: CloudFileMetadata): Response {
+  res.headers.set('ETag', quoteETag(entry.checksum))
+  return res
+}
+
+/** If-Match absent = unconditional; otherwise `*` or an exact (strong) match on the current checksum. */
+function ifMatchSatisfied(req: Request, entry: CloudFileMetadata): boolean {
+  const header = req.headers.get('If-Match')
+  if (header === null) return true
+  const current = quoteETag(entry.checksum)
+  return header.split(',').some((tag) => {
+    const t = tag.trim()
+    return t === '*' || t === current
+  })
+}
+
+/** The entry a PUT/DELETE may modify, or the error response that refuses it. */
+function writableEntry(index: FileIndex, id: string, scope: FileScope, req: Request): CloudFileMetadata | Response {
+  const entry = findVisibleEntry(index, id, scope)
+  if (!entry) return errorResponse('File not found', 404)
+  if (!ifMatchSatisfied(req, entry)) return errorResponse('File was modified (If-Match failed)', 412)
+  return entry
+}
+
+/**
+ * /api/files routes; returns null for paths/methods it does not handle.
+ *
+ * Concurrency: every index read-check-write below runs synchronously after the last `await`
+ * (auth, request body), so on Bun's single-threaded loop no other request can change the
+ * index between the ownership/If-Match check and the save.
+ */
+async function handleFilesRequest(req: Request, pathname: string): Promise<Response | null> {
+  const idMatch = pathname.match(/^\/api\/files\/([a-z0-9-]+)(\/meta)?$/)
+  if (pathname !== '/api/files' && !idMatch) return null
+
+  const scope = await resolveFileScope(req)
+  if (!scope) return errorResponse('Unauthorized', 401)
+
+  if (!idMatch) {
+    // GET /api/files — list the caller's files only
+    if (req.method === 'GET') {
+      const visible = loadIndex().files.filter((f) => entryOwner(f) === scope.ownerId)
+      return jsonResponse(visible.map(toPublicEntry))
+    }
+
+    // POST /api/files — upload a file owned by the caller
+    if (req.method === 'POST') {
+      const contentType = req.headers.get('Content-Type') ?? ''
+      let fileData: Uint8Array
+      let fileName: string
+      if (contentType.includes('multipart/form-data')) {
+        const formData = await req.formData()
+        const file = formData.get('file')
+        if (!file || !(file instanceof File)) {
+          return errorResponse('Missing "file" field in form data', 400)
+        }
+        fileData = new Uint8Array(await file.arrayBuffer())
+        fileName = formData.get('name')?.toString() ?? file.name ?? 'Untitled.crow'
+      } else {
+        fileData = new Uint8Array(await req.arrayBuffer())
+        fileName = req.headers.get('X-File-Name') ?? 'Untitled.crow'
+      }
+
+      const now = new Date().toISOString()
+      const entry: CloudFileMetadata = {
+        id: generateId(),
+        name: fileName,
+        size: fileData.length,
+        createdAt: now,
+        updatedAt: now,
+        checksum: computeChecksum(fileData),
+        ...(scope.ownerId === null ? {} : { ownerId: scope.ownerId }),
+      }
+      writeFileAtomic(join(FILES_DIR, entry.id), fileData)
+      saveIndex(addFileEntry(loadIndex(), entry))
+      return withETag(jsonResponse(toPublicEntry(entry), 201), entry)
+    }
+    return null
+  }
+
+  const id = idMatch[1]!
+
+  // GET /api/files/:id/meta — metadata only
+  if (idMatch[2]) {
+    if (req.method !== 'GET') return null
+    const entry = findVisibleEntry(loadIndex(), id, scope)
+    if (!entry) return errorResponse('File not found', 404)
+    return jsonResponse(toPublicEntry(entry))
+  }
+
+  // GET /api/files/:id — download; ETag is the checksum of the index entry read with the data
+  if (req.method === 'GET') {
+    const entry = findVisibleEntry(loadIndex(), id, scope)
+    if (!entry) return errorResponse('File not found', 404)
+    const filePath = join(FILES_DIR, id)
+    if (!existsSync(filePath)) return errorResponse('File data missing', 404)
+    const data = readFileSync(filePath)
+    return new Response(data, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(data.length),
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(entry.name.replace(/["\\r\\n]/g, '_'))}`,
+        ETag: quoteETag(entry.checksum),
+      },
+    })
+  }
+
+  // PUT /api/files/:id — replace contents (optionally conditional on If-Match)
+  if (req.method === 'PUT') {
+    // Early refusal so a foreign/stale write does not get its body buffered.
+    const precheck = writableEntry(loadIndex(), id, scope, req)
+    if (precheck instanceof Response) return precheck
+
+    const fileData = new Uint8Array(await req.arrayBuffer())
+
+    // Re-read: the file may have been changed or deleted while the body was arriving.
+    const index = loadIndex()
+    const entry = writableEntry(index, id, scope, req)
+    if (entry instanceof Response) return entry
+
+    writeFileAtomic(join(FILES_DIR, id), fileData)
+    const updated: CloudFileMetadata = {
+      ...entry,
+      name: req.headers.get('X-File-Name') ?? entry.name,
+      size: fileData.length,
+      updatedAt: new Date().toISOString(),
+      checksum: computeChecksum(fileData),
+    }
+    saveIndex(updateFileEntry(index, id, updated))
+    return withETag(jsonResponse(toPublicEntry(updated)), updated)
+  }
+
+  // DELETE /api/files/:id (optionally conditional on If-Match)
+  if (req.method === 'DELETE') {
+    const index = loadIndex()
+    const entry = writableEntry(index, id, scope, req)
+    if (entry instanceof Response) return entry
+    // Index first: a crash afterwards leaves an orphaned blob, never an entry without data.
+    saveIndex(removeFileEntry(index, id))
+    const filePath = join(FILES_DIR, id)
+    if (existsSync(filePath)) unlinkSync(filePath)
+    return new Response(null, { status: 204, headers: corsHeaders(req) })
+  }
+
+  return null
 }
 
 async function handleApiRequest(req: Request, pathname: string): Promise<Response> {
@@ -345,123 +542,12 @@ async function handleApiRequest(req: Request, pathname: string): Promise<Respons
     return errorResponse('Unauthorized', 401)
   }
 
-  // POST /api/files — upload a file
-  if (pathname === '/api/files' && req.method === 'POST') {
-    const contentType = req.headers.get('Content-Type') ?? ''
-    let fileData: Uint8Array
-    let fileName: string
-
-    if (contentType.includes('multipart/form-data')) {
-      const formData = await req.formData()
-      const file = formData.get('file')
-      if (!file || !(file instanceof File)) {
-        return errorResponse('Missing "file" field in form data', 400)
-      }
-      fileData = new Uint8Array(await file.arrayBuffer())
-      fileName = formData.get('name')?.toString() ?? file.name ?? 'Untitled.crow'
-    } else {
-      fileData = new Uint8Array(await req.arrayBuffer())
-      fileName = req.headers.get('X-File-Name') ?? 'Untitled.crow'
-    }
-
-    const id = generateId()
-    const now = new Date().toISOString()
-    const checksum = computeChecksum(fileData)
-
-    const entry: CloudFileMetadata = {
-      id,
-      name: fileName,
-      size: fileData.length,
-      createdAt: now,
-      updatedAt: now,
-      checksum,
-    }
-
-    // Write file to disk
-    const filePath = join(FILES_DIR, id)
-    writeFileSync(filePath, fileData)
-
-    // Update index
-    const index = loadIndex()
-    const updated = addFileEntry(index, entry)
-    saveIndex(updated)
-
-    return jsonResponse(entry, 201)
-  }
-
-  // GET /api/files — list all files
-  if (pathname === '/api/files' && req.method === 'GET') {
-    const index = loadIndex()
-    return jsonResponse(index.files)
-  }
-
-  // Routes with :id (UUIDs contain hyphens)
-  const fileMatch = pathname.match(/^\/api\/files\/([a-z0-9-]+)$/)
-  const metaMatch = pathname.match(/^\/api\/files\/([a-z0-9-]+)\/meta$/)
-
-  // GET /api/files/:id/meta — file metadata only
-  if (metaMatch && req.method === 'GET') {
-    const id = metaMatch[1]!
-    const index = loadIndex()
-    const entry = index.files.find((f) => f.id === id)
-    if (!entry) return errorResponse('File not found', 404)
-    return jsonResponse(entry)
-  }
-
-  if (fileMatch) {
-    const id = fileMatch[1]!
-    const index = loadIndex()
-    const entry = index.files.find((f) => f.id === id)
-
-    // GET /api/files/:id — download file
-    if (req.method === 'GET') {
-      if (!entry) return errorResponse('File not found', 404)
-      const filePath = join(FILES_DIR, id)
-      if (!existsSync(filePath)) return errorResponse('File data missing', 404)
-      const data = readFileSync(filePath)
-      return new Response(data, {
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(data.length),
-          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(entry.name.replace(/["\\r\\n]/g, '_'))}`,
-        },
-      })
-    }
-
-    // PUT /api/files/:id — update file
-    if (req.method === 'PUT') {
-      if (!entry) return errorResponse('File not found', 404)
-      const fileData = new Uint8Array(await req.arrayBuffer())
-      const now = new Date().toISOString()
-      const checksum = computeChecksum(fileData)
-      const newName = req.headers.get('X-File-Name') ?? entry.name
-
-      const filePath = join(FILES_DIR, id)
-      writeFileSync(filePath, fileData)
-
-      const updatedIndex = updateFileEntry(index, id, {
-        name: newName,
-        size: fileData.length,
-        updatedAt: now,
-        checksum,
-      })
-      saveIndex(updatedIndex)
-
-      const updatedEntry = updatedIndex.files.find((f) => f.id === id)!
-      return jsonResponse(updatedEntry)
-    }
-
-    // DELETE /api/files/:id — delete file
-    if (req.method === 'DELETE') {
-      if (!entry) return errorResponse('File not found', 404)
-      const filePath = join(FILES_DIR, id)
-      if (existsSync(filePath)) {
-        unlinkSync(filePath)
-      }
-      const updatedIndex = removeFileEntry(index, id)
-      saveIndex(updatedIndex)
-      return new Response(null, { status: 204, headers: corsHeaders(req) })
-    }
+  // ── Cloud file endpoints (owner-scoped) ──────────────────────
+  const fileRes = await handleFilesRequest(req, pathname)
+  if (fileRes) {
+    // Responses are per-identity; never let a shared cache serve them to someone else.
+    fileRes.headers.set('Cache-Control', 'no-store')
+    return fileRes
   }
 
   // ── Library endpoints ────────────────────────────────────────

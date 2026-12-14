@@ -61,6 +61,18 @@ import { beforeDocumentReplacement, prepareDocumentReplacement, decodeDocument, 
 import { loadDocumentFonts } from '@/fonts/loader'
 import { isElectron } from '@/io/electron-bridge'
 import {
+  CloudRequestError,
+  downloadFileVersion,
+  entryTag,
+  getCloudConfig,
+  getCloudContextKey,
+  retainCloudContext,
+  isCloudConflict,
+  updateFile,
+  uploadFile,
+  type CloudFileEntry,
+} from '@/cloud/cloud-client'
+import {
   deleteRasterData,
   rasterReferences,
   getRasterData,
@@ -90,6 +102,88 @@ import { copyLayerTree, frameLayers, prepareCels, selectCel } from '@/animation/
 import { createTimeline, startPlayback, stopPlayback } from '@/animation/timeline'
 
 enablePatches()
+
+// ── Cloud storage types ──
+
+/** Binds a cloud file id to the drawing and server/account it was opened from or saved to. */
+export interface CloudLink {
+  fileId: string
+  /** Opaque id from getCloudContextKey(); never contains raw credentials. */
+  contextKey: string
+  documentId: string
+  /**
+   * ETag of the cloud version this drawing was opened from or last saved as; sent as If-Match.
+   * Null when the server sent none (older server), in which case updates are unconditional.
+   */
+  etag?: string | null
+  /** The cloud file changed elsewhere (412). Updates stop until the user saves a copy or re-opens. */
+  conflict?: boolean
+}
+
+export interface CloudSaveOptions {
+  /**
+   * Background save: silent, never interrupts drawing, and only ever updates the drawing's
+   * active link. It never creates a file or re-targets a stale link.
+   */
+  auto?: boolean
+  /** Explicit save as a new cloud file (e.g. to keep local work after a conflict); links the drawing to it. */
+  asCopy?: boolean
+}
+
+/**
+ * Bumped whenever the whole drawing is replaced (open, import, new, cloud open, restore).
+ * A save that started under another generation never links its upload: the drawing it
+ * uploaded is gone, even if the replacement reuses the same document id.
+ */
+let documentGeneration = 0
+
+export interface CloudOpenOptions {
+  /** The caller confirmed that unsaved local changes may be replaced. */
+  discardChanges?: boolean
+  /** Refuse unless the cloud context still matches (e.g. the one a file list came from). */
+  expectedContextKey?: string
+}
+
+export type CloudSaveResult =
+  /** `upToDate` is false when edits made during the upload are still unsaved. */
+  | { status: 'saved'; entry: CloudFileEntry; created: boolean; upToDate: boolean; contextKey: string }
+  /** The upload finished but no longer matches the open drawing or account; nothing local changed. */
+  | { status: 'stale'; reason: string; entry: CloudFileEntry; contextKey: string }
+  /** The cloud file changed since this drawing's version (412); nothing was written, local work kept. */
+  | { status: 'conflict'; reason: string; fileId: string; contextKey: string }
+  | { status: 'skipped'; reason: string }
+  | { status: 'error'; error: string }
+
+export type CloudOpenResult =
+  | { status: 'loaded'; documentId: string }
+  | { status: 'stale' | 'skipped'; reason: string }
+  | { status: 'error'; error: string }
+
+/**
+ * The cloud file the open drawing may overwrite, or null when the link is missing,
+ * belongs to another drawing, or was made on another server, API key or account.
+ */
+export function getActiveCloudFileId(
+  state: Pick<EditorState, 'cloudFileId' | 'cloudLink' | 'document'>,
+  contextKey: string = getCloudContextKey(),
+): string | null {
+  const link = state.cloudLink
+  if (!state.cloudFileId || !link) return null
+  if (link.fileId !== state.cloudFileId || link.documentId !== state.document.id || link.contextKey !== contextKey)
+    return null
+  return link.fileId
+}
+
+/** True when the drawing's active cloud link hit a version conflict that the user has not resolved. */
+export function hasCloudConflict(
+  state: Pick<EditorState, 'cloudFileId' | 'cloudLink' | 'document'>,
+  contextKey: string = getCloudContextKey(),
+): boolean {
+  return getActiveCloudFileId(state, contextKey) !== null && state.cloudLink?.conflict === true
+}
+
+export const CLOUD_CONFLICT_MESSAGE =
+  'The cloud file was changed elsewhere since this drawing was opened or saved. Nothing was overwritten and your changes are kept. Save them as a separate copy, or re-open the cloud version.'
 
 /** Returns the artboard that should be used for tool/menu operations.
  *  When viewing an infinite tab, returns that artboard.
@@ -228,6 +322,8 @@ export interface EditorState {
 
   // Cloud storage
   cloudFileId: string | null
+  /** Which drawing, server and account `cloudFileId` belongs to; see getActiveCloudFileId. */
+  cloudLink: CloudLink | null
   cloudSyncStatus: 'idle' | 'saving' | 'loading' | 'error'
 
   // Collaboration
@@ -510,8 +606,8 @@ export interface EditorActions {
   toggleAIPanel: () => void
 
   // Cloud storage
-  saveToCloud: () => Promise<void>
-  openFromCloud: (fileId: string) => Promise<void>
+  saveToCloud: (options?: CloudSaveOptions) => Promise<CloudSaveResult>
+  openFromCloud: (fileId: string, options?: CloudOpenOptions) => Promise<CloudOpenResult>
   setCloudFileId: (id: string | null) => void
 
   // Collaboration
@@ -838,6 +934,162 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     }
   }
 
+  // ── Cloud request bookkeeping ──
+
+  let cloudSaveQueue: Promise<unknown> = Promise.resolve()
+  let cloudOpenSeq = 0
+  let cloudStatusToken = 0
+
+  function beginCloudStatus(status: 'saving' | 'loading'): number {
+    set({ cloudSyncStatus: status })
+    return ++cloudStatusToken
+  }
+
+  /** Only the most recent cloud request may report status, so a stale one can't clear 'loading'. */
+  function endCloudStatus(token: number, status: 'idle' | 'error') {
+    if (token === cloudStatusToken) set({ cloudSyncStatus: status })
+  }
+
+  function failCloud(token: number, label: string, err: unknown, quiet: boolean): { status: 'error'; error: string } {
+    const error = err instanceof Error ? err.message : String(err)
+    endCloudStatus(token, 'error')
+    if (!quiet) addToast(`${translateLabel(label)} ${error}`, 'error')
+    return { status: 'error', error }
+  }
+
+  function isEditingInProgress(): boolean {
+    return (
+      isFilling() || isBrushDrawing() || isPencilDrawing() || isMixerDrawing() || isSmudgeDrawing() || isEraserDrawing()
+    )
+  }
+
+  async function runCloudSave({ auto = false, asCopy = false }: CloudSaveOptions): Promise<CloudSaveResult> {
+    const skip = (reason: string): CloudSaveResult => {
+      if (!auto) addToast(translateLabel(reason), 'error')
+      return { status: 'skipped', reason }
+    }
+    if (get().readOnlyMode) return skip('Read-only drawings cannot be saved to the cloud.')
+    if (auto) {
+      if (!get().isDirty) return { status: 'skipped', reason: 'No unsaved changes.' }
+      // Never cut a stroke short from a background timer.
+      if (isEditingInProgress()) return { status: 'skipped', reason: 'Editing in progress.' }
+    } else {
+      if (isFilling()) return skip('Finish the fill before saving to the cloud.')
+      finishDrawing()
+    }
+
+    const state = get()
+    const config = getCloudConfig()
+    if (!config.serverUrl) return skip('Cloud storage is not configured.')
+    const contextKey = getCloudContextKey(config)
+    // A copy is always a new file; background saves never make copies.
+    const linkedId = auto || !asCopy ? getActiveCloudFileId(state, contextKey) : null
+    // Background saves only update the active link: a link made for another drawing, server
+    // or account is never re-targeted, and a new file is only created by an explicit save.
+    if (auto && !linkedId)
+      return {
+        status: 'skipped',
+        reason: state.cloudFileId
+          ? 'This drawing is linked to a different cloud account, server or drawing.'
+          : 'This drawing is not linked to a cloud file.',
+      }
+    // After a conflict, neither auto nor manual saves may overwrite the newer cloud version.
+    if (linkedId && state.cloudLink?.conflict) {
+      const reason = CLOUD_CONFLICT_MESSAGE
+      if (!auto) addToast(translateLabel(reason), 'error')
+      return { status: 'conflict', reason, fileId: linkedId, contextKey }
+    }
+
+    const { document, history, historyIndex, cloudFileId, cloudLink } = state
+    const generation = documentGeneration
+    const token = beginCloudStatus('saving')
+    try {
+      const data = encodeDocument(document)
+      const title = document.metadata.title || 'Untitled'
+      // Sent only if the credentials still map to contextKey, so the link matches the account written to.
+      // Updates are conditional on the version this drawing last saw (If-Match), when one is known.
+      const entry = linkedId
+        ? await updateFile(linkedId, data, config, contextKey, cloudLink?.etag ?? null)
+        : await uploadFile(`${title}${asCopy ? ' (copy)' : ''}.crow`, data, config, contextKey)
+
+      const latest = get()
+      let reason = ''
+      if (getCloudContextKey() !== contextKey)
+        reason = 'The cloud account or server changed during the save. The upload was not linked to this drawing.'
+      else if (
+        generation !== documentGeneration ||
+        latest.document.id !== document.id ||
+        latest.cloudFileId !== cloudFileId ||
+        latest.cloudLink !== cloudLink
+      )
+        reason = 'Another drawing was opened during the cloud save. The upload was not linked to it.'
+      if (reason) {
+        endCloudStatus(token, 'idle')
+        if (!auto) addToast(translateLabel(reason), 'info')
+        return { status: 'stale', reason, entry, contextKey }
+      }
+
+      // Edits made while uploading stay dirty; the link still lets the next save update this file.
+      const upToDate =
+        latest.document === document && latest.history === history && latest.historyIndex === historyIndex
+      // The cloud now holds exactly the bytes sent, so the response's tag is the next If-Match.
+      const fileId = linkedId ?? entry.id
+      retainCloudContext(contextKey)
+      const link: CloudLink = { fileId, contextKey, documentId: document.id, etag: entryTag(entry) }
+      set({
+        cloudFileId: fileId,
+        cloudLink: link,
+        ...(upToDate ? { isDirty: false } : {}),
+      })
+      endCloudStatus(token, 'idle')
+      return { status: 'saved', entry, created: !linkedId, upToDate, contextKey }
+    } catch (err) {
+      // The cloud file changed since our version: nothing was written. Keep the drawing and
+      // its edits, stop further updates to that file, and let the user choose (copy or re-open).
+      if (linkedId && isCloudConflict(err)) {
+        const latest = get()
+        if (
+          getCloudContextKey() === contextKey &&
+          generation === documentGeneration &&
+          latest.cloudFileId === cloudFileId &&
+          latest.cloudLink === cloudLink
+        )
+          set({ cloudLink: { ...cloudLink!, conflict: true } })
+        const reason = CLOUD_CONFLICT_MESSAGE
+        endCloudStatus(token, 'error')
+        // Not quiet even for auto-save: background saves to this file have stopped.
+        addToast(translateLabel(reason), 'error')
+        return { status: 'conflict', reason, fileId: linkedId, contextKey }
+      }
+      // The linked file was deleted or access to it was revoked. Unlink it so the panel stops
+      // offering "Update" and auto-save stops; never fall back to creating a file here.
+      // 401 (credentials) and other failures keep the link: the file itself may be fine.
+      const latest = get()
+      if (
+        linkedId &&
+        err instanceof CloudRequestError &&
+        (err.status === 403 || err.status === 404 || err.status === 410) &&
+        getCloudContextKey() === contextKey &&
+        generation === documentGeneration &&
+        latest.cloudFileId === cloudFileId &&
+        latest.cloudLink === cloudLink
+      ) {
+        retainCloudContext(null)
+        set({ cloudFileId: null, cloudLink: null })
+        const notice =
+          'The cloud file was deleted or you no longer have access to it. This drawing was unlinked. Use Save to Cloud to save a new copy.'
+        // Not quiet even for auto-save: the user must learn their background saves stopped.
+        return failCloud(
+          token,
+          'Failed to save to cloud:',
+          new Error(`${err.message}. ${translateLabel(notice)}`),
+          false,
+        )
+      }
+      return failCloud(token, 'Failed to save to cloud:', err, auto)
+    }
+  }
+
   /**
    * Apply a mutation to `document` via Immer, record patches for undo/redo.
    */
@@ -994,6 +1246,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // Cloud storage
     cloudFileId: null,
+    cloudLink: null,
     cloudSyncStatus: 'idle',
 
     // Collaboration
@@ -2832,52 +3085,109 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
     // ── Cloud storage ──
 
-    async saveToCloud() {
-      const state = get()
-      set({ cloudSyncStatus: 'saving' })
-      try {
-        const { encodeDocument } = require('@/io/file-format') as typeof import('@/io/file-format')
-        const data = encodeDocument(state.document)
-        const name = state.document.metadata.title || 'Untitled'
-        const { uploadFile, updateFile } = require('@/cloud/cloud-client') as typeof import('@/cloud/cloud-client')
-        if (state.cloudFileId) {
-          await updateFile(state.cloudFileId, data)
-        } else {
-          const entry = await uploadFile(`${name}.crow`, data)
-          set({ cloudFileId: entry.id })
+    saveToCloud(options = {}) {
+      // Serialize saves so a second save sees the file the first one created (no duplicate
+      // uploads) and PUT responses can't land out of order.
+      const context = getCloudContextKey()
+      const generation = documentGeneration
+      const fileId = get().cloudFileId
+      const execute = (): CloudSaveResult | Promise<CloudSaveResult> => {
+        if (
+          generation !== documentGeneration ||
+          context !== getCloudContextKey() ||
+          (fileId && get().cloudFileId !== fileId)
+        ) {
+          const reason = 'The drawing or account changed before the queued save could start.'
+          if (!options.auto) addToast(translateLabel(reason), 'error')
+          return { status: 'skipped', reason }
         }
-        set({ cloudSyncStatus: 'idle', isDirty: false })
-      } catch (err) {
-        console.error('Cloud save failed:', err)
-        set({ cloudSyncStatus: 'error' })
+        return runCloudSave(options)
       }
+      const run = cloudSaveQueue.then(execute, execute)
+      cloudSaveQueue = run
+      return run
     },
 
-    async openFromCloud(fileId: string) {
-      set({ cloudSyncStatus: 'loading' })
-      try {
-        const { downloadFile } = require('@/cloud/cloud-client') as typeof import('@/cloud/cloud-client')
-        const data = await downloadFile(fileId)
-        const { decodeDocument } = require('@/io/file-format') as typeof import('@/io/file-format')
-        const doc = decodeDocument(data)
-        set({
-          document: doc,
-          history: [],
-          historyIndex: -1,
-          selection: { layerIds: [] },
-          isDirty: false,
-          filePath: null,
-          cloudFileId: fileId,
-          cloudSyncStatus: 'idle',
-        })
-      } catch (err) {
-        console.error('Cloud load failed:', err)
-        set({ cloudSyncStatus: 'error' })
+    async openFromCloud(fileId: string, { discardChanges = false, expectedContextKey }: CloudOpenOptions = {}) {
+      const skip = (reason: string): CloudOpenResult => {
+        addToast(translateLabel(reason), 'error')
+        return { status: 'skipped', reason }
       }
+      const config = getCloudConfig()
+      const contextKey = getCloudContextKey(config)
+      if (!config.serverUrl) return skip('Cloud storage is not configured.')
+      if (expectedContextKey !== undefined && expectedContextKey !== contextKey)
+        return skip('The cloud account or server changed. Refresh the file list and try again.')
+      const start = get()
+      if (start.isDirty && !discardChanges) return skip('Save or discard your changes before opening a cloud file.')
+      if (isEditingInProgress()) return skip('Finish editing before opening a cloud file.')
+
+      const seq = ++cloudOpenSeq
+      const token = beginCloudStatus('loading')
+      let data: ArrayBuffer
+      let etag: string | null
+      try {
+        // The tag comes from the same response as the bytes, so it names exactly this version.
+        ;({ data, etag } = await downloadFileVersion(fileId, config, contextKey))
+      } catch (err) {
+        if (seq !== cloudOpenSeq) return { status: 'stale', reason: 'A newer cloud file request replaced this one.' }
+        return failCloud(token, 'Failed to open cloud file:', err, false)
+      }
+
+      // Only replace the drawing the user agreed to replace, for the account that sent it.
+      const latest = get()
+      let reason = ''
+      if (seq !== cloudOpenSeq) reason = 'A newer cloud file request replaced this one.'
+      else if (getCloudContextKey() !== contextKey)
+        reason = 'The cloud account or server changed while the file was loading.'
+      else if (
+        latest.document !== start.document ||
+        latest.history !== start.history ||
+        latest.historyIndex !== start.historyIndex ||
+        (latest.isDirty && !start.isDirty) ||
+        latest.readOnlyMode !== start.readOnlyMode ||
+        latest.collabProvider !== start.collabProvider ||
+        isEditingInProgress()
+      )
+        reason = 'The drawing changed while the cloud file was loading. Your changes were kept.'
+      if (reason) {
+        if (seq === cloudOpenSeq) {
+          endCloudStatus(token, 'idle')
+          addToast(translateLabel(reason), 'info')
+        }
+        return { status: 'stale', reason }
+      }
+
+      let doc: DesignDocument
+      try {
+        doc = decodeDocument(data)
+      } catch (err) {
+        return failCloud(token, 'Failed to open cloud file:', err, false)
+      }
+      retainCloudContext(contextKey)
+      set({
+        document: doc,
+        history: [],
+        historyIndex: -1,
+        selection: { layerIds: [] },
+        isDirty: false,
+        filePath: null,
+        cloudFileId: fileId,
+        cloudLink: { fileId, contextKey, documentId: doc.id, etag },
+        activeTabId: 'overview',
+        tabViewports: {},
+      })
+      endCloudStatus(token, 'idle')
+      loadDocumentFonts(doc)
+      return { status: 'loaded', documentId: doc.id }
     },
 
     setCloudFileId(id: string | null) {
-      set({ cloudFileId: id })
+      retainCloudContext(id ? getCloudContextKey() : null)
+      set({
+        cloudFileId: id,
+        cloudLink: id ? { fileId: id, contextKey: getCloudContextKey(), documentId: get().document.id } : null,
+      })
     },
 
     // ── Sharing ──
@@ -2914,6 +3224,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         isEraserDrawing()
       )
         throw new Error('The drawing changed. Finish editing and try again.')
+      const { cloudFileId, cloudLink } = current
       const doc = decodeDocument(bytes)
       set({
         document: doc,
@@ -2923,6 +3234,9 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         isDirty: true,
         activeTabId: 'overview',
         tabViewports: {},
+        // decodeDocument dropped the cloud link; an older version of the same drawing keeps it
+        // (getActiveCloudFileId still checks the document id and account).
+        ...(doc.id === current.document.id ? { cloudFileId, cloudLink } : {}),
       })
       loadDocumentFonts(doc)
     },
@@ -3941,3 +4255,16 @@ function cancelDocumentInteractions() {
 }
 
 beforeDocumentReplacement.add(cancelDocumentInteractions)
+
+// Every whole-drawing replacement (local open, import, new, share/embed load, cloud open)
+// runs prepareDocumentReplacement, directly or via decodeDocument. Drop the cloud link there
+// so no opener has to remember to: a local copy with the same document id must not inherit
+// the link and get auto-saved over the cloud file. openFromCloud and version restore set it again.
+function dropCloudLink() {
+  retainCloudContext(null)
+  documentGeneration++
+  const { cloudFileId, cloudLink } = useEditorStore.getState()
+  if (cloudFileId !== null || cloudLink !== null) useEditorStore.setState({ cloudFileId: null, cloudLink: null })
+}
+
+beforeDocumentReplacement.add(dropCloudLink)
