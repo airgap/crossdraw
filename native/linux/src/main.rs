@@ -8,6 +8,7 @@ mod formats;
 mod frames;
 mod geometry;
 mod lasso;
+mod layer_copy;
 mod layers;
 mod lettering;
 mod mask;
@@ -66,6 +67,8 @@ enum FileAction {
     Open,
     OpenLettering,
     SaveLettering,
+    OpenLayers,
+    SaveLayers,
     OpenMask,
     SaveMask,
     Write(Format),
@@ -109,6 +112,7 @@ struct Editor {
     layers: layers::Layers,
     lettering: Signal<Option<Rc<lettering::Session>>>,
     mask: Signal<Option<Rc<mask::Session>>>,
+    layer_copy: Signal<Option<Rc<layer_copy::Session>>>,
     clipboard: clipboard::Images,
     preferences: preferences::Preferences,
     geometry: geometry::Geometry,
@@ -180,6 +184,7 @@ impl Editor {
             layers: layers::Layers::new(&drawing),
             lettering: signal(None),
             mask: signal(None),
+            layer_copy: signal(None),
             clipboard: clipboard::Images::default(),
             preferences: preferences::Preferences::new(dir),
             geometry: geometry::Geometry::new(),
@@ -222,7 +227,9 @@ impl Editor {
     }
 
     fn editing_copy(&self) -> bool {
-        self.lettering.peek().is_some() || self.mask.peek().is_some()
+        self.lettering.peek().is_some()
+            || self.mask.peek().is_some()
+            || self.layer_copy.peek().is_some()
     }
 
     fn sample(&self, source: Input, p: Point, pressure: f32, start: bool) {
@@ -498,6 +505,10 @@ impl Editor {
             self.leave_lettering(false);
             return false;
         }
+        if self.layer_copy.peek().is_some() {
+            self.leave_layers(false);
+            return false;
+        }
         if self.mask.peek().is_some() {
             self.leave_mask(false);
             return false;
@@ -556,6 +567,8 @@ impl Editor {
         }
         if self.lettering.peek().is_some() != (action == FileAction::SaveLettering)
             || self.mask.peek().is_some() != (action == FileAction::SaveMask)
+            || self.layer_copy.peek().is_some() != (action == FileAction::SaveLayers)
+            || self.layer_copy.peek().is_some_and(|s| !s.can_save())
         {
             return;
         }
@@ -573,6 +586,8 @@ impl Editor {
             FileAction::Open => tr!("Open"),
             FileAction::OpenLettering => tr!("Open lettering"),
             FileAction::SaveLettering => tr!("Save lettering"),
+            FileAction::OpenLayers => tr!("Open layers"),
+            FileAction::SaveLayers => tr!("Save layers"),
             FileAction::OpenMask => tr!("Open masks"),
             FileAction::SaveMask => tr!("Save mask"),
             FileAction::Write(Format::Crow) => tr!("Save"),
@@ -585,6 +600,8 @@ impl Editor {
             let message = match action {
                 FileAction::OpenLettering => return self.start_lettering(&path),
                 FileAction::SaveLettering => return self.save_lettering(&path),
+                FileAction::OpenLayers => return self.start_layers(&path),
+                FileAction::SaveLayers => return self.save_layers(&path),
                 FileAction::OpenMask => return self.start_mask(&path),
                 FileAction::SaveMask => return self.save_mask(&path),
                 FileAction::Open => {
@@ -819,6 +836,31 @@ impl Widget for Shortcuts {
             return false;
         }
         let m = e.modifiers;
+        if let Some(session) = self.editor.layer_copy.peek() {
+            if self.editor.busy.peek() || m.alt || m.logo {
+                return false;
+            }
+            match e.key {
+                Key::Named(NamedKey::Escape) if !e.repeat => self.editor.leave_layers(false),
+                Key::Char('z' | 'Z' | 'y' | 'Y')
+                    if m.ctrl && focus != accesskit::Role::TextInput =>
+                {
+                    session.history(m.shift || matches!(e.key, Key::Char('y' | 'Y')))
+                }
+                Key::Char('s' | 'S') if m.ctrl && !e.repeat => {
+                    if session.pending() {
+                        self.editor
+                            .message
+                            .set(tr!("Finish or reset the opacity input before saving").into());
+                    } else {
+                        self.editor
+                            .choose(FileAction::SaveLayers, false, &*self.choose)
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
         if let Some(session) = self.editor.mask.peek() {
             if self.editor.busy.peek() || m.alt || m.logo {
                 return false;
@@ -1107,11 +1149,19 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         move || {
             let lettering = editor.lettering.get();
             let mask = editor.mask.get();
+            let layers = editor.layer_copy.get();
             // Each view owns its shortcuts, focus and native input fields.
-            vec![gravitas_ui::reactive::untrack(|| match (lettering, mask) {
-                (Some(session), _) => lettering::panel(editor.clone(), session, choose.clone()),
-                (_, Some(session)) => mask::panel(editor.clone(), session, choose.clone()),
-                _ => drawing_view(editor.clone(), choose.clone(), quit.clone()),
+            vec![gravitas_ui::reactive::untrack(|| {
+                match (lettering, mask, layers) {
+                    (Some(session), _, _) => {
+                        lettering::panel(editor.clone(), session, choose.clone())
+                    }
+                    (_, Some(session), _) => mask::panel(editor.clone(), session, choose.clone()),
+                    (_, _, Some(session)) => {
+                        layer_copy::panel(editor.clone(), session, choose.clone())
+                    }
+                    _ => drawing_view(editor.clone(), choose.clone(), quit.clone()),
+                }
             })]
         }
     })
@@ -1285,6 +1335,10 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                     MenuItem::new(tr!("Edit lettering in copy…"), lettering),
                     MenuItem::new(tr!("Edit mask in copy…"), file_button(FileAction::OpenMask)),
                     MenuItem::new(tr!("Polygon lasso"), move || lasso.start_lasso()),
+                    MenuItem::new(
+                        tr!("Edit layers in copy…"),
+                        file_button(FileAction::OpenLayers),
+                    ),
                     MenuItem::new(tr!("Hand and zoom (H)"), move || hand.toggle_hand()),
                     MenuItem::new(tr!("Workspace"), move || docking.open_workspace()),
                 ],
@@ -1606,11 +1660,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 FileAction::OpenLettering
                 | FileAction::OpenMask
+                | FileAction::OpenLayers
+                | FileAction::SaveLayers
                 | FileAction::SaveLettering
                 | FileAction::SaveMask => (
                     match action {
                         FileAction::SaveLettering => tr!("Save lettering in a new Crossdraw copy"),
                         FileAction::SaveMask => tr!("Save a mask in a new Crossdraw copy"),
+                        FileAction::SaveLayers => tr!("Save layers in a new Crossdraw copy"),
                         _ => tr!("Choose an uncompressed Crossdraw v3 file"),
                     },
                     FileFilter {
@@ -1632,7 +1689,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window.get().expect("mounted window");
             let portal = FileChooser::session();
             match action {
-                FileAction::Open | FileAction::OpenLettering | FileAction::OpenMask => {
+                FileAction::Open
+                | FileAction::OpenLettering
+                | FileAction::OpenMask
+                | FileAction::OpenLayers => {
                     let options = OpenOptions {
                         title: title.into(),
                         filters,
@@ -1654,11 +1714,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         portal.open(&ui.loop_handle(), options, receive);
                     }
                 }
-                FileAction::Write(_) | FileAction::SaveLettering | FileAction::SaveMask => {
+                FileAction::Write(_)
+                | FileAction::SaveLettering
+                | FileAction::SaveMask
+                | FileAction::SaveLayers => {
                     let options = SaveOptions {
                         title: title.into(),
                         current_name: Some(if let FileAction::Write(format) = action {
                             format!("Drawing.{}", format.extension())
+                        } else if action == FileAction::SaveLayers {
+                            "Layers.crow".into()
                         } else if action == FileAction::SaveMask {
                             "Mask.crow".into()
                         } else {

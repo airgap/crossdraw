@@ -1,0 +1,377 @@
+use super::*;
+use crossdraw_engine::{LayerVisibility, VisibilityLayerInfo};
+
+pub(super) struct Session {
+    file: String,
+    layers: Vec<VisibilityLayerInfo>,
+    copy: RefCell<LayerVisibility>,
+    index: Signal<usize>,
+    revision: Signal<u64>,
+    opacity: Signal<String>,
+    jump: Signal<String>,
+    confirm: Signal<bool>,
+    focus_toggle: Signal<bool>,
+    message: Signal<String>,
+}
+
+impl PartialEq for Session {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Session {
+    fn layer(&self) -> &VisibilityLayerInfo {
+        &self.layers[self.index.peek()]
+    }
+
+    fn description(&self) -> String {
+        let i = self.index.get();
+        let layer = &self.layers[i];
+        let mut names = vec![layer.board_name.as_str()];
+        for depth in 1..=layer.path.len() {
+            if let Some(parent) = self.layers[..=i]
+                .iter()
+                .rev()
+                .find(|l| l.board_id == layer.board_id && l.path == layer.path[..depth])
+            {
+                names.push(if parent.name.trim().is_empty() {
+                    tr!("Unnamed layer")
+                } else {
+                    &parent.name
+                });
+            }
+        }
+        translated!(
+            "{} of {} · {}",
+            "{} de {} · {}",
+            i + 1,
+            self.layers.len(),
+            names.join(" › ")
+        )
+    }
+
+    fn visible(&self) -> bool {
+        self.revision.get();
+        let l = self.layer();
+        self.copy
+            .borrow()
+            .visible(&l.board_id, &l.path)
+            .expect("listed layer")
+    }
+
+    fn stored(&self) -> Option<f64> {
+        let l = self.layer();
+        self.copy
+            .borrow()
+            .opacity(&l.board_id, &l.path)
+            .expect("listed layer")
+            .map(|opacity| {
+                let percent = opacity * 100.;
+                // Multiplying by 100 can add a trailing digit to a short decimal.
+                let rounded = (percent * 1e12).round() / 1e12;
+                if (percent - rounded).abs() <= f64::EPSILON * percent.abs() {
+                    rounded
+                } else {
+                    percent
+                }
+            })
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.revision.get();
+        self.stored()
+            .is_some_and(|value| self.opacity.get() != value.to_string())
+    }
+
+    pub(super) fn can_save(&self) -> bool {
+        !self.pending() && self.copy.borrow().is_modified()
+    }
+
+    fn reset_input(&self) {
+        if let Some(value) = self.stored() {
+            self.opacity.set(value.to_string());
+        }
+        self.confirm.set(false);
+        self.focus_toggle.set(false);
+        self.focus_toggle.set(true);
+    }
+
+    fn selected(&self, i: usize) {
+        self.index.set(i);
+        self.jump.set((i + 1).to_string());
+        self.reset_input();
+        self.revision.update(|r| r + 1);
+        self.message.set(if self.copy.borrow().is_modified() {
+            tr!("Unsaved layer changes").into()
+        } else {
+            tr!("Layers match the original").into()
+        });
+    }
+
+    fn step(&self, offset: isize) {
+        if let Some(index) = self.index.peek().checked_add_signed(offset)
+            && index < self.layers.len()
+        {
+            self.selected(index);
+        }
+    }
+
+    fn go(&self) {
+        let n = self.jump.peek().trim().parse::<usize>();
+        match n {
+            Ok(index) if index > 0 && index <= self.layers.len() => self.selected(index - 1),
+            _ => self
+                .message
+                .set(tr!("Choose a layer number in the displayed range").into()),
+        }
+    }
+
+    fn edit(&self, result: Result<bool, String>) {
+        match result {
+            Ok(_) => self.selected(self.index.peek()),
+            Err(error) => self.message.set(error),
+        }
+    }
+
+    fn toggle(&self) {
+        let l = self.layer();
+        let show = !self.visible();
+        let result = self
+            .copy
+            .borrow_mut()
+            .set_visible(&l.board_id, &l.path, show);
+        self.edit(result);
+    }
+
+    fn apply(&self) {
+        if !self.pending() {
+            return;
+        }
+        let text = self.opacity.peek().trim().replace(',', ".");
+        let Some(value) = text.parse::<f64>().ok().filter(|v| {
+            (0.0..=100.0).contains(v) && text.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        }) else {
+            self.message
+                .set(tr!("Enter an opacity from 0 to 100").into());
+            return;
+        };
+        // Changing only whitespace or the decimal separator must preserve the exact source number.
+        if self.stored() == Some(value) {
+            self.selected(self.index.peek());
+            return;
+        }
+        let l = self.layer();
+        let result = self
+            .copy
+            .borrow_mut()
+            .set_opacity(&l.board_id, &l.path, value / 100.);
+        self.edit(result);
+    }
+
+    pub(super) fn history(&self, redo: bool) {
+        if self.pending() {
+            return;
+        }
+        let mut doc = self.copy.borrow_mut();
+        let Some(layer) = doc.history_target(redo) else {
+            return;
+        };
+        let index = self
+            .layers
+            .iter()
+            .position(|l| l.board_id == layer.board_id && l.path == layer.path)
+            .expect("history target belongs to the static layer list");
+        if redo {
+            doc.redo();
+        } else {
+            doc.undo();
+        }
+        drop(doc);
+        self.selected(index);
+    }
+}
+
+impl Editor {
+    pub(super) fn start_layers(&self, path: &Path) -> Result<String, String> {
+        let copy = LayerVisibility::open(&read_project(path)?)?;
+        let layers = copy.layers();
+        if layers.is_empty() {
+            return Err(tr!("No editable layers on static boards").into());
+        }
+        let s = Rc::new(Session {
+            file: path
+                .file_name()
+                .expect("regular file")
+                .to_string_lossy()
+                .into_owned(),
+            layers,
+            copy: RefCell::new(copy),
+            index: signal(0),
+            revision: signal(0),
+            opacity: signal(String::new()),
+            jump: signal("1".to_owned()),
+            confirm: signal(false),
+            focus_toggle: signal(false),
+            message: self.message.clone(),
+        });
+        s.reset_input();
+        self.paper.set(Rect::default());
+        self.layer_copy.set(Some(s));
+        Ok(tr!("The original file and your open drawing stay unchanged.").into())
+    }
+
+    pub(super) fn leave_layers(&self, button: bool) {
+        if self.busy.peek() {
+            self.message.set(tr!("Finish the file dialog first").into());
+            return;
+        }
+        let s = self.layer_copy.peek().expect("layer copy view");
+        if s.pending() {
+            s.reset_input();
+            self.message.set(tr!("Opacity input reset").into());
+            return;
+        }
+        if s.copy.borrow().is_modified() && !(button && s.confirm.peek()) {
+            s.confirm.set(true);
+            self.message
+                .set(tr!("Save a copy or choose Discard & Return to lose this change.").into());
+            return;
+        }
+        self.layer_copy.set(None);
+        self.focus_paper.set(true);
+        self.notice(tr!("Returned to drawing"));
+    }
+
+    pub(super) fn save_layers(&self, path: &Path) -> Result<String, String> {
+        let s = self
+            .layer_copy
+            .peek()
+            .ok_or(tr!("Open a layer source first"))?;
+        if !s.can_save() {
+            return Err(tr!("Apply a layer change before saving").into());
+        }
+        save_project_copy(path, || s.copy.borrow().save())?;
+        self.layer_copy.set(None);
+        self.focus_paper.set(true);
+        Ok(tr!("Layer copy saved and verified").into())
+    }
+}
+
+pub(super) fn panel(
+    editor: Rc<Editor>,
+    session: Rc<Session>,
+    choose: Rc<dyn Fn(FileAction)>,
+) -> Element {
+    let blocked = |check: fn(&Session) -> bool| {
+        let s = session.clone();
+        let busy = editor.busy.clone();
+        Prop::compute(move || busy.get() || s.pending() || check(&s))
+    };
+    let wrap = |s: &mut taffy::Style| {
+        s.gap = taffy::Size::length(6.);
+        s.flex_wrap = taffy::FlexWrap::Wrap;
+        s.align_items = taffy::AlignItems::CENTER;
+    };
+    let info = session.clone();
+    let prev = session.clone();
+    let next = session.clone();
+    let go = session.clone();
+    let jump_busy = editor.busy.clone();
+    let submit = session.clone();
+    let flip = session.clone();
+    let flip_busy = editor.busy.clone();
+    let toggle = dynamic(move || {
+        let label = flip.clone();
+        let act = flip.clone();
+        let pending = flip.clone();
+        let busy = flip_busy.clone();
+        let control = button(Prop::compute(move || {
+            if label.visible() {
+                tr!("Hide layer")
+            } else {
+                tr!("Show layer")
+            }
+            .to_string()
+        }))
+        .disabled(Prop::compute(move || busy.get() || pending.pending()))
+        .on_click(move || act.toggle())
+        .into_element();
+        vec![if flip_busy.get() {
+            control
+        } else {
+            control.autofocus().focus_when(flip.focus_toggle.clone())
+        }]
+    });
+    let current = session.clone();
+    let opacity_busy = editor.busy.clone();
+    let opacity = dynamic(move || {
+        current.index.get();
+        if current.stored().is_none() {
+            return vec![Spoken(label(tr!("No editable opacity on this layer"))).into_element()];
+        }
+        if opacity_busy.get() {
+            return vec![];
+        }
+        let submit = current.clone();
+        let apply = current.clone();
+        let enabled = current.clone();
+        let reset = current.clone();
+        let changed = current.clone();
+        vec![
+            row((
+                label(tr!("Opacity (%)")),
+                text_field(current.opacity.clone())
+                    .label(tr!("Layer opacity (%)"))
+                    .on_submit(move |_| submit.apply())
+                    .into_element()
+                    .style(|s| s.size.width = taffy::Dimension::length(119.)),
+                button(tr!("Apply opacity"))
+                    .disabled(Prop::compute(move || !enabled.pending()))
+                    .on_click(move || apply.apply()),
+                button(tr!("Reset input"))
+                    .disabled(Prop::compute(move || !changed.pending()))
+                    .on_click(move || {
+                        reset.reset_input();
+                        reset.message.set(tr!("Opacity input reset").into());
+                    }),
+            ))
+            .style(wrap)
+            .into_element(),
+        ]
+    });
+    let undo = session.clone();
+    let redo = session.clone();
+    let save = editor.clone();
+    let back = editor.clone();
+    let caption = session.clone();
+    let message = editor.message.clone();
+    column((
+        Spoken(label(translated!("Edit layers in copy · {}", "Editar capas en copia · {}", session.file)).single_line(true)),
+        Spoken(label(tr!("Static layers only. No preview or crash recovery. Your source file stays unchanged.")).small()),
+        Spoken(label(Prop::compute(move || info.description())).single_line(true).live(accesskit::Live::Polite)),
+        row((
+            button(tr!("Previous layer")).disabled(blocked(|s| s.index.get()==0)).on_click(move || prev.step(-1)),
+            button(tr!("Next layer")).disabled(blocked(|s| s.index.get()+1==s.layers.len())).on_click(move || next.step(1)),
+            text_field(session.jump.clone()).label(tr!("Layer number")).on_submit(move |_| if !jump_busy.peek() && !submit.pending() { submit.go(); })
+                .into_element().style(|s| s.size.width=taffy::Dimension::length(72.)),
+            button(tr!("Go")).disabled(blocked(|_| false)).on_click(move || go.go()),
+            toggle,
+        )).style(wrap),
+        opacity,
+        row((
+            button(tr!("Undo")).disabled(blocked(|s| !s.copy.borrow().can_undo())).on_click(move || undo.history(false)),
+            button(tr!("Redo")).disabled(blocked(|s| !s.copy.borrow().can_redo())).on_click(move || redo.history(true)),
+            button(tr!("Save Copy…")).disabled(blocked(|s| !s.copy.borrow().is_modified())).on_click(move || save.choose(FileAction::SaveLayers,true,&*choose)),
+            button(Prop::compute(move || {
+                if caption.confirm.get() && !caption.pending() { tr!("Discard & Return") } else { tr!("Back to drawing") }.to_string()
+            })).disabled(blocked(|_| false)).on_click(move || back.leave_layers(true)),
+        )).style(wrap),
+        Spoken(label(Prop::compute(move || message.get())).small().single_line(true).live(accesskit::Live::Polite)),
+    )).style(|s| {
+        s.padding=taffy::Rect::length(12.);
+        s.gap=taffy::Size::length(6.);
+        s.min_size=taffy::Size::length(0.);
+        s.flex_grow=1.;
+    }).into_element()
+}

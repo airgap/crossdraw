@@ -2888,3 +2888,206 @@ fn lasso_actions_need_three_points_on_visible_unlocked_paint_and_keys_follow_foc
     assert_eq!(e.drawing.borrow().revision(), revision);
     assert_eq!(e.drawing.borrow().layer_count(), 3);
 }
+
+#[test]
+fn nested_layers_history_follows_the_affected_layer_and_keeps_the_active_draft() {
+    let (dir, e) = test_editor(overlap());
+    e.checkpoint(None);
+    let original = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+    let revision = e.drawing.borrow().revision();
+    let history = e.drawing.borrow().undo_len();
+    let draft = || std::fs::read(dir.path().join("draft-b")).unwrap();
+    let before = draft();
+    let source = dir.path().join("source.crow");
+    std::fs::write(&source, MASKS).unwrap();
+    let (mut h, request) = file_view(&e);
+    tool(&mut h, 9);
+    assert!(request.take() == Some(FileAction::OpenLayers));
+    e.chosen(FileAction::OpenLayers, Ok(Some(source.clone())));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Hide layer"));
+    for name in [
+        "Previous layer",
+        "Apply opacity",
+        "Reset input",
+        "Undo",
+        "Redo",
+        "Save Copy…",
+    ] {
+        assert!(disabled(&mut h, name), "{name}");
+    }
+    click(&mut h, "Hide layer");
+    click(&mut h, "Next layer");
+    let selected = |h: &mut Harness, title: &str| {
+        let node = h
+            .access_tree()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.label() == Some(title))
+            .expect(title)
+            .1;
+        assert_eq!(node.value(), Some(title));
+        assert_eq!(node.live(), Some(accesskit::Live::Polite));
+    };
+    selected(&mut h, "2 of 3 · Cover › Panel › Ink 2");
+    assert!(shown(&mut h, "Hide layer"));
+    replace_field(&mut h, "Layer opacity (%)", "37,5");
+    assert!(disabled(&mut h, "Save Copy…"));
+    assert!(disabled(&mut h, "Next layer"));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take().is_none());
+    h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Hide layer"));
+    assert!(!disabled(&mut h, "Save Copy…"));
+    replace_field(&mut h, "Layer number", "3");
+    click(&mut h, "Go");
+    selected(&mut h, "3 of 3 · Page › Ink");
+    assert!(disabled(&mut h, "Next layer"));
+    click(&mut h, "Hide layer");
+    click(&mut h, "Previous layer");
+    ctrl(&mut h, Key::Char('z'));
+    selected(&mut h, "3 of 3 · Page › Ink");
+    assert!(shown(&mut h, "Hide layer"));
+    ctrl(&mut h, Key::Char('z'));
+    selected(&mut h, "2 of 3 · Cover › Panel › Ink 2");
+    click(&mut h, "Undo");
+    selected(&mut h, "1 of 3 · Cover › Panel");
+    assert!(disabled(&mut h, "Save Copy…"));
+    assert!(disabled(&mut h, "Undo"));
+    click(&mut h, "Redo");
+    assert!(shown(&mut h, "Show layer"));
+    ctrl(&mut h, Key::Char('y'));
+    selected(&mut h, "2 of 3 · Cover › Panel › Ink 2");
+    ctrl(&mut h, Key::Char('y'));
+    selected(&mut h, "3 of 3 · Page › Ink");
+    assert!(disabled(&mut h, "Redo"));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveLayers));
+    assert!(!e.close(false));
+    for name in [
+        "Show layer",
+        "Next layer",
+        "Undo",
+        "Back to drawing",
+        "Save Copy…",
+    ] {
+        assert!(disabled(&mut h, name), "{name}");
+    }
+    e.chosen(FileAction::SaveLayers, Ok(None));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Show layer"));
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveLayers));
+    e.chosen(FileAction::SaveLayers, Ok(Some(source.clone())));
+    h.frame();
+    assert!(e.layer_copy.peek().is_some());
+    assert!(std::fs::read(&source).unwrap() == MASKS);
+    let dest = dir.path().join("copy.crow");
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveLayers));
+    e.chosen(FileAction::SaveLayers, Ok(Some(dest.clone())));
+    h.frame();
+    assert!(e.layer_copy.peek().is_none());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    let bytes = std::fs::read(dest).unwrap();
+    let copy = crossdraw_engine::LayerVisibility::open(&bytes).unwrap();
+    let layers = copy.layers();
+    assert_eq!(
+        layers.iter().map(|l| l.visible).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert_eq!(
+        layers
+            .iter()
+            .map(|l| copy.opacity(&l.board_id, &l.path).unwrap())
+            .collect::<Vec<_>>(),
+        [Some(1.), Some(0.375), Some(1.)]
+    );
+    assert_eq!(
+        crossdraw_engine::list_mask_layers(&bytes).unwrap(),
+        crossdraw_engine::list_mask_layers(MASKS).unwrap()
+    );
+    assert!(e.drawing.borrow().matches_project(&original));
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert_eq!(e.drawing.borrow().undo_len(), history);
+    assert!(e.dirty.get());
+    assert!(std::fs::read(source).unwrap() == MASKS && draft() == before);
+}
+
+#[test]
+fn layer_copy_requires_valid_static_targets_and_explicit_discard() {
+    let (dir, e) = test_editor(overlap());
+    let source = dir.path().join("source.crow");
+    let (mut h, request) = file_view(&e);
+    let open = |data: &[u8]| {
+        std::fs::write(&source, data).unwrap();
+        e.chosen(FileAction::OpenLayers, Ok(Some(source.clone())));
+    };
+    for data in [
+        &b"bad"[..],
+        include_bytes!("../../../fixtures/animation.crow"),
+    ] {
+        open(data);
+        h.frame();
+        assert!(e.layer_copy.peek().is_none());
+    }
+    let mut absent = MASKS.to_vec();
+    let first = absent.windows(7).position(|w| w == b"opacity").unwrap();
+    absent[first] = b'X';
+    open(&absent);
+    h.frame();
+    assert!(!shown(&mut h, "Apply opacity"));
+    click(&mut h, "Hide layer");
+    click(&mut h, "Next layer");
+    assert!(shown(&mut h, "Apply opacity"));
+    replace_field(&mut h, "Layer number", "0");
+    click(&mut h, "Go");
+    assert!(e.message.peek().contains("range"));
+    for value in ["101", "NaN", "-1", "1,2.3"] {
+        replace_field(&mut h, "Layer opacity (%)", value);
+        click(&mut h, "Apply opacity");
+        assert!(e.message.peek().contains("0 to 100"));
+        assert!(disabled(&mut h, "Save Copy…"));
+        assert!(disabled(&mut h, "Undo"));
+        ctrl(&mut h, Key::Char('s'));
+        assert!(request.take().is_none());
+        esc(&mut h);
+        assert!(!disabled(&mut h, "Save Copy…"));
+    }
+    esc(&mut h);
+    assert!(shown(&mut h, "Discard & Return"));
+    click(&mut h, "Hide layer");
+    assert!(shown(&mut h, "Back to drawing"));
+    assert!(!e.close(false));
+    h.frame();
+    esc(&mut h);
+    assert!(e.layer_copy.peek().is_some());
+    click(&mut h, "Discard & Return");
+    assert!(e.layer_copy.peek().is_none());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert!(std::fs::read(source).unwrap() == absent);
+}
+
+#[test]
+fn layer_opacity_reformatted_as_the_same_percentage_preserves_its_exact_value() {
+    let (dir, e) = test_editor(overlap());
+    let mut fractional = crossdraw_engine::LayerVisibility::open(MASKS).unwrap();
+    let l = &fractional.layers()[0];
+    fractional.set_opacity(&l.board_id, &l.path, 0.007).unwrap();
+    let source = dir.path().join("fractional.crow");
+    let original = fractional.save().unwrap();
+    std::fs::write(&source, &original).unwrap();
+    let (mut h, request) = file_view(&e);
+    e.chosen(FileAction::OpenLayers, Ok(Some(source.clone())));
+    h.frame();
+    replace_field(&mut h, "Layer opacity (%)", "0,700");
+    click(&mut h, "Apply opacity");
+    assert!(disabled(&mut h, "Undo"));
+    assert!(disabled(&mut h, "Save Copy…"));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take().is_none());
+    click(&mut h, "Back to drawing");
+    assert!(e.layer_copy.peek().is_none());
+    assert!(std::fs::read(source).unwrap() == original);
+}
