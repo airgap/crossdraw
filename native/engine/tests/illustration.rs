@@ -1,5 +1,7 @@
 use crossdraw_color::Image;
-use crossdraw_engine::illustration::{export_svg, pdf::comic_pdf, render, sketch};
+use crossdraw_engine::illustration::{
+    export_svg, pdf::comic_pdf, render, render_transparent, sketch,
+};
 use crossdraw_engine::{Blend, Drawing};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -103,6 +105,12 @@ fn translated_panel_mask_clips_the_group_before_opacity() -> Result<(), String> 
     decorated["mask"]["feather"] = json!(5);
     assert!(render(&file(&document(decorated)), 0, &[], &[]).is_err());
     let bytes = file(&document(group));
+    let alpha = Image::decode(&render_transparent(&bytes, 0, &[], &[])?)?;
+    assert_eq!(alpha.sample(2, 2), Some(&[0, 0, 0, 0][..]));
+    assert_eq!(alpha.sample(8, 3), Some(&[0, 0, 0, 0][..]));
+    assert_eq!(alpha.sample(3, 5), Some(&[0, 0, 0, 0][..]));
+    near(alpha.sample(3, 3).unwrap(), [255, 0, 0, 128]);
+    near(alpha.sample(6, 3).unwrap(), [0, 255, 0, 128]);
     let proof = Image::decode(&render(&bytes, 0, &[], &[])?)?;
     assert_eq!(proof.dimensions(), (16, 10));
     assert_eq!(proof.sample(2, 2), Some(&[255, 255, 255, 255][..]));
@@ -1202,5 +1210,24 @@ fn fractional_tap_keeps_a_renderable_round_dot() -> Result<(), String> {
     )?;
     Drawing::decode(&marked)?;
     export_svg(&marked, 0)?;
+    Ok(())
+}
+
+#[test]
+fn transparent_levels_operate_on_straight_color_and_preserve_alpha() -> Result<(), String> {
+    let mut shape = rectangle(4, 4, "#804000");
+    shape["opacity"] = json!(0.5);
+    let mut doc = document(shape);
+    doc["artboards"][0]["layers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "type":"filter","id":"levels","name":"Adjust","visible":true,"opacity":1,"locked":false,
+            "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"blendMode":"normal",
+            "filterParams":{"kind":"levels","blackPoint":32,"whitePoint":112,"gamma":1}
+        }));
+    let alpha = Image::decode(&render_transparent(&file(&doc), 0, &[], &[])?)?;
+    assert_eq!(alpha.sample(10, 2), Some(&[0, 0, 0, 0][..]));
+    near(alpha.sample(2, 2).unwrap(), [255, 102, 0, 128]);
     Ok(())
 }

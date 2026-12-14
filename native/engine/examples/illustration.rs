@@ -1,4 +1,6 @@
-use crossdraw_engine::illustration::{export_svg, pdf::comic_pdf, render, sketch};
+use crossdraw_engine::illustration::{
+    export_svg, pdf::comic_pdf, render, render_transparent, sketch,
+};
 use crossdraw_engine::{list_mask_layers, MaskCopy};
 use std::env;
 use std::ffi::OsStr;
@@ -7,6 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png \
+    | illustration transparent PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png \
     | illustration pdf PROJECT.crow PAGE[,PAGE...] REGULAR.ttf BOLD.ttf NEW.pdf \
     | illustration sketch PROJECT.crow PAGE RRGGBB DIAMETER SAMPLES.json NEW.crow \
     | illustration svg PROJECT.crow PAGE NEW.svg \
@@ -132,6 +135,15 @@ fn main() -> Result<(), String> {
         [cmd, input, out] if cmd == "upgrade" => {
             let copy = crossdraw_engine::upgrade_project(&read(input.as_ref())?)?;
             write_new(out.as_ref(), &copy)
+        }
+        [cmd, input, page, regular, bold, out] if cmd == "transparent" => {
+            let bytes = render_transparent(
+                &read(input.as_ref())?,
+                one_based(page, "Page")?,
+                &read(regular.as_ref())?,
+                &read(bold.as_ref())?,
+            )?;
+            write_new(out.as_ref(), &bytes)
         }
         [input, page, regular, bold, out] => {
             let index = one_based(page, "Page")?;

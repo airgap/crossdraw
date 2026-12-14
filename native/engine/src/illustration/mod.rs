@@ -54,6 +54,26 @@ type Origin = (f32, f32);
 /// Opaque PNG of artboard `index` at its full size, tagged with the document's sRGB or Display
 /// P3 profile. Pixel values are the document's nominal RGB, as in the browser export.
 pub fn render(bytes: &[u8], index: usize, regular: &[u8], bold: &[u8]) -> Result<Vec<u8>, String> {
+    render_page(bytes, index, regular, bold, true)
+}
+
+/// Straight-alpha PNG with the artboard paper omitted. Painted background layers remain.
+pub fn render_transparent(
+    bytes: &[u8],
+    index: usize,
+    regular: &[u8],
+    bold: &[u8],
+) -> Result<Vec<u8>, String> {
+    render_page(bytes, index, regular, bold, false)
+}
+
+fn render_page(
+    bytes: &[u8],
+    index: usize,
+    regular: &[u8],
+    bold: &[u8],
+    paper: bool,
+) -> Result<Vec<u8>, String> {
     let project = ink::project(bytes, &[index])?;
     let doc = &project.document;
     if !doc["metadata"]["iccProfile"].is_null() {
@@ -102,7 +122,9 @@ pub fn render(bytes: &[u8], index: usize, regular: &[u8], bold: &[u8]) -> Result
         .collect::<Result<_, String>>()?;
     let mut canvas = Pixmap::new(width, height).ok_or(TOO_LARGE)?;
     let [r, g, b] = rgb(&board["backgroundColor"])?;
-    canvas.fill(Color::from_rgba8(r, g, b, 255));
+    if paper {
+        canvas.fill(Color::from_rgba8(r, g, b, 255));
+    }
     let mut proof = Proof {
         width,
         height,
@@ -118,9 +140,19 @@ pub fn render(bytes: &[u8], index: usize, regular: &[u8], bold: &[u8]) -> Result
     };
     let layers = board["layers"].as_array().ok_or(UNSUPPORTED)?;
     proof.stack(&mut canvas, layers, (0., 0.), 0)?;
-    // Source-over onto an opaque background leaves every pixel opaque, so premultiplied
-    // pixels already equal the straight alpha the encoder expects.
-    Image::new(width, height, canvas.take(), profile)?.png()
+    let mut pixels = canvas.take();
+    if !paper {
+        // PNG stores straight channels. Leave fully transparent pixels canonical black.
+        for p in pixels.chunks_exact_mut(4) {
+            let a = u32::from(p[3]);
+            if a != 0 && a != 255 {
+                for c in &mut p[..3] {
+                    *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
+    Image::new(width, height, pixels, profile)?.png()
 }
 
 struct Proof<'a> {

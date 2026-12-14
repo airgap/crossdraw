@@ -2,7 +2,7 @@
 //! background. The browser CPU implementation quantizes the mask separately.
 use super::{fields, keys, offset, UNSUPPORTED};
 use serde_json::Value;
-use tiny_skia::Pixmap;
+use tiny_skia::{ColorU8, Pixmap};
 
 fn number(v: &Value, lo: f64, hi: f64) -> Result<f64, String> {
     v.as_f64()
@@ -289,15 +289,18 @@ pub(super) fn apply(target: &mut Pixmap, layer: &Value) -> Result<(), String> {
     }
     let filter = Filter::parse(&layer["filterParams"])?;
     let range = Range::parse(&layer["rangeMask"])?;
-    // The proof starts with an opaque background and only composites source-over.
-    for p in target.data_mut().chunks_exact_mut(4) {
-        let old = [p[0], p[1], p[2]];
+    // Canvas ImageData applies adjustments in straight RGB and leaves alpha unchanged.
+    for p in target.pixels_mut() {
+        if p.alpha() == 0 {
+            continue;
+        }
+        let src = p.demultiply();
+        let old = [src.red(), src.green(), src.blue()];
         let t = f64::from(range.weight(old)) / 255.;
         if t > 0. {
             let new = filter.apply(old);
-            for i in 0..3 {
-                p[i] = rounded(f64::from(old[i]) * (1. - t) + f64::from(new[i]) * t);
-            }
+            let channel = |i: usize| rounded(f64::from(old[i]) * (1. - t) + f64::from(new[i]) * t);
+            *p = ColorU8::from_rgba(channel(0), channel(1), channel(2), src.alpha()).premultiply();
         }
     }
     Ok(())

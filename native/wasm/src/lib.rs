@@ -1288,6 +1288,16 @@ pub fn proof_artboard(
     crossdraw_engine::illustration::render(file, layer_index(index)?, regular, bold)
 }
 
+#[wasm_bindgen]
+pub fn transparent_artboard(
+    file: &[u8],
+    index: &JsValue,
+    regular: &[u8],
+    bold: &[u8],
+) -> Result<Vec<u8>, String> {
+    crossdraw_engine::illustration::render_transparent(file, layer_index(index)?, regular, bold)
+}
+
 // A &[u8] parameter would let the glue copy a plain array or an oversized file before any
 // check. The engine reads a copy, so the caller's bytes stay as they were either way.
 #[wasm_bindgen]
