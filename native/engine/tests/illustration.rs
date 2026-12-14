@@ -1,5 +1,5 @@
 use crossdraw_color::Image;
-use crossdraw_engine::illustration::{export_svg, render};
+use crossdraw_engine::illustration::{export_svg, render, sketch};
 use crossdraw_engine::{Blend, Drawing};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1085,7 +1085,6 @@ fn embedded_rgba_is_proofed_after_replacement_and_undo() -> Result<(), String> {
 
 #[test]
 fn sketch_reopens_in_the_drawing_editor_with_editable_pressure() -> Result<(), String> {
-    use crossdraw_engine::illustration::sketch;
     let source = Drawing::new(96, 64)?.encode()?;
     let samples = [[10., 20., 0.0], [32., 20., 0.5], [80., 20., 1.]];
     let marked = sketch(&source, 0, 0x00aa33, 10., &samples)?;
@@ -1114,5 +1113,63 @@ fn sketch_reopens_in_the_drawing_editor_with_editable_pressure() -> Result<(), S
     );
     assert!(sketch(&source, 1, 0, 1., &samples).is_err());
     assert!(sketch(&source, 0, 0, 1., &[[1., 1., f32::NAN]]).is_err());
+    Ok(())
+}
+
+#[test]
+fn pressure_inside_symbol() -> Result<(), String> {
+    let source = Drawing::new(96, 64)?.encode()?;
+    let marked = sketch(
+        &source,
+        0,
+        0x00aa33,
+        10.,
+        &[[10., 20., 0.1], [32., 20., 0.5], [80., 20., 1.]],
+    )?;
+    let original = render(&marked, 0, &[], &[])?;
+    let mut doc: Value = rmp_serde::from_slice(&marked[16..]).unwrap();
+    let layer = doc["artboards"][0]["layers"][0].take();
+    doc["symbols"] = json!([{"id":"symbol","name":"Sample","layers":[layer]}]);
+    doc["artboards"][0]["layers"][0] = json!({"type":"symbol-instance","id":"direct","name":"test","visible":true,"locked":false,"opacity":1,"blendMode":"normal","symbolId":"symbol","transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0}});
+    let proof = render(&file(&doc), 0, &[], &[])?;
+    let mut group = doc.clone();
+    let children = group["symbols"][0]["layers"].take();
+    let outer = group["artboards"][0]["layers"][0].as_object_mut().unwrap();
+    outer.remove("symbolId");
+    outer.insert("type".into(), json!("group"));
+    outer.insert("children".into(), children);
+    let resolved = render(&file(&group), 0, &[], &[])?;
+    assert_eq!(proof, resolved);
+    assert_eq!(proof, original);
+    Ok(())
+}
+
+#[test]
+fn tiny_step_is_still_renderable() -> Result<(), String> {
+    let source = Drawing::new(96, 64)?.encode()?;
+    let marked = sketch(
+        &source,
+        0,
+        0x00aa33,
+        10.,
+        &[[10., 20., 0.1], [0., 20., 0.5], [1e-18, 20., 1.]],
+    )?;
+    Drawing::decode(&marked)?;
+    export_svg(&marked, 0)?;
+    Ok(())
+}
+
+#[test]
+fn fractional_tap_keeps_a_renderable_round_dot() -> Result<(), String> {
+    let source = Drawing::new(96, 64)?.encode()?;
+    let marked = sketch(
+        &source,
+        0,
+        0x00aa33,
+        10.,
+        &[[0., 20., 0.1], [1e-12, 20., 0.1]],
+    )?;
+    Drawing::decode(&marked)?;
+    export_svg(&marked, 0)?;
     Ok(())
 }

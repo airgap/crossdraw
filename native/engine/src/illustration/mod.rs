@@ -208,17 +208,37 @@ impl Proof<'_> {
             return Err(COMPLEX.into());
         }
         spend(&mut self.passes, 1)?;
+        let children = if instance {
+            Some(symbol_layers(self.symbols, layer)?)
+        } else if group {
+            fields(layer, &["children", "comicFrame"])?;
+            Some(layer["children"].as_array().ok_or(UNSUPPORTED)?.as_slice())
+        } else {
+            None
+        };
+        // A single unmodified child needs no intermediate surface. Quantizing
+        // its edge coverage twice can change RGB by one on a solid background.
+        if let Some([child]) = children {
+            if opacity == 1.
+                && mask.is_none()
+                && run.is_empty()
+                && layer["comicFrame"].is_null()
+                && !clips(child)?
+            {
+                let (x, y) = offset(layer)?;
+                return self.stack(
+                    target,
+                    std::slice::from_ref(child),
+                    (origin.0 + x, origin.1 + y),
+                    depth + 1,
+                );
+            }
+        }
         let mut buffer = Pixmap::new(self.width, self.height).ok_or(TOO_LARGE)?;
         let mut placement = origin;
-        if group {
+        if let Some(children) = children {
             let (x, y) = offset(layer)?;
             let inner = (origin.0 + x, origin.1 + y);
-            let children = if instance {
-                symbol_layers(self.symbols, layer)?
-            } else {
-                fields(layer, &["children", "comicFrame"])?;
-                layer["children"].as_array().ok_or(UNSUPPORTED)?
-            };
             self.stack(&mut buffer, children, inner, depth + 1)?;
             // The browser places a comic frame's mask inside the frame's own transform.
             match layer["comicFrame"] {

@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use uuid::Uuid;
 
+// The browser resampler drops consecutive distances this close together.
+const MIN_STEP: f64 = 1e-9;
+
 pub fn sketch(
     bytes: &[u8],
     index: usize,
@@ -72,7 +75,7 @@ pub fn sketch(
         };
         if let Some(&last) = stroke.points.last() {
             let d = last.distance(point);
-            if d == 0. {
+            if d <= MIN_STEP {
                 continue;
             }
             stroke.length += d;
@@ -119,6 +122,7 @@ pub fn sketch(
 pub(super) fn project<'a>(bytes: &'a [u8], boards: &[usize]) -> Result<Project<'a>, String> {
     let mut project = checked::read(payload(bytes)?)?;
     let mut seen = HashSet::new();
+    let mut pending = Vec::new();
     let mut budget = MAX_SEGMENTS;
     for &index in boards {
         if !seen.insert(index) {
@@ -131,21 +135,45 @@ pub(super) fn project<'a>(bytes: &'a [u8], boards: &[usize]) -> Result<Project<'
             .and_then(|b| b.get_mut("layers"))
             .and_then(Value::as_array_mut)
         {
-            expand(layers, &mut budget)?;
+            expand(layers, &mut budget, &mut pending)?;
+        }
+    }
+    // Multiple instances can share a master. Unused masters may contain
+    // content the selected boards never display.
+    if !pending.is_empty() {
+        let symbols = project.document["symbols"]
+            .as_array_mut()
+            .ok_or("Missing symbol library")?;
+        let mut unresolved: HashMap<_, _> = symbols
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((s["id"].as_str()?.to_owned(), i)))
+            .collect();
+        while let Some(id) = pending.pop() {
+            if let Some(i) = unresolved.remove(&id) {
+                let layers = symbols[i]["layers"].as_array_mut().ok_or(UNSUPPORTED)?;
+                expand(layers, &mut budget, &mut pending)?;
+            }
         }
     }
     Ok(project)
 }
 
-fn expand(layers: &mut [Value], budget: &mut usize) -> Result<(), String> {
+fn expand(
+    layers: &mut [Value],
+    budget: &mut usize,
+    pending: &mut Vec<String>,
+) -> Result<(), String> {
     for layer in layers {
         if layer["visible"] == false || layer["opacity"].as_f64() == Some(0.) {
             continue;
         }
         if layer["type"] == "group" {
             if let Some(children) = layer.get_mut("children").and_then(Value::as_array_mut) {
-                expand(children, budget)?;
+                expand(children, budget, pending)?;
             }
+        } else if layer["type"] == "symbol-instance" {
+            pending.push(layer["symbolId"].as_str().ok_or(UNSUPPORTED)?.to_owned());
         } else if layer["type"] == "vector" && !empty(&layer["stroke"]["widthProfile"]) {
             let stroke = &layer["stroke"];
             if !layer["fill"].is_null()
@@ -239,7 +267,7 @@ fn outline(path: &Value, stroke: &Value, budget: &mut usize) -> Result<Vec<Value
         distances.extend((1..64).map(|k| k as f64 / 64. * length));
         distances.extend(stops.iter().map(|s| s.0 * length));
         distances.sort_unstable_by(f64::total_cmp);
-        distances.dedup_by(|b, a| *b - *a <= 1e-9);
+        distances.dedup_by(|b, a| *b - *a <= MIN_STEP);
         if distances.len() < 2 {
             return Err("Pressure stroke too short to resolve".into());
         }
