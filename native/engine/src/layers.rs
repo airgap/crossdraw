@@ -57,7 +57,7 @@ impl Stroke {
         bounds
     }
 
-    fn tile(&self, width: u32, clip: [usize; 4], dst: &mut Vec<u8>) {
+    pub(super) fn tile(&self, width: u32, clip: [usize; 4], dst: &mut Vec<u8>) {
         let [l, t, r, b] = clip;
         let start = dst.len();
         if let Some(data) = &self.raster {

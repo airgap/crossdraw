@@ -1,4 +1,4 @@
-use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, SelectionTransform};
+use crossdraw_engine::{Adjustment, Blend, Drawing, Pages, PaintOptions, SelectionTransform};
 use wasm_bindgen::prelude::*;
 
 // Passing a JS number directly to a Wasm integer parameter silently turns
@@ -147,17 +147,80 @@ fn adjustment(
 }
 
 #[wasm_bindgen]
-pub struct Ink(Drawing);
+pub struct Ink(Canvas);
+
+enum Canvas {
+    Single(Box<Drawing>),
+    Book { pages: Pages, current: usize },
+}
+
+// Every drawing command, including history, applies only to the selected page.
+impl std::ops::Deref for Canvas {
+    type Target = Drawing;
+    fn deref(&self) -> &Drawing {
+        match self {
+            Self::Single(drawing) => drawing,
+            Self::Book { pages, current } => pages.page(*current).expect("validated page"),
+        }
+    }
+}
+
+impl std::ops::DerefMut for Canvas {
+    fn deref_mut(&mut self) -> &mut Drawing {
+        match self {
+            Self::Single(drawing) => drawing,
+            Self::Book { pages, current } => pages.page_mut(*current).expect("validated page"),
+        }
+    }
+}
+
+impl Ink {
+    fn single(drawing: Drawing) -> Self {
+        Self(Canvas::Single(Box::new(drawing)))
+    }
+}
 
 #[wasm_bindgen]
 impl Ink {
     #[wasm_bindgen(constructor)]
     pub fn open(project: &[u8]) -> Result<Ink, String> {
-        Drawing::decode(project).map(Ink)
+        Drawing::decode(project).map(Ink::single)
+    }
+
+    pub fn open_pages(file: &[u8]) -> Result<Ink, String> {
+        Ok(Ink(Canvas::Book {
+            pages: Pages::open(file)?,
+            current: 0,
+        }))
+    }
+
+    pub fn page_names(&self) -> Vec<JsValue> {
+        match &self.0 {
+            Canvas::Book { pages, .. } => {
+                pages.names().into_iter().map(JsValue::from_str).collect()
+            }
+            Canvas::Single(_) => Vec::new(),
+        }
+    }
+
+    pub fn select_page(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<(), String> {
+        if self.0.has_pending() {
+            return Err("Finish the active gesture before switching pages".into());
+        }
+        let Canvas::Book { pages, current } = &mut self.0 else {
+            return Err("Open a page set first".into());
+        };
+        let next = layer_index(index)?;
+        pages.page(next)?;
+        *current = next;
+        Ok(())
     }
 
     pub fn open_psd(file: &[u8]) -> Result<Ink, String> {
-        Drawing::decode_psd(file).map(Ink)
+        Drawing::decode_psd(file).map(Ink::single)
     }
 
     pub fn psd_layers(file: &[u8]) -> Result<Vec<JsValue>, String> {
@@ -192,7 +255,7 @@ impl Ink {
     }
 
     pub fn open_psd_layer(file: &[u8], index: &JsValue) -> Result<Ink, String> {
-        Drawing::decode_psd_region(file, layer_index(index)?).map(Ink)
+        Drawing::decode_psd_region(file, layer_index(index)?).map(Ink::single)
     }
 
     pub fn save_psd_layer(&self, file: &[u8], index: &JsValue) -> Result<Vec<u8>, String> {
@@ -238,11 +301,17 @@ impl Ink {
     }
 
     pub fn save(&self) -> Result<Vec<u8>, String> {
-        self.0.encode()
+        match &self.0 {
+            Canvas::Single(drawing) => drawing.encode(),
+            Canvas::Book { pages, .. } => pages.encode(),
+        }
     }
 
     pub fn pdf(&self) -> Result<Vec<u8>, String> {
-        self.0.pdf()
+        match &self.0 {
+            Canvas::Single(drawing) => drawing.pdf(),
+            Canvas::Book { pages, .. } => pages.pdf(),
+        }
     }
 
     pub fn animation_pdf(&self) -> Result<Vec<u8>, String> {
@@ -531,6 +600,9 @@ impl Ink {
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "number")] duration_ms: &JsValue,
     ) -> Result<usize, String> {
+        if matches!(self.0, Canvas::Book { .. }) {
+            return Err("Static page sets cannot capture animation frames".into());
+        }
         self.0.capture_frame(milliseconds(duration_ms)?)
     }
 

@@ -17,6 +17,29 @@ pub(super) fn now() -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+pub(super) fn payload(bytes: &[u8]) -> Result<&[u8], String> {
+    if bytes.len() < 16
+        || bytes.len() > MAX_BYTES
+        || bytes[..12] != HEADER[..]
+        || bytes[12..16] != ((bytes.len() - 16) as u32).to_le_bytes()
+    {
+        return Err("Expected a complete uncompressed .crow v3 file up to 16 MiB".into());
+    }
+    Ok(&bytes[16..])
+}
+
+pub(super) fn write(project: &Project<'_>) -> Result<Vec<u8>, String> {
+    let mut bytes = HEADER.to_vec();
+    bytes.extend([0; 4]);
+    rmp_serde::encode::write_named(&mut bytes, project).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_BYTES {
+        return Err("Project exceeds 16 MiB".into());
+    }
+    let len = (bytes.len() - 16) as u32;
+    bytes[12..16].copy_from_slice(&len.to_le_bytes());
+    Ok(bytes)
+}
+
 impl Stroke {
     fn layer(&self, width: u32, height: u32) -> Value {
         // Keep decimal web slider values such as 0.3 stable across an f32 round trip.
@@ -73,7 +96,7 @@ impl Drawing {
             && self.dpi.is_none_or(|dpi| dpi.is_finite() && dpi > 0.)
     }
 
-    fn document(&self, modified: &str) -> Value {
+    pub(super) fn document(&self, modified: &str) -> Value {
         let layers: Vec<_> = self
             .strokes
             .iter()
@@ -112,6 +135,19 @@ impl Drawing {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut remaining = MAX_RASTER;
+        let chunks = self.chunks(&mut remaining)?;
+        write(&Project {
+            document: self.document(&now()?),
+            chunks,
+        })
+    }
+
+    /// `remaining` is shared by every board written to one file.
+    pub(super) fn chunks(
+        &self,
+        remaining: &mut usize,
+    ) -> Result<BTreeMap<&str, Chunk<'_>>, String> {
         if self.pending.is_some() {
             return Err("Finish the current stroke before saving".into());
         }
@@ -119,10 +155,9 @@ impl Drawing {
         // a file that decode would refuse.
         self.check_cels()?;
         let mut chunks = BTreeMap::new();
-        let mut remaining = MAX_RASTER;
         for layer in &self.strokes {
             if let Some(data) = &layer.raster {
-                remaining = remaining
+                *remaining = remaining
                     .checked_sub(data.len())
                     .ok_or("Raster data exceeds 8 MiB")?;
                 let chunk = Chunk {
@@ -137,19 +172,7 @@ impl Drawing {
                 }
             }
         }
-        let project = Project {
-            document: self.document(&now()?),
-            chunks,
-        };
-        let mut bytes = HEADER.to_vec();
-        bytes.extend([0; 4]);
-        rmp_serde::encode::write_named(&mut bytes, &project).map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_BYTES {
-            return Err("Project exceeds 16 MiB".into());
-        }
-        let len = (bytes.len() - 16) as u32;
-        bytes[12..16].copy_from_slice(&len.to_le_bytes());
-        Ok(bytes)
+        Ok(chunks)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -162,10 +185,15 @@ impl Drawing {
         {
             return Err("Expected a complete uncompressed .crow v1–3 file up to 16 MiB".into());
         }
+        Self::from_project(checked::read(&bytes[16..])?, bytes[6])
+    }
+
+    /// A single-board document; `version` is the file header's format version.
+    pub(super) fn from_project(project: Project<'_>, version: u8) -> Result<Self, String> {
         let Project {
             document: doc,
             mut chunks,
-        } = checked::read(&bytes[16..])?;
+        } = project;
         let board = &doc["artboards"][0];
         let dimension = |k: &str| {
             board[k]
@@ -228,7 +256,7 @@ impl Drawing {
             }
         }
         // The browser migrates legacy effects into separate filter layers with a different scope.
-        if bytes[6] < 3
+        if version < 3
             && drawing
                 .strokes
                 .iter()

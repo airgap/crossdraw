@@ -5,7 +5,7 @@
 //! assets and raster chunks keep their exact bytes. The result must then decode to
 //! the source tree with only that string changed.
 use crate::checked;
-use crate::crow::{HEADER, MAX_BYTES};
+use crate::crow::{payload, MAX_BYTES};
 use crossdraw_text::edit::Editor;
 use rmp::decode::{read_array_len, read_map_len, read_str_from_slice};
 use serde::Deserialize;
@@ -166,17 +166,6 @@ impl Lettering {
         }
         Ok(())
     }
-}
-
-fn payload(bytes: &[u8]) -> Result<&[u8], String> {
-    if bytes.len() < 16
-        || bytes.len() > MAX_BYTES
-        || bytes[..12] != HEADER[..]
-        || bytes[12..16] != ((bytes.len() - 16) as u32).to_le_bytes()
-    {
-        return Err("Expected a complete uncompressed .crow v3 file up to 16 MiB".into());
-    }
-    Ok(&bytes[16..])
 }
 
 struct Found {
@@ -392,7 +381,7 @@ mod tests {
             data: &RGBA,
         };
         let chunks = BTreeMap::from([("chunk", chunk)]);
-        let mut bytes = HEADER.to_vec();
+        let mut bytes = crate::crow::HEADER.to_vec();
         bytes.extend([0; 4]);
         rmp_serde::encode::write_named(&mut bytes, &Project { document, chunks }).unwrap();
         let len = (bytes.len() - 16) as u32;

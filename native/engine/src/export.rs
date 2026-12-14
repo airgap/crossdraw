@@ -119,14 +119,16 @@ impl Drawing {
     }
 
     pub fn pdf(&self) -> Result<Vec<u8>, String> {
-        let layers: Vec<_> = self
-            .strokes
+        self.write_pdf(&[self.visible_layers()])
+    }
+
+    pub(super) fn visible_layers(&self) -> Vec<(usize, &Stroke, f32)> {
+        self.strokes
             .iter()
             .enumerate()
             .filter(|(_, s)| !s.hidden)
             .map(|(index, s)| (index, s, s.opacity))
-            .collect();
-        self.write_pdf(&[layers])
+            .collect()
     }
 
     /// One page per timeline frame, showing the layers of that frame's cel with
@@ -150,8 +152,12 @@ impl Drawing {
     }
 
     /// Each page lists its visible layers bottom first as (index within the page's
-    /// layer list, layer, opacity).
-    fn write_pdf(&self, pages: &[Vec<(usize, &Stroke, f32)>]) -> Result<Vec<u8>, String> {
+    /// layer list, layer, opacity). Pages may hold layers of other drawings with
+    /// this drawing's size and resolution.
+    pub(super) fn write_pdf(
+        &self,
+        pages: &[Vec<(usize, &Stroke, f32)>],
+    ) -> Result<Vec<u8>, String> {
         if self.pending.is_some() {
             return Err("Finish the stroke before exporting".into());
         }
@@ -176,7 +182,7 @@ impl Drawing {
             for &(index, stroke, opacity) in layers {
                 let form = match forms.entry(stroke as *const Stroke) {
                     Entry::Occupied(e) => *e.get(),
-                    Entry::Vacant(e) => *e.insert(self.layer_form(&mut objects, index, stroke)?),
+                    Entry::Vacant(e) => *e.insert(self.layer_form(&mut objects, stroke)?),
                 };
                 let blend = stroke.blend.name();
                 let state = *states.entry((opacity.to_bits(), blend)).or_insert_with(|| {
@@ -233,18 +239,14 @@ impl Drawing {
     }
 
     /// Adds the layer's transparency group form and returns its object number.
-    fn layer_form(
-        &self,
-        objects: &mut Vec<Vec<u8>>,
-        index: usize,
-        stroke: &Stroke,
-    ) -> Result<usize, String> {
+    fn layer_form(&self, objects: &mut Vec<Vec<u8>>, stroke: &Stroke) -> Result<usize, String> {
         let (w, h) = (self.width, self.height);
         let mut content = String::new();
         let mut resources = String::new();
         if stroke.raster.is_some() {
-            // Raster layers cannot coexist with cels, so every raster layer is on the board.
-            let raster = &self.layer_pixels(index);
+            // Read the layer itself: it may belong to another page's drawing.
+            let mut raster = Vec::with_capacity(self.pixels.len());
+            stroke.tile(w, [0, 0, w as usize, h as usize], &mut raster);
             let alpha: Vec<u8> = raster.iter().skip(3).step_by(4).copied().collect();
             let rgb: Vec<u8> = raster
                 .chunks_exact(4)

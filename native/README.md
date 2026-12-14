@@ -48,6 +48,12 @@ Pass page coordinates and normalized pressure in chronological order. Begin once
 
 The [GPU compositor](gpu/README.md) runs independently of the host windows. The hosts still display the CPU preview. The Linux test script requires a Vulkan adapter for the readback tests. A software Vulkan adapter can run these checks.
 
+## Static page sets
+
+`Pages::open` and WASM `Ink.open_pages` read 2 to 16 distinct, equally sized white artboards in an uncompressed v3 project. Pages use separate drawings with independent Undo and Redo. Save writes all boards and preserves names, positions and image chunks. PDF includes every page in project order. Single-image exports use the current board. The desktop and Android previews still use the single-board editor.
+
+These limits apply across the whole set. Use up to 16,777,216 canvas pixels, 8 MiB of raw paint, 1,024 layers and 32,768 stroke points. If combining changes exceeds a limit, undo the extra edit before saving. Animation, linked images, rich groups and text layers require a different workflow. Edit text in a copy to preserve a rich project.
+
 ## Text and color tools
 
 Use [lettering.crow](fixtures/lettering.crow) to try text editing on a separate project copy. The engine and WebAssembly reader list unlocked text layers in uncompressed v3 files, including nested groups and multiple artboards. Select a layer by its board and layer IDs. Editing supports grapheme selection, replacement, Backspace, Undo and Redo. Export replaces only the selected string and payload length, then checks every decoded field and raster chunk against the expected edit. A fully undone copy retains the original bytes.
