@@ -275,7 +275,7 @@ fn earlier_draft_upgrades_with_visible_ink_and_undo_redo_intact() {
     assert_eq!(fs::read(path.join("draft-b")).unwrap(), old);
     assert!(fs::read(path.join("draft-a"))
         .unwrap()
-        .starts_with(b"CROWDR04"));
+        .starts_with(b"CROWDR05"));
     let mut recovered = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
     assert_eq!(recovered.layer_visible(0), Some(false));
     assert_eq!(recovered.layer_id(0), d.layer_id(0));
@@ -350,4 +350,34 @@ fn layer_history_eviction_survives_recovery_at_both_ends_of_the_stack() {
     }
     drop(r);
     fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn upgrade_animation_draft_restores_both_branches_before_a_rename() {
+    let dir = directory();
+    fs::create_dir(&dir).unwrap();
+    // The prior preview cleared Invert, captured a third frame, then undid the capture.
+    let old = include_bytes!("../../fixtures/animation-v4.draft");
+    fs::write(dir.join("draft-b"), old).unwrap();
+    let mut journal = Recovery::open(&dir).unwrap();
+    let mut d = journal.restore().unwrap().unwrap();
+    assert_eq!(d.frame_count(), 2);
+    assert_eq!(d.adjustment_count(0), 0);
+    assert!(d.undo());
+    let original = Drawing::decode(include_bytes!("../../fixtures/animation.crow")).unwrap();
+    assert!(d.matches_project(&original));
+    assert!(d.redo());
+    assert!(d.redo());
+    assert_eq!(d.animation().unwrap().duration(2), Some(370.));
+    d.rename_layer(0, "Shadows".into()).unwrap();
+    journal.checkpoint(&d).unwrap();
+    drop(journal);
+    assert_eq!(fs::read(dir.join("draft-b")).unwrap(), old);
+    let mut reopened = Recovery::open(&dir).unwrap().restore().unwrap().unwrap();
+    assert!(reopened.matches_project(&d));
+    for _ in 0..3 {
+        assert!(reopened.undo());
+    }
+    assert!(reopened.matches_project(&original));
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -3,13 +3,14 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"CROWDR04";
+const MAGIC: &[u8; 8] = b"CROWDR05";
 
 const LIMIT: u64 = 36 * 1024 * 1024;
 const CORRUPT: &str = "Invalid draft. Keep the recovery directory for inspection.";
 
 fn supported(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
+        || bytes.starts_with(b"CROWDR04")
         || bytes.starts_with(b"CROWDR03")
         || bytes.starts_with(b"CROWDR01")
         || bytes.starts_with(b"CROWDR02")
@@ -396,6 +397,11 @@ fn check_branch<'a>(
                 super::effects::validate(effects)?;
             }
             Edit::Animation(_) => {}
+            Edit::Rename(i, name) => {
+                if *i >= live.len() || name.len() > 128 {
+                    return Err(CORRUPT.into());
+                }
+            }
             Edit::Toggle(i) => {
                 if *i >= live.len() {
                     return Err(CORRUPT.into());

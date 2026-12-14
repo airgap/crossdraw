@@ -460,4 +460,81 @@ impl Ink {
     pub fn clear_frames(&mut self) -> Result<(), String> {
         self.0.clear_frames()
     }
+
+    pub fn rename_layer(&mut self, index: &JsValue, name: &JsValue) -> Result<(), String> {
+        self.0.rename_layer(
+            layer_index(index)?,
+            name.as_string().ok_or("Expected a layer name")?,
+        )
+    }
+
+    pub fn duplicate_layer(&mut self, index: &JsValue) -> Result<usize, String> {
+        self.0.duplicate_layer(layer_index(index)?)
+    }
+
+    pub fn copy_selection_png(
+        &self,
+        index: &JsValue,
+        x: &JsValue,
+        y: &JsValue,
+        w: &JsValue,
+        h: &JsValue,
+    ) -> Result<Vec<u8>, String> {
+        self.0
+            .copy_selection_png(layer_index(index)?, rect(x, y, w, h)?)
+    }
+    pub fn cut_selection(
+        &mut self,
+        index: &JsValue,
+        x: &JsValue,
+        y: &JsValue,
+        w: &JsValue,
+        h: &JsValue,
+    ) -> Result<Vec<u8>, String> {
+        self.0.cut_selection(layer_index(index)?, rect(x, y, w, h)?)
+    }
+    pub fn move_selection(
+        &mut self,
+        index: &JsValue,
+        x: &JsValue,
+        y: &JsValue,
+        w: &JsValue,
+        h: &JsValue,
+        delta: &[f64],
+    ) -> Result<(), String> {
+        let [dx, dy] = *delta else {
+            return Err("Choose two offsets".into());
+        };
+        if [dx, dy]
+            .iter()
+            .any(|v| v.fract() != 0. || v.abs() > i32::MAX as f64)
+        {
+            return Err("Offsets must be whole pixels".into());
+        }
+        self.0
+            .move_selection(layer_index(index)?, rect(x, y, w, h)?, dx as i32, dy as i32)
+    }
+
+    pub fn add_shape(&mut self, kind: &JsValue, points: &[f32]) -> Result<usize, String> {
+        match (kind.as_string().as_deref(), points) {
+            (Some("line"), &[x, y, u, v]) => self.0.add_line(x, y, u, v),
+            (Some("rectangle"), &[x, y, u, v]) => self.0.add_rectangle(x, y, u, v),
+            (Some("ellipse"), &[x, y, rx, ry]) => self.0.add_ellipse(x, y, rx, ry),
+            (Some("bezier"), &[x, y, a, b, c, d, u, v]) => {
+                self.0.add_bezier((x, y), (a, b), (c, d), (u, v))
+            }
+            _ => Err(
+                "Expected four coordinates for line, rectangle or ellipse, or eight for bezier"
+                    .into(),
+            ),
+        }
+    }
+}
+fn rect(x: &JsValue, y: &JsValue, w: &JsValue, h: &JsValue) -> Result<[u32; 4], String> {
+    Ok([
+        pixel_coordinate(x)?,
+        pixel_coordinate(y)?,
+        pixel_coordinate(w)?,
+        pixel_coordinate(h)?,
+    ])
 }

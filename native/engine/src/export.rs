@@ -232,7 +232,7 @@ impl Drawing {
     }
 }
 
-fn encode_png(
+pub(super) fn encode_png(
     width: u32,
     height: u32,
     color: png::ColorType,

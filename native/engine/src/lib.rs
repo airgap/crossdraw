@@ -1,5 +1,6 @@
 //! The same document, input and preview pixels back each native host.
 mod checked;
+mod construct;
 mod crow;
 mod effects;
 pub use effects::Adjustment;
@@ -11,6 +12,7 @@ mod paint;
 mod psd;
 pub use paint::PaintOptions;
 mod recovery;
+mod selection;
 mod timeline;
 mod transform;
 pub use recovery::Recovery;
@@ -106,6 +108,7 @@ enum Edit {
     Remove(Vec<usize>),
     Restore(Vec<(usize, Stroke)>),
     Toggle(usize),
+    Rename(usize, String),
     Animation(Option<Box<Timeline>>),
     Move(usize, usize),
     Style(usize, f32, Blend),
@@ -174,6 +177,9 @@ impl Edit {
                 std::mem::swap(&mut strokes[index], &mut *stroke);
                 Self::Replace(index, stroke)
             }
+            Self::Rename(index, name) => {
+                Self::Rename(index, std::mem::replace(&mut strokes[index].name, name))
+            }
             Self::Toggle(index) => {
                 strokes[index].hidden = !strokes[index].hidden;
                 Self::Toggle(index)
@@ -224,6 +230,7 @@ impl Edit {
             Self::Remove(_)
             | Self::Toggle(_)
             | Self::Move(..)
+            | Self::Rename(..)
             | Self::Effects(..)
             | Self::Style(..)
             | Self::Pixels(..)

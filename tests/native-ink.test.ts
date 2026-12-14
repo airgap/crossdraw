@@ -126,3 +126,35 @@ test('native animation keeps frame timing, editable adjustments and unmodified p
   expect([0, 1].map((i) => getFrameDuration(reopened.animation!, i))).toEqual([230, 120])
   expect(saved.chunks[paint.imageChunkId]!.data).toEqual(source.data)
 })
+
+test('shape geometry and moved paint survive a browser project copy', async () => {
+  const file = Bun.file(new URL('../native/fixtures/shapes.crow', import.meta.url))
+  const { document, chunks } = parseDocument(await file.arrayBuffer())
+  const layers = document.artboards[0]!.layers
+  expect(layers.map((l) => l.name)).toEqual(['夕陽', 'Panel', 'Sun', 'Hills', 'Hills copy', 'Line 5'])
+  const paint = layers[0]!
+  if (paint.type !== 'raster') throw new Error('Expected a paint layer')
+  const data = chunks[paint.imageChunkId]!
+  const at = (x: number, y: number) => [...data.data.slice((y * data.width + x) * 4, (y * data.width + x + 1) * 4)]
+  expect(at(96, 80)).toEqual([0, 0, 0, 0])
+  expect(at(225, 80)).toEqual([255, 201, 101, 255])
+  const paths = layers.slice(1).map((l) => {
+    if (l.type !== 'vector') throw new Error('Expected an editable vector layer')
+    return l.paths[0]!
+  })
+  expect(new Set(paths.map((p) => p.id)).size).toBe(5)
+  expect(paths.map((p) => p.segments.length)).toEqual([5, 29, 31, 31, 2])
+  expect(paths[3]!.segments).toEqual(
+    paths[2]!.segments.map((s) => {
+      if (s.type !== 'line' && s.type !== 'move') throw new Error('Expected editable points')
+      return { ...s, y: s.y + 19 }
+    }),
+  )
+  const pixels = createCanvas(data.width, data.height)
+    .getContext('2d')
+    .createImageData(data.width, data.height) as ImageData
+  pixels.data.set(data.data)
+  const saved = parseDocument(encodeDocument(document, (id) => (id === paint.imageChunkId ? pixels : undefined)))
+  expect(saved.document).toEqual(document)
+  expect(saved.chunks[paint.imageChunkId]!.data).toEqual(data.data)
+})

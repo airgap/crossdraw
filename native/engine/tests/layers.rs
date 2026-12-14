@@ -263,3 +263,61 @@ fn identical_pixels_cannot_prove_hidden_content_was_saved() {
     assert!(d.undo() && d.undo());
     assert!(d.matches_project(&saved));
 }
+
+#[test]
+fn duplicate_and_rename_preserve_independent_sources_and_stack_history() {
+    use crossdraw_engine::{Adjustment, Recovery};
+    let mut d = draw(&[0, 1]);
+    let paint = d
+        .add_raster("Underpainting".into(), [20, 40, 60, 180].repeat(60 * 40))
+        .unwrap();
+    d.add_adjustment(paint, Adjustment::Invert).unwrap();
+    let start = Drawing::decode(&d.encode().unwrap()).unwrap();
+    for name in ["  ", "a\0b", "a\nb", &"猫".repeat(43)] {
+        assert!(d.rename_layer(0, name.to_owned()).is_err());
+    }
+    let i = d.duplicate_layer(paint).unwrap();
+    assert_eq!(i, paint + 1);
+    assert_eq!(d.layer_name(i), Some("Underpainting copy"));
+    assert_ne!(d.layer_id(i), d.layer_id(paint));
+    assert_eq!(d.layer_pixels(i), d.layer_pixels(paint));
+    d.rename_layer(i, "影 🌅".to_string()).unwrap();
+    d.clear_adjustments(i).unwrap();
+    d.cut_selection(i, [0, 0, 60, 40]).unwrap();
+    assert_eq!(&d.layer_pixels(paint)[..4], &[235, 215, 195, 180]);
+    assert_eq!(&d.layer_pixels(i)[..4], &[0; 4]);
+    let j = d.duplicate_layer(0).unwrap();
+    assert_eq!(j, 1);
+    assert_ne!(d.layer_id(j), d.layer_id(0));
+    d.set_layer_brush(j, 0, 9.).unwrap();
+    assert_eq!(d.layer_rgb(0), Some(0xff0000));
+    assert_eq!(d.layer_name(i + 1), Some("影 🌅"));
+    let end = Drawing::decode(&d.encode().unwrap()).unwrap();
+    assert!(end.matches_project(&d));
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    Recovery::open(&dir).unwrap().checkpoint(&d).unwrap();
+    let mut recovered = Recovery::open(&dir).unwrap().restore().unwrap().unwrap();
+    for _ in 0..6 {
+        assert!(recovered.undo())
+    }
+    assert!(recovered.matches_project(&start));
+    for _ in 0..6 {
+        assert!(recovered.redo())
+    }
+    assert!(recovered.matches_project(&end));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copies_keep_their_base_name_and_reject_invisible_names() {
+    let mut d = Drawing::new(2, 2).unwrap();
+    for s in ["\u{200b}", "\u{feff}\u{2060}", "abc\ndef"] {
+        assert!(d.add_raster(s.to_owned(), vec![0; 16]).is_err());
+    }
+    d.new_raster().unwrap();
+    assert!(d.rename_layer(0, "\u{200d}".to_owned()).is_err());
+    d.duplicate_layer(0).unwrap();
+    d.duplicate_layer(0).unwrap();
+    assert_eq!(d.layer_name(1), Some("Paint 1 copy 2"));
+    assert_eq!(d.layer_name(2), Some("Paint 1 copy"));
+}

@@ -1,5 +1,14 @@
 use super::*;
 
+fn valid_new_name(name: &str) -> bool {
+    name.len() <= 128
+        && !name.chars().any(char::is_control)
+        && name.chars().any(|c| {
+            !c.is_whitespace()
+                && !matches!(c,'\u{200B}'..='\u{200F}'|'\u{2060}'..='\u{2064}'|'\u{FEFF}')
+        })
+}
+
 impl Stroke {
     pub(super) fn raster(name: String, rgba: Vec<u8>) -> Self {
         Self {
@@ -222,8 +231,7 @@ impl Drawing {
     pub fn add_raster(&mut self, name: String, rgba: Vec<u8>) -> Result<usize, String> {
         if self.has_pending()
             || self.layer_count() >= MAX_STROKES
-            || name.is_empty()
-            || name.len() > 128
+            || !valid_new_name(&name)
             || rgba.len() != self.pixels.len()
         {
             return Err(
@@ -252,6 +260,59 @@ impl Drawing {
         }
     }
 
+    pub fn rename_layer(&mut self, index: usize, name: String) -> Result<(), String> {
+        self.check_layer(index)?;
+        if !valid_new_name(&name) {
+            return Err(
+                "Choose a visible name of at most 128 UTF-8 bytes without control characters"
+                    .into(),
+            );
+        }
+        if self.strokes[index].name != name {
+            let inverse = Edit::Rename(index, name).apply(self);
+            self.record(inverse);
+        }
+        Ok(())
+    }
+
+    pub fn duplicate_layer(&mut self, index: usize) -> Result<usize, String> {
+        self.check_layer(index)?;
+        let source = &self.strokes[index];
+        if self.layer_count() >= MAX_STROKES
+            || self.strokes.iter().map(Stroke::raster_bytes).sum::<usize>() + source.raster_bytes()
+                > MAX_RASTER
+            || self.strokes.iter().map(|s| s.points.len()).sum::<usize>() + source.points.len()
+                > MAX_POINTS
+            || self.strokes[..=index]
+                .iter()
+                .chain(&self.strokes[index..])
+                .map(|s| s.length)
+                .sum::<f64>()
+                > MAX_TRAVEL
+        {
+            return Err("The duplicate would exceed the drawing limits".into());
+        }
+        let mut copy = source.clone();
+        copy.id = Uuid::new_v4().to_string();
+        copy.path_id = Uuid::new_v4().to_string();
+        for effect in &mut copy.effects {
+            effect.id = Uuid::new_v4().to_string();
+        }
+        let mut name = format!("{} copy", source.name);
+        let mut ordinal = 2;
+        while name.len() <= 128 && self.strokes.iter().any(|s| s.name == name) {
+            name = format!("{} copy {ordinal}", source.name);
+            ordinal += 1;
+        }
+        copy.name = if valid_new_name(&name) {
+            name
+        } else {
+            self.next_name("Copy")
+        };
+        self.apply_layer_edit(Edit::Restore(vec![(index + 1, copy)]));
+        Ok(index + 1)
+    }
+
     pub fn new_raster(&mut self) -> Result<usize, String> {
         if self.pixels.len() > MAX_RASTER {
             return Err("Raster layer exceeds 8 MiB".into());
@@ -270,6 +331,16 @@ impl Drawing {
         }
         if current != &stroke {
             let edit = if let (Some(old), Some(new)) = (&current.raster, &stroke.raster) {
+                // The smaller patch cannot encode a simultaneous change to layer metadata.
+                if current.name != stroke.name
+                    || current.hidden != stroke.hidden
+                    || current.effects != stroke.effects
+                    || current.opacity != stroke.opacity
+                    || current.blend != stroke.blend
+                    || old == new
+                {
+                    return Err("A raster replacement can only change pixels".into());
+                }
                 Edit::pixels(index, self.width, new, old)
             } else {
                 Edit::Replace(index, Box::new(stroke))
