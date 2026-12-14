@@ -30,39 +30,73 @@ pub(super) fn dab(
     options: PaintOptions,
     (original, mask): (&[u8], &mut [u8]),
 ) {
+    for center in dabs(a, b, brush.diameter) {
+        stamp(
+            pixels,
+            width,
+            center,
+            brush.rgb,
+            options,
+            (original, mask),
+            &[],
+        );
+    }
+}
+
+pub(super) fn stamp(
+    pixels: &mut [u8],
+    width: u32,
+    (x, y, radius): (f32, f32, f32),
+    rgb: u32,
+    options: PaintOptions,
+    (original, mask): (&[u8], &mut [u8]),
+    texture: &[f32],
+) {
     let width = width as usize;
     let height = pixels.len() / 4 / width;
-    let [_, red, green, blue] = brush.rgb.to_be_bytes();
-    for (x, y, radius) in dabs(a, b, brush.diameter) {
-        let feather = radius * options.softness;
-        for row in (y - radius - 0.5).max(0.) as usize..((y + radius + 1.5) as usize).min(height) {
-            for col in (x - radius - 0.5).max(0.) as usize..((x + radius + 1.5) as usize).min(width)
-            {
-                let d = (col as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y);
-                let edge = (radius + 0.5 - d).clamp(0., 1.);
-                // Smoothstep has zero slope at both ends, so soft dabs show no rim or core.
-                let fade = if feather > 0. {
-                    ((d - radius + feather) / feather).clamp(0., 1.)
-                } else {
-                    0.
-                };
-                let coverage = edge * (1. - fade * fade * (3. - 2. * fade));
-                // Opacity limits the whole gesture even when samples overlap.
-                let index = row * width + col;
-                let level = (coverage * 255.).round() as u8;
-                if level <= mask[index] {
+    let [_, red, green, blue] = rgb.to_be_bytes();
+    let size = (radius * 2.).ceil() as usize;
+    let left = (x - size as f32 * 0.5 + 0.5).floor() as isize;
+    let top = (y - size as f32 * 0.5 + 0.5).floor() as isize;
+    let feather = radius * options.softness;
+    for row in (y - radius - 0.5).max(0.) as usize..((y + radius + 1.5) as usize).min(height) {
+        for col in (x - radius - 0.5).max(0.) as usize..((x + radius + 1.5) as usize).min(width) {
+            let d = (col as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y);
+            let edge = (radius + 0.5 - d).clamp(0., 1.);
+            // Smoothstep has zero slope at both ends, so soft dabs show no rim or core.
+            let fade = if feather > 0. {
+                ((d - radius + feather) / feather).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let strength = edge * (1. - fade * fade * (3. - 2. * fade));
+            let coverage = if texture.is_empty() {
+                strength
+            } else {
+                let u = (col as isize - left) as usize;
+                let v = (row as isize - top) as usize;
+                if u >= size || v >= size {
                     continue;
                 }
-                mask[index] = level;
-                let offset = 4 * index;
-                pixels[offset..offset + 4].copy_from_slice(&original[offset..offset + 4]);
-                deposit(
-                    &mut pixels[offset..offset + 4],
-                    [red, green, blue],
-                    coverage * options.opacity,
-                    options,
-                );
+                // The browser textures an already quantized dab in a Uint8ClampedArray.
+                let alpha = f64::from((strength * 255.).round());
+                (alpha * f64::from(texture[v * size + u])).round_ties_even() as f32 / 255.
+            };
+            // Opacity limits the whole gesture even when samples overlap.
+            let index = row * width + col;
+            let level = (coverage * 255.).round() as u8;
+            if level <= mask[index] {
+                continue;
             }
+            mask[index] = level;
+            let offset = 4 * index;
+            pixels[offset..offset + 4].copy_from_slice(&original[offset..offset + 4]);
+            deposit(
+                &mut pixels[offset..offset + 4],
+                [red, green, blue],
+                coverage * options.opacity,
+                options,
+            );
         }
     }
 }

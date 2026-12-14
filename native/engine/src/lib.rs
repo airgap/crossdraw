@@ -6,6 +6,8 @@ mod checked;
 pub mod color;
 mod construct;
 mod crow;
+mod dynamics;
+pub use dynamics::{Calibration, Dynamics, Texture};
 mod effects;
 pub use effects::Adjustment;
 use effects::Effect;
@@ -311,6 +313,7 @@ type PreviewTile = Box<[[u8; 4]]>;
 
 enum RasterTip {
     Paint(Vec<u8>),
+    Preset(Vec<u8>, dynamics::Stamps),
     Smudge(paint::Smudge),
 }
 
@@ -557,6 +560,33 @@ impl Drawing {
         self.start_raster(index, [x, y, pressure], options, false)
     }
 
+    pub fn begin_preset(
+        &mut self,
+        index: usize,
+        [x, y, pressure, tx, ty]: [f32; 5],
+        options: PaintOptions,
+        dynamics: Dynamics,
+    ) -> Result<(), String> {
+        self.check_paint(index, options)?;
+        dynamics.validate()?;
+        if ![x, y, pressure, tx, ty].into_iter().all(f32::is_finite) {
+            return Err("Invalid paint sample".into());
+        }
+        self.pending = Some(Gesture::Raster {
+            index,
+            original: Box::new(self.strokes[index].clone()),
+            last: None,
+            options,
+            brush: self.brush,
+            tip: RasterTip::Preset(
+                vec![0; self.pixels.len() / 4],
+                dynamics::Stamps::new(dynamics),
+            ),
+        });
+        self.push_pen(x, y, pressure, tx, ty);
+        Ok(())
+    }
+
     pub fn begin_smudge(
         &mut self,
         index: usize,
@@ -723,7 +753,14 @@ impl Drawing {
     }
 
     pub fn push(&mut self, x: f32, y: f32, pressure: f32) {
-        if !x.is_finite() || !y.is_finite() || !pressure.is_finite() {
+        self.push_pen(x, y, pressure, 0., 0.);
+    }
+
+    pub fn push_pen(&mut self, x: f32, y: f32, pressure: f32, tilt_x: f32, tilt_y: f32) {
+        if ![x, y, pressure, tilt_x, tilt_y]
+            .into_iter()
+            .all(f32::is_finite)
+        {
             return;
         }
         let point = Point {
@@ -731,6 +768,20 @@ impl Drawing {
             y: y.clamp(0., self.height as f32),
             width: 0.15 + 0.85 * pressure.clamp(0., 1.),
         };
+        let point = if let Some(Gesture::Raster {
+            tip: RasterTip::Preset(_, stamps),
+            brush,
+            ..
+        }) = &mut self.pending
+        {
+            stamps.sample(point, pressure, [tilt_x, tilt_y], brush.diameter)
+        } else {
+            point
+        };
+        self.extend_gesture(point);
+    }
+
+    fn extend_gesture(&mut self, point: Point) {
         match self.pending.as_mut() {
             Some(Gesture::Ink {
                 backdrop,
@@ -786,6 +837,21 @@ impl Drawing {
                         *options,
                         (original.raster.as_ref().unwrap(), coverage),
                     ),
+                    RasterTip::Preset(coverage, stamps) => {
+                        if !stamps.walk(*last, point, |x, y, size, grain| {
+                            paint::stamp(
+                                pixels,
+                                self.width,
+                                (x, y, size * 0.5),
+                                brush.rgb,
+                                *options,
+                                (original.raster.as_ref().unwrap(), coverage),
+                                grain,
+                            );
+                        }) {
+                            return;
+                        }
+                    }
                     RasterTip::Smudge(pigment) => {
                         pigment.drag(pixels, self.width, from, point, *brush, *options)
                     }
@@ -836,6 +902,16 @@ impl Drawing {
 
     /// A miss succeeds without creating history or clearing the redo branch.
     pub fn end(&mut self) -> bool {
+        // Flush the unfiltered pen tip through the same spacing accumulator.
+        if let Some(Gesture::Raster {
+            tip: RasterTip::Preset(_, stamps),
+            ..
+        }) = &self.pending
+        {
+            if let Some(point) = stamps.tip {
+                self.extend_gesture(point);
+            }
+        }
         let edit = match self.pending.take() {
             Some(Gesture::Ink { stroke, .. }) => {
                 let i = self.strokes.len();

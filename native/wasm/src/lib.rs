@@ -607,6 +607,33 @@ impl Ink {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn begin_preset(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        tilt_x: f32,
+        tilt_y: f32,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] erase: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+        dynamics: &str,
+    ) -> Result<(), String> {
+        self.0.begin_preset(
+            layer_index(index)?,
+            [x, y, pressure, tilt_x, tilt_y],
+            paint_options(erase, softness, opacity, alpha_lock)?,
+            crossdraw_engine::Dynamics::parse(dynamics)?,
+        )
+    }
+
+    pub fn push_pen(&mut self, x: f32, y: f32, pressure: f32, tilt_x: f32, tilt_y: f32) {
+        self.0.push_pen(x, y, pressure, tilt_x, tilt_y);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_smudge(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,

@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
+import {
+  computeScatterDabs,
+  defaultScatterSettings,
+  generateTexturePattern,
+  setSeed,
+} from '../../src/tools/scatter-brush.ts'
+import { applyPressure, penPressure, setPressureMapping } from '../../src/tools/pressure.ts'
+import { parseDocument } from '../../src/io/file-format.ts'
+
+const url = pathToFileURL(process.argv[2])
+const { default: init, Ink } = await import(url)
+await init({ module_or_path: readFileSync(new URL('crossdraw_wasm_bg.wasm', url)) })
+const d = new Ink(readFileSync(new URL('../fixtures/pressure.crow', import.meta.url)))
+while (d.layer_count()) d.delete_layer(0)
+const layer = d.new_raster()
+const blank = d.layer_pixels(layer)
+const preset = {
+  spacing: 1.5,
+  smoothing: 0,
+  calibration: 'linear',
+  tiltBoost: 50,
+  texture: null,
+  textureScale: 100,
+  textureDepth: 100,
+}
+const start = (settings, pressure = 1, tx = 0, ty = 0) =>
+  d.begin_preset(layer, 24, 24, pressure, tx, ty, false, 0, 1, false, JSON.stringify(settings))
+const at = (pixels, x, y) => pixels[(y * d.width + x) * 4 + 3]
+const same = (a, b) => assert.equal(Buffer.compare(a, b), 0)
+for (const [field, value] of Object.entries({
+  spacing: 0,
+  smoothing: 91,
+  tiltBoost: 101,
+  texture: 'unavailable',
+  textureScale: 9,
+  textureDepth: -1,
+  calibration: 'invalid',
+  extra: true,
+})) {
+  assert.throws(() => start({ ...preset, [field]: value }))
+}
+assert.throws(() => start(preset, 1, NaN))
+same(d.layer_pixels(layer), blank)
+d.set_brush(0x4a244d, 16)
+for (const texture of ['canvas', 'burlap', 'noise', 'brick', 'crosshatch']) {
+  for (const scale of [50, 100, 175]) {
+    setSeed(42)
+    const marks = Array.from({ length: 3 }, () => {
+      computeScatterDabs(0, 0, defaultScatterSettings, 16)
+      return generateTexturePattern(texture, 16, 16, scale)
+    })
+    start({ ...preset, texture, textureScale: scale })
+    d.push(31, 24, 1)
+    d.push(45, 24, 1)
+    d.push(72, 24, 1)
+    assert(d.end())
+    const pixels = d.layer_pixels(layer)
+    for (let y = 0; y < d.height; y++)
+      for (let x = 0; x < d.width; x++) {
+        const i = Math.round((x - 24) / 24)
+        const u = x - (16 + i * 24),
+          v = y - 16
+        const edge = Math.min(1, Math.max(0, 8.5 - Math.hypot(u - 7.5, v - 7.5)))
+        const grain = marks[i]?.[v * 16 + u]
+        const expected = edge > 0 && i >= 0 && i < 3 ? new Uint8ClampedArray([grain * Math.round(255 * edge)])[0] : 0
+        assert.equal(at(pixels, x, y), expected)
+      }
+    const saved = d.save()
+    const { document, chunks } = parseDocument(saved.slice().buffer)
+    same(new Uint8Array(chunks[document.artboards[0].layers[0].imageChunkId].data), pixels)
+    const copy = new Ink(saved)
+    same(copy.layer_pixels(layer), pixels)
+    assert(d.undo())
+    same(d.layer_pixels(layer), blank)
+    assert(d.redo())
+    same(d.layer_pixels(layer), pixels)
+    assert(d.undo())
+    copy.free()
+  }
+}
+for (const calibration of ['light', 'linear', 'heavy']) {
+  setPressureMapping({ calibration, tiltBoost: preset.tiltBoost })
+  for (const tilt of [
+    [0, 0],
+    [30, -40],
+    [90, 0],
+  ]) {
+    const { size } = applyPressure({ size: 16, opacity: 1, flow: 1, hardness: 1 }, penPressure('pen', 0.35, ...tilt))
+    start({ ...preset, calibration }, 0.35, ...tilt)
+    assert(d.end())
+    const pixels = d.layer_pixels(layer)
+    for (let x = 14; x <= 34; x++) {
+      const expected = Math.round(Math.min(1, Math.max(0, size / 2 + 0.5 - Math.hypot(x - 23.5, 0.5))) * 255)
+      assert.equal(at(pixels, x, 24), expected)
+    }
+    assert(d.undo())
+  }
+}
+for (const cancel of [true, false]) {
+  start({ ...preset, smoothing: 75 })
+  d.push_pen(72, 24, 1, 0, 0)
+  assert.equal(at(d.layer_pixels(layer), 72, 24), 0)
+  if (cancel) {
+    d.cancel()
+    same(d.layer_pixels(layer), blank)
+  } else {
+    assert(d.end())
+    const pixels = d.layer_pixels(layer)
+    assert.equal(at(pixels, 72, 24), 255)
+    assert.equal(at(pixels, 48, 24), 255)
+    assert.equal(at(pixels, 36, 24), 0)
+    assert(d.undo())
+  }
+}
+d.free()
+console.log(
+  'Five web textures, three scales, pressure and tilt calibration, spacing, tip flush, cancellation, history and browser readback passed',
+)
