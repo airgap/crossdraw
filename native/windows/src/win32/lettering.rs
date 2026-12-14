@@ -2,7 +2,7 @@ use super::*;
 use crossdraw_engine::TextLayerInfo;
 use windows_sys::Win32::{
     System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
-    UI::Controls::{EM_CANUNDO, EM_EMPTYUNDOBUFFER, EM_GETLIMITTEXT, EM_UNDO},
+    UI::Controls::{EM_CANUNDO, EM_EMPTYUNDOBUFFER, EM_GETLIMITTEXT, EM_UNDO, NMHDR},
 };
 
 const LIST: i32 = 40;
@@ -20,6 +20,17 @@ const TM_PLAINTEXT: usize = 1;
 const TM_MULTILEVELUNDO: usize = 8;
 const TM_MULTICODEPAGE: usize = 32;
 const ENM_CHANGE: isize = 1;
+const ENM_KEYEVENTS: isize = 0x10000;
+const EN_MSGFILTER: u32 = 0x0700;
+
+// Richedit.h packs MSGFILTER on 4-byte boundaries, including its WPARAM.
+#[repr(C, packed(4))]
+struct MsgFilter {
+    header: NMHDR,
+    message: u32,
+    key: WPARAM,
+    param: LPARAM,
+}
 // Valid lettering is at most 64 KiB of UTF-8: one UTF-16 unit per byte, or two
 // for a CRLF break. Text that reaches this limit is always over 64 KiB, so a
 // paste cut short by the control is refused by validation instead of saved.
@@ -345,7 +356,7 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
     }
     // Undo must stop at the original text.
     SendMessageW(edit, EM_EMPTYUNDOBUFFER, 0, 0);
-    SendMessageW(edit, EM_SETEVENTMASK, 0, ENM_CHANGE);
+    SendMessageW(edit, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_KEYEVENTS);
     buttons(hwnd);
     Ok(())
 }
@@ -390,6 +401,30 @@ unsafe extern "system" fn editor(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 report(hwnd, &error);
                 EndDialog(hwnd, IDCANCEL as isize);
             }
+            1
+        }
+        WM_NOTIFY
+            if w == EDITOR as usize
+                && (l as *const NMHDR).read_unaligned().code == EN_MSGFILTER =>
+        {
+            let event = (l as *const MsgFilter).read_unaligned();
+            if event.key != VK_TAB as usize
+                || !matches!(event.message, WM_KEYDOWN | WM_CHAR)
+                || GetKeyState(VK_CONTROL as i32) < 0
+            {
+                return 0;
+            }
+            // Rich Edit may claim the key or receive a translated Tab after dialog traversal.
+            // Move focus only on keydown and keep the character out of the document.
+            if event.message == WM_KEYDOWN && GetFocus() == GetDlgItem(hwnd, EDITOR) {
+                SendMessageW(
+                    hwnd,
+                    WM_NEXTDLGCTL,
+                    usize::from(GetKeyState(VK_SHIFT as i32) < 0),
+                    0,
+                );
+            }
+            SetWindowLongPtrW(hwnd, DWLP_MSGRESULT as i32, 1);
             1
         }
         // Escape arrives as IDCANCEL, or as WM_CLOSE when a multiline control keeps the key.
