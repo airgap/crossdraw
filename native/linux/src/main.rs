@@ -1271,15 +1271,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window.get().expect("mounted window");
             let portal = FileChooser::session();
             match action {
-                FileAction::Open => portal.open_for_window(
-                    &ui,
-                    window,
-                    OpenOptions {
+                FileAction::Open => {
+                    let options = OpenOptions {
                         title: title.into(),
                         filters,
                         ..Default::default()
-                    },
-                    move |result| {
+                    };
+                    let receive = move |result: Result<Option<Vec<PathBuf>>, PortalError>| {
                         state.chosen(
                             action,
                             result.and_then(|paths| match paths {
@@ -1287,20 +1285,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 Some(_) => Err(PortalError::Failed),
                                 None => Ok(None),
                             }),
-                        )
-                    },
-                ),
-                FileAction::Write(format) => portal.save_for_window(
-                    &ui,
-                    window,
-                    SaveOptions {
+                        );
+                    };
+                    if ui.window_export_available() {
+                        portal.open_for_window(&ui, window, options, receive);
+                    } else {
+                        portal.open(&ui.loop_handle(), options, receive);
+                    }
+                }
+                FileAction::Write(format) => {
+                    let options = SaveOptions {
                         title: title.into(),
                         current_name: Some(format!("Drawing.{}", format.extension())),
                         filters,
                         ..Default::default()
-                    },
-                    move |result| state.chosen(action, result),
-                ),
+                    };
+                    let receive = move |result| state.chosen(action, result);
+                    if ui.window_export_available() {
+                        portal.save_for_window(&ui, window, options, receive);
+                    } else {
+                        portal.save(&ui.loop_handle(), options, receive);
+                    }
+                }
             }
         }
     });

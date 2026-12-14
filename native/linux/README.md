@@ -43,7 +43,7 @@ Preview steps through the frames without editing the project. Back to artwork re
 
 ## Files and export
 
-Open, Save Copy and Export require a desktop file chooser portal and a compositor supporting Wayland window export (zxdg_exporter_v2). Ctrl+O opens a drawing. If there are unsaved edits, choose Save Copy, press Escape to keep editing, or choose Discard & Open. Cancelling the chooser or selecting an unreadable project keeps the current drawing and its history.
+Open, Save Copy and Export use the desktop file chooser portal. On compositors with Wayland window export (zxdg_exporter_v2), the dialog is attached to the editor. On others, including Weston 15, look for a separate chooser window. Finish or cancel it before resuming edits. Ctrl+O opens a drawing. If there are unsaved edits, choose Save Copy, press Escape to keep editing, or choose Discard & Open. Cancelling the chooser or selecting an unreadable project keeps the current drawing and its history.
 
 Ctrl+S opens Save Copy. Choose a new filename ending in .crow. The app refuses to replace an existing file and verifies that the saved bytes and reopened drawing match. The engine reads single-page uncompressed .crow v3 projects containing supported vector and paint layers. It can also import a subset of 8-bit RGB PSD files with ordinary pixel layers. Masks, groups and unsupported layer properties cause an error. Files are limited to 16 MiB and the decoded raster stack to 8 MiB. Each 1024 × 768 paint layer uses 3 MiB.
 
