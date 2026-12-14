@@ -18,6 +18,12 @@ const TILE_BYTES: usize = SIDE * SIDE * 4;
 const UPLOAD_BYTES: usize = 12 + BATCH * (4 + 256 * 4 + TILE_BYTES);
 // Composited tiles share one map and wait per group of this many.
 const GROUP: usize = 16;
+const READBACK: wgpu::BufferDescriptor<'static> = wgpu::BufferDescriptor {
+    label: Some("Readback"),
+    size: (GROUP * TILE_BYTES) as u64,
+    usage: Usage::MAP_READ.union(Usage::COPY_DST),
+    mapped_at_creation: false,
+};
 // Queued uploads hold staging memory until their submission completes, so a
 // page with a thousand layers waits before queuing more than this.
 const STAGED_BYTES: usize = 4 * UPLOAD_BYTES;
@@ -188,11 +194,7 @@ impl Compute {
             Usage::STORAGE | Usage::COPY_DST,
         );
         let paper = buffer("Paper tile", TILE_BYTES, Usage::STORAGE | Usage::COPY_SRC);
-        let download = buffer(
-            "Readback",
-            GROUP * TILE_BYTES,
-            Usage::MAP_READ | Usage::COPY_DST,
-        );
+        let download = device.create_buffer(&READBACK);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ink tiles"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -313,7 +315,7 @@ impl Compute {
     }
 
     /// Maps the group's readback slots once and copies each tile into the frame.
-    fn read(&self, tiles: &[[u32; 4]], width: u32, output: &mut [u8]) -> Result<(), String> {
+    fn read(&mut self, tiles: &[[u32; 4]], width: u32, output: &mut [u8]) -> Result<(), String> {
         let len = (tiles.len() * TILE_BYTES) as u64;
         let (tx, rx) = mpsc::channel();
         self.download
@@ -335,6 +337,12 @@ impl Compute {
         }
         drop(mapped);
         self.download.unmap();
+        // The Android emulator's GLES translator can return the previous tile
+        // group when the same buffer is mapped again, even after a GPU wait.
+        #[cfg(target_os = "android")]
+        if self.device.adapter_info().backend == wgpu::Backend::Gl {
+            self.download = self.device.create_buffer(&READBACK);
+        }
         Ok(())
     }
 
