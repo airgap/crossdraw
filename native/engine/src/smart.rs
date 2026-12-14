@@ -8,13 +8,79 @@
 //! length and every other byte are kept, so `sourceWarp`, smart filters, other layers
 //! and raster chunks are untouched.
 //!
-//! Smart object sources exceed the 128-byte string cap of `checked::read`, so this
-//! module validates the whole payload with its own bounded MessagePack reader.
+//! The bounded MessagePack reader retains source byte ranges for in-place edits.
 use crate::crow::{payload, MAX_BYTES};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::ops::Range;
+
+/// Each pair identifies a separate file the user must supply. A name stored in
+/// a document never conveys authority to open a path on the host.
+pub fn linked_assets(bytes: &[u8]) -> Result<std::collections::BTreeSet<(String, String)>, String> {
+    use serde_json::Value;
+    let project = crate::checked::read(payload(bytes)?)?;
+    let mut links = std::collections::BTreeSet::new();
+    let mut pending: Vec<&Value> = Vec::new();
+    fn list(v: &Value) -> Result<&[Value], String> {
+        match v {
+            Value::Null => Ok(&[]),
+            Value::Array(items) if items.iter().all(Value::is_object) => Ok(items),
+            _ => Err("Malformed linked asset container".into()),
+        }
+    }
+    fn slots<'a>(v: &'a Value, pending: &mut Vec<&'a Value>) -> Result<(), String> {
+        if !v.is_null() {
+            for content in v
+                .as_object()
+                .ok_or("Malformed linked source slots")?
+                .values()
+            {
+                pending.extend(list(content)?);
+            }
+        }
+        Ok(())
+    }
+    for board in list(&project.document["artboards"])? {
+        pending.extend(list(&board["layers"])?);
+        slots(&board["animation"]["cels"], &mut pending)?;
+    }
+    for symbol in list(&project.document["symbols"])? {
+        pending.extend(list(&symbol["layers"])?);
+    }
+    while let Some(layer) = pending.pop() {
+        pending.extend(list(&layer["children"])?);
+        pending.extend(list(&layer["slotDefaultContent"])?);
+        slots(&layer["slotContent"], &mut pending)?;
+        match &layer["mask"] {
+            Value::Object(_) => pending.push(&layer["mask"]),
+            Value::Null => {}
+            _ => return Err("Malformed linked source mask".into()),
+        }
+        if layer["type"] != "smart-object" || layer["sourceType"] != "linked" {
+            continue;
+        }
+        let name = layer["linkedPath"]
+            .as_str()
+            .ok_or("Missing linked asset name")?;
+        if matches!(name, "" | "." | "..")
+            || name.contains(['/', '\\', ':'])
+            || name.chars().any(char::is_control)
+        {
+            return Err("Expected a linked asset basename".into());
+        }
+        let digest = layer["linkedHash"]
+            .as_str()
+            .filter(|v| {
+                v.len() == 64
+                    && v.bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            })
+            .ok_or("Missing or invalid linked asset SHA-256")?;
+        links.insert((name.to_owned(), digest.to_owned()));
+    }
+    Ok(links)
+}
 
 const MALFORMED: &str = "Malformed project data";
 const COMPLEX: &str = "Project data is nested too deeply or has too many values";

@@ -36,7 +36,7 @@ pub use reconcile::{reconcile, Reconciliation};
 mod recovery;
 mod selection;
 mod smart;
-pub use smart::{list_smart_objects, SmartObjectInfo, SmartPng};
+pub use smart::{linked_assets, list_smart_objects, SmartObjectInfo, SmartPng};
 mod symbol;
 mod timeline;
 mod transform;

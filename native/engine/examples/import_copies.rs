@@ -9,9 +9,9 @@
 //! Default imports must open as drawings or page sets. --layer-copy qualifies
 //! static layer edits only. It makes no claim about rendering a whole project.
 
-use crossdraw_engine::{Drawing, LayerVisibility, Pages};
+use crossdraw_engine::{linked_assets, Drawing, LayerVisibility, Pages};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
@@ -19,19 +19,25 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use uuid::Uuid;
 
-const USAGE: &str = "Usage: import_copies [--layer-copy] [--copy NEW_FOLDER] [--] FILE.crow...";
+const USAGE: &str =
+    "Usage: import_copies [--layer-copy] [--asset FILE]... [--copy NEW_FOLDER] [--] FILE.crow...";
 // Drawing::decode refuses larger files, so buffering more would only cost memory.
 const READ_LIMIT: u64 = 16 * 1024 * 1024;
 
 fn main() -> ExitCode {
-    let (mode, dest, files) = match parse_args(std::env::args_os().skip(1)) {
+    let Plan {
+        mode,
+        dest,
+        files,
+        assets,
+    } = match parse_args(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    if run(mode, dest.as_deref(), &files) {
+    if run(&assets, mode, dest.as_deref(), &files) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -42,14 +48,21 @@ fn main() -> ExitCode {
 enum Mode {
     Drawing,
     LayerCopy,
+    Asset,
 }
 
-fn parse_args(
-    args: impl IntoIterator<Item = OsString>,
-) -> Result<(Mode, Option<PathBuf>, Vec<PathBuf>), String> {
+struct Plan {
+    mode: Mode,
+    dest: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    assets: Vec<PathBuf>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Plan, String> {
     let mut mode = Mode::Drawing;
     let mut dest = None;
     let mut files = Vec::new();
+    let mut assets = Vec::new();
     let mut options = true;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -60,6 +73,12 @@ fn parse_args(
                 return Err("Give --layer-copy only once".into());
             }
             mode = Mode::LayerCopy;
+        } else if options && arg == "--asset" {
+            let file = args.next().ok_or("--asset needs a file path")?;
+            if file.is_empty() || file.to_string_lossy().starts_with('-') {
+                return Err("Give --asset a path. Prefix a leading dash with ./".into());
+            }
+            assets.push(PathBuf::from(file));
         } else if options && arg == "--copy" {
             let folder = args.next().ok_or("--copy needs a new destination folder")?;
             if folder.to_string_lossy().starts_with('-') || folder.is_empty() {
@@ -87,15 +106,27 @@ fn parse_args(
     if files.is_empty() {
         return Err("Name at least one .crow file".into());
     }
-    Ok((mode, dest, files))
+    if !assets.is_empty() && mode != Mode::LayerCopy {
+        return Err("Use --layer-copy with --asset".into());
+    }
+    Ok(Plan {
+        mode,
+        dest,
+        files,
+        assets,
+    })
 }
 
-fn run(mode: Mode, dest: Option<&Path>, files: &[PathBuf]) -> bool {
+fn run(assets: &[PathBuf], mode: Mode, dest: Option<&Path>, files: &[PathBuf]) -> bool {
     println!("sha256\tbytes\tstatus\tpath");
     let mut entries = Vec::new();
     let mut ready = true;
-    for path in files {
-        match inventory(mode, path) {
+    for (kind, path) in files
+        .iter()
+        .map(|p| (mode, p))
+        .chain(assets.iter().map(|p| (Mode::Asset, p)))
+    {
+        match inventory(kind, path) {
             Ok(entry) => {
                 println!("{}", entry.describe());
                 ready &= entry.verdict.is_ok();
@@ -108,10 +139,14 @@ fn run(mode: Mode, dest: Option<&Path>, files: &[PathBuf]) -> bool {
         }
     }
     let Some(dest) = dest else {
+        if let Err(e) = check_batch(&entries) {
+            eprintln!("{e}");
+            ready = false;
+        }
         eprintln!("Dry run. Nothing was copied.");
         return ready;
     };
-    if entries.len() != files.len() {
+    if entries.len() != files.len() + assets.len() {
         eprintln!("Nothing was copied because a listed file could not be read.");
         return false;
     }
@@ -241,29 +276,31 @@ struct Entry {
     name: OsString,
     len: u64,
     sha256: String,
-    verdict: Result<Layers, String>,
+    verdict: Result<Option<Layers>, String>,
+    links: BTreeSet<(String, String)>,
 }
 
 impl Entry {
     fn describe(&self) -> String {
         let verdict = match &self.verdict {
-            Ok(Layers {
+            Ok(Some(Layers {
                 count,
                 raster: None,
                 ..
-            }) => format!(
+            })) => format!(
                 "eligible for layer copy only: {count} editable static layers, rendering unverified"
             ),
-            Ok(Layers {
+            Ok(Some(Layers {
                 pages,
                 count,
                 raster: Some(raster),
-            }) => format!(
+            })) => format!(
                 "eligible: {}{} layers, {} raster bytes",
                 pages.map_or(String::new(), |n| format!("{n} pages, ")),
                 count,
                 raster
             ),
+            Ok(None) => "external source, no access grant transferred".to_owned(),
             Err(e) => format!("ineligible: {e}"),
         };
         format!(
@@ -278,7 +315,21 @@ impl Entry {
 fn inventory(mode: Mode, path: &Path) -> Result<Entry, String> {
     let name = path.file_name().ok_or("has no file name")?.to_owned();
     let (bytes, len, sha256) = read_regular(path)?;
-    let verdict = verify(mode, &bytes).map(|(_, layers)| layers);
+    let mut links = BTreeSet::new();
+    let verdict = if mode == Mode::Asset {
+        if len == 0 || len > READ_LIMIT {
+            Err("Expected a nonempty source file up to 16 MiB".to_owned())
+        } else {
+            Ok(None)
+        }
+    } else {
+        verify(mode, &bytes).and_then(|(_, layers)| {
+            if mode == Mode::LayerCopy {
+                links = linked_assets(&bytes)?;
+            }
+            Ok(Some(layers))
+        })
+    };
     Ok(Entry {
         mode,
         path: path.to_owned(),
@@ -286,7 +337,51 @@ fn inventory(mode: Mode, path: &Path) -> Result<Entry, String> {
         len,
         sha256,
         verdict,
+        links,
     })
+}
+
+fn check_batch(entries: &[Entry]) -> Result<(), String> {
+    let mut names = HashSet::new();
+    for entry in entries {
+        if let Err(e) = &entry.verdict {
+            return Err(format!(
+                "Nothing was copied. {} is not eligible: {e}",
+                entry.path.display()
+            ));
+        }
+        // Windows and default macOS volumes compare names without case.
+        if !names.insert(entry.name.to_string_lossy().to_lowercase()) {
+            return Err(format!(
+                "Nothing was copied. More than one listed file is named {}",
+                entry.name.to_string_lossy()
+            ));
+        }
+    }
+    let expected: BTreeSet<_> = entries
+        .iter()
+        .flat_map(|e| e.links.iter().cloned())
+        .collect();
+    let mut supplied = BTreeSet::new();
+    for entry in entries.iter().filter(|e| e.mode == Mode::Asset) {
+        let name = entry
+            .name
+            .to_str()
+            .ok_or("Linked assets need a UTF-8 file name")?;
+        supplied.insert((name.to_owned(), entry.sha256.clone()));
+    }
+    if let Some((name, _)) = supplied.difference(&expected).next() {
+        return Err(format!("No matching linked name and SHA-256 for {name:?}"));
+    }
+    if !expected.is_subset(&supplied) {
+        let missing = expected
+            .difference(&supplied)
+            .map(|(n, d)| format!("{n:?} ({d})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("Supply each linked file with --asset and reauthorize access in the new app. Missing {missing}"));
+    }
+    Ok(())
 }
 
 fn open_regular(path: &Path) -> Result<File, String> {
@@ -357,22 +452,7 @@ fn absent(path: &Path) -> Result<(), String> {
 /// Volumes may fold case, so names can match more than one candidate
 /// destination. Report each candidate and leave it untouched.
 fn import(entries: &[Entry], dest: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut names = HashSet::new();
-    for entry in entries {
-        if let Err(e) = &entry.verdict {
-            return Err(format!(
-                "Nothing was copied. {} is not eligible: {e}",
-                entry.path.display()
-            ));
-        }
-        // Windows and default macOS volumes compare names without case.
-        if !names.insert(entry.name.to_string_lossy().to_lowercase()) {
-            return Err(format!(
-                "Nothing was copied. More than one listed file is named {}",
-                entry.name.to_string_lossy()
-            ));
-        }
-    }
+    check_batch(entries)?;
     let name = dest
         .file_name()
         .ok_or("Choose a new destination folder name")?;
@@ -475,7 +555,15 @@ fn stage(entries: &[Entry], staging: &Path, created: &mut Vec<PathBuf>) -> Resul
         if len != entry.len || sha256 != entry.sha256 {
             return Err(format!("{source} changed after it was inventoried"));
         }
-        let (original, _) = verify(entry.mode, &bytes).map_err(|e| format!("{source}: {e}"))?;
+        let original = if entry.mode == Mode::Asset {
+            None
+        } else {
+            Some(
+                verify(entry.mode, &bytes)
+                    .map_err(|e| format!("{source}: {e}"))?
+                    .0,
+            )
+        };
         let copy = staging.join(&entry.name);
         let mut options = File::options();
         #[cfg(unix)]
@@ -499,6 +587,7 @@ fn stage(entries: &[Entry], staging: &Path, created: &mut Vec<PathBuf>) -> Resul
         if written_len != len || written_sha != sha256 || written != bytes {
             return Err(format!("{} does not match {source}", copy.display()));
         }
+        let Some(original) = original else { continue };
         let reopened =
             Opened::open(entry.mode, &written).map_err(|e| format!("{}: {e}", copy.display()))?;
         if !reopened.matches(&original) {
@@ -666,7 +755,7 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         assert_eq!(entry.sha256, expected);
-        let layers = entry.verdict.as_ref().unwrap();
+        let layers = entry.verdict.as_ref().unwrap().as_ref().unwrap();
         assert_eq!((layers.count, layers.raster.unwrap()), (2, 256 * 192 * 4));
 
         let entry = inventory(Mode::Drawing, &junk).unwrap();
@@ -678,8 +767,13 @@ mod tests {
         );
         assert!(entry.verdict.is_err());
 
-        assert!(!run(Mode::Drawing, None, &[good.clone(), junk.clone()]));
-        assert!(run(Mode::Drawing, None, &[good.clone()]));
+        assert!(!run(
+            &[],
+            Mode::Drawing,
+            None,
+            &[good.clone(), junk.clone()]
+        ));
+        assert!(run(&[], Mode::Drawing, None, &[good.clone()]));
         assert_eq!(listing(&root), ["good.crow", "junk.crow"]);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -701,7 +795,7 @@ mod tests {
             .collect();
         let dest = root.join("out");
 
-        assert!(run(Mode::Drawing, Some(&dest), &sources));
+        assert!(run(&[], Mode::Drawing, Some(&dest), &sources));
         assert_eq!(listing(&dest), ["a.crow", "b.crow"]);
         for (source, (bytes, modified)) in sources.iter().zip(before) {
             assert_eq!(fs::read(source).unwrap(), bytes);
@@ -747,7 +841,12 @@ mod tests {
         write(&good, &project(false));
         write(&junk, b"DESIGN not really");
 
-        assert!(!run(Mode::Drawing, Some(&root.join("out")), &[good, junk]));
+        assert!(!run(
+            &[],
+            Mode::Drawing,
+            Some(&root.join("out")),
+            &[good, junk]
+        ));
         assert_eq!(listing(&root), ["good.crow", "junk.crow"]);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -870,7 +969,9 @@ mod tests {
         assert!(args(&["--copy", "./--layer-copy", "book.crow"]).is_ok());
         assert!(args(&["--copy", "a", "--copy", "b", "x.crow"]).is_err());
         assert!(args(&["--force", "x.crow"]).is_err());
-        let (mode, dest, files) = args(&["--copy", "out", "--", "-a.CROW"]).unwrap();
+        let Plan {
+            mode, dest, files, ..
+        } = args(&["--copy", "out", "--", "-a.CROW"]).unwrap();
         assert_eq!(mode, Mode::Drawing);
         assert_eq!(dest, Some(PathBuf::from("out")));
         assert_eq!(files, [PathBuf::from("-a.CROW")]);
@@ -900,7 +1001,7 @@ mod tests {
         let paths: Vec<_> = sources.iter().map(|(p, _)| p.clone()).collect();
         let dest = root.join("out");
 
-        assert!(run(Mode::Drawing, Some(&dest), &paths));
+        assert!(run(&[], Mode::Drawing, Some(&dest), &paths));
         assert_eq!(listing(&dest), ["v1.crow", "v2.crow"]);
         for (path, bytes) in &sources {
             // A re-encoded copy would silently upgrade the draft's header to v3.
@@ -929,6 +1030,7 @@ mod tests {
         let err = import(&entries, &root.join("out")).unwrap_err();
         assert!(err.contains("named a.crow"), "{err}");
         assert!(!run(
+            &[],
             Mode::Drawing,
             Some(&root.join("out")),
             &[a.clone(), alias]
@@ -1014,7 +1116,12 @@ mod tests {
             .collect();
         assert_eq!(entry.sha256, expected);
         assert!(entry.verdict.is_err());
-        assert!(!run(Mode::Drawing, Some(&root.join("out")), &[big.clone()]));
+        assert!(!run(
+            &[],
+            Mode::Drawing,
+            Some(&root.join("out")),
+            &[big.clone()]
+        ));
         assert_eq!(listing(&root), ["big.crow"]);
         assert_eq!(fs::read(&big).unwrap(), bytes);
         fs::remove_dir_all(&root).unwrap();
@@ -1037,7 +1144,7 @@ mod tests {
         let before = modified(&source);
 
         let entry = inventory(Mode::Drawing, &source).unwrap();
-        let layers = entry.verdict.as_ref().unwrap();
+        let layers = entry.verdict.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(
             (layers.pages, layers.count, layers.raster.unwrap()),
             (Some(2), 4, 2 * 256 * 192 * 4)
@@ -1049,7 +1156,7 @@ mod tests {
         );
 
         let dest = root.join("out");
-        assert!(run(Mode::Drawing, Some(&dest), &[source.clone()]));
+        assert!(run(&[], Mode::Drawing, Some(&dest), &[source.clone()]));
         assert_eq!(listing(&dest), ["book.crow"]);
         let copy = fs::read(dest.join("book.crow")).unwrap();
         assert_eq!(copy, bytes);
@@ -1087,12 +1194,19 @@ mod tests {
         let paths: Vec<_> = sources.iter().map(|(p, _)| p.clone()).collect();
         let kinds: Vec<_> = paths
             .iter()
-            .map(|p| inventory(Mode::Drawing, p).unwrap().verdict.unwrap().pages)
+            .map(|p| {
+                inventory(Mode::Drawing, p)
+                    .unwrap()
+                    .verdict
+                    .unwrap()
+                    .unwrap()
+                    .pages
+            })
             .collect();
         assert_eq!(kinds, [None, None, Some(2)]);
 
         let dest = root.join("out");
-        assert!(run(Mode::Drawing, Some(&dest), &paths));
+        assert!(run(&[], Mode::Drawing, Some(&dest), &paths));
         assert_eq!(listing(&dest), ["legacy.crow", "pages.crow", "single.crow"]);
         for ((path, bytes), time) in sources.iter().zip(before) {
             assert_eq!(
@@ -1200,11 +1314,12 @@ mod tests {
             assert!(error.contains(reason), "{label}: {error}");
             assert!(entry.describe().contains("\tineligible: "), "{label}");
             assert!(
-                !run(Mode::Drawing, None, &[single.clone(), path.clone()]),
+                !run(&[], Mode::Drawing, None, &[single.clone(), path.clone()]),
                 "{label}"
             );
             assert!(
                 !run(
+                    &[],
                     Mode::Drawing,
                     Some(&root.join("out")),
                     &[single.clone(), path.clone()]
@@ -1218,7 +1333,7 @@ mod tests {
         // The intact set beside them stays eligible.
         let intact = root.join("in/intact.crow");
         write(&intact, &good);
-        assert!(run(Mode::Drawing, None, &[single, intact]));
+        assert!(run(&[], Mode::Drawing, None, &[single, intact]));
         assert_eq!(listing(&root), ["in"]);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -1298,7 +1413,8 @@ mod tests {
         let path = root.join("masks.crow");
         let bytes = include_bytes!("../../fixtures/masks.crow");
         write(&path, bytes);
-        let (mode, _, files) = parse_args(["--layer-copy".into(), path.clone().into()]).unwrap();
+        let Plan { mode, files, .. } =
+            parse_args(["--layer-copy".into(), path.clone().into()]).unwrap();
         assert_eq!(mode, Mode::LayerCopy);
         assert!(parse_args([
             "--layer-copy".into(),
@@ -1306,14 +1422,14 @@ mod tests {
             path.clone().into()
         ])
         .is_err());
-        assert!(!run(Mode::Drawing, None, &files));
+        assert!(!run(&[], Mode::Drawing, None, &files));
         let target = root.join("copies");
         let broken = root.join("truncated.crow");
         write(&broken, &bytes[..bytes.len() - 1]);
-        assert!(!run(mode, Some(&target), &[path.clone(), broken]));
+        assert!(!run(&[], mode, Some(&target), &[path.clone(), broken]));
         assert!(!target.exists());
-        assert!(run(mode, Some(&target), &files));
-        assert!(!run(mode, Some(&target), &files));
+        assert!(run(&[], mode, Some(&target), &files));
+        assert!(!run(&[], mode, Some(&target), &files));
         let copy = fs::read(target.join("masks.crow")).unwrap();
         assert_eq!(copy, bytes);
         let mut doc = LayerVisibility::open(&copy).unwrap();
@@ -1330,5 +1446,121 @@ mod tests {
         assert_eq!(doc.save().unwrap(), bytes);
         assert_eq!(fs::read(path).unwrap(), bytes);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn linked_sources_need_consent_matching_names_and_hashes_and_atomic_retry() {
+        let root = scratch();
+        let project = root.join("ink.crow");
+        let asset = root.join("夜.png");
+        let alternate = root.join("alias.png");
+        let out = root.join("out");
+        let pixels = Drawing::new(12, 12).unwrap().transparent_png().unwrap();
+        let hash = format!("{:x}", Sha256::digest(&pixels));
+        let mut raw: Raw =
+            rmp_serde::from_slice(&include_bytes!("../../fixtures/masks.crow")[16..]).unwrap();
+        let layer = json!({"id":"smart","type":"smart-object","sourceType":"linked","linkedPath":"夜.png","linkedHash":hash,"visible":true,"locked":true,"name":"夜"});
+        board(&mut raw, 0)["layers"][0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(layer.clone());
+        raw.doc
+            .insert("symbols".into(), json!([{"id":"symbol","layers":[layer]}]));
+        let original = file(&raw);
+        write(&project, &original);
+        write(&asset, &pixels);
+        write(&alternate, &pixels);
+        let collision = root.join("other/INK.CROW");
+        write(&collision, &original);
+        assert!(!run(
+            std::slice::from_ref(&asset),
+            Mode::LayerCopy,
+            None,
+            &[project.clone(), collision]
+        ));
+        let jobs = std::slice::from_ref(&project);
+        let assets = std::slice::from_ref(&asset);
+        assert!(!run(&[], Mode::LayerCopy, Some(&out), jobs));
+        assert!(!run(&[alternate], Mode::LayerCopy, Some(&out), jobs));
+        assert!(!run(
+            &[asset.clone(), asset.clone()],
+            Mode::LayerCopy,
+            Some(&out),
+            jobs
+        ));
+        assert!(run(assets, Mode::LayerCopy, None, jobs));
+        assert!(!out.exists());
+        let input = inventory(Mode::LayerCopy, &project).unwrap();
+        assert_eq!(input.links.len(), 1);
+        assert!(input.links.contains(&("夜.png".into(), hash)));
+        let batch = [input, inventory(Mode::Asset, &asset).unwrap()];
+        write(&asset, b"replaced");
+        assert!(!run(assets, Mode::LayerCopy, Some(&out), jobs));
+        let before = listing(&root);
+        assert!(import(&batch, &out).unwrap_err().contains("changed after"));
+        assert_eq!(listing(&root), before);
+        write(&asset, &pixels);
+        assert!(run(assets, Mode::LayerCopy, Some(&out), jobs));
+        assert_eq!(fs::read(out.join("ink.crow")).unwrap(), original);
+        assert_eq!(fs::read(out.join("夜.png")).unwrap(), pixels);
+        assert!(run(
+            &[out.join("夜.png")],
+            Mode::LayerCopy,
+            None,
+            &[out.join("ink.crow")]
+        ));
+        assert!(!run(assets, Mode::LayerCopy, Some(&out), jobs));
+        assert_eq!(fs::read(&project).unwrap(), original);
+        assert_eq!(fs::read(&asset).unwrap(), pixels);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn linked_inventory_covers_masks_slots_and_cels_without_following_paths() {
+        let mut raw: Raw =
+            rmp_serde::from_slice(&include_bytes!("../../fixtures/masks.crow")[16..]).unwrap();
+        let layer = |name: &str| json!({"type":"smart-object","sourceType":"linked","linkedPath":name,"linkedHash":"a".repeat(64)});
+        let page = board(&mut raw, 0);
+        page["layers"][0]["mask"] = layer("mask.png");
+        page["layers"][0]["slotDefaultContent"] = json!([layer("default.png")]);
+        page["layers"][0]["slotContent"] = json!({"left":[layer("override.png")]});
+        page["animation"] = json!({"cels":{"frame":[layer("frame.png")]}});
+        raw.doc.insert("metadata".into(), layer("unrelated.png"));
+        for (field, bad) in [
+            ("slotContent", json!([])),
+            ("children", json!("invalid")),
+            ("mask", json!(42)),
+        ] {
+            let mut corrupt: Raw = rmp_serde::from_slice(&file(&raw)[16..]).unwrap();
+            board(&mut corrupt, 0)["layers"][0][field] = bad;
+            assert!(linked_assets(&file(&corrupt)).is_err());
+        }
+        let names: Vec<_> = linked_assets(&file(&raw))
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            names,
+            ["default.png", "frame.png", "mask.png", "override.png"]
+        );
+        for name in ["..", "../private", "a/b", "a\\b", "C:secret", "bad\nfile"] {
+            board(&mut raw, 0)["layers"][0]["mask"] = layer(name);
+            assert!(linked_assets(&file(&raw)).is_err());
+        }
+        board(&mut raw, 0)["layers"][0]["mask"] = layer("mask.png");
+        board(&mut raw, 0)["layers"][0]["mask"]["linkedHash"] = json!("zz".repeat(32));
+        assert!(linked_assets(&file(&raw)).is_err());
+        for bad in ["", "--copy", "--asset", "--layer-copy"] {
+            assert!(
+                parse_args(["--layer-copy", "--asset", bad, "ink.crow"].map(OsString::from))
+                    .is_err()
+            );
+        }
+        assert!(parse_args(["--asset", "file.png", "ink.crow"].map(OsString::from)).is_err());
+        let plan =
+            parse_args(["--asset", "file.png", "--layer-copy", "ink.crow"].map(OsString::from))
+                .unwrap();
+        assert_eq!(plan.assets, [PathBuf::from("file.png")]);
     }
 }
