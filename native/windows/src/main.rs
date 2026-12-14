@@ -3,6 +3,8 @@
 #[cfg(any(test, windows))]
 mod editor;
 #[cfg(any(test, windows))]
+mod lasso;
+#[cfg(any(test, windows))]
 mod preferences;
 #[cfg(any(test, windows))]
 mod transform;

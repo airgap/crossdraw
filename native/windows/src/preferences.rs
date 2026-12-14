@@ -74,6 +74,8 @@ impl Preset {
         };
         editor.brush(rgb, self.diameter)?;
         editor.point = None;
+        // Choosing a brush means painting, so later clicks must not keep adding vertices.
+        editor.lasso = None;
         editor.tool = self.tool;
         editor.options.opacity = self.opacity;
         editor.options.softness = self.softness;

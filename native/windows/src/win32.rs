@@ -1,3 +1,4 @@
+mod clipboard;
 mod dialog;
 mod lettering;
 mod mask;
@@ -23,7 +24,7 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
+        System::{DataExchange::*, LibraryLoader::GetModuleHandleW},
         UI::{
             Controls::{Dialogs::*, WM_MOUSELEAVE},
             HiDpi::*,
@@ -119,6 +120,34 @@ const TOLERANCES: [(usize, u8, &str); 3] = [
     (TOLERANCE_FIRST, 0, "&0 · exact colors"),
     (TOLERANCE_FIRST + 1, 24, "&24 · similar colors"),
     (TOLERANCE_FIRST + 2, 64, "&64 · broad range"),
+];
+const GAP_MENU: &str = "Close fill &gaps";
+const GAP_FIRST: usize = 54;
+const GAPS: [(usize, u8, &str); 3] = [
+    (GAP_FIRST, 0, "&0 · off"),
+    (GAP_FIRST + 1, 1, "&1 px"),
+    (GAP_FIRST + 2, 3, "&3 px"),
+];
+const EXPAND_MENU: &str = "Expan&d fill";
+const EXPAND_FIRST: usize = 57;
+const EXPANSIONS: [(usize, u8, &str); 3] = [
+    (EXPAND_FIRST, 0, "&0 · off"),
+    (EXPAND_FIRST + 1, 1, "&1 px"),
+    (EXPAND_FIRST + 2, 2, "&2 px"),
+];
+const LASSO: usize = 60;
+const LASSO_COPY: usize = 61;
+const LASSO_CUT: usize = 62;
+const LASSO_MOVE: usize = 63;
+const LASSO_POINT: usize = 64;
+const LASSO_DESELECT: usize = 65;
+const LASSO_COMMANDS: [(usize, &str); 6] = [
+    (LASSO, "Polygon &lasso\tL"),
+    (LASSO_COPY, "&Copy lasso\tCtrl+C"),
+    (LASSO_CUT, "Cu&t lasso\tCtrl+X"),
+    (LASSO_MOVE, "&Move lasso…"),
+    (LASSO_POINT, "Remove last lasso p&oint\tBackspace"),
+    (LASSO_DESELECT, "&Deselect lasso\tEsc"),
 ];
 const ANIMATED_GIF: usize = 108;
 const TIMELINE_PDF: usize = 109;
@@ -475,6 +504,10 @@ pub fn run() -> Result<(), String> {
             return Err(last_error());
         }
         menu_text(edit, MF_STRING, PASTE, "&Paste PNG as layer\tCtrl+V")?;
+        menu_text(edit, MF_SEPARATOR, 0, "")?;
+        for (id, label) in LASSO_COMMANDS {
+            menu_text(edit, MF_STRING, id, label)?;
+        }
         menu_text(
             file,
             MF_STRING,
@@ -490,9 +523,15 @@ pub fn run() -> Result<(), String> {
         for (id, label) in PAINT_TOOLS {
             menu_text(tools, MF_STRING, id, label)?;
             if id == FILL_VISIBLE {
-                let tolerance = submenu(tools, TOLERANCE_MENU)?;
-                for (id, _, label) in TOLERANCES {
-                    menu_text(tolerance, MF_STRING, id, label)?;
+                for (title, choices) in [
+                    (TOLERANCE_MENU, TOLERANCES),
+                    (GAP_MENU, GAPS),
+                    (EXPAND_MENU, EXPANSIONS),
+                ] {
+                    let choice = submenu(tools, title)?;
+                    for (id, _, label) in choices {
+                        menu_text(choice, MF_STRING, id, label)?;
+                    }
                 }
             }
         }
@@ -946,13 +985,13 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
 }
 
 unsafe fn refresh(hwnd: HWND) {
-    let (dirty, mode, (rgb, size), options, tolerance, raster) = with_editor(|e| {
+    let (dirty, mode, (rgb, size), options, (tolerance, gap, expand), raster) = with_editor(|e| {
         (
             e.dirty,
             e.tool,
             e.drawing.brush(),
             e.options,
-            e.tolerance,
+            (e.tolerance, e.gap, e.expand),
             e.paint_target().is_some(),
         )
     });
@@ -976,16 +1015,29 @@ unsafe fn refresh(hwnd: HWND) {
             options.softness * 100.
         ),
         Tool::Fill | Tool::FillVisible => {
-            let fill = match (mode, tolerance) {
-                (Tool::FillVisible, 0) => "Fill visible (white paper)",
+            let fill = match (mode, (tolerance, gap, expand)) {
+                (Tool::FillVisible, (0, 0, 0)) => "Fill visible (white paper)",
                 (Tool::FillVisible, _) => "Fill visible (transparent board)",
                 _ => "Fill",
             };
             let exact = if tolerance == 0 { " (exact)" } else { "" };
             format!(
-                "{fill} #{rgb:06X} · opacity {opacity:.0}% · tolerance {tolerance}{exact}{lock}"
+                "{fill} #{rgb:06X} · opacity {opacity:.0}% · tolerance {tolerance}{exact} · gap {gap} px · expand {expand} px{lock}"
             )
         }
+    };
+    let picking = with_editor(|e| e.lasso_outline().map(<[_]>::len));
+    let tool = match picking {
+        Some(n) => format!(
+            "Polygon lasso · {n} point{} · {} · Esc to dismiss{lock}",
+            if n == 1 { "" } else { "s" },
+            if n < 3 {
+                "Click to add corners"
+            } else {
+                "Ctrl+C / Ctrl+X / Edit → Move"
+            }
+        ),
+        None => tool,
     };
     let recovered = if with_session(|s| s.recovered) {
         " (recovered)"
@@ -1031,18 +1083,21 @@ unsafe fn refresh(hwnd: HWND) {
     .collect();
     SetWindowTextW(hwnd, title.as_ptr());
     let tools = GetSubMenu(GetMenu(hwnd), 2);
+    let active = |tool| picking.is_none() && mode == tool;
     for (item, checked) in [
-        (BRUSH, mode == Tool::Brush),
-        (ERASER, mode == Tool::StrokeEraser),
-        (PAINT, mode == Tool::Paint),
-        (PIXEL_ERASE, mode == Tool::PixelEraser),
-        (SMUDGE, mode == Tool::Smudge),
-        (FILL, mode == Tool::Fill),
-        (FILL_VISIBLE, mode == Tool::FillVisible),
+        (BRUSH, active(Tool::Brush)),
+        (ERASER, active(Tool::StrokeEraser)),
+        (PAINT, active(Tool::Paint)),
+        (PIXEL_ERASE, active(Tool::PixelEraser)),
+        (SMUDGE, active(Tool::Smudge)),
+        (FILL, active(Tool::Fill)),
+        (FILL_VISIBLE, active(Tool::FillVisible)),
         (LOCK_ALPHA, options.alpha_lock),
     ]
     .into_iter()
     .chain(TOLERANCES.map(|(id, value, _)| (id, value == tolerance)))
+    .chain(GAPS.map(|(id, value, _)| (id, value == gap)))
+    .chain(EXPANSIONS.map(|(id, value, _)| (id, value == expand)))
     {
         CheckMenuItem(
             tools,
@@ -1070,57 +1125,6 @@ unsafe fn refresh(hwnd: HWND) {
         );
     }
     InvalidateRect(hwnd, null(), 0);
-}
-
-unsafe fn clipboard_png(hwnd: HWND) -> Result<Vec<u8>, String> {
-    let format = RegisterClipboardFormatW(w!("PNG"));
-    if format == 0 {
-        return Err(last_error());
-    }
-    // Clipboard managers can briefly own the lock immediately after a copy.
-    let mut retries = 4;
-    while OpenClipboard(hwnd) == 0 {
-        if GetLastError() != ERROR_ACCESS_DENIED {
-            return Err(last_error());
-        }
-        if retries == 0 {
-            return Err("Clipboard is busy. Try pasting again.".into());
-        }
-        retries -= 1;
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    // The owner may replace or free the memory as soon as CloseClipboard returns.
-    let result = (|| {
-        let handle = GetClipboardData(format);
-        if handle.is_null() {
-            return Err("Clipboard has no PNG. Copy a PNG or use File > Place PNG.".into());
-        }
-        let size = GlobalSize(handle);
-        if size == 0 {
-            return Err(last_error());
-        }
-        if size > 16 * 1024 * 1024 {
-            return Err("Clipboard PNG must be at most 16 MiB.".into());
-        }
-        let data = GlobalLock(handle);
-        if data.is_null() {
-            return Err(last_error());
-        }
-        let png = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
-        SetLastError(ERROR_SUCCESS);
-        if GlobalUnlock(handle) == 0 && GetLastError() != ERROR_SUCCESS {
-            return Err(last_error());
-        }
-        Ok(png)
-    })();
-    if CloseClipboard() == 0 {
-        let close = last_error();
-        return Err(match result {
-            Err(read) => format!("{read} Closing the clipboard also failed. {close}"),
-            Ok(_) => close,
-        });
-    }
-    result
 }
 
 unsafe fn stop_preview(hwnd: HWND) -> bool {
@@ -1317,7 +1321,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,LETTERING|MASK|PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
+    if matches!(id,LETTERING|MASK|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1342,7 +1346,30 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         result?;
     }
     match id {
-        0 => with_editor(Editor::cancel),
+        0 | LASSO_DESELECT => with_editor(|e| {
+            e.cancel();
+            e.lasso = None;
+        }),
+        LASSO => with_editor(Editor::toggle_lasso)?,
+        LASSO_POINT => with_editor(Editor::remove_lasso_point),
+        LASSO_COPY | LASSO_CUT => {
+            if with_editor(|e| e.lasso.is_none()) {
+                return Ok(());
+            }
+            // No borrow spans the clipboard calls, which can send messages to this window.
+            let (png, copied) = with_editor(|e| e.lasso_clip(id == LASSO_CUT))?;
+            clipboard::write_png(hwnd, &png)?;
+            if id == LASSO_CUT {
+                edit(|e| e.cut_lasso(&copied))?;
+            }
+        }
+        LASSO_MOVE => {
+            with_editor(|e| e.lasso_target().map(drop))?;
+            let label = "Horizontal and vertical offsets in canvas pixels, such as 10, -5. The moved pixels must stay on the canvas.";
+            dialog::edit_prompt(hwnd, "Move lasso", label, "", |input| {
+                edit(|e| e.move_lasso(input))
+            })?;
+        }
         OPEN => {
             if let Some(path) = choose(hwnd, OPEN)? {
                 open_drawing(hwnd, &path)?;
@@ -1370,7 +1397,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         }
         PLACE | PASTE => {
             let data = if id == PASTE {
-                clipboard_png(hwnd)?
+                clipboard::read_png(hwnd)?
             } else {
                 let Some(path) = choose(hwnd, PLACE)? else {
                     return Ok(());
@@ -1454,6 +1481,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 return Err("Select a visible raster layer or add one with Ctrl+N.".into());
             }
             e.point = None;
+            e.lasso = None;
             e.tool = match id {
                 BRUSH => Tool::Brush,
                 ERASER => Tool::StrokeEraser,
@@ -1539,6 +1567,10 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         _ if TOLERANCES.iter().any(|t| t.0 == id) => {
             with_editor(|e| e.set_tolerance(TOLERANCES[id - TOLERANCE_FIRST].1))
         }
+        _ if GAPS.iter().any(|t| t.0 == id) => with_editor(|e| e.set_gap(GAPS[id - GAP_FIRST].1)),
+        _ if EXPANSIONS.iter().any(|t| t.0 == id) => {
+            with_editor(|e| e.set_expand(EXPANSIONS[id - EXPAND_FIRST].1))
+        }
         LOCK_ALPHA | SOFTEN | HARDEN | LIGHTER | STRONGER => with_editor(|e| {
             let o = &mut e.options;
             let step = |value: f32, by: f32| ((value * 10.).round() + by).clamp(0., 10.) / 10.;
@@ -1590,9 +1622,50 @@ unsafe fn hover(hwnd: HWND, pos: Option<(i32, i32)>) {
     }
 }
 
+// One vertex per press. Later updates of the same contact fall through to hover handling,
+// since no stroke owns them.
+unsafe fn lasso_pointer(hwnd: HWND, id: u32) -> Result<(), String> {
+    let mut info = POINTER_INFO::default();
+    if GetPointerInfo(id, &mut info) == 0 {
+        return Err(last_error());
+    }
+    match info.pointerType {
+        PT_PEN => {
+            let mut pen = POINTER_PEN_INFO::default();
+            if GetPointerPenInfo(id, &mut pen) == 0 {
+                return Err(last_error());
+            }
+            // The eraser end and barrel button erase in paint tools. A vertex would
+            // silently reshape the outline instead.
+            if pen.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED | PEN_FLAG_BARREL) != 0 {
+                return Ok(());
+            }
+        }
+        PT_MOUSE if info.pointerFlags & POINTER_FLAG_FIRSTBUTTON != 0 => {}
+        _ => return Ok(()),
+    }
+    if info.pointerFlags & (POINTER_FLAG_INCONTACT | POINTER_FLAG_CANCELED)
+        != POINTER_FLAG_INCONTACT
+    {
+        return Ok(());
+    }
+    let mut pos = info.ptPixelLocation;
+    if ScreenToClient(hwnd, &mut pos) == 0 {
+        return Err(last_error());
+    }
+    let [w, h] = viewport(hwnd)?;
+    let result = with_editor(|e| e.lasso_click(&e.page(w, h), pos.x, pos.y));
+    refresh(hwnd);
+    result
+}
+
 unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
     let down = msg == WM_POINTERDOWN;
     let up = msg == WM_POINTERUP;
+    if down && with_editor(|e| e.lasso.is_some() && !e.in_contact()) {
+        hover(hwnd, None);
+        return lasso_pointer(hwnd, id);
+    }
     if !down && !with_editor(|e| e.owns(id)) {
         if !up && !with_editor(|e| e.in_contact()) {
             let mut info = POINTER_INFO::default();
@@ -1752,6 +1825,10 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
         (true, VK_O) if shift => Some(PLACE),
         (true, VK_O) => Some(OPEN),
         (true, VK_V) => Some(PASTE),
+        (true, VK_C) => Some(LASSO_COPY),
+        (true, VK_X) => Some(LASSO_CUT),
+        (false, VK_L) => Some(LASSO),
+        (false, VK_BACK) => Some(LASSO_POINT),
         (true, VK_I) => Some(400),
         (true, VK_K) => Some(300),
         (false, VK_SPACE) => Some(PLAY),
@@ -1861,6 +1938,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             // Ignore compatibility messages synthesized from pen or touch input.
             if GetMessageExtraInfo() as u32 & 0xffff_ff00 == 0xff51_5700 {
+                return 0;
+            }
+            if msg == WM_LBUTTONDOWN && with_editor(|e| e.lasso.is_some() && !e.in_contact()) {
+                hover(hwnd, None);
+                let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
+                let result = viewport(hwnd)
+                    .and_then(|[w, h]| with_editor(|e| e.lasso_click(&e.page(w, h), x, y)));
+                refresh(hwnd);
+                if let Err(error) = result {
+                    report(hwnd, &error);
+                }
                 return 0;
             }
             if msg != WM_LBUTTONDOWN && !with_editor(|e| e.owns(MOUSE)) {
@@ -2039,7 +2127,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             for (id, _, _) in CAPTURES {
                 enable(id, true);
             }
-            for (id, _, _) in TOLERANCES {
+            for (id, _, _) in TOLERANCES.into_iter().chain(GAPS).chain(EXPANSIONS) {
                 enable(id, true);
             }
             for id in [
@@ -2072,6 +2160,27 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             enable(PLACE, true);
             let png = RegisterClipboardFormatW(w!("PNG"));
             enable(PASTE, png != 0 && IsClipboardFormatAvailable(png) != 0);
+            let (lasso, points, raster) = with_editor(|e| {
+                (
+                    e.lasso.is_some(),
+                    e.lasso_outline().map_or(0, <[_]>::len),
+                    e.paint_target().is_some(),
+                )
+            });
+            enable(LASSO, lasso || raster);
+            enable(LASSO_COPY, points >= 3);
+            enable(
+                LASSO_CUT,
+                points >= 3 && !with_editor(|e| e.options.alpha_lock),
+            );
+            enable(LASSO_MOVE, points >= 3);
+            enable(LASSO_POINT, points > 0);
+            enable(LASSO_DESELECT, lasso);
+            CheckMenuItem(
+                w as HMENU,
+                LASSO as u32,
+                if lasso { MF_CHECKED } else { MF_UNCHECKED },
+            );
             let (undo, redo) = with_editor(|e| (e.drawing.can_undo(), e.drawing.can_redo()));
             for (cmd, enabled) in [(UNDO, undo), (REDO, redo)] {
                 EnableMenuItem(
@@ -2147,11 +2256,39 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                                     as i32,
                         )
                     });
+                    let outline: Vec<POINT> = e
+                        .lasso_outline()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|&[x, y]| POINT {
+                            x: page.x
+                                + (x * page.width as f32 / e.drawing.width() as f32).round() as i32,
+                            y: page.y
+                                + (y * page.height as f32 / e.drawing.height() as f32).round()
+                                    as i32,
+                        })
+                        .collect();
+                    let indicator = indicator.or(outline.last().map(|p| (p.x, p.y)));
                     let diameter =
                         e.drawing.brush().1 * page.width as f32 / e.drawing.width() as f32;
                     let rendered = blit(dc, page, &e.drawing, e.drawing.pixels());
+                    if let Some(&first) = outline.first() {
+                        let mut closed = outline;
+                        closed.push(first);
+                        // Dark and light passes keep the outline visible over any artwork.
+                        let pen = SelectObject(dc, GetStockObject(BLACK_PEN));
+                        Polyline(dc, closed.as_ptr(), closed.len() as i32);
+                        for p in &mut closed {
+                            p.x += 1;
+                            p.y += 1;
+                        }
+                        SelectObject(dc, GetStockObject(WHITE_PEN));
+                        Polyline(dc, closed.as_ptr(), closed.len() as i32);
+                        SelectObject(dc, pen);
+                    }
                     if let Some((x, y)) = HOVER.with(Cell::get).filter(|&(x, y)| {
-                        matches!(e.tool, Tool::Paint | Tool::PixelEraser | Tool::Smudge)
+                        e.lasso.is_none()
+                            && matches!(e.tool, Tool::Paint | Tool::PixelEraser | Tool::Smudge)
                             && e.paint_target().is_some()
                             && x >= bounds.left
                             && x < bounds.right
@@ -2329,6 +2466,41 @@ mod tests {
     }
 
     #[test]
+    fn lasso_commands_keep_their_ids_shortcuts_and_edit_mnemonics() {
+        assert_eq!(LASSO_COMMANDS.map(|c| c.0), [60, 61, 62, 63, 64, 65]);
+        for (key, control, action) in [
+            (VK_C, true, LASSO_COPY),
+            (VK_X, true, LASSO_CUT),
+            (VK_L, false, LASSO),
+            (VK_BACK, false, LASSO_POINT),
+            (VK_ESCAPE, false, 0),
+            (VK_V, true, PASTE),
+            (VK_C, false, COLOR),
+            (VK_X, false, PIXEL_ERASE),
+        ] {
+            assert_eq!(
+                shortcut(WM_KEYDOWN, key, control, false, false),
+                Some(action)
+            );
+            assert_eq!(shortcut(WM_KEYDOWN, key, control, false, true), None);
+        }
+        let mut keys: Vec<char> = [
+            "&Undo\tCtrl+Z",
+            "&Redo\tCtrl+Y",
+            "&Paste PNG as layer\tCtrl+V",
+        ]
+        .into_iter()
+        .chain(LASSO_COMMANDS.map(|c| c.1))
+        .filter_map(|label| label.split_once('&')?.1.chars().next())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), count, "{keys:?}");
+    }
+
+    #[test]
     fn altgr_uses_characters_without_firing_control_shortcuts() {
         for key in [VK_Z, VK_S, VK_O, VK_E, VK_B] {
             assert_eq!(shortcut(WM_KEYDOWN, key, true, false, true), None);
@@ -2347,13 +2519,25 @@ mod tests {
     }
 
     #[test]
-    fn fill_tolerance_choices_have_unique_ids_and_mnemonics() {
+    fn fill_choices_have_unique_ids_and_mnemonics() {
         assert_eq!(TOLERANCES.map(|t| t.1), [0, 24, 64]);
-        // `TOLERANCES[id - TOLERANCE_FIRST]` dispatches the choice, between MASK and the exports.
-        for (i, (id, _, _)) in TOLERANCES.iter().enumerate() {
-            assert_eq!(*id, TOLERANCE_FIRST + i);
-            assert!(*id > MASK && *id < 101);
-        }
+        assert_eq!(GAPS.map(|t| t.1), [0, 1, 3]);
+        assert_eq!(EXPANSIONS.map(|t| t.1), [0, 1, 2]);
+        // Dispatch indexes each table by `id - FIRST`, between MASK and the exports.
+        let ids: Vec<usize> = [
+            (TOLERANCES, TOLERANCE_FIRST),
+            (GAPS, GAP_FIRST),
+            (EXPANSIONS, EXPAND_FIRST),
+        ]
+        .into_iter()
+        .flat_map(|(choices, first)| {
+            choices.into_iter().enumerate().map(move |(i, (id, _, _))| {
+                assert_eq!(id, first + i);
+                id
+            })
+        })
+        .collect();
+        assert_eq!(ids, (MASK + 1..=59).collect::<Vec<_>>());
         let mnemonic = |label: &str| {
             let (_, rest) = label.split_once('&')?;
             rest.chars().next().map(|c| c.to_ascii_lowercase())
@@ -2367,12 +2551,18 @@ mod tests {
         ]
         .into_iter()
         .chain(PAINT_TOOLS.map(|t| t.1))
-        .chain([TOLERANCE_MENU])
+        .chain([TOLERANCE_MENU, GAP_MENU, EXPAND_MENU])
         .filter_map(mnemonic)
         .collect();
-        let choices: Vec<char> = TOLERANCES.iter().filter_map(|t| mnemonic(t.2)).collect();
-        assert_eq!(choices, ['0', '2', '6']);
-        for keys in [tools, choices] {
+        let mnemonics = |choices: [(usize, u8, &str); 3]| -> Vec<char> {
+            choices.iter().filter_map(|t| mnemonic(t.2)).collect()
+        };
+        let choices = [TOLERANCES, GAPS, EXPANSIONS].map(mnemonics);
+        assert_eq!(
+            choices,
+            [['0', '2', '6'], ['0', '1', '3'], ['0', '1', '2']].map(Vec::from)
+        );
+        for keys in [tools].into_iter().chain(choices) {
             let mut unique = keys.clone();
             unique.sort_unstable();
             unique.dedup();

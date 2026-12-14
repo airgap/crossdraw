@@ -1,7 +1,8 @@
+use crate::lasso::Lasso;
 use crate::view::View;
 use crossdraw_engine::{
-    Adjustment, Blend, Drawing, Lettering, MaskCopy, PaintOptions, Recovery, SelectionTransform,
-    TextLayerInfo,
+    Adjustment, Blend, Drawing, FloodOptions, Lettering, MaskCopy, PaintOptions, Recovery,
+    SelectionTransform, TextLayerInfo,
 };
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -163,6 +164,8 @@ impl Session {
         next.brush(rgb, size)?;
         next.options = self.editor.options;
         next.tolerance = self.editor.tolerance;
+        next.gap = self.editor.gap;
+        next.expand = self.editor.expand;
         if self.editor.tool == Tool::StrokeEraser {
             next.tool = Tool::StrokeEraser;
         }
@@ -279,8 +282,12 @@ pub struct Editor {
     pub tool: Tool,
     pub options: PaintOptions,
     pub tolerance: u8,
+    pub gap: u8,
+    pub expand: u8,
     selected_id: Option<String>,
     pub(super) point: Option<(String, usize)>,
+    // Kept apart from `tool` so lasso picking never reaches saved brush presets.
+    pub(super) lasso: Option<Lasso>,
     active: Option<u32>,
     started: bool,
 }
@@ -297,10 +304,13 @@ impl Editor {
             view: View::default(),
             selected_id,
             point: None,
+            lasso: None,
             dirty: false,
             tool: Tool::Brush,
             options: PaintOptions::default(),
             tolerance: 0,
+            gap: 0,
+            expand: 0,
             active: None,
             started: false,
         }
@@ -309,6 +319,18 @@ impl Editor {
     pub fn set_tolerance(&mut self, tolerance: u8) {
         if !self.in_contact() {
             self.tolerance = tolerance;
+        }
+    }
+
+    pub fn set_gap(&mut self, gap: u8) {
+        if !self.in_contact() {
+            self.gap = gap;
+        }
+    }
+
+    pub fn set_expand(&mut self, expand: u8) {
+        if !self.in_contact() {
+            self.expand = expand;
         }
     }
 
@@ -346,6 +368,7 @@ impl Editor {
     }
 
     fn select_paint(&mut self, i: usize) {
+        self.lasso = None;
         self.point = None;
         self.selected_id = self.drawing.layer_id(i).map(str::to_owned);
         self.dirty = true;
@@ -576,6 +599,10 @@ impl Editor {
             }
         };
         self.selected_id = self.drawing.layer_id(next).map(str::to_owned);
+        // Picking does not change the revision, so returning to a layer would revive its outline.
+        if self.lasso.is_some() {
+            self.lasso = Some(Lasso::default());
+        }
         if self.selected_point().is_none() {
             self.point = None;
         }
@@ -694,15 +721,16 @@ impl Editor {
                             self.active = None;
                             let before = self.drawing.revision();
                             let (x, y) = (x as u32, y as u32);
-                            match (mode == Tool::FillVisible, self.tolerance) {
-                                (true, 0) => self.drawing.fill_visible(i, x, y, options)?,
-                                (false, 0) => self.drawing.fill_raster(i, x, y, options)?,
-                                (true, t) => {
-                                    self.drawing.fill_visible_within(i, x, y, t, options)?
-                                }
-                                (false, t) => {
-                                    self.drawing.fill_raster_within(i, x, y, t, options)?
-                                }
+                            let visible = mode == Tool::FillVisible;
+                            let flood = FloodOptions {
+                                tolerance: self.tolerance,
+                                gap: self.gap,
+                                expand: self.expand,
+                            };
+                            match (visible, flood == FloodOptions::default()) {
+                                (true, true) => self.drawing.fill_visible(i, x, y, options)?,
+                                (false, true) => self.drawing.fill_raster(i, x, y, options)?,
+                                _ => self.drawing.fill_region(i, x, y, visible, flood, options)?,
                             }
                             self.dirty |= self.drawing.revision() != before;
                             return Ok(());
@@ -2052,6 +2080,261 @@ mod tests {
         Ok(())
     }
 
+    // Opaque, position-coded pixels make any misplaced or partially moved pixel visible.
+    fn lasso_session(dir: &Sandbox) -> Result<(Session, Vec<u8>), String> {
+        let mut s = dir.session();
+        let pattern: Vec<u8> = (0..64 * 32u32)
+            .flat_map(|i| [(i % 64 * 3) as u8, (i / 64 * 7) as u8, 90, 255])
+            .collect();
+        s.editor
+            .drawing
+            .add_raster("Pattern".into(), pattern.clone())?;
+        s.save_copy(&dir.0.join("pattern.crow"))?;
+        Ok((s, pattern))
+    }
+
+    fn undo_redo(s: &mut Session, redo: bool) -> Result<(), String> {
+        s.edit(|e| {
+            e.history(redo);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn lasso_points_follow_the_view_and_move_exact_pixels_atomically() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let (mut s, pattern) = lasso_session(&dir)?;
+        // The canvas is letterboxed at twice its size, 16 client pixels from the left.
+        let page = s.editor.page(160, 64);
+        assert_eq!((page.x, page.y, page.width, page.height), (16, 0, 128, 64));
+        s.editor.lasso_click(&page, 20, 4)?;
+        assert_eq!(s.editor.lasso_outline(), None);
+        s.editor.toggle_lasso()?;
+        // A repeated press and a margin click add nothing.
+        for [x, y] in [[20, 4], [36, 4], [36, 12], [36, 12], [8, 10], [20, 12]] {
+            s.editor.lasso_click(&page, x, y)?;
+        }
+        assert_eq!(
+            s.editor.lasso_outline(),
+            Some(&[[2f32, 2.], [10., 2.], [10., 6.], [2., 6.]][..])
+        );
+        let revision = s.editor.drawing.revision();
+        s.editor.options.alpha_lock = true;
+        assert!(s.edit(|e| e.move_lasso("3, -1")).is_err());
+        s.editor.options.alpha_lock = false;
+        for bad in ["3", "3, -1, 0", "x, 1", "-3, 0", "0, 27"] {
+            assert!(s.edit(|e| e.move_lasso(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(s.editor.drawing.revision(), revision);
+        assert!(!s.editor.dirty && s.recovery.restore()?.is_none());
+
+        s.edit(|e| e.move_lasso(" 3, -1 "))?;
+        let mut expected = pattern.clone();
+        for y in 2..6 {
+            expected[(y * 64 + 2) * 4..(y * 64 + 10) * 4].fill(0);
+        }
+        for y in 2..6 {
+            let from = (y * 64 + 2) * 4;
+            let to = ((y - 1) * 64 + 5) * 4;
+            expected[to..to + 32].copy_from_slice(&pattern[from..from + 32]);
+        }
+        let moved = s.editor.drawing.layer_pixels(0);
+        assert_eq!(moved, expected);
+        assert!(s.editor.dirty);
+        assert_eq!(s.editor.drawing.revision(), revision + 1);
+        assert_eq!(
+            s.editor.lasso_outline(),
+            Some(&[[5f32, 1.], [13., 1.], [13., 5.], [5., 5.]][..])
+        );
+        let mut restored = s.recovery.restore()?.unwrap();
+        assert!(restored.matches_project(&s.editor.drawing));
+        assert!(restored.undo());
+        assert_eq!(restored.layer_pixels(0), pattern);
+
+        undo_redo(&mut s, false)?;
+        assert_eq!(s.editor.drawing.layer_pixels(0), pattern);
+        assert_eq!(s.editor.lasso_outline(), Some(&[][..]));
+        undo_redo(&mut s, true)?;
+        assert_eq!(s.editor.drawing.layer_pixels(0), moved);
+        assert_eq!(s.editor.lasso_outline(), Some(&[][..]));
+        assert!(s.edit(|e| e.move_lasso("1, 1")).is_err());
+        assert_eq!(s.editor.drawing.layer_pixels(0), moved);
+        Ok(())
+    }
+
+    #[test]
+    fn lasso_copy_and_cut_take_only_enclosed_pixels_and_revalidate() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let (mut s, pattern) = lasso_session(&dir)?;
+        let page = s.editor.page(64, 32);
+        s.editor.toggle_lasso()?;
+        for [x, y] in [[1, 1], [9, 1], [1, 9]] {
+            s.editor.lasso_click(&page, x, y)?;
+        }
+        let points = s.editor.lasso_outline().unwrap().to_vec();
+        // Pixel centers strictly inside the triangle satisfy x + y <= 8.
+        let inside = |x: usize, y: usize| x >= 1 && y >= 1 && x + y <= 8;
+        let (rect, rgba) = s.editor.drawing.copy_lasso(0, &points)?;
+        assert_eq!(rect, [1, 1, 7, 7]);
+        for (i, px) in rgba.chunks_exact(4).enumerate() {
+            let (x, y) = (1 + i % 7, 1 + i / 7);
+            let o = (y * 64 + x) * 4;
+            let expected = if inside(x, y) {
+                &pattern[o..o + 4]
+            } else {
+                &[0; 4][..]
+            };
+            assert_eq!(px, expected, "{x},{y}");
+        }
+        let revision = s.editor.drawing.revision();
+        let (png, _) = s.editor.lasso_clip(false)?;
+        let mut decoded = Drawing::new(7, 7)?;
+        decoded.paste_png(&png)?;
+        assert_eq!(decoded.layer_pixels(0), rgba);
+        assert_eq!(s.editor.drawing.revision(), revision);
+        assert!(!s.editor.dirty);
+
+        s.editor.options.alpha_lock = true;
+        assert!(s.editor.lasso_clip(true).is_err());
+        assert!(s.editor.lasso_clip(false).is_ok());
+        s.editor.options.alpha_lock = false;
+
+        let (_, copied) = s.editor.lasso_clip(true)?;
+        // A vertex added after copying means the clipboard holds other pixels.
+        s.editor.lasso_click(&page, 20, 20)?;
+        assert!(s.edit(|e| e.cut_lasso(&copied)).is_err());
+        s.editor.remove_lasso_point();
+        let contact = s.editor.page(64, 64);
+        s.editor
+            .pointer(1, true, false, &contact, &[sample(20, 1024)])?;
+        assert!(s.editor.in_contact());
+        assert!(s.edit(|e| e.cut_lasso(&copied)).is_err());
+        assert!(s.editor.lasso_clip(false).is_err());
+        s.editor.cancel();
+        assert_eq!(s.editor.drawing.revision(), revision);
+        assert!(!s.editor.dirty && s.recovery.restore()?.is_none());
+
+        s.edit(|e| e.cut_lasso(&copied))?;
+        let cut = s.editor.drawing.layer_pixels(0);
+        for y in 0..32 {
+            for x in 0..64 {
+                let o = (y * 64 + x) * 4;
+                let expected = if inside(x, y) {
+                    &[0; 4][..]
+                } else {
+                    &pattern[o..o + 4]
+                };
+                assert_eq!(&cut[o..o + 4], expected, "{x},{y}");
+            }
+        }
+        assert!(s.editor.dirty);
+        assert_eq!(s.editor.drawing.revision(), revision + 1);
+        assert_eq!(s.editor.lasso_outline(), Some(&points[..]));
+        assert!(s.edit(|e| e.cut_lasso(&copied)).is_err());
+        assert_eq!(s.editor.drawing.revision(), revision + 1);
+        let mut restored = s.recovery.restore()?.unwrap();
+        assert!(restored.matches_project(&s.editor.drawing));
+        assert!(restored.undo());
+        assert_eq!(restored.layer_pixels(0), pattern);
+
+        undo_redo(&mut s, false)?;
+        assert_eq!(s.editor.drawing.layer_pixels(0), pattern);
+        assert_eq!(s.editor.lasso_outline(), Some(&[][..]));
+        assert!(s.editor.lasso_clip(false).is_err());
+        undo_redo(&mut s, true)?;
+        assert_eq!(s.editor.drawing.layer_pixels(0), cut);
+        Ok(())
+    }
+
+    #[test]
+    fn full_lasso_reaches_all_four_canvas_edges_even_when_scaled_down() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let (mut s, pattern) = lasso_session(&dir)?;
+        let e = &mut s.editor;
+        for size in [32, 64, 96] {
+            let page = e.page(size, size);
+            e.toggle_lasso()?;
+            let right = page.x + page.width - 1;
+            let bottom = page.y + page.height - 1;
+            for [x, y] in [
+                [page.x, page.y],
+                [right, page.y],
+                [right, bottom],
+                [page.x, bottom],
+            ] {
+                e.lasso_click(&page, x, y)?;
+            }
+            let (png, _) = e.lasso_clip(false)?;
+            let mut decoded = Drawing::new(64, 32)?;
+            decoded.paste_png(&png)?;
+            assert_eq!(decoded.layer_pixels(0), pattern);
+            e.toggle_lasso()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn moving_pixel_centers_to_the_edge_does_not_clamp_and_distort_the_lasso() -> Result<(), String>
+    {
+        let dir = Sandbox::new();
+        let (mut s, _) = lasso_session(&dir)?;
+        let e = &mut s.editor;
+        let page = e.page(256, 128);
+        e.toggle_lasso()?;
+        for [x, y] in [[3, 4], [19, 4], [19, 24], [3, 24]] {
+            e.lasso_click(&page, x, y)?;
+        }
+        let (png, _) = e.lasso_clip(false)?;
+        e.move_lasso("-1,0")?;
+        assert_eq!(e.lasso_outline(), Some(&[][..]));
+        e.lasso_click(&page, 40, 40)?;
+        e.paste(&png)?;
+        assert!(e.lasso_outline().is_none());
+        assert_eq!(e.tool, Tool::Paint);
+        Ok(())
+    }
+
+    #[test]
+    fn lasso_dismissal_and_layer_changes_never_leave_a_stale_outline() -> Result<(), String> {
+        let mut e = editor();
+        let page = e.page(64, 32);
+        assert!(e.toggle_lasso().is_err());
+        assert_eq!(e.lasso_outline(), None);
+        e.new_raster()?;
+        e.new_raster()?;
+        let revision = e.drawing.revision();
+        e.toggle_lasso()?;
+        for [x, y] in [[2, 2], [12, 2], [12, 12]] {
+            e.lasso_click(&page, x, y)?;
+        }
+        e.remove_lasso_point();
+        assert_eq!(e.lasso_outline(), Some(&[[2f32, 2.], [12., 2.]][..]));
+        assert!(e.lasso_target().is_err());
+        e.lasso_click(&page, 12, 12)?;
+        assert_eq!(e.lasso_target()?.1.len(), 3);
+        assert_eq!(e.drawing.revision(), revision);
+        // Returning to the layer must not revive the outline picked on it.
+        e.layer(LayerAction::Below)?;
+        assert_eq!(e.lasso_outline(), Some(&[][..]));
+        e.layer(LayerAction::Above)?;
+        assert_eq!(e.lasso_outline(), Some(&[][..]));
+        e.lasso_click(&page, 5, 5)?;
+        assert_eq!(e.lasso_outline(), Some(&[[5f32, 5.]][..]));
+        e.layer(LayerAction::Toggle)?;
+        assert_eq!(e.lasso_outline(), Some(&[][..]));
+        assert!(e.lasso_click(&page, 6, 6).is_err());
+        e.history(false);
+        e.lasso_click(&page, 6, 6)?;
+        assert_eq!(e.lasso_outline(), Some(&[[6f32, 6.]][..]));
+        e.toggle_lasso()?;
+        assert_eq!(e.lasso_outline(), None);
+        e.lasso_click(&page, 7, 7)?;
+        assert_eq!(e.lasso_outline(), None);
+        assert!(e.lasso_target().is_err());
+        assert_eq!(e.tool, Tool::Paint);
+        Ok(())
+    }
+
     #[test]
     fn invalid_regions_do_not_mutate_or_drop_history() -> Result<(), String> {
         let mut e = editor();
@@ -2993,6 +3276,79 @@ mod tests {
         assert_eq!(e.drawing.pixels(), oracle.pixels());
         assert_eq!(e.drawing.layer_pixels(0), oracle.layer_pixels(0));
         assert_eq!(e.drawing.undo_len(), oracle.undo_len());
+        Ok(())
+    }
+
+    #[test]
+    fn fill_gap_and_expand_are_shared_undoable_and_kept_across_open() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let page = s.editor.page(64, 64);
+        // The break at row 10 leaks unless a gap of at least 1 px is closed.
+        let ink: Vec<_> = (0..64 * 32)
+            .flat_map(|i| match (i % 64, i / 64) {
+                (20 | 21, y) if y != 10 => [0, 0, 0, 255],
+                _ => [0; 4],
+            })
+            .collect();
+        let e = &mut s.editor;
+        assert_eq!((e.gap, e.expand), (0, 0));
+        e.drawing.add_raster("Ink".into(), ink.clone())?;
+        e.new_raster()?;
+        let blank = e.drawing.layer_pixels(1);
+        let pristine = [&ink, &blank];
+        e.brush(0x00ff00, 12.)?;
+        for (id, (tool, gap, expand, end)) in [
+            (Tool::Fill, 0, 1, 64),
+            (Tool::Fill, 1, 0, 20),
+            (Tool::Fill, 1, 1, 21),
+            (Tool::Fill, 3, 2, 22),
+            (Tool::FillVisible, 0, 2, 64),
+            (Tool::FillVisible, 1, 0, 20),
+            (Tool::FillVisible, 3, 1, 21),
+            (Tool::FillVisible, 1, 2, 22),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let layer = usize::from(tool == Tool::FillVisible);
+            e.layer(LayerAction::Pick(layer))?;
+            e.tool = tool;
+            e.set_gap(gap);
+            e.set_expand(expand);
+            let undo = e.drawing.undo_len();
+            e.pointer(id as u32 + 1, true, true, &page, &[sample(8, 1024)])?;
+            let filled = green_left_of(end, pristine[layer]);
+            assert_eq!(
+                e.drawing.layer_pixels(layer),
+                filled,
+                "{tool:?} {gap} {expand}"
+            );
+            assert_eq!(&e.drawing.layer_pixels(1 - layer), pristine[1 - layer]);
+            assert_eq!(e.drawing.undo_len(), undo + 1);
+            e.history(false);
+            assert_eq!(&e.drawing.layer_pixels(layer), pristine[layer]);
+            e.history(true);
+            assert_eq!(e.drawing.layer_pixels(layer), filled);
+            e.history(false);
+        }
+        e.tool = Tool::Paint;
+        e.pointer(20, true, false, &page, &[sample(50, 1024)])?;
+        assert!(e.in_contact());
+        e.set_gap(0);
+        e.set_expand(0);
+        assert_eq!((e.gap, e.expand), (1, 2));
+        e.cancel();
+        assert_eq!(e.drawing.layer_pixels(1), blank);
+        e.set_gap(3);
+        e.set_expand(1);
+        let path = dir.0.join("gaps.crow");
+        s.save_copy(&path)?;
+        s.open(&path)?;
+        assert_eq!(
+            (s.editor.tolerance, s.editor.gap, s.editor.expand),
+            (0, 3, 1)
+        );
         Ok(())
     }
 
