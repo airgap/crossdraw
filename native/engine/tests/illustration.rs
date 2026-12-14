@@ -1,5 +1,5 @@
 use crossdraw_color::Image;
-use crossdraw_engine::illustration::{export_svg, render, sketch};
+use crossdraw_engine::illustration::{export_svg, pdf::comic_pdf, render, sketch};
 use crossdraw_engine::{Blend, Drawing};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -992,6 +992,7 @@ fn shared_symbol_edits_repaint_nested_and_direct_instances() -> Result<(), Strin
         {"id":"swatch","name":"Accent","layers":[rectangle(3,3,"#ff0000")]},
         {"id":"badge","name":"Badge","layers":[instance("inner","swatch",2)]}
     ]);
+    doc["metadata"]["colorspace"] = json!("srgb");
     let source = file(&doc);
     let mut edit = SymbolFill::open(&source, "swatch", "ink")?;
     let proof = |bytes: &[u8]| Image::decode(&render(bytes, 0, &[], &[])?);
@@ -999,6 +1000,11 @@ fn shared_symbol_edits_repaint_nested_and_direct_instances() -> Result<(), Strin
     assert!(edit.set_rgb(0x1234ef)?);
     let copy = edit.save()?;
     let changed = proof(&copy)?;
+    let svg = export_svg(&copy, 0)?;
+    assert_eq!(svg.matches("fill=\"#1234ef\"").count(), 2);
+    assert!(!svg.contains("<image"));
+    let pages = comic_pdf(&copy, &[1, 0, 1], &[], &[])?;
+    assert!(!String::from_utf8_lossy(&pages).contains("/Subtype /Image"));
     for x in [2, 10] {
         assert_eq!(original.sample(x, 2), Some(&[255, 0, 0, 255][..]));
         assert_eq!(changed.sample(x, 2), Some(&[18, 52, 239, 255][..]));
@@ -1023,6 +1029,8 @@ fn shared_symbol_edits_repaint_nested_and_direct_instances() -> Result<(), Strin
     reject(&duplicate);
     doc["symbols"][1]["layers"][0]["symbolId"] = json!("badge");
     reject(&doc);
+    assert!(export_svg(&file(&doc), 0).is_err());
+    assert!(comic_pdf(&file(&doc), &[0], &[], &[]).is_err());
     Ok(())
 }
 
@@ -1057,6 +1065,29 @@ fn embedded_rgba_is_proofed_after_replacement_and_undo() -> Result<(), String> {
     assert!(edit.replace_png(&replacement)?);
     let copy = edit.export()?;
     let changed = proof(&copy)?;
+    let svg = export_svg(&copy, 0)?;
+    let data = svg
+        .split_once("data:image/png;base64,")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let encoded = STANDARD.decode(data).unwrap();
+    let mut png = png::Decoder::new(std::io::Cursor::new(encoded))
+        .read_info()
+        .unwrap();
+    let mut restored = vec![0; png.output_buffer_size().unwrap()];
+    let image = png.next_frame(&mut restored).unwrap();
+    assert_eq!(
+        &restored[..image.buffer_size()],
+        &[255, 0, 0, 128].repeat(40)
+    );
+    let pages = comic_pdf(&copy, &[0, 0], &[], &[])?;
+    assert_eq!(
+        String::from_utf8_lossy(&pages).matches("/SMask ").count(),
+        2
+    );
     assert_eq!(original.sample(2, 3), Some(&[0, 255, 0, 255][..]));
     assert_eq!(changed.sample(2, 3), Some(&[255, 127, 127, 255][..]));
     assert_eq!(original.sample(1, 2), changed.sample(1, 2));

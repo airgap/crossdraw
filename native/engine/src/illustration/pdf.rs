@@ -91,7 +91,14 @@ pub fn comic_pdf(
     let mut book = Book::new(profile.icc())?;
     let mut pages = Vec::with_capacity(chosen.len());
     for board in chosen {
-        pages.push(page(&mut book, board, &project.chunks, regular, bold)?);
+        pages.push(page(
+            &mut book,
+            board,
+            &project.chunks,
+            &doc["symbols"],
+            regular,
+            bold,
+        )?);
     }
     book.finish(&pages)
 }
@@ -110,6 +117,7 @@ fn page<'a>(
     book: &mut Book,
     board: &Value,
     chunks: &'a BTreeMap<&'a str, Chunk<'a>>,
+    symbols: &'a Value,
     regular: &'a [u8],
     bold: &'a [u8],
 ) -> Result<usize, String> {
@@ -146,6 +154,7 @@ fn page<'a>(
         width,
         height,
         chunks,
+        symbols,
         regular,
         bold,
         layers: MAX_LAYERS,
@@ -175,6 +184,7 @@ struct Sheet<'a> {
     width: u32,
     height: u32,
     chunks: &'a BTreeMap<&'a str, Chunk<'a>>,
+    symbols: &'a Value,
     regular: &'a [u8],
     bold: &'a [u8],
     layers: usize,
@@ -244,7 +254,8 @@ impl Sheet<'_> {
             Value::Null => None,
             m => m["visible"].as_bool().ok_or(UNSUPPORTED)?.then_some(m),
         };
-        let group = layer["type"] == "group";
+        let instance = layer["type"] == "symbol-instance";
+        let group = instance || layer["type"] == "group";
         if !group && mask.is_none() && run.is_empty() {
             return self.leaf(book, canvas, layer, origin, opacity);
         }
@@ -258,10 +269,14 @@ impl Sheet<'_> {
         let mut inner = Canvas::new(false);
         let mut placement = origin;
         if group {
-            fields(layer, &["children", "comicFrame"])?;
             let (x, y) = offset(layer)?;
             let nested = (origin.0 + x, origin.1 + y);
-            let children = layer["children"].as_array().ok_or(UNSUPPORTED)?;
+            let children = if instance {
+                super::symbol_layers(self.symbols, layer)?
+            } else {
+                fields(layer, &["children", "comicFrame"])?;
+                layer["children"].as_array().ok_or(UNSUPPORTED)?
+            };
             self.stack(book, &mut inner, children, nested, depth + 1)?;
             match layer["comicFrame"] {
                 Value::Null => {}
@@ -367,7 +382,7 @@ impl Sheet<'_> {
         match layer["type"].as_str() {
             Some("vector") => self.vector(book, canvas, layer, origin, alpha),
             Some("fill") => self.pattern(book, canvas, layer, origin, alpha),
-            Some("raster") => self.raster(book, canvas, layer, origin, alpha),
+            Some("raster" | "smart-object") => self.raster(book, canvas, layer, origin, alpha),
             Some("text") => {
                 if !layer["pathReference"].is_null() {
                     return Err("Text on a path is not supported".into());
@@ -508,7 +523,7 @@ impl Sheet<'_> {
         if canvas.matte && smooth && partial(chunk, true) {
             return Err(SCALED_BASE.into());
         }
-        let image = book.image(id, chunk, smooth, canvas.matte)?;
+        let image = book.image(Some(id), chunk, smooth, canvas.matte)?;
         if !canvas.matte && partial(chunk, smooth) {
             canvas.translucent = true;
         }
@@ -538,22 +553,31 @@ impl Sheet<'_> {
         origin: Origin,
         alpha: f32,
     ) -> Result<(), String> {
-        fields(layer, &["imageChunkId", "width", "height", "alphaLock"])?;
-        if !matches!(layer["alphaLock"], Value::Null | Value::Bool(_)) {
-            return Err(UNSUPPORTED.into());
-        }
         let (x, y) = offset(layer)?;
         let (x, y) = (origin.0 + x, origin.1 + y);
         if x.fract() != 0. || y.fract() != 0. {
             return Err("Raster layers must sit on whole pixels".into());
         }
-        let id = layer["imageChunkId"].as_str().ok_or(UNSUPPORTED)?;
-        let chunk = self.chunks.get(id).ok_or("Missing raster data")?;
-        if layer["width"].as_u64() != Some(chunk.width.into())
-            || layer["height"].as_u64() != Some(chunk.height.into())
-        {
-            return Err("Raster chunk dimensions differ from the layer".into());
-        }
+        let source;
+        let embedded;
+        let (id, chunk) = if layer["type"] == "smart-object" {
+            source = super::embedded(layer, &mut self.vector_area)?;
+            embedded = source.chunk();
+            (None, &embedded)
+        } else {
+            fields(layer, &["imageChunkId", "width", "height", "alphaLock"])?;
+            if !matches!(layer["alphaLock"], Value::Null | Value::Bool(_)) {
+                return Err(UNSUPPORTED.into());
+            }
+            let id = layer["imageChunkId"].as_str().ok_or(UNSUPPORTED)?;
+            let chunk = self.chunks.get(id).ok_or("Missing raster data")?;
+            if layer["width"].as_u64() != Some(chunk.width.into())
+                || layer["height"].as_u64() != Some(chunk.height.into())
+            {
+                return Err("Raster chunk dimensions differ from the layer".into());
+            }
+            (Some(id), chunk)
+        };
         let (left, top) = (x as i64, y as i64);
         let visible = |at: i64, len: u32, side: u32| {
             (at + i64::from(len)).clamp(0, side.into()) - at.clamp(0, side.into())
@@ -993,13 +1017,14 @@ impl Book {
     /// unless every pixel is opaque. An opaque copy (`matte`) keeps the RGB alone.
     fn image(
         &mut self,
-        id: &str,
+        id: Option<&str>,
         chunk: &Chunk,
         smooth: bool,
         matte: bool,
     ) -> Result<usize, String> {
-        let key = (id.to_owned(), smooth, matte);
-        if let Some(&object) = self.images.get(&key) {
+        // Only chunk IDs are unique and safe to share across pages.
+        let key = id.map(|s| (s.to_owned(), smooth, matte));
+        if let Some(&object) = key.as_ref().and_then(|k| self.images.get(k)) {
             return Ok(object);
         }
         let pixels = chunk.width as usize * chunk.height as usize;
@@ -1025,7 +1050,9 @@ impl Book {
             dict += &format!(" /SMask {soft} 0 R");
         }
         let object = self.stream(&dict, &color)?;
-        self.images.insert(key, object);
+        if let Some(key) = key {
+            self.images.insert(key, object);
+        }
         Ok(object)
     }
 

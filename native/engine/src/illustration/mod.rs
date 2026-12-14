@@ -454,7 +454,7 @@ impl Proof<'_> {
         }
         let image;
         let tile = if layer["type"] == "smart-object" {
-            image = embedded(layer, &mut self.vector_area)?;
+            image = tile(&embedded(layer, &mut self.vector_area)?.chunk())?;
             &image
         } else {
             // Crops and mesh warps change which pixels show. Alpha lock only affects painting.
@@ -669,7 +669,23 @@ fn symbol_layers<'a>(symbols: &'a Value, layer: &Value) -> Result<&'a [Value], S
     Ok(definition["layers"].as_array().ok_or(UNSUPPORTED)?)
 }
 
-fn embedded(layer: &Value, budget: &mut usize) -> Result<Pixmap, String> {
+struct Embedded {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+}
+
+impl Embedded {
+    fn chunk(&self) -> Chunk<'_> {
+        Chunk {
+            width: self.width,
+            height: self.height,
+            data: &self.bytes,
+        }
+    }
+}
+
+fn embedded(layer: &Value, budget: &mut usize) -> Result<Embedded, String> {
     fields(
         layer,
         &[
@@ -708,10 +724,14 @@ fn embedded(layer: &Value, budget: &mut usize) -> Result<Pixmap, String> {
         .filter(|s| s.len() == (pixels * 4).div_ceil(3) * 4)
         .ok_or("Incorrect embedded data length")?;
     let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
-    tile(&Chunk {
+    // Different byte lengths can have the same padded base64 length.
+    if bytes.len() != pixels * 4 {
+        return Err("Incorrect embedded RGBA length".into());
+    }
+    Ok(Embedded {
         width,
         height,
-        data: &bytes,
+        bytes,
     })
 }
 

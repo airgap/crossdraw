@@ -5,6 +5,7 @@ use super::{
     MAX_SIDE, TOO_LARGE, UNSUPPORTED,
 };
 use crate::checked::Chunk;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -54,6 +55,9 @@ pub fn export_svg(bytes: &[u8], index: usize) -> Result<String, String> {
     let mut svg = Svg {
         out: String::new(),
         chunks: &project.chunks,
+        symbols: &doc["symbols"],
+        symbol_depth: 0,
+        embedded_pixels: crate::crow::MAX_BYTES / 4,
         width,
         height,
         layers: MAX_LAYERS,
@@ -80,6 +84,9 @@ pub fn export_svg(bytes: &[u8], index: usize) -> Result<String, String> {
 
 struct Svg<'a> {
     out: String,
+    symbols: &'a Value,
+    symbol_depth: usize,
+    embedded_pixels: usize,
     chunks: &'a BTreeMap<&'a str, Chunk<'a>>,
     width: u64,
     height: u64,
@@ -116,7 +123,7 @@ impl Svg<'_> {
         spend(&mut self.layers, 1)?;
         layer.as_object().ok_or(UNSUPPORTED)?;
         let kind = match layer["type"].as_str() {
-            Some(kind @ ("group" | "vector" | "fill")) => kind,
+            Some(kind @ ("group" | "symbol-instance" | "smart-object" | "vector" | "fill")) => kind,
             Some("raster") => return Err("Raster layers cannot be exported as vectors".into()),
             Some("text") => {
                 return Err("Text layers are not supported: SVG text lays out differently".into())
@@ -166,7 +173,8 @@ impl Svg<'_> {
         let display = if clips.is_empty() { hidden } else { "" };
         // Like the browser, groups and masked layers composite once with their opacity.
         // Other layers multiply it into each fill and stroke, which overlap unisolated.
-        let isolated = kind == "group" || !clips.is_empty();
+        let isolated =
+            matches!(kind, "group" | "symbol-instance" | "smart-object") || !clips.is_empty();
         let mut attrs = display.to_owned();
         if kind != "fill" {
             if let Some(t) = translate(x, y) {
@@ -177,6 +185,35 @@ impl Svg<'_> {
             }
         }
         match kind {
+            "symbol-instance" => {
+                if self.symbol_depth >= super::MAX_DEPTH {
+                    return Err(super::COMPLEX.into());
+                }
+                let children = super::symbol_layers(self.symbols, layer)?;
+                self.line(inner, &format!("<g{attrs}>"));
+                self.symbol_depth += 1;
+                self.stack(children, (origin.0 + x, origin.1 + y), inner + 1)?;
+                self.symbol_depth -= 1;
+                self.line(inner, "</g>");
+            }
+            "smart-object" => {
+                let image = super::embedded(layer, &mut self.embedded_pixels)?;
+                let png = crate::export::encode_png(
+                    image.width,
+                    image.height,
+                    png::ColorType::Rgba,
+                    &image.bytes,
+                )?;
+                self.line(
+                    inner,
+                    &format!(
+                        r#"<image{attrs} width="{}" height="{}" href="data:image/png;base64,{}"/>"#,
+                        image.width,
+                        image.height,
+                        STANDARD.encode(png)
+                    ),
+                );
+            }
             "group" => {
                 fields(layer, &["children", "comicFrame"])?;
                 let children = layer["children"].as_array().ok_or(UNSUPPORTED)?;
