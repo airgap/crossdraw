@@ -1,6 +1,6 @@
 use crossdraw_engine::{
-    list_text_layers, Adjustment, Blend, Drawing, Lettering, PaintOptions, Recovery,
-    SelectionTransform,
+    list_mask_layers, list_text_layers, Adjustment, Blend, Drawing, Lettering, MaskCopy,
+    PaintOptions, Recovery, SelectionTransform,
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jobjectArray, jsize, jstring};
@@ -1086,24 +1086,46 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_checkAnimatedGif(
 
 fn text_layers(env: &JNIEnv, source: jbyteArray) -> Result<jobjectArray> {
     let layers = list_text_layers(&env.convert_byte_array(source)?)?;
-    let fields: Vec<&String> = layers
-        .iter()
-        .flat_map(|layer| {
+    layer_fields(
+        env,
+        layers.iter().map(|layer| {
             [
-                &layer.board_id,
-                &layer.layer_id,
-                &layer.board_name,
-                &layer.name,
-                &layer.text,
+                layer.board_id.as_str(),
+                layer.layer_id.as_str(),
+                layer.board_name.as_str(),
+                layer.name.as_str(),
+                layer.text.as_str(),
             ]
-        })
-        .collect();
+        }),
+    )
+}
+
+fn mask_layers(env: &JNIEnv, source: jbyteArray) -> Result<jobjectArray> {
+    let layers = list_mask_layers(&env.convert_byte_array(source)?)?;
+    layer_fields(
+        env,
+        layers.iter().map(|layer| {
+            [
+                layer.board_id.as_str(),
+                layer.layer_id.as_str(),
+                layer.board_name.as_str(),
+                layer.name.as_str(),
+                if layer.enabled { "true" } else { "false" },
+            ]
+        }),
+    )
+}
+
+fn layer_fields<'a>(
+    env: &JNIEnv,
+    fields: impl ExactSizeIterator<Item = [&'a str; 5]>,
+) -> Result<jobjectArray> {
     let array = env.new_object_array(
-        jsize::try_from(fields.len())?,
+        jsize::try_from(fields.len() * 5)?,
         "java/lang/String",
         JObject::null(),
     )?;
-    for (index, field) in (0..).zip(fields) {
+    for (index, field) in (0..).zip(fields.flatten()) {
         let value = env.new_string(field)?;
         let stored = env.set_object_array_element(array, index, value);
         env.delete_local_ref(value.into())?;
@@ -1148,4 +1170,133 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_editLettering<'a>
     text: JString<'a>,
 ) -> jbyteArray {
     report(&env, edit_lettering(&env, source, board_id, layer_id, text))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_maskLayers(
+    env: JNIEnv,
+    _owner: JClass,
+    source: jbyteArray,
+) -> jobjectArray {
+    report(&env, mask_layers(&env, source))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openMask<'a>(
+    env: JNIEnv<'a>,
+    _owner: JClass<'a>,
+    target: JObject<'a>,
+    source: jbyteArray,
+    board: JString<'a>,
+    layer: JString<'a>,
+) {
+    let open = || -> Result<()> {
+        let source = env.convert_byte_array(source)?;
+        let board = String::from(env.get_string(board)?);
+        let layer = String::from(env.get_string(layer)?);
+        let mask = MaskCopy::open(&source, &board, &layer)?;
+        Ok(env.set_rust_field(target, "handle", mask)?)
+    };
+    report(&env, open());
+}
+
+fn with_mask<T: Default>(
+    env: &JNIEnv,
+    owner: JObject,
+    operation: impl FnOnce(&mut MaskCopy) -> Result<T>,
+) -> T {
+    let result = match env.get_rust_field::<_, _, MaskCopy>(owner, "handle") {
+        Ok(mut mask) => operation(&mut mask),
+        Err(error) => Err(error.into()),
+    };
+    report(env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_enabled(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_mask(&env, owner, |mask| Ok(mask.enabled().into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_modified(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_mask(&env, owner, |mask| Ok(mask.is_modified().into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_canUndo(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_mask(&env, owner, |mask| Ok(mask.can_undo().into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_canRedo(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_mask(&env, owner, |mask| Ok(mask.can_redo().into()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_undo(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    with_mask(&env, owner, |mask| {
+        mask.undo();
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_redo(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    with_mask(&env, owner, |mask| {
+        mask.redo();
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_setEnabled(
+    env: JNIEnv,
+    owner: JObject,
+    enabled: jboolean,
+) {
+    with_mask(&env, owner, |mask| {
+        mask.set_enabled(enabled != 0);
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_save(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_mask(&env, owner, |mask| {
+        Ok(env.byte_array_from_slice(&mask.save()?)?)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_release(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    report(
+        &env,
+        env.take_rust_field::<_, _, MaskCopy>(owner, "handle")
+            .map(drop)
+            .map_err(Into::into),
+    );
 }

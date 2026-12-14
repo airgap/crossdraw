@@ -225,4 +225,12 @@
     <string name="lettering_none">No editable text layers. Choose an uncompressed v3 .crow file with unlocked, plain text.</string>
     <string name="lettering_invalid">Use printable text, line breaks or tabs up to 64 KiB.</string>
     <string name="lettering_copy">Lettering copy.crow</string>
+    <string name="edit_mask">Edit a mask in a copy…</string>
+    <string name="mask_copy">Mask copy.crow</string>
+    <string name="mask_choose">Choose a vector mask</string>
+    <string name="mask_on">On</string>
+    <string name="mask_off">Off</string>
+    <string name="mask_enabled">Enable vector mask</string>
+    <string name="mask_none">No editable vector masks. Choose an uncompressed v3 .crow file with an unlocked vector mask on a static artboard.</string>
+    <string name="mask_layer">%1$d. %2$s · %3$s (%4$s)</string>
 </resources>

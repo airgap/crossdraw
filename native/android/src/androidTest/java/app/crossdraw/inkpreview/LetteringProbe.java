@@ -40,8 +40,9 @@ final class LetteringProbe {
                     && (open ? "*/*".equals(intent.getType())
                         : Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
                             && "application/octet-stream".equals(intent.getType())
-                            && getString(R.string.lettering_copy).equals(intent.getStringExtra(Intent.EXTRA_TITLE))),
-                    "Invalid lettering picker request");
+                            && getString(getIntent().getBooleanExtra(EXTRA_MASK, false)
+                                ? R.string.mask_copy : R.string.lettering_copy).equals(intent.getStringExtra(Intent.EXTRA_TITLE))),
+                    "Invalid copy picker request");
                 ProviderProbe provider = new ProviderProbe(open ? original : target);
                 ProviderInfo info = new ProviderInfo();
                 info.authority = "app.crossdraw.inkpreview.probe";

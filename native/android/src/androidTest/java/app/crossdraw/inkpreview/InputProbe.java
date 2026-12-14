@@ -19,6 +19,7 @@ import android.view.MotionEvent.PointerProperties;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.LinearLayout;
@@ -155,6 +156,7 @@ public final class InputProbe extends Instrumentation {
                 viewportRestart();
                 shortWindowLayers();
                 editLettering();
+                editMask();
             }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
@@ -319,10 +321,12 @@ public final class InputProbe extends Instrumentation {
 
     private void ctrl(int key) { ctrl(key, 0); }
 
-    private void ctrl(int key, int extra) {
+    private void ctrl(int key, int extra) { ctrl(activity, key, extra); }
+
+    private void ctrl(Activity target, int key, int extra) {
         long now = SystemClock.uptimeMillis();
         for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
-            check(activity.dispatchKeyEvent(new KeyEvent(now, now, action, key, 0,
+            check(target.dispatchKeyEvent(new KeyEvent(now, now, action, key, 0,
                 KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON | extra)), "unhandled key " + key);
         }
     }
@@ -1465,6 +1469,99 @@ public final class InputProbe extends Instrumentation {
             check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Current draft changed");
         }
         report.putString("lettering", "PASS board/layer, Unicode, rotation, selection, Undo/Redo, cancelled and verified copy, original, private drawing and draft unchanged");
+    }
+
+    private void editMask() throws Throwable {
+        byte[] source;
+        try (InputStream input = getContext().getAssets().open("masks.crow")) {
+            source = ProjectFiles.read(input);
+        }
+        MaskProbe.run(source);
+        letters.original = new File(scratch, "masks.crow");
+        letters.target = new File(scratch, "masked.crow");
+        Files.write(letters.original.toPath(), source);
+        Files.createFile(letters.target.toPath());
+        File project = new File(scratch, "preview.crow");
+        byte[] preview = Files.readAllBytes(project.toPath());
+        File draft = new File(scratch, "ink-drafts");
+        java.util.Map<File, byte[]> prior = new java.util.HashMap<>();
+        for (File file : draft.listFiles()) if (file.isFile()) prior.put(file, Files.readAllBytes(file.toPath()));
+        check(!prior.isEmpty(), "Missing draft before mask editing");
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_mask)));
+        String group = activity.getString(R.string.mask_layer, 1, "Cover", "Panel", activity.getString(R.string.mask_on));
+        String layer = activity.getString(R.string.mask_layer, 2, "Page", "Ink", activity.getString(R.string.mask_off));
+        boolean[] selected = {false};
+        for (int i = 0; i < 120 && !selected[0]; i++) {
+            SystemClock.sleep(50);
+            onUi(() -> {
+                for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    ListView menu = find(window, ListView.class);
+                    if (menu != null && menu.getCount() == 2 && group.equals(menu.getItemAtPosition(0))
+                        && layer.equals(menu.getItemAtPosition(1))) {
+                        choose(layer);
+                        selected[0] = true;
+                        return;
+                    }
+                }
+            });
+        }
+        check(selected[0], "Missing group and vector masks");
+        Activity original = letters.current;
+        boolean[] ready = {false};
+        for (int i = 0; i < 120 && !ready[0]; i++) {
+            SystemClock.sleep(50);
+            onUi(() -> ready[0] = original.findViewById(R.id.mask_enabled) != null);
+        }
+        check(ready[0], "Mask selection did not finish");
+        onUi(() -> {
+            CheckBox box = original.findViewById(R.id.mask_enabled);
+            check(box.isShown() && box.isFocusable() && !box.isChecked() && !original.findViewById(R.id.save).isEnabled()
+                && !original.findViewById(R.id.undo).isEnabled(), "Unexpected initial mask state");
+            box.performClick();
+            check(box.isChecked() && original.findViewById(R.id.save).isEnabled(), "Failed to enable vector mask");
+            check(original.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE))
+                && original.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE)),
+                "Escape ignored in mask editor");
+        });
+        onUi(() -> {
+            check(dialogWith(android.R.id.button1).isShown(), "Missing mask discard prompt");
+            original.recreate();
+        });
+        for (int i = 0; i < 120 && letters.current == original; i++) SystemClock.sleep(50);
+        check(letters.current != original, "Mask window was not recreated");
+        waitForIdleSync();
+        Activity current = letters.current;
+        onUi(() -> control(dialogWith(android.R.id.button2), android.R.id.button2).performClick());
+        onUi(() -> {
+            CheckBox box = current.findViewById(R.id.mask_enabled);
+            View save = current.findViewById(R.id.save);
+            check(box.isChecked() && save.isEnabled(), "Rotation lost mask state");
+            ctrl(current, KeyEvent.KEYCODE_Z, 0);
+            check(!box.isChecked() && !save.isEnabled() && current.findViewById(R.id.redo).isEnabled(), "Mask Undo failed");
+            ctrl(current, KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON);
+            check(box.isChecked() && save.isEnabled(), "Mask Redo failed");
+            current.findViewById(R.id.undo).performClick();
+            check(!box.isChecked() && !save.isEnabled(), "Mask button Undo failed");
+            current.findViewById(R.id.redo).performClick();
+            check(box.isChecked() && save.isEnabled(), "Mask button Redo failed");
+            letters.cancel = true;
+            save.performClick();
+        });
+        onUi(() -> {
+            check(letters.target.length() == 0 && !current.isFinishing(), "Cancelled mask copy wrote or closed");
+            letters.cancel = false;
+            ctrl(current, KeyEvent.KEYCODE_S, 0);
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Mask editor did not return to drawing");
+        MaskProbe.checkCopy(source, Files.readAllBytes(letters.target.toPath()));
+        check(Arrays.equals(source, Files.readAllBytes(letters.original.toPath())), "Original mask file changed");
+        check(Arrays.equals(preview, Files.readAllBytes(project.toPath())), "Current drawing changed while editing mask");
+        for (java.util.Map.Entry<File,byte[]> entry : prior.entrySet()) {
+            check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Draft changed while editing mask");
+        }
+        report.putString("masks", "PASS mask selection, rotation, Undo/Redo, cancelled and verified one-byte copy, original and draft unchanged");
     }
 
     private void shortWindowLayers() throws Throwable {

@@ -23,6 +23,10 @@
         android:layout_height="wrap_content" android:padding="8dp" android:textColor="#FFFFFF"
         android:maxLines="2" android:ellipsize="end" android:labelFor="@id/lettering"
         android:text="@string/lettering_text"/>
+    <CheckBox android:id="@+id/mask_enabled" android:text="@string/mask_enabled"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:minHeight="48dp" android:visibility="gone" android:saveEnabled="false"
+        android:background="@drawable/layer_control" android:focusable="true"/>
     <EditText android:id="@+id/lettering" android:layout_width="match_parent"
         android:layout_height="0dp" android:layout_weight="1" android:gravity="top"
         android:imeOptions="flagNoExtractUi|flagNoPersonalizedLearning"

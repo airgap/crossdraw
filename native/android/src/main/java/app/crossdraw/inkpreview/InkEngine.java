@@ -11,6 +11,31 @@ final class InkEngine implements AutoCloseable {
     static native String[] textLayers(byte[] source) throws IOException;
     static native byte[] editLettering(byte[] source, String board, String layer, String text) throws IOException;
 
+    static native String[] maskLayers(byte[] source) throws IOException;
+    private static native void openMask(Mask owner, byte[] source, String board, String layer) throws IOException;
+
+    static final class Mask implements AutoCloseable {
+        private long handle;
+
+        Mask(byte[] source, String board, String layer) throws IOException {
+            openMask(this, source, board, layer);
+        }
+
+        native boolean enabled();
+        native boolean modified();
+        native boolean canUndo();
+        native boolean canRedo();
+        native void undo();
+        native void redo();
+        native void setEnabled(boolean enabled);
+        native byte[] save() throws IOException;
+        private native void release();
+
+        @Override public void close() {
+            if (handle != 0) release();
+        }
+    }
+
     static final int WIDTH = 1024;
     static final int HEIGHT = 768;
 

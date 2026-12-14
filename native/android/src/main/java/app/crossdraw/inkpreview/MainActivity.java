@@ -303,8 +303,8 @@ public class MainActivity extends Activity {
 
     private void toolDialog() {
         if (surface.hasInput()) return;
-        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
-            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.edit_lettering), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
+        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
         new AlertDialog.Builder(this).setTitle(R.string.drawing_tool).setItems(tools, (dialog, choice) -> {
             if (choice == tools.length - 1) {
                 shortcutDialog();
@@ -319,8 +319,9 @@ public class MainActivity extends Activity {
                 shapeDialog();
                 return;
             }
-            if (choice == tools.length - 5) {
-                startActivity(new Intent(this, LetteringActivity.class));
+            if (choice == tools.length - 6 || choice == tools.length - 5) {
+                startActivity(new Intent(this, LetteringActivity.class)
+                    .putExtra(LetteringActivity.EXTRA_MASK, choice == tools.length - 5));
                 return;
             }
             if ((choice == 1 || choice == tools.length - 4) && !engine.activeCel().isEmpty()) {
