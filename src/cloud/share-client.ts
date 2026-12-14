@@ -5,6 +5,7 @@
  * to create, list, and delete shareable prototype preview links.
  */
 
+import { getSession } from '@/auth/auth'
 import { getCloudConfig, buildUrl } from '@/cloud/cloud-client'
 import type { CloudConfig } from '@/cloud/cloud-client'
 
@@ -43,12 +44,27 @@ export interface EditShareData {
 
 // ── Request helpers ─────────────────────────────────────────────
 
-function buildHeaders(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
+/**
+ * Credentials for a share/library request, with cloud-client's priority: the API key is sent
+ * when set, plus the signed-in Bearer token, which the server prefers. The token only goes to
+ * the cloud server configured in settings; a `config` naming any other server gets the API key
+ * alone, so a caller-supplied URL can never receive the session token.
+ */
+export function buildAuthHeaders(config: CloudConfig, extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = { ...extra }
-  if (apiKey) {
-    headers['X-API-Key'] = apiKey
+  if (config.apiKey) {
+    headers['X-API-Key'] = config.apiKey
+  }
+  const token = getSession()?.accessToken
+  if (token && buildUrl(config.serverUrl, '') === buildUrl(getCloudConfig().serverUrl, '')) {
+    headers['Authorization'] = `Bearer ${token}`
   }
   return headers
+}
+
+async function errorMessage(res: Response, fallback: string): Promise<string> {
+  const err = (await res.json().catch(() => ({}))) as { error?: unknown }
+  return typeof err.error === 'string' ? err.error : fallback
 }
 
 // ── API methods ─────────────────────────────────────────────────
@@ -62,7 +78,7 @@ export async function createShare(
   options: CreateShareOptions = {},
   config?: CloudConfig,
 ): Promise<CreateShareResult> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
+  const cfg = config ?? getCloudConfig()
 
   // Convert ArrayBuffer to base64
   const bytes = new Uint8Array(documentData)
@@ -85,16 +101,15 @@ export async function createShare(
     body['permission'] = options.permission
   }
 
-  const url = buildUrl(serverUrl, '/api/shares')
+  const url = buildUrl(cfg.serverUrl, '/api/shares')
   const res = await fetch(url, {
     method: 'POST',
-    headers: buildHeaders(apiKey, { 'Content-Type': 'application/json' }),
+    headers: buildAuthHeaders(cfg, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   })
 
   if (!res.ok) {
-    const err = (await res.json()) as { error?: string }
-    throw new Error(err.error ?? `Failed to create share: ${res.status}`)
+    throw new Error(await errorMessage(res, `Failed to create share: ${res.status}`))
   }
 
   return (await res.json()) as CreateShareResult
@@ -109,7 +124,7 @@ export async function createShareWithName(
   options: CreateShareOptions = {},
   config?: CloudConfig,
 ): Promise<CreateShareResult> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
+  const cfg = config ?? getCloudConfig()
 
   const bytes = new Uint8Array(documentData)
   let binary = ''
@@ -132,16 +147,15 @@ export async function createShareWithName(
     body['permission'] = options.permission
   }
 
-  const url = buildUrl(serverUrl, '/api/shares')
+  const url = buildUrl(cfg.serverUrl, '/api/shares')
   const res = await fetch(url, {
     method: 'POST',
-    headers: buildHeaders(apiKey, { 'Content-Type': 'application/json' }),
+    headers: buildAuthHeaders(cfg, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   })
 
   if (!res.ok) {
-    const err = (await res.json()) as { error?: string }
-    throw new Error(err.error ?? `Failed to create share: ${res.status}`)
+    throw new Error(await errorMessage(res, `Failed to create share: ${res.status}`))
   }
 
   return (await res.json()) as CreateShareResult
@@ -151,11 +165,11 @@ export async function createShareWithName(
  * Delete a share by slug.
  */
 export async function deleteShare(slug: string, config?: CloudConfig): Promise<void> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, `/api/shares/${slug}`)
+  const cfg = config ?? getCloudConfig()
+  const url = buildUrl(cfg.serverUrl, `/api/shares/${encodeURIComponent(slug)}`)
   const res = await fetch(url, {
     method: 'DELETE',
-    headers: buildHeaders(apiKey),
+    headers: buildAuthHeaders(cfg),
   })
   if (!res.ok) {
     throw new Error(`Failed to delete share: ${res.status} ${res.statusText}`)
@@ -163,14 +177,14 @@ export async function deleteShare(slug: string, config?: CloudConfig): Promise<v
 }
 
 /**
- * List all active (non-expired) shares.
+ * List the caller's own active (non-expired) shares.
  */
 export async function listShares(config?: CloudConfig): Promise<ShareEntry[]> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, '/api/shares')
+  const cfg = config ?? getCloudConfig()
+  const url = buildUrl(cfg.serverUrl, '/api/shares')
   const res = await fetch(url, {
     method: 'GET',
-    headers: buildHeaders(apiKey),
+    headers: buildAuthHeaders(cfg),
   })
   if (!res.ok) {
     throw new Error(`Failed to list shares: ${res.status} ${res.statusText}`)
@@ -189,17 +203,22 @@ export function getShareUrl(slug: string, serverUrl?: string): string {
 /**
  * Fetch document data for an edit-permission share.
  * Returns the base64-encoded document and room ID for multiplayer.
+ * Password-protected shares need `password` (sent as `?password=`, like the /view page).
  */
-export async function fetchEditShareData(slug: string, config?: CloudConfig): Promise<EditShareData> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, `/api/shares/${slug}/data`)
+export async function fetchEditShareData(
+  slug: string,
+  config?: CloudConfig,
+  password?: string,
+): Promise<EditShareData> {
+  const cfg = config ?? getCloudConfig()
+  const query = password ? `?password=${encodeURIComponent(password)}` : ''
+  const url = buildUrl(cfg.serverUrl, `/api/shares/${encodeURIComponent(slug)}/data${query}`)
   const res = await fetch(url, {
     method: 'GET',
-    headers: buildHeaders(apiKey),
+    headers: buildAuthHeaders(cfg),
   })
   if (!res.ok) {
-    const err = (await res.json()) as { error?: string }
-    throw new Error(err.error ?? `Failed to fetch share data: ${res.status}`)
+    throw new Error(await errorMessage(res, `Failed to fetch share data: ${res.status}`))
   }
   return (await res.json()) as EditShareData
 }

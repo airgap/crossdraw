@@ -11,7 +11,18 @@
  *   crossdraw-server --host 127.0.0.1 --port 9000
  */
 
-import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, unlinkSync, renameSync } from 'fs'
+import {
+  readFileSync,
+  existsSync,
+  readdirSync,
+  mkdirSync,
+  writeFileSync,
+  unlinkSync,
+  renameSync,
+  openSync,
+  closeSync,
+  fsyncSync,
+} from 'fs'
 import { join, extname, resolve } from 'path'
 import { createHash } from 'crypto'
 import { authenticateRequest } from './auth'
@@ -122,6 +133,12 @@ export interface CloudFileMetadata {
   createdAt: string
   updatedAt: string
   checksum: string
+  /**
+   * Blob version, always equal to `checksum`. The bytes live in the immutable `files/<id>.<version>`,
+   * so a PUT never touches the bytes the committed index points at. Absent only on entries in the
+   * legacy layout (`files/<id>`): those written before versioned blobs, or by copy-legacy-file.
+   */
+  version?: string
   ownerId?: string
 }
 
@@ -160,11 +177,113 @@ export function saveIndex(index: FileIndex): void {
   writeFileAtomic(INDEX_PATH, JSON.stringify(index, null, 2))
 }
 
-/** Write via temp file + rename so readers and crashes never see a half-written file. */
+/** Write via temp file + fsync + rename so readers and crashes never see a half-written file. */
 function writeFileAtomic(path: string, data: string | Uint8Array): void {
   const tmp = `${path}.${generateId()}.tmp`
-  writeFileSync(tmp, data)
-  renameSync(tmp, path)
+  let created = false
+  try {
+    const fd = openSync(tmp, 'wx')
+    created = true
+    try {
+      writeFileSync(fd, data)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(tmp, path)
+  } catch (err) {
+    if (created) discardAfterFailure(tmp, err)
+    throw err
+  }
+}
+
+function fsyncDir(dir: string): void {
+  const fd = openSync(dir, 'r')
+  try {
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Removes a file that a failed write created. Never hides `failure`: a cleanup error is thrown alongside it. */
+function discardAfterFailure(path: string, failure: unknown): void {
+  try {
+    unlinkSync(path)
+  } catch (cleanupErr) {
+    if ((cleanupErr as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw new AggregateError([failure, cleanupErr], 'Write failed and its partial output could not be removed')
+  }
+}
+
+// ── Cloud file blobs ──
+//
+// Bytes are immutable per version: `files/<id>.<checksum>`. A write makes the new version durable
+// first, then atomically replaces index.json; that rename is the only switch. A crash or failed
+// index save before it leaves the previous entry and its untouched bytes in place, so the ETag
+// (= checksum) always describes the bytes served. Entries without a `version` field keep the
+// legacy layout `files/<id>`, which is also what the offline copy-legacy-file tool writes.
+
+/** Same formats the /api/files/:id route accepts and computeChecksum produces; neither contains '.'. */
+const FILE_ID_RE = /^[a-z0-9-]+$/
+const CHECKSUM_RE = /^[0-9a-f]{16}$/
+
+/** '.' is outside the id charset, so a versioned name never collides with a legacy `files/<id>` blob. */
+function versionedBlobPath(id: string, version: string): string {
+  return join(FILES_DIR, `${id}.${version}`)
+}
+
+/**
+ * Where an entry's bytes live, or null when its metadata cannot be trusted. Only an entry with no
+ * `version` field at all falls back to the legacy `files/<id>`; a present but malformed version
+ * (null, blank, not the checksum, ...) fails closed instead of guessing.
+ */
+function blobPathOf(entry: CloudFileMetadata): string | null {
+  if (typeof entry.id !== 'string' || !FILE_ID_RE.test(entry.id)) return null
+  if (!('version' in entry)) return join(FILES_DIR, entry.id)
+  const version: unknown = entry.version
+  return typeof version === 'string' && CHECKSUM_RE.test(version) && version === entry.checksum
+    ? versionedBlobPath(entry.id, version)
+    : null
+}
+
+/**
+ * Makes `data` durable at `blobPath`, then commits `nextIndex`. Until the index rename lands, every
+ * reader still gets the previous entry and its blob. On any failure a blob written here is removed
+ * (unless the previous entry points at that same path) and the error is rethrown.
+ */
+function commitBlobAndIndex(
+  blobPath: string,
+  data: Uint8Array,
+  nextIndex: FileIndex,
+  previousBlob: string | null,
+): void {
+  // Re-saving identical content maps to the same version: if those exact bytes are there, keep them.
+  const writes = !(existsSync(blobPath) && readFileSync(blobPath).equals(data))
+  try {
+    if (writes) {
+      writeFileAtomic(blobPath, data)
+      fsyncDir(FILES_DIR)
+    }
+    saveIndex(nextIndex)
+  } catch (err) {
+    if (writes && blobPath !== previousBlob) discardAfterFailure(blobPath, err)
+    throw err
+  }
+}
+
+/**
+ * Post-commit cleanup of a blob the index no longer references. The write already succeeded, so a
+ * failure here only leaves an unreachable orphan: it is reported, not turned into an error response.
+ */
+function removeSupersededBlob(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.error(`Could not remove superseded cloud file blob ${path}:`, err)
+    }
+  }
 }
 
 export function addFileEntry(index: FileIndex, entry: CloudFileMetadata): FileIndex {
@@ -198,6 +317,8 @@ export interface ShareMetadata {
   permission?: 'view' | 'edit'
   /** Room ID for multiplayer collaboration (set when permission='edit') */
   roomId?: string
+  /** JWT subject that created the share; absent = legacy API-key/dev scope. Never sent to clients. */
+  ownerId?: string
 }
 
 export interface ShareIndex {
@@ -225,16 +346,14 @@ export function loadShareIndex(): ShareIndex {
   if (!existsSync(SHARES_INDEX_PATH)) {
     return { shares: [] }
   }
-  try {
-    const raw = readFileSync(SHARES_INDEX_PATH, 'utf-8')
-    return JSON.parse(raw) as ShareIndex
-  } catch {
-    return { shares: [] }
-  }
+  // Fail closed: treating a corrupt index as empty would let the next write wipe every share.
+  const parsed = JSON.parse(readFileSync(SHARES_INDEX_PATH, 'utf-8')) as Partial<ShareIndex> | null
+  if (!parsed || !Array.isArray(parsed.shares)) throw new Error(`Invalid share index: ${SHARES_INDEX_PATH}`)
+  return { shares: parsed.shares }
 }
 
 export function saveShareIndex(index: ShareIndex): void {
-  writeFileSync(SHARES_INDEX_PATH, JSON.stringify(index, null, 2), 'utf-8')
+  writeFileAtomic(SHARES_INDEX_PATH, JSON.stringify(index, null, 2))
 }
 
 export function isShareExpired(share: ShareMetadata): boolean {
@@ -252,6 +371,8 @@ export interface LibraryMetadata {
   styleCount: number
   createdAt: string
   updatedAt: string
+  /** JWT subject that published it; absent = legacy API-key/dev scope. Never sent to clients. */
+  ownerId?: string
 }
 
 export interface LibraryIndex {
@@ -262,16 +383,14 @@ export function loadLibraryIndex(): LibraryIndex {
   if (!existsSync(LIBRARIES_INDEX_PATH)) {
     return { libraries: [] }
   }
-  try {
-    const raw = readFileSync(LIBRARIES_INDEX_PATH, 'utf-8')
-    return JSON.parse(raw) as LibraryIndex
-  } catch {
-    return { libraries: [] }
-  }
+  // Fail closed, as for the file and share indexes.
+  const parsed = JSON.parse(readFileSync(LIBRARIES_INDEX_PATH, 'utf-8')) as Partial<LibraryIndex> | null
+  if (!parsed || !Array.isArray(parsed.libraries)) throw new Error(`Invalid library index: ${LIBRARIES_INDEX_PATH}`)
+  return { libraries: parsed.libraries }
 }
 
 export function saveLibraryIndex(index: LibraryIndex): void {
-  writeFileSync(LIBRARIES_INDEX_PATH, JSON.stringify(index, null, 2), 'utf-8')
+  writeFileAtomic(LIBRARIES_INDEX_PATH, JSON.stringify(index, null, 2))
 }
 
 function computeChecksum(data: Uint8Array): string {
@@ -361,14 +480,22 @@ async function resolveFileScope(req: Request): Promise<FileScope | null> {
   // authenticateRequest validates a Bearer token whenever one is sent, ahead of the API key,
   // so a Bearer header here means the identity is a verified JWT subject.
   if (req.headers.get('Authorization')?.startsWith('Bearer ')) {
-    return typeof userId === 'string' && userId !== '' ? { ownerId: userId } : null
+    // A blank subject could never own anything: entryOwner treats a blank ownerId as malformed.
+    return typeof userId === 'string' && userId.trim() !== '' ? { ownerId: userId } : null
   }
   if (userId === '__api-key__' || userId === '__anonymous__') return { ownerId: null }
   return null
 }
 
-function entryOwner(entry: CloudFileMetadata): string | null {
-  return typeof entry.ownerId === 'string' && entry.ownerId !== '' ? entry.ownerId : null
+/**
+ * null = legacy shared workspace, which ONLY an entry with no ownerId field at all belongs to.
+ * undefined = malformed ownerId (null, '', blank, non-string): matches no scope, so it is visible to
+ * nobody rather than falling into the legacy workspace.
+ */
+function entryOwner(entry: { ownerId?: unknown }): string | null | undefined {
+  if (!('ownerId' in entry)) return null
+  const owner: unknown = entry.ownerId
+  return typeof owner === 'string' && owner.trim() !== '' ? owner : undefined
 }
 
 function findVisibleEntry(index: FileIndex, id: string, scope: FileScope): CloudFileMetadata | undefined {
@@ -447,18 +574,21 @@ async function handleFilesRequest(req: Request, pathname: string): Promise<Respo
         fileName = req.headers.get('X-File-Name') ?? 'Untitled.crow'
       }
 
+      // Load first: a corrupt index must refuse the upload before any bytes are written.
+      const index = loadIndex()
       const now = new Date().toISOString()
+      const checksum = computeChecksum(fileData)
       const entry: CloudFileMetadata = {
         id: generateId(),
         name: fileName,
         size: fileData.length,
         createdAt: now,
         updatedAt: now,
-        checksum: computeChecksum(fileData),
+        checksum,
+        version: checksum,
         ...(scope.ownerId === null ? {} : { ownerId: scope.ownerId }),
       }
-      writeFileAtomic(join(FILES_DIR, entry.id), fileData)
-      saveIndex(addFileEntry(loadIndex(), entry))
+      commitBlobAndIndex(versionedBlobPath(entry.id, checksum), fileData, addFileEntry(index, entry), null)
       return withETag(jsonResponse(toPublicEntry(entry), 201), entry)
     }
     return null
@@ -478,9 +608,15 @@ async function handleFilesRequest(req: Request, pathname: string): Promise<Respo
   if (req.method === 'GET') {
     const entry = findVisibleEntry(loadIndex(), id, scope)
     if (!entry) return errorResponse('File not found', 404)
-    const filePath = join(FILES_DIR, id)
+    const filePath = blobPathOf(entry)
+    if (filePath === null) return errorResponse('File metadata is corrupt', 500)
     if (!existsSync(filePath)) return errorResponse('File data missing', 404)
     const data = readFileSync(filePath)
+    // Never serve bytes under an ETag they do not have (e.g. a legacy blob that was overwritten
+    // before its index save failed).
+    if (data.length !== entry.size || computeChecksum(data) !== entry.checksum) {
+      return errorResponse('File data does not match its checksum', 500)
+    }
     return new Response(data, {
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -504,15 +640,20 @@ async function handleFilesRequest(req: Request, pathname: string): Promise<Respo
     const entry = writableEntry(index, id, scope, req)
     if (entry instanceof Response) return entry
 
-    writeFileAtomic(join(FILES_DIR, id), fileData)
+    const checksum = computeChecksum(fileData)
     const updated: CloudFileMetadata = {
       ...entry,
       name: req.headers.get('X-File-Name') ?? entry.name,
       size: fileData.length,
       updatedAt: new Date().toISOString(),
-      checksum: computeChecksum(fileData),
+      checksum,
+      version: checksum,
     }
-    saveIndex(updateFileEntry(index, id, updated))
+    const previousBlob = blobPathOf(entry)
+    const blob = versionedBlobPath(id, checksum)
+    commitBlobAndIndex(blob, fileData, updateFileEntry(index, id, updated), previousBlob)
+    // Committed. A malformed previous entry has no trustworthy blob path, so nothing is removed for it.
+    if (previousBlob !== null && previousBlob !== blob) removeSupersededBlob(previousBlob)
     return withETag(jsonResponse(toPublicEntry(updated)), updated)
   }
 
@@ -521,14 +662,346 @@ async function handleFilesRequest(req: Request, pathname: string): Promise<Respo
     const index = loadIndex()
     const entry = writableEntry(index, id, scope, req)
     if (entry instanceof Response) return entry
+    const filePath = blobPathOf(entry)
     // Index first: a crash afterwards leaves an orphaned blob, never an entry without data.
     saveIndex(removeFileEntry(index, id))
-    const filePath = join(FILES_DIR, id)
-    if (existsSync(filePath)) unlinkSync(filePath)
+    if (filePath !== null && existsSync(filePath)) unlinkSync(filePath)
     return new Response(null, { status: 204, headers: corsHeaders(req) })
   }
 
   return null
+}
+
+// ── Share & library access control ──────────────────────────────
+//
+// Same principals as cloud files (resolveFileScope → authenticateRequest): a verified JWT
+// subject owns the shares and libraries it creates; the legacy API key and anonymous dev mode
+// act as one ownerless scope, as before. checkAuth alone is not enough here: it lets any
+// Bearer header through unvalidated.
+//
+// Shares: only the owning scope lists or deletes a share (others get 404). Any authenticated
+// caller holding a slug may open it, subject to its password and expiry.
+// Libraries: any authenticated caller may read; only the owning scope may update or delete.
+// Responses use explicit allowlists, so ownerId and passwordHash never leave the server.
+
+const MAX_NAME_LENGTH = 256
+const MAX_PASSWORD_LENGTH = 1024
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/
+const LIBRARY_LISTS = ['symbols', 'textStyles', 'colorStyles', 'effectStyles', 'variables'] as const
+type LibraryLists = Record<(typeof LIBRARY_LISTS)[number], unknown[]>
+
+function ownerField(scope: FileScope): { ownerId?: string } {
+  return scope.ownerId === null ? {} : { ownerId: scope.ownerId }
+}
+
+async function readJsonObject(req: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await req.json()
+    return body !== null && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+function toPublicShare(s: ShareMetadata) {
+  return {
+    slug: s.slug,
+    name: s.name,
+    viewCount: s.viewCount,
+    createdAt: s.createdAt,
+    expiresAt: s.expiresAt,
+    hasPassword: Boolean(s.passwordHash),
+    permission: s.permission ?? 'view',
+    roomId: s.roomId ?? null,
+  }
+}
+
+function toPublicLibrary(l: LibraryMetadata) {
+  return {
+    id: l.id,
+    name: l.name,
+    version: l.version,
+    symbolCount: l.symbolCount,
+    styleCount: l.styleCount,
+    createdAt: l.createdAt,
+    updatedAt: l.updatedAt,
+  }
+}
+
+/** The five library lists; a missing list counts as [] only when `allowMissing`. Null = invalid. */
+function parseLibraryLists(body: Record<string, unknown>, allowMissing: boolean): LibraryLists | null {
+  const lists = {} as LibraryLists
+  for (const key of LIBRARY_LISTS) {
+    const value = body[key]
+    if (Array.isArray(value)) lists[key] = value
+    else if (value === undefined && allowMissing) lists[key] = []
+    else return null
+  }
+  return lists
+}
+
+function isLibraryName(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value.length <= MAX_NAME_LENGTH
+}
+
+/** Writes library data, then returns the index metadata it implies. */
+function writeLibrary(id: string, name: string, version: number, lists: LibraryLists) {
+  writeFileAtomic(join(LIBRARIES_DIR, `${id}.json`), JSON.stringify({ id, name, version, ...lists }, null, 2))
+  return {
+    name,
+    version,
+    symbolCount: lists.symbols.length,
+    styleCount: lists.textStyles.length + lists.colorStyles.length + lists.effectStyles.length,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+/** /api/shares and /api/libraries routes; returns null for paths/methods it does not handle. */
+async function handleSharingRequest(req: Request, pathname: string): Promise<Response | null> {
+  const isLibrary = pathname === '/api/libraries' || pathname.startsWith('/api/libraries/')
+  const isShare = pathname === '/api/shares' || pathname.startsWith('/api/shares/')
+  if (!isLibrary && !isShare) return null
+
+  const scope = await resolveFileScope(req)
+  if (!scope) return errorResponse('Unauthorized', 401)
+  return isLibrary ? handleLibraryRoutes(req, pathname, scope) : handleShareRoutes(req, pathname, scope)
+}
+
+async function handleLibraryRoutes(req: Request, pathname: string, scope: FileScope): Promise<Response | null> {
+  if (pathname === '/api/libraries') {
+    // GET /api/libraries — team libraries are readable by every authenticated caller
+    if (req.method === 'GET') return jsonResponse(loadLibraryIndex().libraries.map(toPublicLibrary))
+
+    // POST /api/libraries — publish a new library owned by the caller
+    if (req.method === 'POST') {
+      const body = await readJsonObject(req)
+      const name = body?.['name']
+      if (!body || !isLibraryName(name)) return errorResponse('Missing or invalid library name', 400)
+      const lists = parseLibraryLists(body, true)
+      if (!lists) return errorResponse('Library symbols, styles and variables must be arrays', 400)
+
+      const id = generateId()
+      const written = writeLibrary(id, name, 1, lists)
+      const meta: LibraryMetadata = { id, ...written, createdAt: written.updatedAt, ...ownerField(scope) }
+      const index = loadLibraryIndex()
+      index.libraries.push(meta)
+      saveLibraryIndex(index)
+      return jsonResponse(toPublicLibrary(meta), 201)
+    }
+    return null
+  }
+
+  const libMatch = pathname.match(/^\/api\/libraries\/([a-z0-9-]+)$/)
+  if (!libMatch) return null
+  const id = libMatch[1]!
+  const libPath = join(LIBRARIES_DIR, `${id}.json`)
+
+  // GET /api/libraries/:id — full library data (the data file never holds ownerId)
+  if (req.method === 'GET') {
+    if (!loadLibraryIndex().libraries.some((l) => l.id === id)) return errorResponse('Library not found', 404)
+    if (!existsSync(libPath)) return errorResponse('Library data missing', 404)
+    return jsonResponse(JSON.parse(readFileSync(libPath, 'utf-8')))
+  }
+
+  if (req.method !== 'PUT' && req.method !== 'DELETE') return null
+
+  const ownedEntry = (index: LibraryIndex): LibraryMetadata | Response => {
+    const meta = index.libraries.find((l) => l.id === id)
+    if (!meta) return errorResponse('Library not found', 404)
+    if (entryOwner(meta) !== scope.ownerId) return errorResponse('Only the library owner can change it', 403)
+    return meta
+  }
+
+  // DELETE /api/libraries/:id — owner only. Index first: a crash leaves an orphan blob, not a dangling entry.
+  if (req.method === 'DELETE') {
+    const index = loadLibraryIndex()
+    const meta = ownedEntry(index)
+    if (meta instanceof Response) return meta
+    index.libraries = index.libraries.filter((l) => l.id !== id)
+    saveLibraryIndex(index)
+    if (existsSync(libPath)) unlinkSync(libPath)
+    return new Response(null, { status: 204, headers: corsHeaders(req) })
+  }
+
+  // PUT /api/libraries/:id — owner only; replaces contents and bumps the version.
+  // Refuse before buffering the body, then re-check: it may have changed during the await.
+  const precheck = ownedEntry(loadLibraryIndex())
+  if (precheck instanceof Response) return precheck
+  const body = await readJsonObject(req)
+  const name = body?.['name']
+  const lists = body && parseLibraryLists(body, false)
+  if (!lists || (name !== undefined && !isLibraryName(name))) {
+    // Every list is required, so a partial body can never silently empty a library.
+    return errorResponse('Invalid library payload: name and all symbol/style/variable arrays are required', 400)
+  }
+  const index = loadLibraryIndex()
+  const meta = ownedEntry(index)
+  if (meta instanceof Response) return meta
+  Object.assign(meta, writeLibrary(id, typeof name === 'string' ? name : meta.name, meta.version + 1, lists))
+  saveLibraryIndex(index)
+  return jsonResponse(toPublicLibrary(meta))
+}
+
+async function handleShareRoutes(req: Request, pathname: string, scope: FileScope): Promise<Response | null> {
+  if (pathname === '/api/shares') {
+    // GET /api/shares — the caller's own live shares only
+    if (req.method === 'GET') {
+      const own = loadShareIndex().shares.filter((s) => entryOwner(s) === scope.ownerId && !isShareExpired(s))
+      return jsonResponse(own.map(toPublicShare))
+    }
+    if (req.method === 'POST') return createShare(req, scope)
+    return null
+  }
+
+  const shareDataMatch = pathname.match(/^\/api\/shares\/([a-z0-9]+)\/data$/)
+  const shareViewMatch = pathname.match(/^\/api\/shares\/([a-z0-9]+)\/view$/)
+  const shareMatch = pathname.match(/^\/api\/shares\/([a-z0-9]+)$/)
+
+  // GET /api/shares/:slug/data — raw document data for edit shares (same password rule as /view)
+  if (shareDataMatch && req.method === 'GET') {
+    const slug = shareDataMatch[1]!
+    const share = loadShareIndex().shares.find((s) => s.slug === slug)
+    if (!share) return errorResponse('Share not found', 404)
+    if (isShareExpired(share)) return errorResponse('Share has expired', 410)
+    if ((share.permission ?? 'view') !== 'edit') {
+      return errorResponse('This share does not allow editing', 403)
+    }
+    if (share.passwordHash) {
+      const provided = new URL(req.url).searchParams.get('password')
+      if (!provided) return errorResponse('Password required', 403)
+      if (!(await verifyPassword(provided, share.passwordHash))) return errorResponse('Incorrect password', 403)
+    }
+
+    const shareFilePath = join(SHARES_DIR, slug)
+    if (!existsSync(shareFilePath)) return errorResponse('Share data missing', 404)
+    return jsonResponse({
+      documentData: readFileSync(shareFilePath, 'utf-8'),
+      name: share.name,
+      roomId: share.roomId,
+      permission: share.permission,
+    })
+  }
+
+  // GET /api/shares/:slug/view — returns HTML page with embedded prototype player
+  if (shareViewMatch && req.method === 'GET') {
+    const slug = shareViewMatch[1]!
+    const share = loadShareIndex().shares.find((s) => s.slug === slug)
+    if (!share) return errorResponse('Share not found', 404)
+    if (isShareExpired(share)) return errorResponse('Share has expired', 410)
+
+    if (share.passwordHash) {
+      const providedPassword = new URL(req.url).searchParams.get('password')
+      if (!providedPassword) {
+        return new Response(generatePasswordPage(slug, share.name), {
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+      }
+      if (!(await verifyPassword(providedPassword, share.passwordHash))) {
+        return new Response(generatePasswordPage(slug, share.name, true), {
+          status: 403,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+      }
+    }
+
+    const shareFilePath = join(SHARES_DIR, slug)
+    if (!existsSync(shareFilePath)) return errorResponse('Share data missing', 404)
+    const documentBase64 = readFileSync(shareFilePath, 'utf-8')
+
+    // Count the view on a fresh index: saving the one read before the await could drop
+    // shares created or deleted in the meantime.
+    const index = loadShareIndex()
+    const current = index.shares.find((s) => s.slug === slug)
+    if (current) {
+      current.viewCount = (current.viewCount ?? 0) + 1
+      saveShareIndex(index)
+    }
+
+    return new Response(generateShareViewerPage(share.name, documentBase64), {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    })
+  }
+
+  if (!shareMatch) return null
+  const slug = shareMatch[1]!
+
+  // GET /api/shares/:slug — share metadata for link holders
+  if (req.method === 'GET') {
+    const share = loadShareIndex().shares.find((s) => s.slug === slug)
+    if (!share) return errorResponse('Share not found', 404)
+    return jsonResponse(toPublicShare(share))
+  }
+
+  // DELETE /api/shares/:slug — owner only; other owners' shares answer 404
+  if (req.method === 'DELETE') {
+    const index = loadShareIndex()
+    const share = index.shares.find((s) => s.slug === slug && entryOwner(s) === scope.ownerId)
+    if (!share) {
+      return errorResponse('Share not found', 404)
+    }
+    index.shares = index.shares.filter((s) => s.slug !== slug)
+    saveShareIndex(index)
+    if (share.roomId) closeShareRoom(share.roomId, 'revoked')
+    const shareFilePath = join(SHARES_DIR, slug)
+    if (existsSync(shareFilePath)) unlinkSync(shareFilePath)
+    return new Response(null, { status: 204, headers: corsHeaders(req) })
+  }
+
+  return null
+}
+
+/** POST /api/shares — validate everything before writing; the new share is owned by the caller. */
+async function createShare(req: Request, scope: FileScope): Promise<Response> {
+  const body = await readJsonObject(req)
+  if (!body) return errorResponse('Invalid JSON body', 400)
+  const { documentData, password, expiresAt, name, permission } = body
+
+  if (
+    typeof documentData !== 'string' ||
+    documentData === '' ||
+    documentData.length % 4 !== 0 ||
+    !BASE64_RE.test(documentData)
+  ) {
+    return errorResponse('Missing or invalid documentData (base64)', 400)
+  }
+  if (name !== undefined && (typeof name !== 'string' || name.length > MAX_NAME_LENGTH)) {
+    return errorResponse('Invalid name', 400)
+  }
+  if (password !== undefined && (typeof password !== 'string' || password.length > MAX_PASSWORD_LENGTH)) {
+    return errorResponse('Invalid password', 400)
+  }
+  if (permission !== undefined && permission !== 'view' && permission !== 'edit') {
+    return errorResponse('permission must be "view" or "edit"', 400)
+  }
+  let expiry: string | null = null
+  if (expiresAt !== undefined && expiresAt !== null && expiresAt !== '') {
+    const time = typeof expiresAt === 'string' ? new Date(expiresAt).getTime() : NaN
+    if (isNaN(time)) return errorResponse('Invalid expiresAt date', 400)
+    if (time <= Date.now()) return errorResponse('expiresAt must be in the future', 400)
+    expiry = new Date(time).toISOString()
+  }
+
+  const passwordHash = typeof password === 'string' && password !== '' ? await hashPassword(password) : null
+  const slug = generateSlug()
+  const perm = permission === 'edit' ? 'edit' : 'view'
+  const roomId = perm === 'edit' ? `share-${slug}` : undefined
+  const meta: ShareMetadata = {
+    slug,
+    name: typeof name === 'string' && name.trim() !== '' ? name : 'Untitled',
+    passwordHash,
+    expiresAt: expiry,
+    viewCount: 0,
+    createdAt: new Date().toISOString(),
+    permission: perm,
+    roomId,
+    ...ownerField(scope),
+  }
+
+  writeFileAtomic(join(SHARES_DIR, slug), documentData)
+  const index = loadShareIndex()
+  index.shares.push(meta)
+  saveShareIndex(index)
+  return jsonResponse({ slug, url: `/share/${slug}`, permission: perm, roomId }, 201)
 }
 
 async function handleApiRequest(req: Request, pathname: string): Promise<Response> {
@@ -550,328 +1023,11 @@ async function handleApiRequest(req: Request, pathname: string): Promise<Respons
     return fileRes
   }
 
-  // ── Library endpoints ────────────────────────────────────────
-
-  // POST /api/libraries — publish a new library
-  if (pathname === '/api/libraries' && req.method === 'POST') {
-    const body = (await req.json()) as {
-      name?: string
-      symbols?: unknown[]
-      textStyles?: unknown[]
-      colorStyles?: unknown[]
-      effectStyles?: unknown[]
-      variables?: unknown[]
-    }
-    if (!body.name || typeof body.name !== 'string') {
-      return errorResponse('Missing library name', 400)
-    }
-
-    const id = generateId()
-    const now = new Date().toISOString()
-    const symbols = Array.isArray(body.symbols) ? body.symbols : []
-    const textStyles = Array.isArray(body.textStyles) ? body.textStyles : []
-    const colorStyles = Array.isArray(body.colorStyles) ? body.colorStyles : []
-    const effectStyles = Array.isArray(body.effectStyles) ? body.effectStyles : []
-    const variables = Array.isArray(body.variables) ? body.variables : []
-
-    const libraryData = {
-      id,
-      name: body.name,
-      version: 1,
-      symbols,
-      textStyles,
-      colorStyles,
-      effectStyles,
-      variables,
-    }
-
-    // Write library data to disk
-    const libPath = join(LIBRARIES_DIR, `${id}.json`)
-    writeFileSync(libPath, JSON.stringify(libraryData, null, 2), 'utf-8')
-
-    const meta: LibraryMetadata = {
-      id,
-      name: body.name,
-      version: 1,
-      symbolCount: symbols.length,
-      styleCount: textStyles.length + colorStyles.length + effectStyles.length,
-      createdAt: now,
-      updatedAt: now,
-    }
-
-    const libIndex = loadLibraryIndex()
-    libIndex.libraries.push(meta)
-    saveLibraryIndex(libIndex)
-
-    return jsonResponse(meta, 201)
-  }
-
-  // GET /api/libraries — list all libraries
-  if (pathname === '/api/libraries' && req.method === 'GET') {
-    const libIndex = loadLibraryIndex()
-    return jsonResponse(libIndex.libraries)
-  }
-
-  // Routes with library :id
-  const libMatch = pathname.match(/^\/api\/libraries\/([a-z0-9-]+)$/)
-  if (libMatch) {
-    const id = libMatch[1]!
-    const libIndex = loadLibraryIndex()
-    const meta = libIndex.libraries.find((l) => l.id === id)
-
-    // GET /api/libraries/:id — get full library data
-    if (req.method === 'GET') {
-      if (!meta) return errorResponse('Library not found', 404)
-      const libPath = join(LIBRARIES_DIR, `${id}.json`)
-      if (!existsSync(libPath)) return errorResponse('Library data missing', 404)
-      const raw = readFileSync(libPath, 'utf-8')
-      return jsonResponse(JSON.parse(raw))
-    }
-
-    // PUT /api/libraries/:id — update a library (bumps version)
-    if (req.method === 'PUT') {
-      if (!meta) return errorResponse('Library not found', 404)
-      const body = (await req.json()) as {
-        name?: string
-        symbols?: unknown[]
-        textStyles?: unknown[]
-        colorStyles?: unknown[]
-        effectStyles?: unknown[]
-        variables?: unknown[]
-      }
-
-      const now = new Date().toISOString()
-      const newVersion = meta.version + 1
-      const name = typeof body.name === 'string' ? body.name : meta.name
-      const symbols = Array.isArray(body.symbols) ? body.symbols : []
-      const textStyles = Array.isArray(body.textStyles) ? body.textStyles : []
-      const colorStyles = Array.isArray(body.colorStyles) ? body.colorStyles : []
-      const effectStyles = Array.isArray(body.effectStyles) ? body.effectStyles : []
-      const variables = Array.isArray(body.variables) ? body.variables : []
-
-      const libraryData = {
-        id,
-        name,
-        version: newVersion,
-        symbols,
-        textStyles,
-        colorStyles,
-        effectStyles,
-        variables,
-      }
-
-      const libPath = join(LIBRARIES_DIR, `${id}.json`)
-      writeFileSync(libPath, JSON.stringify(libraryData, null, 2), 'utf-8')
-
-      // Update index metadata
-      meta.name = name
-      meta.version = newVersion
-      meta.symbolCount = symbols.length
-      meta.styleCount = textStyles.length + colorStyles.length + effectStyles.length
-      meta.updatedAt = now
-      saveLibraryIndex(libIndex)
-
-      return jsonResponse({
-        id: meta.id,
-        name: meta.name,
-        version: meta.version,
-        symbolCount: meta.symbolCount,
-        styleCount: meta.styleCount,
-        updatedAt: meta.updatedAt,
-      })
-    }
-
-    // DELETE /api/libraries/:id — delete a library
-    if (req.method === 'DELETE') {
-      if (!meta) return errorResponse('Library not found', 404)
-      const libPath = join(LIBRARIES_DIR, `${id}.json`)
-      if (existsSync(libPath)) {
-        unlinkSync(libPath)
-      }
-      libIndex.libraries = libIndex.libraries.filter((l) => l.id !== id)
-      saveLibraryIndex(libIndex)
-      return new Response(null, { status: 204, headers: corsHeaders(req) })
-    }
-  }
-
-  // ── Share endpoints ──────────────────────────────────────────
-
-  // POST /api/shares — create a share link
-  if (pathname === '/api/shares' && req.method === 'POST') {
-    const body = (await req.json()) as {
-      documentData: string
-      password?: string
-      expiresAt?: string
-      name?: string
-      permission?: 'view' | 'edit'
-    }
-
-    if (!body.documentData) {
-      return errorResponse('Missing documentData (base64)', 400)
-    }
-
-    // Validate expiresAt if provided
-    if (body.expiresAt) {
-      const expiry = new Date(body.expiresAt)
-      if (isNaN(expiry.getTime())) {
-        return errorResponse('Invalid expiresAt date', 400)
-      }
-      if (expiry.getTime() <= Date.now()) {
-        return errorResponse('expiresAt must be in the future', 400)
-      }
-    }
-
-    const slug = generateSlug()
-    const now = new Date().toISOString()
-    const permission = body.permission === 'edit' ? 'edit' : 'view'
-    const roomId = permission === 'edit' ? `share-${slug}` : undefined
-
-    const meta: ShareMetadata = {
-      slug,
-      name: body.name ?? 'Untitled',
-      passwordHash: body.password ? await hashPassword(body.password) : null,
-      expiresAt: body.expiresAt ?? null,
-      viewCount: 0,
-      createdAt: now,
-      permission,
-      roomId,
-    }
-
-    // Write document data to shares directory
-    const shareFilePath = join(SHARES_DIR, slug)
-    writeFileSync(shareFilePath, body.documentData, 'utf-8')
-
-    // Update index
-    const shareIndex = loadShareIndex()
-    shareIndex.shares.push(meta)
-    saveShareIndex(shareIndex)
-
-    return jsonResponse({ slug, url: `/share/${slug}`, permission, roomId }, 201)
-  }
-
-  // GET /api/shares — list all shares
-  if (pathname === '/api/shares' && req.method === 'GET') {
-    const shareIndex = loadShareIndex()
-    const entries = shareIndex.shares
-      .filter((s) => !isShareExpired(s))
-      .map((s) => ({
-        slug: s.slug,
-        name: s.name,
-        viewCount: s.viewCount,
-        createdAt: s.createdAt,
-        expiresAt: s.expiresAt,
-        hasPassword: s.passwordHash !== null,
-        permission: s.permission ?? 'view',
-        roomId: s.roomId ?? null,
-      }))
-    return jsonResponse(entries)
-  }
-
-  // Routes with :slug
-  const shareDataMatch = pathname.match(/^\/api\/shares\/([a-z0-9]+)\/data$/)
-  const shareViewMatch = pathname.match(/^\/api\/shares\/([a-z0-9]+)\/view$/)
-  const shareMatch = pathname.match(/^\/api\/shares\/([a-z0-9]+)$/)
-
-  // GET /api/shares/:slug/data — return raw document data for edit shares
-  if (shareDataMatch && req.method === 'GET') {
-    const slug = shareDataMatch[1]!
-    const shareIndex = loadShareIndex()
-    const share = shareIndex.shares.find((s) => s.slug === slug)
-
-    if (!share) return errorResponse('Share not found', 404)
-    if (isShareExpired(share)) return errorResponse('Share has expired', 410)
-    if ((share.permission ?? 'view') !== 'edit') {
-      return errorResponse('This share does not allow editing', 403)
-    }
-
-    const shareFilePath = join(SHARES_DIR, slug)
-    if (!existsSync(shareFilePath)) return errorResponse('Share data missing', 404)
-    const documentBase64 = readFileSync(shareFilePath, 'utf-8')
-
-    return jsonResponse(
-      {
-        documentData: documentBase64,
-        name: share.name,
-        roomId: share.roomId,
-        permission: share.permission,
-      },
-      200,
-    )
-  }
-
-  // GET /api/shares/:slug/view — returns HTML page with embedded prototype player
-  if (shareViewMatch && req.method === 'GET') {
-    const slug = shareViewMatch[1]!
-    const shareIndex = loadShareIndex()
-    const share = shareIndex.shares.find((s) => s.slug === slug)
-
-    if (!share) return errorResponse('Share not found', 404)
-    if (isShareExpired(share)) return errorResponse('Share has expired', 410)
-
-    // Check password if protected
-    if (share.passwordHash) {
-      const viewUrl = new URL(req.url)
-      const providedPassword = viewUrl.searchParams.get('password')
-      if (!providedPassword) {
-        return new Response(generatePasswordPage(slug, share.name), {
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        })
-      }
-      if (!(await verifyPassword(providedPassword, share.passwordHash))) {
-        return new Response(generatePasswordPage(slug, share.name, true), {
-          status: 403,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        })
-      }
-    }
-
-    // Read document data
-    const shareFilePath = join(SHARES_DIR, slug)
-    if (!existsSync(shareFilePath)) return errorResponse('Share data missing', 404)
-    const documentBase64 = readFileSync(shareFilePath, 'utf-8')
-
-    // Increment view count
-    share.viewCount++
-    saveShareIndex(shareIndex)
-
-    // Return HTML with inline viewer
-    const html = generateShareViewerPage(share.name, documentBase64)
-    return new Response(html, {
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
-    })
-  }
-
-  if (shareMatch) {
-    const slug = shareMatch[1]!
-    const shareIndex = loadShareIndex()
-    const share = shareIndex.shares.find((s) => s.slug === slug)
-
-    // GET /api/shares/:slug — share metadata
-    if (req.method === 'GET') {
-      if (!share) return errorResponse('Share not found', 404)
-      return jsonResponse({
-        slug: share.slug,
-        name: share.name,
-        createdAt: share.createdAt,
-        hasPassword: share.passwordHash !== null,
-        viewCount: share.viewCount,
-        expiresAt: share.expiresAt,
-        permission: share.permission ?? 'view',
-        roomId: share.roomId ?? null,
-      })
-    }
-
-    // DELETE /api/shares/:slug — delete share
-    if (req.method === 'DELETE') {
-      if (!share) return errorResponse('Share not found', 404)
-      const shareFilePath = join(SHARES_DIR, slug)
-      if (existsSync(shareFilePath)) {
-        unlinkSync(shareFilePath)
-      }
-      shareIndex.shares = shareIndex.shares.filter((s) => s.slug !== slug)
-      saveShareIndex(shareIndex)
-      return new Response(null, { status: 204, headers: corsHeaders(req) })
-    }
+  // ── Share & library endpoints (authenticated, owner-scoped writes) ──
+  const sharingRes = await handleSharingRequest(req, pathname)
+  if (sharingRes) {
+    sharingRes.headers.set('Cache-Control', 'no-store')
+    return sharingRes
   }
 
   // ── Preferences (cloud sync) ────────────────────────────────
@@ -1403,7 +1559,27 @@ function msgpackDecode(data) {
 
 // ── WebSocket collaboration ────────────────────────────────────
 
-import { handleWSUpgrade, websocketHandlers, getWSStats, type WSData } from './ws'
+import {
+  handleWSUpgrade,
+  websocketHandlers,
+  getWSStats,
+  type WSData,
+  closeShareRoom,
+  evaluateShareRoom,
+  isShareRoomId,
+  registerShareRoomResolver,
+  SHARE_ROOM_PREFIX,
+} from './ws'
+
+// Edit-share rooms: the specific share must exist, be an edit share for this room, be
+// unexpired and still in the index (deleted = revoked). Called per connection/expiry check,
+// never per message.
+registerShareRoomResolver((roomId) => {
+  if (!isShareRoomId(roomId)) return null
+  const slug = roomId.slice(SHARE_ROOM_PREFIX.length)
+  const share = loadShareIndex().shares.find((s) => s.slug === slug)
+  return evaluateShareRoom(share, roomId, verifyPassword)
+})
 
 // ── HTTP server ─────────────────────────────────────────────────
 

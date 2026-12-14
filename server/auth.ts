@@ -67,7 +67,7 @@ async function fetchJWKS(): Promise<JWKSResponse> {
 
 // ── JWT decoding (no verification — used for header parsing) ──
 
-function base64UrlDecode(str: string): Uint8Array {
+function base64UrlDecode(str: string): Uint8Array<ArrayBuffer> {
   const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '=='.slice(0, (4 - (str.length % 4)) % 4)
   const binary = atob(padded)
   const bytes = new Uint8Array(binary.length)
@@ -77,7 +77,12 @@ function base64UrlDecode(str: string): Uint8Array {
   return bytes
 }
 
-function decodeJWTParts(token: string): { header: any; payload: any; signatureInput: string; signature: Uint8Array } {
+function decodeJWTParts(token: string): {
+  header: any
+  payload: any
+  signatureInput: string
+  signature: Uint8Array<ArrayBuffer>
+} {
   const parts = token.split('.')
   if (parts.length !== 3) throw new Error('Invalid JWT format')
 

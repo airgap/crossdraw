@@ -3,9 +3,11 @@
  *
  * Communicates with the Crossdraw server's /api/libraries endpoints
  * to publish, list, fetch, update, and delete shared libraries.
+ * Any authenticated caller can read libraries; only the publisher can update or delete one.
  */
 
 import { getCloudConfig, buildUrl, type CloudConfig } from '@/cloud/cloud-client'
+import { buildAuthHeaders } from '@/cloud/share-client'
 import type { SymbolDefinition, TextStyle, ColorStyle, EffectStyle } from '@/types'
 import type { VariableCollection } from '@/variables/variable-types'
 
@@ -45,24 +47,22 @@ export interface LibraryPublishPayload {
 
 // ── Request helpers ─────────────────────────────────────────────
 
-function buildHeaders(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...extra }
-  if (apiKey) {
-    headers['X-API-Key'] = apiKey
-  }
-  return headers
+/** Resolved config plus headers (API key, and the session token only for the configured server). */
+function prepare(config: CloudConfig | undefined): { serverUrl: string; headers: Record<string, string> } {
+  const cfg = config ?? getCloudConfig()
+  return { serverUrl: cfg.serverUrl, headers: buildAuthHeaders(cfg, { 'Content-Type': 'application/json' }) }
+}
+
+function libraryPath(id: string): string {
+  return `/api/libraries/${encodeURIComponent(id)}`
 }
 
 // ── API methods ─────────────────────────────────────────────────
 
 /** List all available libraries (summary only). */
 export async function listLibraries(config?: CloudConfig): Promise<LibraryEntry[]> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, '/api/libraries')
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: buildHeaders(apiKey),
-  })
+  const { serverUrl, headers } = prepare(config)
+  const res = await fetch(buildUrl(serverUrl, '/api/libraries'), { method: 'GET', headers })
   if (!res.ok) {
     throw new Error(`Failed to list libraries: ${res.status} ${res.statusText}`)
   }
@@ -71,12 +71,8 @@ export async function listLibraries(config?: CloudConfig): Promise<LibraryEntry[
 
 /** Get the full library data by ID. */
 export async function getLibrary(id: string, config?: CloudConfig): Promise<LibraryData> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, `/api/libraries/${id}`)
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: buildHeaders(apiKey),
-  })
+  const { serverUrl, headers } = prepare(config)
+  const res = await fetch(buildUrl(serverUrl, libraryPath(id)), { method: 'GET', headers })
   if (!res.ok) {
     throw new Error(`Failed to get library: ${res.status} ${res.statusText}`)
   }
@@ -85,11 +81,10 @@ export async function getLibrary(id: string, config?: CloudConfig): Promise<Libr
 
 /** Publish a new library from the given payload. */
 export async function publishLibrary(data: LibraryPublishPayload, config?: CloudConfig): Promise<LibraryEntry> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, '/api/libraries')
-  const res = await fetch(url, {
+  const { serverUrl, headers } = prepare(config)
+  const res = await fetch(buildUrl(serverUrl, '/api/libraries'), {
     method: 'POST',
-    headers: buildHeaders(apiKey),
+    headers,
     body: JSON.stringify(data),
   })
   if (!res.ok) {
@@ -98,17 +93,16 @@ export async function publishLibrary(data: LibraryPublishPayload, config?: Cloud
   return (await res.json()) as LibraryEntry
 }
 
-/** Update an existing library (bumps its version). */
+/** Update an existing library (bumps its version). Only its publisher may do this (403 otherwise). */
 export async function updateLibrary(
   id: string,
   data: LibraryPublishPayload,
   config?: CloudConfig,
 ): Promise<LibraryEntry> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, `/api/libraries/${id}`)
-  const res = await fetch(url, {
+  const { serverUrl, headers } = prepare(config)
+  const res = await fetch(buildUrl(serverUrl, libraryPath(id)), {
     method: 'PUT',
-    headers: buildHeaders(apiKey),
+    headers,
     body: JSON.stringify(data),
   })
   if (!res.ok) {
@@ -117,14 +111,10 @@ export async function updateLibrary(
   return (await res.json()) as LibraryEntry
 }
 
-/** Delete a library by ID. */
+/** Delete a library by ID. Only its publisher may do this (403 otherwise). */
 export async function deleteLibrary(id: string, config?: CloudConfig): Promise<void> {
-  const { serverUrl, apiKey } = config ?? getCloudConfig()
-  const url = buildUrl(serverUrl, `/api/libraries/${id}`)
-  const res = await fetch(url, {
-    method: 'DELETE',
-    headers: buildHeaders(apiKey),
-  })
+  const { serverUrl, headers } = prepare(config)
+  const res = await fetch(buildUrl(serverUrl, libraryPath(id)), { method: 'DELETE', headers })
   if (!res.ok) {
     throw new Error(`Failed to delete library: ${res.status} ${res.statusText}`)
   }
