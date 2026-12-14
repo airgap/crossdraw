@@ -15,6 +15,7 @@ const caption = first.layers.find((l) => l.type === 'text')
 const second = {
   ...first,
   id: 'page-2',
+  name: '第二頁',
   layers: [
     {
       id: 'group',
@@ -41,7 +42,7 @@ doc.artboards.push(second)
 const source = new Uint8Array(encodeDocument(doc))
 const targets = LetteringCopy.layers(source)
 assert.equal(targets.length, 2)
-assert.match(targets[1], /page-2$/)
+assert.match(targets[1], /第二頁$/)
 const edit = new LetteringCopy(source, 1)
 const text = 'السماء 👩‍🎨\n夕陽'.repeat(200)
 assert.ok(edit.replace(text))

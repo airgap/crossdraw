@@ -27,6 +27,7 @@ const MAX_TEXT: usize = crossdraw_text::MAX_BYTES;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLayerInfo {
     pub board_id: String,
+    pub board_name: String,
     pub layer_id: String,
     pub name: String,
     pub text: String,
@@ -197,6 +198,7 @@ fn scan(doc: &Value) -> Result<Vec<Found>, String> {
         found: Vec::new(),
         board: 0,
         board_id: "",
+        board_name: "",
         path: Vec::new(),
     };
     count_ids(doc, &mut scan.ids);
@@ -211,6 +213,15 @@ fn scan(doc: &Value) -> Result<Vec<Found>, String> {
         };
         scan.board = index;
         scan.board_id = board["id"].as_str().unwrap_or_default();
+        scan.board_name = match board.get("name") {
+            Some(Value::String(name))
+                if !name.chars().any(char::is_control) && !name.is_empty() =>
+            {
+                name
+            }
+            None | Some(Value::Null) => scan.board_id,
+            _ => return Err(MALFORMED.into()),
+        };
         scan.layers(&board["layers"], refusal)?;
     }
     Ok(scan.found)
@@ -235,6 +246,7 @@ struct Scan<'v> {
     found: Vec<Found>,
     board: usize,
     board_id: &'v str,
+    board_name: &'v str,
     path: Vec<usize>,
 }
 
@@ -258,6 +270,7 @@ impl<'v> Scan<'v> {
                     self.found.push(Found {
                         info: TextLayerInfo {
                             board_id: self.board_id.to_owned(),
+                            board_name: self.board_name.to_owned(),
                             layer_id: text("id"),
                             name: text("name"),
                             text: text("text"),
@@ -410,6 +423,7 @@ mod tests {
         let list = list_text_layers(FIXTURE).unwrap();
         let info = TextLayerInfo {
             board_id: BOARD.into(),
+            board_name: "Artboard 1".into(),
             layer_id: LAYER.into(),
             name: "Lettering".into(),
             text: "Hello!".into(),

@@ -732,7 +732,7 @@ impl LetteringCopy {
     pub fn layers(file: &[u8]) -> Result<Vec<JsValue>, String> {
         Ok(crossdraw_engine::list_text_layers(file)?
             .into_iter()
-            .map(|layer| JsValue::from_str(&format!("{} · {}", layer.name, layer.board_id)))
+            .map(|layer| JsValue::from_str(&format!("{} · {}", layer.name, layer.board_name)))
             .collect())
     }
 
