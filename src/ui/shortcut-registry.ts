@@ -623,16 +623,14 @@ function saveCustomBindings() {
 /**
  * Initialize the shortcut registry and attach the global keydown listener.
  */
-export function initShortcuts() {
-  const defaults = buildDefaultBindings()
-  bindings = loadCustomBindings(defaults)
-
-  // Clean up previous listener if re-initializing
-  if (cleanupFn) cleanupFn()
+export function initShortcuts(container?: HTMLElement) {
+  cleanupFn?.()
+  bindings = loadCustomBindings(buildDefaultBindings())
 
   const handler = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || window.document?.querySelector?.('dialog[open], [aria-modal="true"]'))
       return
+    if (container && (!(e.target instanceof Node) || !container.contains(e.target))) return
     const target = e.target as HTMLElement
     const input = target.tagName === 'INPUT'
     const control =
@@ -661,7 +659,15 @@ export function initShortcuts() {
   }
 
   window.addEventListener('keydown', handler)
-  cleanupFn = () => window.removeEventListener('keydown', handler)
+  const dispose = () => {
+    window.removeEventListener('keydown', handler)
+    if (cleanupFn === dispose) {
+      cleanupFn = null
+      bindings = []
+    }
+  }
+  cleanupFn = dispose
+  return dispose
 }
 
 /**

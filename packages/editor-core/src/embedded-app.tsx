@@ -3,120 +3,25 @@
  * that respects mode restrictions for library consumers.
  */
 
-import { useEffect, useState } from 'react'
 import { Viewport } from '@/render/viewport'
+import { MenuBar } from '@/ui/menu-bar'
 import { Toolbar } from '@/ui/toolbar'
 import { CanvasContextMenu } from '@/ui/context-menu'
 import { StatusBar } from '@/ui/status-bar'
-import { MenuBar } from '@/ui/menu-bar'
-import { setupKeyboardShortcuts } from '@/ui/keyboard'
 import { PanelShell } from '@/ui/panels/panel-shell'
 import { ToolOptionsBar } from '@/ui/tool-options-bar'
-import { useEditorStore } from '@/store/editor.store'
-import { decodeDocument } from '@/io/file-format'
-import { encodeDocument } from '@/io/file-format'
 import type { ModeConfig } from './mode-config'
 
 interface EmbeddedAppProps {
   modeConfig: ModeConfig
-  initialDocument?: ArrayBuffer
-  onSave?: (buffer: ArrayBuffer) => void
-  onLoad?: () => Promise<ArrayBuffer | null>
+  /** Saves through the host callback; errors are reported via `error` */
+  onSave?: () => void
+  onLoad?: () => void
+  /** Last failed save/load, shown as an alert */
+  error?: string
 }
 
-export function EmbeddedApp({ modeConfig, initialDocument, onSave, onLoad }: EmbeddedAppProps) {
-  const [ready, setReady] = useState(false)
-
-  // Load initial document or create a default one
-  useEffect(() => {
-    const store = useEditorStore.getState()
-    if (initialDocument) {
-      try {
-        const doc = decodeDocument(initialDocument)
-        useEditorStore.setState({
-          document: doc,
-          history: [],
-          historyIndex: -1,
-          selection: { layerIds: [] },
-          isDirty: false,
-          filePath: null,
-        })
-      } catch {
-        store.newDocument({ title: 'Untitled', width: 512, height: 512, colorspace: 'srgb', backgroundColor: '#ffffff', dpi: 72 })
-      }
-    } else {
-      store.newDocument({ title: 'Untitled', width: 512, height: 512, colorspace: 'srgb', backgroundColor: '#ffffff', dpi: 72 })
-    }
-
-    // Enable PNGtuber mode if applicable
-    if (modeConfig.panels.includes('pngtuber') && !modeConfig.panels.includes('dev-mode')) {
-      store.setPNGTuberEnabled?.(true)
-    }
-
-    setReady(true)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Set up keyboard shortcuts
-  useEffect(() => {
-    if (ready) setupKeyboardShortcuts()
-  }, [ready])
-
-  // Wire up save/load callbacks
-  useEffect(() => {
-    if (!onSave) return
-
-    const handleSave = () => {
-      const doc = useEditorStore.getState().document
-      const buffer = encodeDocument(doc)
-      onSave(buffer)
-    }
-
-    window.addEventListener('crossdraw:embedded-save', handleSave)
-    return () => window.removeEventListener('crossdraw:embedded-save', handleSave)
-  }, [onSave])
-
-  useEffect(() => {
-    if (!onLoad) return
-
-    const handleLoad = async () => {
-      const buffer = await onLoad()
-      if (buffer) {
-        const doc = decodeDocument(buffer)
-        useEditorStore.setState({
-          document: doc,
-          history: [],
-          historyIndex: -1,
-          selection: { layerIds: [] },
-          isDirty: false,
-          filePath: null,
-        })
-      }
-    }
-
-    window.addEventListener('crossdraw:embedded-load', handleLoad)
-    return () => window.removeEventListener('crossdraw:embedded-load', handleLoad)
-  }, [onLoad])
-
-  if (!ready) {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: '100%',
-          height: '100%',
-          background: 'var(--bg-base, #0e0e0e)',
-          color: 'var(--text-secondary, #999)',
-          fontFamily: 'var(--font-body, sans-serif)',
-          fontSize: '12px',
-        }}
-      >
-        Loading editor...
-      </div>
-    )
-  }
-
+export function EmbeddedApp({ modeConfig, onSave, onLoad, error }: EmbeddedAppProps) {
   return (
     <div
       style={{
@@ -131,7 +36,18 @@ export function EmbeddedApp({ modeConfig, initialDocument, onSave, onLoad }: Emb
         fontSize: 'var(--font-size-base, 12px)',
       }}
     >
-      {modeConfig.menuBar && <MenuBar />}
+      {modeConfig.menuBar && (
+        <MenuBar
+          fileItems={
+            onSave || onLoad || modeConfig.maxFileSize
+              ? [
+                  { label: 'Open…', shortcut: 'Ctrl+O', action: onLoad, disabled: !onLoad },
+                  { label: 'Save', shortcut: 'Ctrl+S', action: onSave, disabled: !onSave },
+                ]
+              : undefined
+          }
+        />
+      )}
       {modeConfig.toolOptionsBar && <ToolOptionsBar />}
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
         <Toolbar modeConfig={modeConfig} />
@@ -142,10 +58,29 @@ export function EmbeddedApp({ modeConfig, initialDocument, onSave, onLoad }: Emb
       {modeConfig.statusBar && <StatusBar />}
       <CanvasContextMenu />
 
-      {/* Embedded save button for pngtuber mode */}
+      {error && (
+        <div
+          role="alert"
+          style={{
+            position: 'absolute',
+            left: 8,
+            right: 8,
+            bottom: 8,
+            padding: '6px 10px',
+            background: 'var(--bg-surface, #2a1a1a)',
+            border: '1px solid var(--error, #e5484d)',
+            borderRadius: 'var(--radius-md, 4px)',
+            zIndex: 1001,
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Embedded save button */}
       {onSave && !modeConfig.menuBar && (
         <button
-          onClick={() => window.dispatchEvent(new Event('crossdraw:embedded-save'))}
+          onClick={onSave}
           style={{
             position: 'absolute',
             top: 8,

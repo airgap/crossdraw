@@ -17,8 +17,8 @@
   /** Maximum file size in bytes */
   export let maxFileSize: number = 2_000_000
 
-  /** Callback when the user saves */
-  export let onSave: ((buffer: ArrayBuffer) => void) | undefined = undefined
+  /** Callback when the user saves (read once at creation, like initialDocument) */
+  export let onSave: CrossdrawEditorConfig['onSave'] = undefined
 
   /** Callback to load a document */
   export let onLoad: (() => Promise<ArrayBuffer | null>) | undefined = undefined
@@ -41,49 +41,68 @@
   let container: HTMLDivElement
   let editorInstance: CrossdrawEditorInstance | null = null
   let stopWatching: (() => void) | null = null
+  let pendingLoad: ArrayBuffer | undefined
+  let settled = false
+  let error = ''
+  const show = (e: unknown) => (error = e instanceof Error ? e.message : String(e))
 
-  onMount(async () => {
+  // Aborting rejects a pending mount or destroys the mounted editor (remount race).
+  const controller = new AbortController()
+  // Captured at creation: later prop changes must not swap the document or the save target.
+  const config: CrossdrawEditorConfig = { mode, maxFileSize, onSave, onLoad, initialDocument, signal: controller.signal }
+
+  async function start(element: HTMLDivElement) {
     const { mount } = await import('../../editor-core/src/index')
-
     // Resolve theme: explicit overrides > auto-detected Lyku theme
     const resolvedTheme = theme ?? (autoTheme ? lykuThemeToCrossdraw() : undefined)
-
-    const config: CrossdrawEditorConfig = {
-      mode,
-      theme: resolvedTheme,
-      maxFileSize,
-      onSave,
-      onLoad,
-      initialDocument,
+    const editor = await mount(element, { ...config, theme: resolvedTheme })
+    if (controller.signal.aborted) return null
+    editorInstance = editor
+    if (pendingLoad) {
+      const buffer = pendingLoad
+      pendingLoad = undefined
+      try {
+        editor.loadDocument(buffer)
+      } catch (e) {
+        show(e)
+      }
     }
-
-    editorInstance = await mount(container, config)
-
     // Watch for Lyku theme changes if autoTheme is enabled
-    if (autoTheme && !theme) {
-      stopWatching = watchLykuTheme((tokens) => {
-        editorInstance?.setTheme(tokens)
-      })
-    }
-  })
+    if (autoTheme && !theme) stopWatching = watchLykuTheme((tokens) => editor.setTheme(tokens))
+    return editor
+  }
+
+  const ready: Promise<CrossdrawEditorInstance | null> = new Promise<HTMLDivElement>((resolve) =>
+    onMount(() => resolve(container)),
+  )
+    .then(start)
+    .catch((e) => {
+      show(e)
+      return null
+    })
+    .finally(() => (settled = true))
 
   onDestroy(() => {
+    controller.abort()
     stopWatching?.()
-    editorInstance?.destroy()
     editorInstance = null
   })
 
-  /** Expose getDocument for parent components */
+  /** Current document; waits for a pending mount. `null` when the editor failed to mount or was destroyed. */
   export async function getDocument(): Promise<ArrayBuffer | null> {
-    return editorInstance?.getDocument() ?? null
+    const editor = await ready
+    return editor && !controller.signal.aborted ? editor.getDocument() : null
   }
 
-  /** Expose loadDocument for parent components */
+  /** Load a document. Before the mount finishes, the latest call is applied once it does. */
   export function loadDocument(buffer: ArrayBuffer) {
-    editorInstance?.loadDocument(buffer)
+    if (editorInstance) editorInstance.loadDocument(buffer)
+    else if (!settled && !controller.signal.aborted) pendingLoad = buffer
+    else throw new Error('The Crossdraw editor is not mounted.')
   }
 </script>
 
+{#if error}<p role="alert" class="crossdraw-editor-error">{error}</p>{/if}
 <div
   bind:this={container}
   class="crossdraw-editor {className}"

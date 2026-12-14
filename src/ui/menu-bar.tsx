@@ -2295,7 +2295,7 @@ function buildMenus(): MenuDef[] {
 
 // ── Component ──
 
-export function MenuBar() {
+export function MenuBar({ fileItems }: { fileItems?: MenuItem[] } = {}) {
   const tr = useLabel()
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -2316,6 +2316,9 @@ export function MenuBar() {
     return () => window.removeEventListener('crossdraw:ai-toggled', handler)
   }, [])
   void menuVersion // used to trigger re-render
+  const visibleMenus = fileItems
+    ? menus.current.map((menu) => (menu.label === 'File' ? { ...menu, items: fileItems } : menu))
+    : menus.current
 
   // Close on Escape
   useEffect(() => {
@@ -2379,7 +2382,7 @@ export function MenuBar() {
         flexShrink: 0,
       }}
     >
-      {menus.current.map((menu) => (
+      {visibleMenus.map((menu) => (
         <div key={menu.label} style={{ position: 'relative' }}>
           {/* Menu trigger button */}
           <div

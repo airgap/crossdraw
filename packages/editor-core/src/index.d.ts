@@ -14,6 +14,7 @@ export interface CrossdrawEditorConfig {
   onLoad?: () => Promise<ArrayBuffer | null>
   modeOverrides?: Partial<ModeConfig>
   initialDocument?: ArrayBuffer
+  signal?: AbortSignal
 }
 
 export interface CrossdrawEditorInstance {
@@ -24,7 +25,4 @@ export interface CrossdrawEditorInstance {
   getModeConfig: () => ModeConfig
 }
 
-export declare function mount(
-  element: HTMLElement,
-  config?: CrossdrawEditorConfig,
-): Promise<CrossdrawEditorInstance>
+export declare function mount(element: HTMLElement, config?: CrossdrawEditorConfig): Promise<CrossdrawEditorInstance>
