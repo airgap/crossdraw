@@ -284,6 +284,9 @@ fn parse_args(
             options = false;
         } else if options && arg == "--copy" {
             let folder = args.next().ok_or("--copy needs a new destination folder")?;
+            if folder.to_string_lossy().starts_with('-') || folder.is_empty() {
+                return Err("Give --copy a folder path. Prefix a leading dash with ./".into());
+            }
             if dest.replace(PathBuf::from(folder)).is_some() {
                 return Err("Give --copy only once".into());
             }
@@ -2204,6 +2207,10 @@ mod tests {
         assert!(args(&[]).is_err());
         assert!(args(&["notes.txt"]).is_err());
         assert!(args(&["--copy"]).is_err());
+        for invalid in ["--copy", "--", ""] {
+            assert!(args(&["--copy", invalid, "settings.json"]).is_err());
+        }
+        assert!(args(&["--copy", "./--copy", "settings.json"]).is_ok());
         assert!(args(&["--copy", "a", "--copy", "b", "x.json"]).is_err());
         assert!(args(&["--yes", "x.json"]).is_err());
         let (dest, files) = args(&["--copy", "out", "--", "-a.JSON"]).unwrap();
