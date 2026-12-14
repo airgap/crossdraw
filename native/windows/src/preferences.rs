@@ -1,0 +1,220 @@
+use crate::editor::{Editor, Tool};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+pub const MAX_PRESETS: usize = 24;
+const MAX_SETTINGS: u64 = 32 * 1024;
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    pub name: String,
+    pub tool: Tool,
+    pub rgb: u32,
+    pub diameter: f32,
+    pub opacity: f32,
+    pub softness: f32,
+    pub alpha_lock: bool,
+}
+
+impl Preset {
+    pub fn capture(name: String, editor: &Editor) -> Self {
+        let (rgb, diameter) = editor.drawing.brush();
+        Self {
+            name,
+            tool: editor.tool,
+            rgb,
+            diameter,
+            opacity: editor.options.opacity,
+            softness: editor.options.softness,
+            alpha_lock: editor.options.alpha_lock,
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let name = &self.name;
+        if name.is_empty() || name.trim()!=name || name.encode_utf16().count()>48 || name.chars().any(|c|c.is_control() || matches!(c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')) {
+            return Err("Enter a visible preset name of at most 48 characters.".into());
+        }
+        if self.rgb > 0xffffff
+            || !(1.0..=64.0).contains(&self.diameter)
+            || !(0.1..=1.).contains(&self.opacity)
+            || !(0.0..=1.).contains(&self.softness)
+        {
+            return Err("Invalid saved brush color, size, opacity or softness.".into());
+        }
+        Ok(())
+    }
+
+    pub fn available(&self, editor: &Editor) -> bool {
+        !matches!(self.tool, Tool::Paint | Tool::PixelEraser | Tool::Fill)
+            || editor.paint_target().is_some()
+    }
+
+    pub fn apply(&self, editor: &mut Editor) -> Result<(), String> {
+        if editor.in_contact() {
+            return Ok(());
+        }
+        self.validate()?;
+        if !self.available(editor) {
+            return Err(
+                "Select a visible raster layer or add one with Ctrl+N before applying this preset."
+                    .into(),
+            );
+        }
+        editor.brush(self.rgb, self.diameter)?;
+        editor.point = None;
+        editor.tool = self.tool;
+        editor.options.opacity = self.opacity;
+        editor.options.softness = self.softness;
+        editor.options.alpha_lock = self.alpha_lock;
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    shift: bool,
+    key: u8,
+}
+
+impl Binding {
+    pub fn parse(input: &str) -> Result<Self, String> {
+        let upper = input.trim().to_ascii_uppercase();
+        let (shift, letter) = if let Some(key) = upper.strip_prefix("CTRL+SHIFT+") {
+            (true, key)
+        } else if let Some(key) = upper.strip_prefix("CTRL+") {
+            (false, key)
+        } else {
+            return Err("Type Ctrl+letter or Ctrl+Shift+letter.".into());
+        };
+        if letter.len() != 1 {
+            return Err("Choose a single letter after Ctrl+ or Ctrl+Shift+.".into());
+        }
+        let binding = Self {
+            shift,
+            key: letter.as_bytes()[0],
+        };
+        binding.validate()?;
+        Ok(binding)
+    }
+
+    fn validate(self) -> Result<(), String> {
+        // Reserve both shifted and unshifted forms of app commands and clipboard keys.
+        if !self.key.is_ascii_uppercase()
+            || b"ACHIKNOPSVXYZ".contains(&self.key)
+            || (self.shift && self.key == b'B')
+        {
+            return Err("Shortcut unavailable. Try Ctrl+J or Ctrl+Shift+J.".into());
+        }
+        Ok(())
+    }
+
+    pub fn label(self) -> String {
+        format!(
+            "Ctrl+{}{}",
+            if self.shift { "Shift+" } else { "" },
+            self.key as char
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Preferences {
+    pub presets: Vec<Preset>,
+    pub undo: Option<Binding>,
+    pub redo: Option<Binding>,
+}
+
+impl Preferences {
+    pub fn history(&self, key: u16, ctrl: bool, shift: bool, alt: bool) -> Option<bool> {
+        if !ctrl || alt {
+            return None;
+        }
+        let key = Some(Binding {
+            key: u8::try_from(key).ok()?,
+            shift,
+        });
+        if self.undo == key {
+            Some(false)
+        } else if self.redo == key {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.presets.len() > MAX_PRESETS {
+            return Err(format!(
+                "Delete a preset before adding more than {MAX_PRESETS}."
+            ));
+        }
+        for (i, p) in self.presets.iter().enumerate() {
+            p.validate()?;
+            if self.presets[..i]
+                .iter()
+                .any(|other| other.name.to_lowercase() == p.name.to_lowercase())
+            {
+                return Err("Choose a unique preset name.".into());
+            }
+        }
+        for key in [self.undo, self.redo].into_iter().flatten() {
+            key.validate()?;
+        }
+        if self.undo.is_some() && self.undo == self.redo {
+            return Err("Choose different keys for undo and redo.".into());
+        }
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let file = match File::open(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            result => result.map_err(|e| e.to_string())?,
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_SETTINGS + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_SETTINGS {
+            return Err("Brush and shortcut settings exceed 32 KiB.".into());
+        }
+        let data: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        data.validate()?;
+        Ok(data)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        write_local(path, &bytes)
+    }
+}
+
+pub fn write_local(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    // The session lock protects this single reserved staging path. Only a new
+    // save may replace the incomplete copy left by an interrupted write.
+    let staging = path.with_extension("json.pending");
+    if let Err(e) = std::fs::remove_file(&staging) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(format!("Cannot replace pending settings. {e}"));
+        }
+    }
+    let mut file =
+        File::create_new(&staging).map_err(|e| format!("Cannot stage local settings. {e}"))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written.and_then(|()| std::fs::rename(&staging, path)) {
+        let mut message = format!("Cannot save local settings. {error}");
+        if let Err(e) = std::fs::remove_file(&staging) {
+            message.push_str(&format!(" Could not remove {}. {e}", staging.display()));
+        }
+        return Err(message);
+    }
+    Ok(())
+}

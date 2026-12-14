@@ -1,4 +1,6 @@
-use crate::editor::{Editor, Format, LayerAction, Page, Sample, Session, Tool};
+mod dialog;
+mod presets;
+use crate::editor::{Editor, Format, LayerAction, Page, Region, Sample, Session, Shape, Tool};
 use crate::transform::Transform;
 use crossdraw_engine::{Adjustment, Blend, Drawing};
 use std::{
@@ -44,6 +46,11 @@ const VISIBILITY: usize = 15;
 const RAISE: usize = 16;
 const LOWER: usize = 17;
 const DELETE_LAYER: usize = 18;
+const RENAME: usize = 19;
+const DUPLICATE: usize = 20;
+const REGION_MOVE: usize = 21;
+const REGION_CLEAR: usize = 22;
+const REGION_PNG: usize = 23;
 const NEW_RASTER: usize = 30;
 const PAINT: usize = 31;
 const PIXEL_ERASE: usize = 32;
@@ -69,6 +76,7 @@ const PLAY: usize = 310;
 const CLEAR_FRAMES: usize = 311;
 const CLEAR_EFFECTS: usize = 312;
 const TIMER: usize = 7;
+const VIEW_TIMER: usize = 8;
 const CAPTURES: [(usize, u32, &str); 4] = [
     (300, 100, "&Capture 100 ms\tCtrl+K"),
     (301, 250, "Capture &250 ms"),
@@ -129,6 +137,43 @@ const EFFECTS: [(usize, Adjustment, &str); 12] = [
         "Contrast −10",
     ),
 ];
+const SHAPES: [(usize, Shape, &str, &str, &str); 4] = [
+    (
+        700,
+        Shape::Line,
+        "&Line…",
+        "Add line",
+        "Start x, y, end x, y",
+    ),
+    (
+        701,
+        Shape::Rectangle,
+        "&Rectangle…",
+        "Add rectangle",
+        "Opposite corners, x1, y1, x2, y2",
+    ),
+    (
+        702,
+        Shape::Ellipse,
+        "&Ellipse…",
+        "Add ellipse",
+        "Center x, y, horizontal radius, vertical radius",
+    ),
+    (
+        703,
+        Shape::Bezier,
+        "Cubic &Bézier…",
+        "Add cubic Bézier",
+        "Start x, y, control 1 x, y, control 2 x, y, end x, y",
+    ),
+];
+const ZOOM_IN: usize = 720;
+const ZOOM_OUT: usize = 721;
+const FIT: usize = 722;
+const PAN_LEFT: usize = 723;
+const PAN_RIGHT: usize = 724;
+const PAN_UP: usize = 725;
+const PAN_DOWN: usize = 726;
 const PICK_LAYER: usize = 1000;
 const EXPORTS: [(usize, Format, &str, &str, &str); 10] = [
     (
@@ -224,6 +269,7 @@ struct Preview {
 
 thread_local! {
     static PREVIEW: RefCell<Option<Preview>> = const {RefCell::new(None)};
+    static DRAG:Cell<Option<(i32,i32)>>=const {Cell::new(None)};
     static COLORS: Cell<[u32;16]> = const {Cell::new([0xffffff;16])};
     static HOVER: Cell<Option<(i32,i32)>> = const {Cell::new(None)};
     static PAINT_WARNED: Cell<bool> = const {Cell::new(false)};
@@ -280,6 +326,7 @@ pub fn run() -> Result<(), String> {
         result => result?,
     };
     APP.with(|cell| assert!(cell.set(RefCell::new(session)).is_ok()));
+    let settings = presets::load(recovery.with_file_name("preferences.json"));
     unsafe {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
             return Err(last_error());
@@ -386,6 +433,36 @@ pub fn run() -> Result<(), String> {
         }
         menu_text(animation, MF_STRING, PLAY, "&Play / stop\tSpace")?;
         menu_text(animation, MF_STRING, CLEAR_FRAMES, "&Remove all frames")?;
+        let presets = submenu(menu, "&Presets")?;
+        menu_text(presets, MF_GRAYED, 0, "Brush and shortcut settings")?;
+        let shapes = submenu(menu, "&Shapes")?;
+        menu_text(
+            shapes,
+            MF_GRAYED,
+            0,
+            "Editable outlines in the current brush color and size",
+        )?;
+        for (id, _, label, _, _) in SHAPES {
+            menu_text(shapes, MF_STRING, id, label)?;
+        }
+        let view = submenu(menu, "&View")?;
+        for (id, label) in [
+            (ZOOM_IN, "Zoom &in\tCtrl++"),
+            (ZOOM_OUT, "Zoom &out\tCtrl+-"),
+            (FIT, "&Fit page\tCtrl+0"),
+            (PAN_LEFT, "Pan &left\tShift+Left"),
+            (PAN_RIGHT, "Pan &right\tShift+Right"),
+            (PAN_UP, "Pan &up\tShift+Up"),
+            (PAN_DOWN, "Pan &down\tShift+Down"),
+        ] {
+            menu_text(view, MF_STRING, id, label)?;
+        }
+        menu_text(
+            view,
+            MF_GRAYED,
+            0,
+            "Ctrl+wheel zooms here · Middle-drag pans",
+        )?;
         let dpi = GetDpiForSystem() as i32;
         let mut work = RECT::default();
         if dpi == 0
@@ -412,6 +489,12 @@ pub fn run() -> Result<(), String> {
             return Err(last_error());
         }
         refresh(hwnd);
+        if let Some(warning) = with_session(|s| s.view_warning.take()) {
+            report(hwnd, &warning);
+        }
+        if let Err(error) = settings {
+            report(hwnd, &error);
+        }
         if let Some(error) = launch_error {
             report(hwnd, &error);
         }
@@ -438,6 +521,11 @@ pub fn run() -> Result<(), String> {
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
     let save = !matches!(action, OPEN | PLACE);
     let (filter, ext, title) = match action {
+        REGION_PNG => (
+            "PNG image (*.png)\0*.png".to_owned(),
+            "png",
+            "Export rectangle as PNG",
+        ),
         PLACE => (
             "PNG image (*.png)\0*.png".to_owned(),
             "png",
@@ -677,6 +765,16 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
     } else {
         menu_text(menu, MF_GRAYED, 0, "Blend &mode")?;
     }
+    let raster = !active && with_editor(|e| e.paint_target().is_some());
+    for (id, label, enabled) in [
+        (RENAME, "&Rename layer…", style.is_some()),
+        (DUPLICATE, "Du&plicate layer", style.is_some()),
+        (REGION_MOVE, "Move rectan&gle…", raster),
+        (REGION_CLEAR, "&Clear rectangle…", raster),
+        (REGION_PNG, "E&xport rectangle as PNG…", style.is_some()),
+    ] {
+        menu_text(menu, if enabled { MF_STRING } else { MF_GRAYED }, id, label)?;
+    }
     for (id, enabled, label) in commands {
         let mut flags = if enabled { MF_ENABLED } else { MF_GRAYED };
         if id == VISIBILITY && visible {
@@ -749,6 +847,10 @@ unsafe fn refresh(hwnd: HWND) {
         } else {
             layer.push_str(&format!(" · Frames {count}"));
         }
+    }
+    let view = with_editor(|e| e.view);
+    if view != crate::view::View::default() {
+        layer = format!("{:.0}% of fit · {layer}", view.zoom * 100.);
     }
     let title: Vec<u16> = format!(
         "{}Crossdraw{recovered} — {layer} — {tool}",
@@ -875,7 +977,75 @@ unsafe fn advance_preview(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+unsafe fn viewport(hwnd: HWND) -> Result<[i32; 2], String> {
+    let mut rect = RECT::default();
+    if GetClientRect(hwnd, &mut rect) == 0 {
+        return Err(last_error());
+    }
+    Ok([rect.right, rect.bottom])
+}
+
+unsafe fn change_view(
+    hwnd: HWND,
+    change: impl FnOnce(&mut Editor, [i32; 2]),
+) -> Result<bool, String> {
+    if with_editor(|e| e.in_contact()) {
+        return Ok(false);
+    }
+    let size = viewport(hwnd)?;
+    hover(hwnd, None);
+    Ok(with_editor(|e| {
+        let before = e.view;
+        change(e, size);
+        e.dirty && before != e.view
+    }))
+}
+
+unsafe fn start_pan(hwnd: HWND, l: LPARAM) {
+    if with_editor(|e| e.in_contact()) || DRAG.get().is_some() {
+        return;
+    }
+    hover(hwnd, None);
+    SetCapture(hwnd);
+    if GetCapture() != hwnd {
+        report(hwnd, "Could not capture the mouse for panning.");
+        return;
+    }
+    DRAG.set(Some((l as i16 as i32, (l >> 16) as i16 as i32)));
+}
+
+unsafe fn finish_pan(hwnd: HWND) {
+    if DRAG.take().is_none() {
+        return;
+    }
+    if GetCapture() == hwnd {
+        ReleaseCapture();
+    }
+    KillTimer(hwnd, VIEW_TIMER);
+    if let Err(error) = with_session(|s| s.save_view()) {
+        report(hwnd, &error);
+    }
+    refresh(hwnd);
+}
+
 unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
+    finish_pan(hwnd);
+    if matches!(id, ZOOM_IN..=PAN_DOWN) {
+        if change_view(hwnd, |e, size| match id {
+            ZOOM_IN => e.zoom(size, 2., None),
+            ZOOM_OUT => e.zoom(size, 0.5, None),
+            FIT => e.view = crate::view::View::default(),
+            PAN_LEFT => e.pan(size, 64, 0),
+            PAN_RIGHT => e.pan(size, -64, 0),
+            PAN_UP => e.pan(size, 0, 64),
+            _ => e.pan(size, 0, -64),
+        })? {
+            KillTimer(hwnd, VIEW_TIMER);
+            with_session(|s| s.save_view())?;
+        }
+        refresh(hwnd);
+        return Ok(());
+    }
     if stop_preview(hwnd) && id == PLAY {
         return Ok(());
     }
@@ -996,6 +1166,53 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             Ok(())
         })?,
         NEW_RASTER => edit(Editor::new_raster)?,
+        DUPLICATE => edit(|e| e.layer(LayerAction::Duplicate))?,
+        RENAME | REGION_MOVE | REGION_CLEAR | REGION_PNG => {
+            if with_editor(|e| e.in_contact()) {
+                return Ok(());
+            }
+            if id == RENAME {
+                let old =
+                    with_editor(|e| e.drawing.layer_name(e.selected_layer()?).map(str::to_owned))
+                        .ok_or("Select a layer.")?;
+                dialog::edit_prompt(hwnd, "Rename layer", "Enter a layer name.", &old, |name| {
+                    if name == old {
+                        return Ok(());
+                    }
+                    edit(|e| e.rename(name.to_owned()))
+                })?;
+            } else {
+                let (w, h) = with_editor(|e| (e.drawing.width(), e.drawing.height()));
+                let (title, fields) = match id {
+                    REGION_MOVE => (
+                        "Move rectangle",
+                        "x, y, width, height, horizontal offset, vertical offset",
+                    ),
+                    REGION_CLEAR => (
+                        "Clear rectangle",
+                        "x, y, width, height to clear to transparent",
+                    ),
+                    _ => (
+                        "Export rectangle",
+                        "x, y, width, height before opacity and blending",
+                    ),
+                };
+                let label = format!(
+                    "Layer pixels on a {w} × {h} canvas from top left (0, 0). Enter {fields}."
+                );
+                dialog::edit_prompt(hwnd, title, &label, "", |input| {
+                    let region = Region::parse(input, id == REGION_MOVE)?;
+                    if id == REGION_PNG {
+                        if let Some(path) = choose(hwnd, REGION_PNG)? {
+                            with_editor(|e| e.write(&path, Format::SelectionPng(region.rect)))?;
+                        }
+                    } else {
+                        edit(|e| e.edit_region(region))?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
         OPACITY_DOWN => edit(|e| e.style(-10, None))?,
         OPACITY_UP => edit(|e| e.style(10, None))?,
         41..=45 => edit(|e| e.style(0, Some(BLENDS[id - 41].1)))?,
@@ -1017,6 +1234,18 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         200..=215 => {
             let (_, action, _) = TRANSFORMS[id - 200];
             edit(|e| e.transform(action))?;
+        }
+        500..=695 => presets::command(hwnd, id)?,
+        700..=703 => {
+            if with_editor(|e| e.in_contact()) {
+                return Ok(());
+            }
+            let (_, kind, _, title, fields) = SHAPES[id - 700];
+            let (w, h) = with_editor(|e| (e.drawing.width(), e.drawing.height()));
+            let label = format!("{fields}. Use commas and canvas pixels ({w} × {h}).");
+            dialog::edit_prompt(hwnd, title, &label, "", |input| {
+                edit(|e| e.construct(kind, input))
+            })?;
         }
         PICK_LAYER.. => edit(|e| e.layer(LayerAction::Pick(id - PICK_LAYER)))?,
         _ => {
@@ -1178,8 +1407,19 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
     if alt {
         return None;
     }
+    if let Some(action) = presets::history(key, control, shift, alt) {
+        return Some(action);
+    }
     match (control, key) {
+        (true, VK_B) if shift => Some(presets::SAVE_PRESET),
         (_, VK_ESCAPE) => Some(0),
+        (true, VK_OEM_PLUS | VK_ADD) => Some(ZOOM_IN),
+        (true, VK_OEM_MINUS | VK_SUBTRACT) => Some(ZOOM_OUT),
+        (true, VK_0 | VK_NUMPAD0) => Some(FIT),
+        (false, VK_LEFT) if shift => Some(PAN_LEFT),
+        (false, VK_RIGHT) if shift => Some(PAN_RIGHT),
+        (false, VK_UP) if shift => Some(PAN_UP),
+        (false, VK_DOWN) if shift => Some(PAN_DOWN),
         (true, VK_Z) if shift => Some(REDO),
         (true, VK_Z) => Some(UNDO),
         (true, VK_Y) => Some(REDO),
@@ -1221,6 +1461,15 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let id = (w & 0xffff) as u32;
+    // Mouse capture during a pan must exclude simultaneous pen or button strokes.
+    if DRAG.get().is_some()
+        && matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_POINTERDOWN | WM_POINTERUP | WM_POINTERUPDATE
+        )
+    {
+        return 0;
+    }
     // A click on an animation frame must never paint the underlying page.
     if matches!(msg, WM_LBUTTONDOWN | WM_POINTERDOWN) && stop_preview(hwnd) {
         return 0;
@@ -1229,6 +1478,52 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         stop_preview(hwnd);
     }
     match msg {
+        WM_MBUTTONDOWN => start_pan(hwnd, l),
+        WM_MBUTTONUP => finish_pan(hwnd),
+        WM_MOUSEMOVE if DRAG.get().is_some() => {
+            let point = (l as i16 as i32, (l >> 16) as i16 as i32);
+            let (x, y) = DRAG.replace(Some(point)).unwrap();
+            if let Err(error) = change_view(hwnd, |e, size| e.pan(size, point.0 - x, point.1 - y)) {
+                finish_pan(hwnd);
+                report(hwnd, &error);
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+        WM_MOUSEWHEEL if GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0 => {
+            if DRAG.get().is_some() {
+                return 0;
+            }
+            let mut p = POINT {
+                x: l as i16 as i32,
+                y: (l >> 16) as i16 as i32,
+            };
+            if ScreenToClient(hwnd, &mut p) == 0 {
+                report(hwnd, &last_error());
+                return 0;
+            }
+            let ticks = f64::from((w >> 16) as i16) / f64::from(WHEEL_DELTA);
+            match change_view(hwnd, |e, size| {
+                e.zoom(size, 2f64.powf(ticks), Some([p.x, p.y]))
+            }) {
+                // Touchpad bursts reset the same timer to avoid disk writes per sample.
+                Ok(true) if SetTimer(hwnd, VIEW_TIMER, 180, None) == 0 => {
+                    report(hwnd, &last_error())
+                }
+                Err(error) => report(hwnd, &error),
+                Ok(_) => {}
+            }
+            refresh(hwnd);
+        }
+        WM_TIMER if w == VIEW_TIMER => {
+            if DRAG.get().is_none()
+                && !with_editor(|e| e.in_contact())
+                && KillTimer(hwnd, VIEW_TIMER) != 0
+            {
+                if let Err(error) = with_session(|s| s.save_view()) {
+                    report(hwnd, &error);
+                }
+            }
+        }
         WM_TIMER if w == TIMER => {
             if let Err(error) = advance_preview(hwnd) {
                 stop_preview(hwnd);
@@ -1303,6 +1598,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_CAPTURECHANGED => {
+            finish_pan(hwnd);
             if with_editor(|e| e.owns(MOUSE)) {
                 with_editor(Editor::cancel);
                 InvalidateRect(hwnd, null(), 0);
@@ -1323,6 +1619,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_CANCELMODE | WM_KILLFOCUS | WM_SIZE => {
+            finish_pan(hwnd);
             hover(hwnd, None);
             with_editor(Editor::cancel);
             if GetCapture() == hwnd {
@@ -1343,12 +1640,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        WM_INITMENUPOPUP if w as HMENU == GetSubMenu(GetMenu(hwnd), 7) => {
+            if let Err(error) = presets::menu(w as HMENU) {
+                report(hwnd, &error);
+            }
+        }
         WM_INITMENUPOPUP if w as HMENU == GetSubMenu(GetMenu(hwnd), 3) => {
             if let Err(error) = layers_menu(w as HMENU) {
                 report(hwnd, &error);
             }
         }
         WM_INITMENU => {
+            if let Err(error) = presets::edit_labels(GetSubMenu(w as HMENU, 1)) {
+                report(hwnd, &error);
+            }
             let transforms = GetSubMenu(w as HMENU, 4);
             for (id, action, _) in TRANSFORMS {
                 let enabled = with_editor(|e| e.transform_enabled(action));
@@ -1387,6 +1692,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     },
                 );
             };
+            let view = with_editor(|e| e.view);
+            enable(ZOOM_IN, view.zoom < crate::view::MAX);
+            enable(ZOOM_OUT, view.zoom > crate::view::MIN);
+            enable(FIT, view != crate::view::View::default());
+            for id in PAN_LEFT..=PAN_DOWN {
+                enable(id, view.zoom > 1.);
+            }
+            for (id, _, _, _, _) in SHAPES {
+                enable(id, true);
+            }
             for (id, _, _) in EFFECTS {
                 enable(id, can_adjust);
             }
@@ -1425,7 +1740,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     return DefWindowProcW(hwnd, msg, w, l);
                 };
                 if l & (1 << 30) != 0
-                    && !matches!(cmd, 200..=203 | 210 | 211 | 214 | 215 | SMALLER | LARGER)
+                    && !matches!(cmd, 200..=203 | 210 | 211 | 214 | 215 | SMALLER | LARGER | ZOOM_IN..=PAN_DOWN)
                 {
                     return 0;
                 }
@@ -1533,6 +1848,11 @@ mod tests {
     #[test]
     fn layer_shortcuts_distinguish_picking_moving_and_editing() {
         for (key, control, action) in [
+            (VK_OEM_PLUS, true, ZOOM_IN),
+            (VK_ADD, true, ZOOM_IN),
+            (VK_OEM_MINUS, true, ZOOM_OUT),
+            (VK_SUBTRACT, true, ZOOM_OUT),
+            (VK_0, true, FIT),
             (VK_PRIOR, false, ABOVE),
             (VK_NEXT, false, BELOW),
             (VK_PRIOR, true, RAISE),

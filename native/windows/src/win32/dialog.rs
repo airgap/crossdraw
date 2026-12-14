@@ -1,0 +1,144 @@
+use super::*;
+use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETSEL};
+const EDIT: i32 = 42;
+thread_local! {static RESPONSE:Cell<[u16;129]>=const {Cell::new([0;129])};}
+
+// A native modal EDIT keeps its own text undo stack separate from the canvas.
+pub(super) unsafe fn prompt(
+    hwnd: HWND,
+    title: &str,
+    label: &str,
+    initial: &str,
+) -> Result<Option<String>, String> {
+    if initial.encode_utf16().count() > 128 {
+        return Err("This value is too long to edit without truncation.".into());
+    }
+    let style =
+        WS_CAPTION | WS_POPUP | WS_SYSMENU | (DS_MODALFRAME | DS_CENTER | DS_SETFONT) as u32;
+    let mut words = vec![
+        style as u16,
+        (style >> 16) as u16,
+        0,
+        0,
+        4,
+        0,
+        0,
+        242,
+        87,
+        0,
+        0,
+    ];
+    words.extend(title.encode_utf16().chain([0, 9]));
+    words.extend("Segoe UI".encode_utf16().chain([0]));
+    for (class, id, rect, extra, text) in [
+        (0x82, 0xffff, [8, 6, 226, 22], 0, label),
+        (
+            0x81,
+            EDIT as u16,
+            [8, 30, 226, 15],
+            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+            initial,
+        ),
+        (
+            0x80,
+            IDOK as u16,
+            [126, 60, 52, 16],
+            WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+            "OK",
+        ),
+        (
+            0x80,
+            IDCANCEL as u16,
+            [182, 60, 52, 16],
+            WS_TABSTOP,
+            "Cancel",
+        ),
+    ] {
+        let style = WS_CHILD | WS_VISIBLE | extra;
+        words.resize(words.len().next_multiple_of(2), 0);
+        words.extend([style as u16, (style >> 16) as u16, 0, 0]);
+        words.extend(rect);
+        words.extend([id, 0xffff, class]);
+        words.extend(text.encode_utf16().chain([0, 0]));
+    }
+    // DLGTEMPLATE and each of its DLGITEMTEMPLATE records need DWORD alignment.
+    words.resize(words.len().next_multiple_of(2), 0);
+    let template: Vec<u32> = words
+        .chunks_exact(2)
+        .map(|pair| u32::from(pair[0]) | (u32::from(pair[1]) << 16))
+        .collect();
+    match DialogBoxIndirectParamW(
+        GetModuleHandleW(null()),
+        template.as_ptr().cast(),
+        hwnd,
+        Some(dialog),
+        0,
+    ) {
+        1 => {
+            let text = RESPONSE.get();
+            String::from_utf16(&text[..text.iter().position(|&c| c == 0).unwrap()])
+                .map(Some)
+                .map_err(|e| e.to_string())
+        }
+        2 => Ok(None),
+        _ => Err(last_error()),
+    }
+}
+
+unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            SendDlgItemMessageW(hwnd, EDIT, EM_SETLIMITTEXT, 128, 0);
+            SendDlgItemMessageW(hwnd, EDIT, EM_SETSEL, 0, -1);
+            1
+        }
+        WM_CLOSE => {
+            EndDialog(hwnd, IDCANCEL as isize);
+            1
+        }
+        WM_COMMAND => {
+            match w as u16 as i32 {
+                IDOK => {
+                    let mut value = [0u16; 129];
+                    SetLastError(ERROR_SUCCESS);
+                    if GetDlgItemTextW(hwnd, EDIT, value.as_mut_ptr(), 129) == 0
+                        && GetLastError() != ERROR_SUCCESS
+                    {
+                        report(hwnd, &last_error());
+                        return 1;
+                    }
+                    RESPONSE.set(value);
+                    EndDialog(hwnd, IDOK as isize);
+                }
+                IDCANCEL => {
+                    EndDialog(hwnd, IDCANCEL as isize);
+                }
+                _ => return 0,
+            }
+            1
+        }
+        _ => 0,
+    }
+}
+
+pub(super) unsafe fn edit_prompt(
+    hwnd: HWND,
+    title: &str,
+    label: &str,
+    initial: &str,
+    apply: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut value = initial.to_owned();
+    while let Some(next) = prompt(hwnd, title, label, &value)? {
+        value = next;
+        let before = with_editor(|e| e.drawing.revision());
+        match apply(&value) {
+            Ok(()) => break,
+            // A failed checkpoint can follow a successful edit. Retrying that edit
+            // would apply the same shape or region change twice.
+            Err(error) if with_editor(|e| e.drawing.revision() != before) => return Err(error),
+            Err(error) => report(hwnd, &error),
+        }
+    }
+    Ok(())
+}

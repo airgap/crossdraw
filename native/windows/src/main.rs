@@ -3,7 +3,11 @@
 #[cfg(any(test, windows))]
 mod editor;
 #[cfg(any(test, windows))]
+mod preferences;
+#[cfg(any(test, windows))]
 mod transform;
+#[cfg(any(test, windows))]
+mod view;
 
 #[cfg(windows)]
 mod win32;

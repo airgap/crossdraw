@@ -1,3 +1,4 @@
+use crate::view::View;
 use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -13,6 +14,7 @@ use windows_sys::Win32::{
 };
 
 pub struct Page {
+    pub client: [i32; 2],
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -32,6 +34,8 @@ pub struct Session {
     pub editor: Editor,
     pub recovered: bool,
     recovery: Recovery,
+    view_path: PathBuf,
+    pub view_warning: Option<String>,
 }
 
 impl Session {
@@ -50,14 +54,26 @@ impl Session {
         )
         };
         let recovery = Recovery::open(dir).map_err(&recovery_error)?;
+        let view_path = dir.join("view.json");
         if let Some(drawing) = recovery.restore().map_err(recovery_error)? {
             let mut editor = Editor::new(drawing);
             editor.dirty = true;
+            let view_warning = match View::restore(&view_path, &editor.drawing) {
+                Ok(view) => {
+                    editor.view = view;
+                    None
+                }
+                Err(e) => Some(format!(
+                    "The drawing was recovered. Its view was reset to fit. {e}"
+                )),
+            };
             // A shell launch must not replace recovered work without asking first.
             return Ok((
                 Self {
                     editor,
                     recovered: true,
+                    view_path,
+                    view_warning,
                     recovery,
                 },
                 path,
@@ -71,6 +87,8 @@ impl Session {
             Self {
                 editor,
                 recovered: false,
+                view_path,
+                view_warning: None,
                 recovery,
             },
             None,
@@ -81,12 +99,28 @@ impl Session {
         &mut self,
         change: impl FnOnce(&mut Editor) -> Result<(), String>,
     ) -> Result<(), String> {
+        let was_dirty = self.editor.dirty;
         let before = self.editor.drawing.revision();
         change(&mut self.editor)?;
         if self.editor.drawing.revision() != before {
             self.recovery
                 .checkpoint(&self.editor.drawing)
                 .map_err(|e| format!("Recovery update failed. Save a copy before leaving. {e}"))?;
+            if !was_dirty {
+                self.save_view()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn save_view(&self) -> Result<(), String> {
+        if self.editor.dirty {
+            self.editor
+                .view
+                .save(&self.view_path, &self.editor.drawing)
+                .map_err(|e| {
+                    format!("Drawing recovery succeeded. The view could not be saved. {e}")
+                })?;
         }
         Ok(())
     }
@@ -103,6 +137,7 @@ impl Session {
     }
 
     pub fn discard(&mut self) -> Result<(), String> {
+        View::clear(&self.view_path)?;
         self.recovery.clear()?;
         self.recovered = false;
         Ok(())
@@ -131,6 +166,7 @@ pub enum Format {
     Jpeg,
     Gif,
     AnimatedGif,
+    SelectionPng([u32; 4]),
     Webp,
     Tiff,
     Pdf,
@@ -140,6 +176,7 @@ pub enum Format {
 #[derive(Clone, Copy)]
 pub enum LayerAction {
     Pick(usize),
+    Duplicate,
     Above,
     Below,
     Toggle,
@@ -148,7 +185,7 @@ pub enum LayerAction {
     Delete,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     Brush,
     StrokeEraser,
@@ -157,8 +194,51 @@ pub enum Tool {
     Fill,
 }
 
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Line,
+    Rectangle,
+    Ellipse,
+    Bezier,
+}
+
+pub struct Region {
+    pub rect: [u32; 4],
+    offset: Option<[i32; 2]>,
+}
+
+impl Region {
+    pub fn parse(input: &str, moving: bool) -> Result<Self, String> {
+        let mut values = input.split(',').map(str::trim);
+        let mut rect = [0; 4];
+        for value in &mut rect {
+            *value = values
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or("Enter x, y, width and height as nonnegative integers.")?;
+        }
+        let offset = if moving {
+            let mut delta = [0; 2];
+            for value in &mut delta {
+                *value = values
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("Add horizontal and vertical offsets as signed integers.")?;
+            }
+            Some(delta)
+        } else {
+            None
+        };
+        if values.next().is_some() {
+            return Err("Too many coordinates.".into());
+        }
+        Ok(Self { rect, offset })
+    }
+}
+
 pub struct Editor {
     pub drawing: Drawing,
+    pub view: View,
     pub dirty: bool,
     pub tool: Tool,
     pub options: PaintOptions,
@@ -177,6 +257,7 @@ impl Editor {
             .map(str::to_owned);
         Self {
             drawing,
+            view: View::default(),
             selected_id,
             point: None,
             dirty: false,
@@ -280,6 +361,58 @@ impl Editor {
         Ok(())
     }
 
+    pub fn construct(&mut self, kind: Shape, input: &str) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let values = input
+            .split(',')
+            .map(|n| n.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "Enter numeric coordinates separated by commas.")?;
+        let index = match (kind, values.as_slice()) {
+            (Shape::Line, &[x0, y0, x1, y1]) => self.drawing.add_line(x0, y0, x1, y1)?,
+            (Shape::Rectangle, &[x0, y0, x1, y1]) => self.drawing.add_rectangle(x0, y0, x1, y1)?,
+            (Shape::Ellipse, &[cx, cy, rx, ry]) => self.drawing.add_ellipse(cx, cy, rx, ry)?,
+            (Shape::Bezier, &[x0, y0, x1, y1, x2, y2, x3, y3]) => {
+                self.drawing
+                    .add_bezier((x0, y0), (x1, y1), (x2, y2), (x3, y3))?
+            }
+            _ => return Err("Enter the requested number of coordinates.".into()),
+        };
+        self.selected_id = self.drawing.layer_id(index).map(str::to_owned);
+        self.point = None;
+        self.tool = Tool::Brush;
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn rename(&mut self, name: String) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let i = self.selected_layer().ok_or("Select a layer to rename.")?;
+        let before = self.drawing.revision();
+        self.drawing.rename_layer(i, name)?;
+        self.dirty |= before != self.drawing.revision();
+        Ok(())
+    }
+
+    pub fn edit_region(&mut self, region: Region) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let i = self.paint_target().ok_or("Select a visible paint layer.")?;
+        let before = self.drawing.revision();
+        if let Some([dx, dy]) = region.offset {
+            self.drawing.move_selection(i, region.rect, dx, dy)?;
+        } else {
+            self.drawing.cut_selection(i, region.rect)?;
+        }
+        self.dirty |= before != self.drawing.revision();
+        Ok(())
+    }
+
     pub fn layer_enabled(&self, action: LayerAction) -> bool {
         if self.in_contact() {
             return false;
@@ -292,7 +425,7 @@ impl Editor {
             LayerAction::Pick(target) => target < count,
             LayerAction::Above | LayerAction::Raise => i + 1 < count,
             LayerAction::Below | LayerAction::Lower => i > 0,
-            LayerAction::Toggle | LayerAction::Delete => true,
+            LayerAction::Toggle | LayerAction::Delete | LayerAction::Duplicate => true,
         }
     }
 
@@ -304,6 +437,7 @@ impl Editor {
         let revision = self.drawing.revision();
         let next = match action {
             LayerAction::Pick(target) => target,
+            LayerAction::Duplicate => self.drawing.duplicate_layer(i)?,
             LayerAction::Above => i + 1,
             LayerAction::Below => i - 1,
             LayerAction::Toggle => {
@@ -371,19 +505,6 @@ impl Editor {
         label
     }
 
-    pub fn page(&self, w: i32, h: i32) -> Page {
-        let width = self.drawing.width() as f64;
-        let height = self.drawing.height() as f64;
-        let scale = (w as f64 / width).min(h as f64 / height);
-        let width = (width * scale).round() as i32;
-        let height = (height * scale).round() as i32;
-        Page {
-            x: (w - width) / 2,
-            y: (h - height) / 2,
-            width,
-            height,
-        }
-    }
     pub fn in_contact(&self) -> bool {
         self.active.is_some()
     }
@@ -418,6 +539,10 @@ impl Editor {
         for p in newest_first.iter().rev() {
             if !p.contact || p.pressure == Some(0) {
                 continue;
+            }
+            // Capture continues over the hidden portion of a zoomed page.
+            if !(0..page.client[0]).contains(&p.x) || !(0..page.client[1]).contains(&p.y) {
+                return self.finish();
             }
             let x = p.x - page.x;
             let y = p.y - page.y;
@@ -578,6 +703,9 @@ impl Editor {
             Format::Jpeg => self.drawing.jpeg()?,
             Format::Gif => self.drawing.gif()?,
             Format::AnimatedGif => self.drawing.animated_gif()?,
+            Format::SelectionPng(rect) => self
+                .drawing
+                .copy_selection_png(self.selected_layer().ok_or("Select a layer.")?, rect)?,
             Format::Webp => self.drawing.webp()?,
             Format::Tiff => self.drawing.tiff()?,
             Format::Pdf => self.drawing.pdf()?,
@@ -655,6 +783,8 @@ mod tests {
                 editor: editor(),
                 recovered: false,
                 recovery: Recovery::open(&self.0).unwrap(),
+                view_path: self.0.join("view.json"),
+                view_warning: None,
             }
         }
     }
@@ -816,6 +946,446 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn presets_roundtrip_reapply_rename_and_delete_without_document_edits() -> Result<(), String> {
+        use crate::preferences::{Preferences, Preset};
+        let dir = Sandbox::new();
+        let path = dir.0.join("preferences.json");
+        let mut prefs = Preferences::load(&path)?;
+        let mut e = editor();
+        e.new_raster()?;
+        e.brush(0xe52a91, 23.)?;
+        e.options.softness = 0.8;
+        e.options.opacity = 0.3;
+        e.options.alpha_lock = true;
+        for tool in [
+            Tool::Brush,
+            Tool::Paint,
+            Tool::Fill,
+            Tool::PixelEraser,
+            Tool::StrokeEraser,
+        ] {
+            e.tool = tool;
+            prefs
+                .presets
+                .push(Preset::capture(format!("筆 & {tool:?}"), &e));
+        }
+        prefs.save(&path)?;
+        let mut loaded = Preferences::load(&path)?;
+        assert_eq!(prefs, loaded);
+        for preset in &loaded.presets {
+            let mut target = editor();
+            target.new_raster()?;
+            target.save_copy(&dir.0.join(format!("{:?}.crow", preset.tool)))?;
+            let before = target.drawing.revision();
+            preset.apply(&mut target)?;
+            assert_eq!(Preset::capture(preset.name.clone(), &target), *preset);
+            assert_eq!(target.drawing.revision(), before);
+            assert!(!target.dirty);
+        }
+        let mut empty = editor();
+        let before = empty.drawing.brush();
+        assert!(loaded.presets[1].apply(&mut empty).is_err());
+        assert_eq!(empty.drawing.brush(), before);
+        empty.pointer(1, true, false, &empty.page(64, 64), &[sample(24, 1024)])?;
+        loaded.presets[0].apply(&mut empty)?;
+        assert_eq!(empty.drawing.brush(), before);
+        assert!(empty.in_contact());
+        empty.finish()?;
+        loaded.presets[0].name = "Graphite".into();
+        loaded.presets[0].diameter = 6.;
+        loaded.presets.remove(4);
+        loaded.save(&path)?;
+        assert_eq!(Preferences::load(&path)?, loaded);
+        Ok(())
+    }
+
+    #[test]
+    fn preferences_fail_closed_on_invalid_values_and_failed_replacement() -> Result<(), String> {
+        use crate::preferences::{Preferences, Preset, MAX_PRESETS};
+        let dir = Sandbox::new();
+        let path = dir.0.join("preferences.json");
+        let valid = Preferences::default();
+        valid.save(&path)?;
+        let stale = path.with_extension("json.pending");
+        std::fs::write(&stale, b"incomplete").unwrap();
+        assert_eq!(Preferences::load(&path)?, valid);
+        valid.save(&path)?;
+        assert!(!stale.exists());
+        let mut prefs = Preferences::default();
+        let saved = Preset::capture("Ink".into(), &editor());
+        for bad in ["", " leading", "tab\tname", "\u{202e}abc", &"x".repeat(49)] {
+            prefs.presets = vec![Preset {
+                name: bad.into(),
+                ..saved.clone()
+            }];
+            assert!(prefs.save(&path).is_err());
+        }
+        prefs.presets = vec![
+            saved.clone(),
+            Preset {
+                name: "INK".into(),
+                ..saved.clone()
+            },
+        ];
+        assert!(prefs.save(&path).is_err());
+        std::fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert!(Preferences::load(&path).is_err());
+        valid.save(&path)?;
+        prefs.presets = vec![Preset {
+            softness: f32::NAN,
+            ..saved.clone()
+        }];
+        assert!(prefs.save(&path).is_err());
+        prefs.presets = (0..=MAX_PRESETS)
+            .map(|i| Preset {
+                name: i.to_string(),
+                ..saved.clone()
+            })
+            .collect();
+        assert!(prefs.save(&path).is_err());
+        assert_eq!(Preferences::load(&path)?, valid);
+        let broken = dir.0.join("existing");
+        std::fs::create_dir(&broken).unwrap();
+        assert!(valid.save(&broken).is_err());
+        assert!(broken.is_dir());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+        for bytes in [b"invalid".as_slice(), &vec![b' '; 32769]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(Preferences::load(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn history_bindings_prevent_conflicts_and_survive_restart() -> Result<(), String> {
+        use crate::preferences::{Binding, Preferences};
+        let dir = Sandbox::new();
+        let path = dir.0.join("preferences.json");
+        let mut settings = Preferences {
+            undo: Some(Binding::parse("ctrl+j")?),
+            redo: Some(Binding::parse("Ctrl+Shift+J")?),
+            ..Preferences::default()
+        };
+        settings.save(&path)?;
+        let loaded = Preferences::load(&path)?;
+        assert_eq!(loaded.undo.unwrap().label(), "Ctrl+J");
+        assert_eq!(loaded.redo.unwrap().label(), "Ctrl+Shift+J");
+        assert_eq!(loaded.history(b'J'.into(), true, false, false), Some(false));
+        assert_eq!(loaded.history(b'J'.into(), true, true, false), Some(true));
+        assert_eq!(loaded.history(b'J'.into(), false, false, false), None);
+        assert_eq!(loaded.history(b'J'.into(), true, false, true), None);
+        for bad in [
+            "Ctrl+Shift+B",
+            "Ctrl+H",
+            "Ctrl+J+M",
+            "Ctrl+Z",
+            "Ctrl+Y",
+            "Ctrl+Shift+Z",
+            "Ctrl+Shift+O",
+            "Ctrl+Shift+V",
+            "Ctrl+I",
+            "Alt+J",
+            "Ctrl+1",
+            "Ctrl+K",
+            "J",
+        ] {
+            assert!(Binding::parse(bad).is_err(), "{bad}");
+        }
+        for letter in "ACHIKNOPSVXYZ".chars() {
+            for modifier in ["Ctrl+", "Ctrl+Shift+"] {
+                assert!(Binding::parse(&format!("{modifier}{letter}")).is_err());
+            }
+        }
+        settings.redo = settings.undo;
+        assert!(settings.save(&path).is_err());
+        assert_eq!(Preferences::load(&path)?, loaded);
+        Preferences::default().save(&path)?;
+        assert_eq!(
+            Preferences::load(&path)?.history(b'J'.into(), true, false, false),
+            None
+        );
+        Ok(())
+    }
+    #[test]
+    fn regions_and_layer_copies_are_independently_editable_and_recoverable() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let mut source = Drawing::new(3, 2)?;
+        source.set_brush(0xd04783, 12.)?;
+        source.begin(0., 0., 1.);
+        assert!(source.end());
+        s.edit(|e| e.paste(&source.transparent_png()?))?;
+        s.edit(|e| e.rename("色".into()))?;
+        let original = s.editor.drawing.layer_pixels(0);
+        s.edit(|e| e.layer(LayerAction::Duplicate))?;
+        assert_eq!(s.editor.selected_layer(), Some(1));
+        assert_ne!(s.editor.drawing.layer_id(0), s.editor.drawing.layer_id(1));
+        assert_eq!(s.editor.drawing.layer_name(1), Some("色 copy"));
+        assert_eq!(s.editor.drawing.layer_pixels(1), original);
+        s.edit(|e| e.edit_region(Region::parse("0,0, 3,2, 10,5", true)?))?;
+        let shifted = s.editor.drawing.layer_pixels(1);
+        assert_eq!(s.editor.drawing.layer_pixels(0), original);
+        assert_ne!(shifted, original);
+        assert_eq!(&shifted[0..12], &[0; 12]);
+        let path = dir.0.join("piece.png");
+        s.editor.write(&path, Format::SelectionPng([10, 5, 3, 2]))?;
+        let mut check = Drawing::new(3, 2)?;
+        check.paste_png(&std::fs::read(path).unwrap())?;
+        assert_eq!(check.pixels(), source.pixels());
+        s.edit(|e| e.edit_region(Region::parse("10,5,3,2", false)?))?;
+        assert!(s.editor.drawing.layer_pixels(1).iter().all(|&v| v == 0));
+        let mut restored = s.recovery.restore()?.unwrap();
+        assert!(restored.matches_project(&s.editor.drawing));
+        assert!(restored.undo());
+        assert_eq!(restored.layer_pixels(1), shifted);
+        assert!(restored.undo());
+        assert_eq!(restored.layer_pixels(1), original);
+        assert!(restored.undo());
+        assert_eq!(restored.layer_count(), 1);
+        assert!(restored.undo());
+        assert_ne!(restored.layer_name(0), Some("色"));
+        for _ in 0..4 {
+            assert!(restored.redo());
+        }
+        assert!(restored.matches_project(&s.editor.drawing));
+        let copy = dir.0.join("layers.crow");
+        s.save_copy(&copy)?;
+        assert!(Editor::read(&copy)?.drawing.matches_project(&restored));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_regions_do_not_mutate_or_drop_history() -> Result<(), String> {
+        let mut e = editor();
+        e.new_raster()?;
+        for text in [
+            "",
+            "0,0,1",
+            "1,1,2,2,1",
+            "1,-1,2,2",
+            "0,0,f,3",
+            "0,0,1,1,2,3,4",
+        ] {
+            assert!(Region::parse(text, false).is_err());
+            assert!(Region::parse(text, true).is_err());
+        }
+        let before = e.drawing.revision();
+        assert!(e.edit_region(Region::parse("0,0,1,1,-1,1", true)?).is_err());
+        assert!(e.edit_region(Region::parse("0,0,0,32", false)?).is_err());
+        assert!(e.rename(" ".into()).is_err());
+        assert_eq!(before, e.drawing.revision());
+        e.history(false);
+        assert_eq!(e.drawing.layer_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn each_constructed_outline_is_editable_after_history_and_save() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        s.editor.brush(0x305080, 2.)?;
+        assert!(s.editor.construct(Shape::Ellipse, "0,0,2,2").is_err());
+        assert!(s.editor.construct(Shape::Line, "NaN,2,3,4").is_err());
+        assert!(s.editor.construct(Shape::Bezier, "0,0,1,2").is_err());
+        assert!(!s.editor.dirty);
+        for (kind, args) in [
+            (Shape::Line, "1,2,10,5"),
+            (Shape::Rectangle, "22,3,38,14"),
+            (Shape::Ellipse, "51,17,10,9"),
+            (Shape::Bezier, "2,22,13,29,27,15,44,29"),
+        ] {
+            let index = s.editor.drawing.layer_count();
+            let before = s.editor.drawing.pixels().to_vec();
+            s.edit(|e| e.construct(kind, args))?;
+            assert_eq!(s.editor.selected_layer(), Some(index));
+            assert!(s.editor.drawing.layer_point_count(index) >= 2);
+            assert!(!s.editor.drawing.is_raster(index));
+            assert_eq!(s.editor.drawing.layer_rgb(index), Some(0x305080));
+            let after = s.editor.drawing.pixels().to_vec();
+            assert_ne!(after, before);
+            let mut checkpoint = s.recovery.restore()?.unwrap();
+            assert!(checkpoint.undo());
+            assert_eq!(checkpoint.pixels(), before);
+            assert!(checkpoint.redo());
+            assert_eq!(checkpoint.pixels(), after);
+        }
+        let path = dir.0.join("outlines.crow");
+        s.save_copy(&path)?;
+        let mut loaded = Editor::read(&path)?;
+        assert!(loaded.drawing.matches_project(&s.editor.drawing));
+        let before = loaded.drawing.pixels().to_vec();
+        loaded.transform(crate::transform::Transform::Nudge(1, 0))?;
+        assert_ne!(loaded.drawing.pixels(), before);
+        loaded.history(false);
+        assert_eq!(loaded.drawing.pixels(), before);
+        Ok(())
+    }
+    #[test]
+    fn zoomed_capture_ends_at_client_edges_for_ink_and_eraser() -> Result<(), String> {
+        let mut e = editor();
+        e.zoom([128, 64], 2., None);
+        let page = e.page(128, 64);
+        e.pointer(
+            1,
+            true,
+            false,
+            &page,
+            &[sample(20, 1024), sample(130, 1024), sample(10, 1024)],
+        )?;
+        assert!(!e.in_contact());
+        let mut visible = Drawing::new(64, 32)?;
+        visible.begin(18.5, 18., 1.);
+        assert!(visible.end());
+        assert_eq!(e.drawing.pixels(), visible.pixels());
+        e.drawing.begin(52., 18., 1.);
+        assert!(e.drawing.end());
+        let before = e.drawing.pixels().to_vec();
+        e.tool = Tool::StrokeEraser;
+        e.pointer(
+            2,
+            true,
+            false,
+            &page,
+            &[sample(144, 1024), sample(130, 1024), sample(72, 1024)],
+        )?;
+        assert!(!e.in_contact());
+        assert_eq!(e.drawing.pixels(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn fractional_scroll_back_to_fit_clears_saved_view() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        s.edit(|e| e.pointer(1, true, true, &e.page(128, 64), &[sample(32, 1024)]))?;
+        for delta in 1..=120 {
+            let ticks = f64::from(delta) / 120.;
+            s.editor.zoom([128, 64], 2f64.powf(ticks), Some([40, 30]));
+            if delta == 1 {
+                s.save_view()?;
+                assert!(s.view_path.is_file());
+            }
+            s.editor.zoom([128, 64], 2f64.powf(-ticks), Some([40, 30]));
+            assert_eq!(s.editor.view, View::default());
+        }
+        s.save_view()?;
+        assert!(!s.view_path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn zoom_keeps_anchor_and_bounds_and_blocks_contact_changes() -> Result<(), String> {
+        let mut e = editor();
+        let size = [128, 64];
+        e.zoom(size, 2., Some([48, 20]));
+        let page = e.page(128, 64);
+        assert_eq!(
+            (page.x, page.y, page.width, page.height),
+            (-48, -20, 256, 128)
+        );
+        e.pan(size, -12, 8);
+        let page = e.page(128, 64);
+        assert_eq!((page.x, page.y), (-60, -12));
+        assert!(!e.dirty && !e.drawing.can_undo());
+        let snapshot = e.view;
+        e.pointer(7, true, false, &page, &[sample(35, 1024)])?;
+        e.pan(size, 10, 10);
+        e.zoom(size, 3., None);
+        assert_eq!(e.view, snapshot);
+        e.cancel();
+        e.pan(size, i32::MAX, i32::MIN);
+        let page = e.page(128, 64);
+        assert_eq!((page.x, page.y), (0, -64));
+        e.zoom(size, 1024., None);
+        assert_eq!(e.view.zoom, crate::view::MAX);
+        e.zoom(size, 0.0001, None);
+        assert_eq!(e.view.zoom, crate::view::MIN);
+        let page = e.page(128, 64);
+        assert_eq!((page.x, page.y, page.width, page.height), (48, 24, 32, 16));
+        assert!(!e.dirty);
+        Ok(())
+    }
+
+    #[test]
+    fn zoomed_pen_history_matches_canvas_coordinates_after_save_and_recovery() -> Result<(), String>
+    {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let mut expected = Drawing::new(64, 32)?;
+        let view_path = dir.0.join("view.json");
+        s.editor.zoom([128, 64], 2., None);
+        s.editor.pan([128, 64], 16, 8);
+        s.save_view()?;
+        assert!(!view_path.exists());
+        let view = s.editor.view;
+        let page = s.editor.page(128, 64);
+        assert_eq!((page.x, page.y), (-48, -24));
+        s.edit(|e| {
+            e.pointer(
+                8,
+                true,
+                true,
+                &page,
+                &[sample(96, 0), sample(80, 768), sample(16, 256)],
+            )
+        })?;
+        expected.begin(16., 16., 0.25);
+        expected.push(32., 16., 0.75);
+        assert!(expected.end());
+        assert_eq!(s.editor.drawing.pixels(), expected.pixels());
+        assert!(view_path.exists());
+        assert_eq!(View::restore(&view_path, &expected)?, View::default());
+        drop(s);
+        let (mut s, _) = Session::launch(&dir.0, std::iter::empty())?;
+        assert!(s.recovered && s.view_warning.is_none());
+        assert_eq!(s.editor.view, view);
+        assert_eq!(s.editor.drawing.pixels(), expected.pixels());
+        s.edit(|e| {
+            e.history(false);
+            Ok(())
+        })?;
+        assert_eq!(s.editor.view, view);
+        assert_eq!(s.editor.drawing.layer_count(), 0);
+        s.edit(|e| {
+            e.history(true);
+            Ok(())
+        })?;
+        assert_eq!(s.editor.drawing.pixels(), expected.pixels());
+        let copy = dir.0.join("zoomed.crow");
+        s.save_copy(&copy)?;
+        assert_eq!(s.editor.view, view);
+        assert!(!view_path.exists());
+        s.open(&copy)?;
+        assert_eq!(s.editor.view, View::default());
+        assert_eq!(s.editor.drawing.pixels(), expected.pixels());
+        assert!(!s.editor.dirty);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_or_stale_views_cannot_hide_recovered_ink() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        s.edit(|e| e.construct(Shape::Line, "1,1,31,13"))?;
+        let ink = s.editor.drawing.pixels().to_vec();
+        let path = &dir.0.join("view.json");
+        s.editor.zoom([64, 32], 2., None);
+        s.save_view()?;
+        let mut encoded: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        encoded["dimensions"][0] = 123.into();
+        std::fs::write(path, serde_json::to_vec(&encoded).unwrap()).unwrap();
+        assert_eq!(View::restore(path, &s.editor.drawing)?, View::default());
+        std::fs::write(path, b"{broken").unwrap();
+        drop(s);
+        let (s, _) = Session::launch(&dir.0, std::iter::empty())?;
+        assert!(s.recovered && s.view_warning.is_some());
+        assert_eq!(s.editor.view, View::default());
+        assert_eq!(s.editor.drawing.pixels(), ink);
+        Ok(())
+    }
     #[test]
     fn disabled_layer_commands_leave_history_and_edits_alone() {
         use LayerAction::*;
