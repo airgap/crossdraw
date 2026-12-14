@@ -9,7 +9,14 @@ import {
   type RecoveryStatus,
 } from '@/io/session-persist'
 import { downloadBlob } from '@/io/raster-export'
-import { writeArtwork } from '@/io/write-artwork'
+import { writeArtwork, writeFileCopy } from '@/io/write-artwork'
+import {
+  collectPortableSettings,
+  encodePortableSettings,
+  PortableSettingsError,
+  type PortablePlatform,
+  type PortableSettingsDraft,
+} from '@/io/portable-settings'
 import { Capacitor } from '@capacitor/core'
 import { formatLabel, useLanguage, useMessages, useLabel } from '@/i18n'
 import { DocumentUnits } from './document-units'
@@ -31,6 +38,96 @@ const statusBtnStyle: React.CSSProperties = {
 
 const ZOOM_PRESETS = [25, 50, 75, 100, 150, 200, 400, 800, 1600, 3200, 6400]
 
+function settingsPlatform(): PortablePlatform {
+  if (window.electronAPI) return 'electron'
+  const platform = Capacitor.getPlatform()
+  return platform === 'android' || platform === 'ios' ? platform : 'web'
+}
+
+function settingsExportError(error: unknown, tr: (label: string) => string) {
+  if (error instanceof PortableSettingsError) {
+    if (error.code === 'empty') return tr('There are no changed shortcuts or custom brushes to export.')
+    if (error.code === 'storage_unavailable') return tr('Could not read settings on this device.')
+    if (error.code === 'too_large') return tr('These settings are too large to export.')
+    if (error.code === 'consent_required') return tr('Confirm the export before saving the settings file.')
+  }
+  return `${tr('Could not export settings.')} ${String(error)}`
+}
+
+/** CROW-284: review, then save a local copy of shortcuts, custom brushes and pen dynamics. */
+function SettingsMigration() {
+  const tr = useLabel()
+  const [review, setReview] = useState<PortableSettingsDraft | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  function start() {
+    try {
+      setReview(collectPortableSettings(localStorage, { platform: settingsPlatform() }))
+    } catch (error) {
+      addToast(settingsExportError(error, tr), 'error')
+    }
+  }
+
+  async function save() {
+    if (!review) return
+    setSaving(true)
+    try {
+      // The user confirmed exactly the reviewed content shown above.
+      const file = encodePortableSettings(review, { consent: true })
+      if (Capacitor.getPlatform() === 'android') {
+        if ((await writeFileCopy(file.buffer, file.fileName, '.json')) === 'cancelled') return
+      } else {
+        await downloadBlob(new Blob([file.buffer], { type: 'application/json' }), file.fileName)
+      }
+      setReview(null)
+      addToast(tr('Settings export started. Your current settings are unchanged.'), 'success')
+    } catch (error) {
+      addToast(settingsExportError(error, tr), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const summary = review?.summary
+  return (
+    <section style={{ marginTop: 12, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+      {!summary ? (
+        <button type="button" onClick={start}>
+          {tr('Export settings for migration…')}
+        </button>
+      ) : (
+        <div role="group" aria-label={tr('Export settings for migration…')}>
+          <p>
+            {formatLabel(tr('Shortcut changes: {shortcuts} · Custom brushes: {brushes} · Pen dynamics: {dynamics}'), {
+              shortcuts: summary.shortcuts,
+              brushes: summary.brushPresets,
+              dynamics: summary.dynamics,
+            })}
+          </p>
+          {summary.issues > 0 && (
+            <p>
+              {formatLabel(tr('{n} damaged or unsupported entries will be left out and listed in the file.'), {
+                n: summary.issues,
+              })}
+            </p>
+          )}
+          <p>{tr('Crossdraw does not upload this file, and your current settings stay unchanged.')}</p>
+          {summary.shortcuts + summary.brushPresets === 0 ? (
+            <p>{tr('There are no changed shortcuts or custom brushes to export.')}</p>
+          ) : (
+            <button type="button" disabled={saving} onClick={save}>
+              {tr('Save settings file')}
+            </button>
+          )}
+          <button type="button" disabled={saving} onClick={() => setReview(null)}>
+            {tr('Cancel')}
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}
+
 function Drafts({ status }: { status: RecoveryStatus }) {
   const locale = useLanguage((s) => s.locale)
   const t = useMessages()
@@ -42,6 +139,7 @@ function Drafts({ status }: { status: RecoveryStatus }) {
     'Draft failed': t.failed,
   }
   const [drafts, setDrafts] = useState<DraftInfo[]>([])
+  const [opened, setOpened] = useState(0)
   const dialog = useRef<HTMLDialogElement>(null)
   const connected = useEditorStore((s) => !!s.collabProvider || s.readOnlyMode)
   const current = draftKey(useEditorStore.getState().document)
@@ -49,6 +147,7 @@ function Drafts({ status }: { status: RecoveryStatus }) {
   async function show() {
     try {
       setDrafts(await listDrafts())
+      setOpened((n) => n + 1)
       dialog.current!.showModal()
     } catch (error) {
       addToast(`${t.listError} ${String(error)}`, 'error')
@@ -170,6 +269,7 @@ function Drafts({ status }: { status: RecoveryStatus }) {
             )}
           </div>
         ))}
+        <SettingsMigration key={opened} />
         <form method="dialog">
           <button style={{ marginTop: 12 }}>{t.close}</button>
         </form>

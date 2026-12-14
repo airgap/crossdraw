@@ -2247,5 +2247,16 @@
   "Add twirl filter": "Añadir filtro de remolino",
   "Add pinch filter": "Añadir filtro de contracción",
   "Add spherize filter": "Añadir filtro de esferización",
-  "Add distort filter": "Añadir filtro de distorsión"
+  "Add distort filter": "Añadir filtro de distorsión",
+  "Export settings for migration…": "Exportar configuración para migrar…",
+  "Shortcut changes: {shortcuts} · Custom brushes: {brushes} · Pen dynamics: {dynamics}": "Atajos cambiados: {shortcuts} · Pinceles personalizados: {brushes} · Dinámica del lápiz: {dynamics}",
+  "{n} damaged or unsupported entries will be left out and listed in the file.": "Se omitirán {n} entradas dañadas o no compatibles; aparecerán en el archivo.",
+  "Crossdraw does not upload this file, and your current settings stay unchanged.": "Crossdraw no sube este archivo y tu configuración actual no cambia.",
+  "Save settings file": "Guardar archivo de configuración",
+  "Settings export started. Your current settings are unchanged.": "Se inició la exportación. Tu configuración actual sigue igual.",
+  "There are no changed shortcuts or custom brushes to export.": "No hay atajos cambiados ni pinceles personalizados para exportar.",
+  "Could not read settings on this device.": "No se pudo leer la configuración en este dispositivo.",
+  "These settings are too large to export.": "Esta configuración es demasiado grande para exportarla.",
+  "Confirm the export before saving the settings file.": "Confirma la exportación antes de guardar el archivo de configuración.",
+  "Could not export settings.": "No se pudo exportar la configuración."
 }
