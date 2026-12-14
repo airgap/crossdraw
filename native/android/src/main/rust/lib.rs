@@ -680,3 +680,134 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_framePixels(
         Ok(())
     });
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_moveRegion(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+    dx: jint,
+    dy: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.move_selection(
+            index as usize,
+            [
+                x.try_into()?,
+                y.try_into()?,
+                width.try_into()?,
+                height.try_into()?,
+            ],
+            dx,
+            dy,
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_clearRegion(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.cut_selection(
+            index as usize,
+            [
+                x.try_into()?,
+                y.try_into()?,
+                width.try_into()?,
+                height.try_into()?,
+            ],
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_renameLayer(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    name: JString,
+) {
+    with_drawing(&env, owner, |d| {
+        d.rename_layer(index as usize, env.get_string(name)?.into())?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_duplicateLayer(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        Ok(d.duplicate_layer(index as usize)? as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_addShape(
+    env: JNIEnv,
+    owner: JObject,
+    kind: jint,
+    x0: jfloat,
+    y0: jfloat,
+    x1: jfloat,
+    y1: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        match kind {
+            0 => d.add_line(x0, y0, x1, y1)?,
+            1 => d.add_rectangle(x0, y0, x1, y1)?,
+            2 => d.add_ellipse(
+                (x0 + x1) * 0.5,
+                (y0 + y1) * 0.5,
+                (x1 - x0).abs() * 0.5,
+                (y1 - y0).abs() * 0.5,
+            )?,
+            _ => return Err("Unknown shape".into()),
+        };
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_addBezier(
+    env: JNIEnv,
+    owner: JObject,
+    x0: jfloat,
+    y0: jfloat,
+    x1: jfloat,
+    y1: jfloat,
+    x2: jfloat,
+    y2: jfloat,
+    x3: jfloat,
+    y3: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.add_bezier((x0, y0), (x1, y1), (x2, y2), (x3, y3))?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_documentId(
+    env: JNIEnv,
+    owner: JObject,
+) -> jstring {
+    with_drawing(&env, owner, |d| {
+        Ok(env.new_string(d.document_id())?.into_inner())
+    })
+}

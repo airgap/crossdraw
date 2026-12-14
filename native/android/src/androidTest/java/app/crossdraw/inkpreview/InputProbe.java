@@ -19,7 +19,9 @@ import android.view.MotionEvent.PointerProperties;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.ListView;
+import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.ToggleButton;
@@ -33,6 +35,8 @@ import java.util.Arrays;
 public final class InputProbe extends Instrumentation {
     private final Bundle report = new Bundle();
     private Activity activity;
+    private volatile Activity latest;
+    private volatile boolean compact;
     private InkView view;
     private long down;
     private float cx, cy, scale;
@@ -46,6 +50,20 @@ public final class InputProbe extends Instrumentation {
         if (!MainActivity.class.getName().equals(name)) return super.newActivity(loader, name, intent);
         // Isolate both persistence locations before the Activity loads a file or opens a lock.
         return new MainActivity() {
+            @Override protected void attachBaseContext(Context context) {
+                if (compact) {
+                    Configuration configuration = new Configuration();
+                    configuration.screenWidthDp = 360;
+                    configuration.screenHeightDp = 640;
+                    configuration.fontScale = 1.25f;
+                    context = context.createConfigurationContext(configuration);
+                }
+                super.attachBaseContext(context);
+            }
+            @Override protected void onCreate(Bundle state) {
+                super.onCreate(state);
+                latest = this;
+            }
             @Override public File getFilesDir() { return scratch; }
             @Override public File getNoBackupFilesDir() { return scratch; }
         };
@@ -71,6 +89,8 @@ public final class InputProbe extends Instrumentation {
             LayerProbe.run(scratch.toPath());
             RasterProbe.run(scratch.toPath());
             AnimationProbe.run(scratch.toPath());
+            SettingsProbe.run(scratch.toPath());
+            RegionProbe.run(scratch.toPath());
             report.putString("frames", "PASS five adjustments, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
             report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
@@ -108,6 +128,13 @@ public final class InputProbe extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 rasterTools();
                 animationTools();
+                brushPresets();
+                keyBindings();
+                layerActions();
+                shapeTools();
+                offPageShape();
+                navigation();
+                viewportRestart();
             }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
@@ -270,15 +297,18 @@ public final class InputProbe extends Instrumentation {
         } finally { event.recycle(); }
     }
 
-    private void ctrl(int key) {
+    private void ctrl(int key) { ctrl(key, 0); }
+
+    private void ctrl(int key, int extra) {
         long now = SystemClock.uptimeMillis();
         for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
             check(activity.dispatchKeyEvent(new KeyEvent(now, now, action, key, 0,
-                KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON)), "unhandled key " + key);
+                KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON | extra)), "unhandled key " + key);
         }
     }
 
     private int[] draw() {
+        bitmap.eraseColor(android.graphics.Color.TRANSPARENT);
         Canvas canvas = new Canvas(bitmap);
         view.draw(canvas);
         int[] data = new int[bitmap.getWidth()*bitmap.getHeight()];
@@ -621,6 +651,445 @@ public final class InputProbe extends Instrumentation {
             check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Preview mutated drawing");
             report.putString("frameTools", "PASS adjustment, capture, duration validation, Undo/Redo, save, reopen and frame preview");
         });
+    }
+
+    private static View dialogWith(int id) {
+        for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            if (window.findViewById(id) != null) return window;
+        }
+        throw new AssertionError("Dialog missing " + id);
+    }
+
+    private static void choose(String label) {
+        for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            ListView menu = find(window, ListView.class);
+            if (menu == null) continue;
+            for (int i = 0; i < menu.getCount(); i++) {
+                if (!label.equals(menu.getItemAtPosition(i))) continue;
+                menu.performItemClick(menu.getAdapter().getView(i, null, menu), i, menu.getItemIdAtPosition(i));
+                return;
+            }
+        }
+        throw new AssertionError("Missing menu item " + label);
+    }
+
+    private void selectBrush(View root, String name) throws Throwable {
+        onUi(() -> control(root, R.id.brush).performClick());
+        onUi(() -> control(dialogWith(R.id.presets), R.id.presets).performClick());
+        onUi(() -> choose(name));
+    }
+
+    private void brushPresets() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> {
+            blank = draw();
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            EditText name = dialog.findViewById(R.id.preset_name);
+            name.setText("Studio");
+            control(dialog, R.id.presets).performClick();
+            check(name.getText().toString().equals("Studio") && dialog.isAttachedToWindow(),
+                "Empty library dropped unsaved brush");
+            ((EditText) dialog.findViewById(R.id.preset_color)).setText("#c44a6c");
+            ((Spinner) dialog.findViewById(R.id.preset_tool)).setSelection(1);
+            ((SeekBar) dialog.findViewById(R.id.preset_size)).setProgress(31);
+            ((SeekBar) dialog.findViewById(R.id.preset_softness)).setProgress(67);
+            ((SeekBar) dialog.findViewById(R.id.preset_opacity)).setProgress(35);
+            ((android.widget.CheckBox) dialog.findViewById(R.id.preset_alpha)).setChecked(true);
+            control(dialog, android.R.id.button3).performClick();
+        });
+        ToolSettings.Preset saved = new ToolSettings(scratch).preset(0);
+        check(saved.alphaLock && saved.softness == 67 && saved.opacity == 35 && saved.diameter == 31
+            && saved.rgb == 0xc44a6c && saved.tool == InkEngine.Tool.PAINT, "Saved brush changed");
+        selectBrush(root, "Studio");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button3).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            ((EditText) dialog.findViewById(R.id.preset_name)).setText("Berry");
+            ((android.widget.CheckBox) dialog.findViewById(R.id.preset_alpha)).setChecked(false);
+            control(dialog, android.R.id.button1).performClick();
+        });
+        selectBrush(root, "Berry");
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> {
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Preset changed the project");
+            check(activity.getString(R.string.brush_size, 31).contentEquals(control(root, R.id.brush).getText()),
+                "Brush diameter did not apply");
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(((EditText) dialog.findViewById(R.id.preset_color)).getText().toString().equalsIgnoreCase("#c44a6c")
+                && ((Spinner) dialog.findViewById(R.id.preset_tool)).getSelectedItemPosition() == 1
+                && ((SeekBar) dialog.findViewById(R.id.preset_softness)).getProgress() == 67
+                && ((SeekBar) dialog.findViewById(R.id.preset_opacity)).getProgress() == 35
+                && !((android.widget.CheckBox) dialog.findViewById(R.id.preset_alpha)).isChecked(),
+                "Preset lost settings on apply");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        selectBrush(root, "Berry");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button2).performClick());
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        check(new ToolSettings(scratch).size() == 0, "Deleted preset returned");
+        report.putString("presets", "PASS protected storage, save, rename, application, retained values, delete");
+    }
+
+    private static void selectKey(View dialog, int id, String label) {
+        Spinner picker = dialog.findViewById(id);
+        for (int i = 0; i < picker.getCount(); i++) {
+            if (label.equals(picker.getItemAtPosition(i))) {
+                picker.setSelection(i);
+                return;
+            }
+        }
+        throw new AssertionError("Missing shortcut " + label);
+    }
+
+    private void keyBindings() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> control(root, R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.shortcuts)));
+        onUi(() -> {
+            View dialog = dialogWith(R.id.key_undo);
+            selectKey(dialog, R.id.key_undo, "Ctrl+U");
+            selectKey(dialog, R.id.key_redo, "Ctrl+U");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        check(new ToolSettings(scratch).keys().equals("zZy"), "Duplicate binding persisted");
+        onUi(() -> {
+            View dialog = dialogWith(R.id.key_undo);
+            selectKey(dialog, R.id.key_redo, "Ctrl+Shift+U");
+            selectKey(dialog, R.id.key_alt_redo, "Ctrl+R");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        check(new ToolSettings(scratch).keys().equals("uUr"), "Shortcut settings lost");
+        onUi(() -> {
+            blank = draw();
+            send(pen(MotionEvent.ACTION_DOWN, 130, 135, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, 130, 135, 0, 0));
+            check(changed() > 0, "Preset paint invisible");
+            int[] painted = draw();
+            ctrl(KeyEvent.KEYCODE_U);
+            check(changed() == 0, "Remapped Undo failed");
+            ctrl(KeyEvent.KEYCODE_R);
+            check(Arrays.equals(painted, draw()), "Alternate Redo failed");
+            ctrl(KeyEvent.KEYCODE_U);
+            ctrl(KeyEvent.KEYCODE_U, KeyEvent.META_SHIFT_ON);
+            check(Arrays.equals(painted, draw()), "Shift Redo failed");
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_color);
+            EditText field = dialog.findViewById(R.id.preset_color);
+            check(field.requestFocusFromTouch(), "Could not focus text input");
+            android.view.inputmethod.InputConnection ime = field.onCreateInputConnection(
+                new android.view.inputmethod.EditorInfo());
+            check(ime != null && ime.setSelection(0, field.length()) && ime.setComposingText("AF12", 1)
+                && ime.commitText("AF12EC", 1) && field.getText().toString().equals("AF12EC"),
+                "Native text composition failed");
+            long now = SystemClock.uptimeMillis();
+            for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                dialog.dispatchKeyEvent(new KeyEvent(now, now, action, KeyEvent.KEYCODE_U, 0, KeyEvent.META_CTRL_ON));
+            }
+            check(changed() > 0, "Text input invoked drawing undo");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        onUi(() -> control(root, R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.shortcuts)));
+        onUi(() -> {
+            View dialog = dialogWith(R.id.key_undo);
+            control(dialog, android.R.id.button3).performClick();
+            control(dialog, android.R.id.button1).performClick();
+        });
+        check(new ToolSettings(scratch).keys().equals("zZy"), "Shortcut reset not persisted");
+        onUi(() -> {
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Default Undo failed");
+            ctrl(KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON);
+            check(changed() > 0, "Default shift Redo failed");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(control(root, R.id.redo).requestFocusFromTouch(), "Could not focus Redo");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(changed() > 0 && control(root, R.id.undo).hasFocus(), "Redo lost focus or editing");
+            report.putString("bindings", "PASS remap, duplicate rejection, both Redo keys, text input isolation, reset, focus");
+        });
+    }
+
+    private void layerActions() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> control(root, R.id.more).performClick());
+        onUi(() -> choose(activity.getString(R.string.rename)));
+        onUi(() -> {
+            View dialog = dialogWith(R.id.layer_name);
+            ((EditText) dialog.findViewById(R.id.layer_name)).setText("Tinta ✎");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> {
+            check(find(root, ListView.class).getItemAtPosition(0).toString().contains("Tinta ✎"), "Layer rename failed");
+            control(root, R.id.more).performClick();
+        });
+        onUi(() -> choose(activity.getString(R.string.duplicate)));
+        onUi(() -> {
+            check(find(root, ListView.class).getItemAtPosition(0).toString().contains("Tinta ✎ copy"),
+                "Duplicate layer missing");
+            ctrl(KeyEvent.KEYCODE_Z);
+            blank = draw();
+        });
+        for (boolean move : new boolean[]{true, false}) {
+            onUi(() -> control(root, R.id.more).performClick());
+            onUi(() -> choose(activity.getString(move ? R.string.move_region : R.string.clear_region)));
+            onUi(() -> {
+                View dialog = dialogWith(R.id.region_width);
+                ((EditText) dialog.findViewById(R.id.region_width)).setText("900");
+                ((EditText) dialog.findViewById(R.id.region_height)).setText("768");
+                if (move) ((EditText) dialog.findViewById(R.id.region_dx)).setText("90");
+                control(dialog, android.R.id.button1).performClick();
+            });
+            onUi(() -> {
+                check(changed() > 0, "Region did not change");
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(changed() == 0, "Region Undo lost artwork");
+            });
+        }
+        report.putString("regions", "PASS rename, duplicate, move, clear, Undo, bounds, checkpoint and reopen");
+    }
+
+    private void shapeTools() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        for (int label : new int[]{R.string.line, R.string.rectangle, R.string.ellipse}) {
+            onUi(() -> control(root, R.id.drawing_tool).performClick());
+            onUi(() -> choose(activity.getString(R.string.shapes)));
+            onUi(() -> choose(activity.getString(label)));
+            onUi(() -> {
+                check(activity.getString(label).contentEquals(control(root, R.id.drawing_tool).getText()), "Wrong shape mode");
+                layoutLayers(root);
+                measureCanvas();
+                blank = draw();
+                send(pen(MotionEvent.ACTION_DOWN, 200, 170, 1, 0));
+                send(pen(MotionEvent.ACTION_MOVE, -120, -70, 1, 0));
+                check(changed() > 0, "Shape preview missing");
+                send(pen(MotionEvent.ACTION_CANCEL, -120, -70, 0, 0));
+                check(changed() == 0, "Shape cancel left marks");
+                send(pen(MotionEvent.ACTION_DOWN, 200, 170, 1, 0));
+                send(pen(MotionEvent.ACTION_UP, -120, -70, 0, 0));
+                check(changed() > 0, "Shape commit missing");
+                int[] committed = draw();
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(changed() == 0, "Shape Undo failed");
+                ctrl(KeyEvent.KEYCODE_Y);
+                check(Arrays.equals(draw(), committed), "Shape Redo failed");
+            });
+        }
+        onUi(() -> control(root, R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.shapes)));
+        onUi(() -> choose(activity.getString(R.string.bezier)));
+        onUi(() -> {
+            View dialog = dialogWith(R.id.bezier_points);
+            LinearLayout inputs = dialog.findViewById(R.id.bezier_points);
+            String[] values = {"40", "100", "40", "300", "240", "300", "240", "100"};
+            for (int i = 0; i < values.length; i++) {
+                ViewGroup row = (ViewGroup) inputs.getChildAt(i / 2 + 1);
+                ((EditText) row.getChildAt(1 + i % 2)).setText(values[i]);
+            }
+            blank = draw();
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> {
+            check(changed() > 0, "Cubic missing");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Cubic Undo failed");
+            ctrl(KeyEvent.KEYCODE_Y);
+            int[] before = draw();
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(Arrays.equals(draw(), before) && !control(root, R.id.save).isEnabled(), "Shape reopen failed");
+        });
+        report.putString("shapes", "PASS line, rectangle, ellipse, cubic, cancel, reversed drag, Undo, Redo and reopen");
+    }
+
+    private MotionEvent pinch(int action, float x1, float x2) {
+        PointerProperties a = new PointerProperties();
+        a.id = 3;
+        a.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        PointerProperties b = new PointerProperties();
+        b.id = 7;
+        b.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        return MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 2,
+            new PointerProperties[]{a, b}, new PointerCoords[]{point(x1, 0, 1), point(x2, 0, 1)},
+            0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+    }
+
+    private void offPageShape() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> control(root, R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.shapes)));
+        onUi(() -> choose(activity.getString(R.string.line)));
+        onUi(() -> {
+            layoutLayers(root);
+            measureCanvas();
+            blank = draw();
+            send(pen(MotionEvent.ACTION_DOWN, 0, -100, 1, 0));
+            send(pen(MotionEvent.ACTION_MOVE, 120, 500, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, 120, 500, 0, 0));
+            int edge = Math.round(cy + 380 * scale) * bitmap.getWidth() + Math.round(cx + 119 * scale);
+            check(draw()[edge] != blank[edge], "Line released in margin did not reach page edge");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Clipped shape Undo left ink");
+        });
+    }
+
+    private MotionEvent penDuringPinch(int action) {
+        PointerProperties[] pointers = new PointerProperties[3];
+        for (int i = 0; i < 3; i++) {
+            pointers[i] = new PointerProperties();
+            pointers[i].id = i * 4 + 3;
+            pointers[i].toolType = i == 2 ? MotionEvent.TOOL_TYPE_STYLUS : MotionEvent.TOOL_TYPE_FINGER;
+        }
+        return MotionEvent.obtain(down, SystemClock.uptimeMillis(),
+            action | 2 << MotionEvent.ACTION_POINTER_INDEX_SHIFT, 3, pointers,
+            new PointerCoords[]{point(-100, 0, 1), point(100, 0, 1), point(220, 145, 1)},
+            0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0);
+    }
+
+    private void viewportRestart() throws Throwable {
+        Activity previous = activity;
+        long now = SystemClock.uptimeMillis();
+        onUi(() -> {
+            for (int repeat = 0; repeat <= 2; repeat++) {
+                check(activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_EQUALS, repeat, KeyEvent.META_CTRL_ON)), "Zoom repeat ignored");
+            }
+            check(view.zoom > 1.9f, "Keyboard zoom did not repeat");
+        });
+        check(new ToolSettings(scratch).viewport().zoom == 1, "Repeated key synced before key-up");
+        onUi(() -> check(activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+            KeyEvent.KEYCODE_EQUALS, 0, KeyEvent.META_CTRL_ON)), "Zoom key-up ignored"));
+        check(new ToolSettings(scratch).viewport().zoom == view.zoom, "Zoom not saved on release");
+        onUi(() -> {
+            ctrl(KeyEvent.KEYCODE_0);
+            ctrl(KeyEvent.KEYCODE_EQUALS);
+            check(view.zoom == 1.25f, "Zoom before restart failed");
+            previous.finish();
+        });
+        for (int i = 0; i < 80 && !previous.isDestroyed(); i++) SystemClock.sleep(50);
+        check(previous.isDestroyed(), "Activity survived restart");
+        compact = false;
+        Intent intent = new Intent(getTargetContext(), MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity = startActivitySync(intent);
+        waitForIdleSync();
+        check(activity != previous && activity.getLastNonConfigurationInstance() == null
+            && scratch.equals(activity.getFilesDir()) && scratch.equals(activity.getNoBackupFilesDir()),
+            "Restart reused a session or lost isolation");
+        onUi(() -> {
+            View root = activity.findViewById(android.R.id.content);
+            layoutLayers(root);
+            view = find(root, InkView.class);
+            check(view.zoom == 1.25f && ((View) find(root, ListView.class).getParent()).getVisibility() == View.VISIBLE,
+                "Viewport or panel unavailable in new session");
+            check(control(root, R.id.save).isEnabled(), "Draft did not reopen as unsaved");
+            measureCanvas();
+            blank = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() > 0, "New session lost draft Undo");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(changed() == 0, "New session changed draft Redo pixels");
+        });
+        report.putString("restart", "PASS new session, isolated draft, Layers, zoom, Undo and Redo");
+    }
+
+    private void navigation() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> {
+            layoutLayers(root);
+            measureCanvas();
+            blank = draw();
+            int finger = MotionEvent.TOOL_TYPE_FINGER;
+            int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+            send(tool(MotionEvent.ACTION_DOWN, -100, 0, 1, 0, finger, 0));
+            send(pinch(MotionEvent.ACTION_POINTER_DOWN | second, -100, 100));
+            send(penDuringPinch(MotionEvent.ACTION_POINTER_DOWN));
+            send(penDuringPinch(MotionEvent.ACTION_POINTER_UP));
+            send(pinch(MotionEvent.ACTION_POINTER_UP | second, -100, 100));
+            send(tool(MotionEvent.ACTION_UP, -100, 0, 0, 0, finger, 0));
+            int hit = Math.round(cy + 145 * scale) * bitmap.getWidth() + Math.round(cx + 220 * scale);
+            check(draw()[hit] != blank[hit] && view.zoom == 1 && !view.hasInput(), "Pen failed to take over pinch");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Pen takeover left stray marks");
+            control(root, R.id.save).performClick();
+            send(tool(MotionEvent.ACTION_DOWN, -100, 0, 1, 0, finger, 0));
+            send(pinch(MotionEvent.ACTION_POINTER_DOWN | second, -100, 100));
+            send(pinch(MotionEvent.ACTION_MOVE, -200, 200));
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(view.pinching() && view.zoom == 2, "Undo interrupted pinch");
+            send(pinch(MotionEvent.ACTION_MOVE, -150, 250));
+            send(pinch(MotionEvent.ACTION_POINTER_UP | second, -150, 250));
+            send(tool(MotionEvent.ACTION_UP, -150, 0, 0, 0, finger, 0));
+            check(!view.hasInput() && view.zoom == 2 && changed() > 0, "Pinch failed to zoom");
+            check(!control(root, R.id.save).isEnabled(), "Pinch committed a finger mark");
+            int[] magnified = draw();
+            send(pen(MotionEvent.ACTION_DOWN, -350, 240, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, -350, 240, 0, 0));
+            check(!Arrays.equals(magnified, draw()), "Zoomed pen did not draw");
+            ctrl(KeyEvent.KEYCODE_0);
+            int sample = Math.round(cy + 120 * scale) * bitmap.getWidth() + Math.round(cx - 200 * scale);
+            check(view.zoom == 1 && draw()[sample] != blank[sample], "Pen ignored the pan or zoom transform");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Pinch polluted history");
+            ctrl(KeyEvent.KEYCODE_Y);
+            send(tool(MotionEvent.ACTION_DOWN, -100, 0, 1, 0, finger, 0));
+            send(pinch(MotionEvent.ACTION_POINTER_DOWN | second, -100, 100));
+            send(pinch(MotionEvent.ACTION_MOVE, -150, 250));
+            send(pinch(MotionEvent.ACTION_POINTER_UP | second, -150, 250));
+            send(tool(MotionEvent.ACTION_UP, -150, 0, 0, 0, finger, 0));
+            check(view.zoom == 2 && Math.abs(view.centerX - (.5f - 50f/2048f)) < .001,
+                "Zoom did not follow the gesture midpoint");
+            check(view.getContentDescription().equals(activity.getString(R.string.surface_zoom, 200)),
+                "Missing zoom semantics");
+            ctrl(KeyEvent.KEYCODE_MINUS);
+            ctrl(KeyEvent.KEYCODE_EQUALS);
+            check(Math.abs(view.zoom - 2) < .001, "Keyboard zoom drift");
+        });
+        ToolSettings.Viewport stored = new ToolSettings(scratch).viewport();
+        check(stored.layers && stored.document.length() > 0 && stored.zoom == 2
+            && Math.abs(stored.x - view.centerX) < .001f, "Viewport was not saved for restart");
+        Activity previous = activity;
+        compact = true;
+        onUi(previous::recreate);
+        for (int i = 0; i < 80 && latest == previous; i++) SystemClock.sleep(50);
+        check(latest != previous, "Activity recreation did not run");
+        activity = latest;
+        waitForIdleSync();
+        onUi(() -> {
+            View rebuilt = activity.findViewById(android.R.id.content);
+            view = find(rebuilt, InkView.class);
+            int w = Math.round(360 * rebuilt.getResources().getDisplayMetrics().density);
+            int h = Math.round(640 * rebuilt.getResources().getDisplayMetrics().density);
+            rebuilt.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+            rebuilt.layout(0, 0, w, h);
+            ListView list = find(rebuilt, ListView.class);
+            check(((View) list.getParent()).getVisibility() == View.VISIBLE && list.getHeight() > 0
+                && view.getHeight() > 0 && view.getWidth() > 0, "Lost panel or canvas in compact layout");
+            check(find(rebuilt, android.widget.HorizontalScrollView.class) != null, "Compact commands unavailable");
+            check(view.zoom == stored.zoom && view.centerX == stored.x && view.centerY == stored.y,
+                "Recreation lost pan or zoom");
+            check(control(rebuilt, R.id.undo).getHeight() >= Math.round(48 * rebuilt.getResources().getDisplayMetrics().density),
+                "Small Undo touch target");
+            check(control(rebuilt, R.id.brush).getContentDescription().toString().contains("#"),
+                "Brush color missing from accessible name");
+            measureCanvas();
+            blank = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() > 0, "Recreation lost undo history");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(changed() == 0, "Recreation changed redo pixels");
+            ctrl(KeyEvent.KEYCODE_0);
+            check(view.zoom == 1, "Fit failed after recreation");
+        });
+        report.putString("viewport", "PASS two-finger pan and zoom, pen alignment, keyboard zoom, persistent view, recreation, compact layout and Undo/Redo");
     }
 
     private void measureCanvas() {

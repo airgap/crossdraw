@@ -17,4 +17,25 @@
     <item name="frame_preview" type="id" />
     <item name="scrub" type="id" />
     <item name="duration" type="id" />
+    <item name="brush" type="id" />
+    <item name="presets" type="id" />
+    <item name="preset_name" type="id" />
+    <item name="preset_tool" type="id" />
+    <item name="preset_color" type="id" />
+    <item name="preset_size" type="id" />
+    <item name="preset_opacity" type="id" />
+    <item name="preset_softness" type="id" />
+    <item name="preset_alpha" type="id" />
+    <item name="key_undo" type="id" />
+    <item name="key_redo" type="id" />
+    <item name="key_alt_redo" type="id" />
+    <item name="more" type="id" />
+    <item name="layer_name" type="id" />
+    <item name="region_x" type="id" />
+    <item name="region_y" type="id" />
+    <item name="region_width" type="id" />
+    <item name="region_height" type="id" />
+    <item name="region_dx" type="id" />
+    <item name="region_dy" type="id" />
+    <item name="bezier_points" type="id" />
 </resources>

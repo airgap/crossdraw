@@ -14,12 +14,18 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.text.InputFilter;
+import android.text.InputType;
 import android.window.OnBackInvokedDispatcher;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Spinner;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.ScrollView;
+import android.widget.HorizontalScrollView;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -34,6 +40,7 @@ import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -79,10 +86,11 @@ public class MainActivity extends Activity {
     // The picker and provider can outlive this Activity during a rotation.
     private static final class Session {
         final InkEngine engine = new InkEngine();
+        ToolSettings tools;
         Uri source;
         boolean imported;
         boolean recoveryReady;
-        boolean layersOpen;
+        ToolSettings.Viewport view;
         String selectedLayer;
         int request;
         long revision;
@@ -90,6 +98,7 @@ public class MainActivity extends Activity {
         CompletableFuture<byte[]> transfer;
     }
 
+    private ToolSettings settings;
     private Session session;
     private InkEngine engine;
     private AlertDialog progress;
@@ -104,7 +113,15 @@ public class MainActivity extends Activity {
         preview = new File(getFilesDir(), "preview.crow");
         session = (Session) getLastNonConfigurationInstance();
         boolean fresh = session == null;
-        if (fresh) session = new Session();
+        if (fresh) {
+            session = new Session();
+            try {
+                session.tools = new ToolSettings(getNoBackupFilesDir());
+            } catch (IOException error) {
+                resetSettingsPrompt(detail(error));
+            }
+        }
+        settings = session.tools;
         engine = session.engine;
 
         LinearLayout page = new LinearLayout(this);
@@ -112,8 +129,20 @@ public class MainActivity extends Activity {
         page.setMotionEventSplittingEnabled(false);
         page.setBackgroundColor(0xff202632);
         page.setFitsSystemWindows(true);
+        int width = getResources().getConfiguration().screenWidthDp;
+        int height = getResources().getConfiguration().screenHeightDp;
+        float commandWidth = 102 * Math.max(1, getResources().getConfiguration().fontScale);
+        boolean compact = width < 6 * commandWidth || height < 420;
         LinearLayout toolbar = new LinearLayout(this);
-        page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (compact) {
+            HorizontalScrollView commands = new HorizontalScrollView(this);
+            commands.setContentDescription(getString(R.string.commands));
+            commands.setScrollbarFadingEnabled(false);
+            commands.addView(toolbar);
+            page.addView(commands, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        } else {
+            page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
         undo = button(toolbar, getString(R.string.undo), () -> history(false));
         redo = button(toolbar, getString(R.string.redo), () -> history(true));
         undo.setId(R.id.undo);
@@ -126,20 +155,22 @@ public class MainActivity extends Activity {
         eraser.setChecked(engine.eraser);
         eraser.setAllCaps(false);
         eraser.setOnCheckedChangeListener((button, checked) -> engine.eraser = checked);
-        toolbar.addView(eraser, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        addCommand(toolbar, eraser);
         mode = button(toolbar, getString(R.string.ink), this::toolDialog);
         mode.setId(R.id.drawing_tool);
         mode.setContentDescription(getString(R.string.drawing_tool));
         setTool(engine.tool);
-        brush = button(toolbar, getString(R.string.brush), this::brushDialog);
+        brush = button(toolbar, getString(R.string.brush), () -> brushDialog(-1));
+        brush.setId(R.id.brush);
         brush.setContentDescription(getString(R.string.brush_properties));
         Button toggleLayers = button(toolbar, getString(R.string.layers), () -> {
+            if (surface.hasInput()) return;
             if (!layers.close()) layers.open(layers.selectedId());
+            saveViewport();
         });
         toggleLayers.setId(R.id.layers);
         toggleLayers.setContentDescription(getString(R.string.open_layers));
-        int width = getResources().getConfiguration().screenWidthDp;
-        if (width < 1220) {
+        if (!compact && width < 12 * commandWidth) {
             toolbar = new LinearLayout(this);
             page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
@@ -156,9 +187,9 @@ public class MainActivity extends Activity {
         surface = new InkView(this, engine, addedInk -> {
             if (addedInk) layers.resetSelection();
             changed();
-        });
+        }, this::saveViewport);
         LinearLayout workspace = new LinearLayout(this);
-        boolean stacked = width < 480;
+        boolean stacked = width < 480 && height >= 580;
         workspace.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         workspace.setMotionEventSplittingEnabled(false);
         page.addView(workspace, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -187,11 +218,38 @@ public class MainActivity extends Activity {
             }
         }
         showBrush();
-        if (session.layersOpen) layers.open(session.selectedLayer);
+        if (fresh && settings != null) session.view = settings.viewport();
+        if (session.view != null) {
+            if (engine.documentId().equals(session.view.document)) {
+                surface.setViewport(session.view.zoom, session.view.x, session.view.y);
+            }
+            if (session.view.layers) layers.open(session.selectedLayer);
+        }
         if (session.transfer != null) observeTransfer();
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::leave);
+        }
+    }
+
+    private void saveViewport() {
+        session.view = new ToolSettings.Viewport(engine.documentId(), layers.isOpen(),
+            surface.zoom, surface.centerX, surface.centerY);
+        if (settings == null) return;
+        try {
+            if (settings.setViewport(session.view)) syncDirectory(getNoBackupFilesDir());
+        } catch (IOException error) {
+            Toast.makeText(this, getString(R.string.viewport_failed, detail(error)), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void addCommand(LinearLayout toolbar, Button button) {
+        button.setMinHeight(Math.round(48 * getResources().getDisplayMetrics().density));
+        if (toolbar.getParent() instanceof HorizontalScrollView) {
+            button.setSingleLine();
+            toolbar.addView(button, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        } else {
+            toolbar.addView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
     }
 
@@ -200,26 +258,41 @@ public class MainActivity extends Activity {
         button.setText(label);
         button.setAllCaps(false);
         button.setOnClickListener(view -> action.run());
-        toolbar.addView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        addCommand(toolbar, button);
         return button;
     }
 
     void setTool(InkEngine.Tool tool) {
         engine.tool = tool;
+        engine.shape = null;
         mode.setText(switch (tool) {
             case INK -> getString(R.string.ink);
             case PAINT -> getString(R.string.paint);
             case FILL -> getString(R.string.fill);
         });
+        mode.setContentDescription(getString(R.string.tool_status, mode.getText()));
         eraser.setContentDescription(tool == InkEngine.Tool.INK ? getString(R.string.erase_stroke) : getString(R.string.erase_pixel));
     }
 
     private void toolDialog() {
         if (surface.hasInput()) return;
-        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.insert_png)}
-            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.insert_png)};
+        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
         new AlertDialog.Builder(this).setTitle(R.string.drawing_tool).setItems(tools, (dialog, choice) -> {
             if (choice == tools.length - 1) {
+                shortcutDialog();
+                return;
+            }
+            if (choice == tools.length - 2) {
+                surface.fitPage();
+                saveViewport();
+                return;
+            }
+            if (choice == tools.length - 3) {
+                shapeDialog();
+                return;
+            }
+            if (choice == tools.length - 4) {
                 pick(INSERT_PNG);
                 return;
             }
@@ -232,6 +305,80 @@ public class MainActivity extends Activity {
                 default -> throw new IllegalArgumentException("Unknown drawing tool");
             });
         }).show();
+    }
+
+    private void shapeDialog() {
+        String[] labels = {getString(R.string.line), getString(R.string.rectangle),
+            getString(R.string.ellipse), getString(R.string.bezier)};
+        new AlertDialog.Builder(this).setTitle(R.string.shapes)
+            .setNegativeButton(R.string.cancel, null)
+            .setItems(labels, (dialog, index) -> {
+                if (index == labels.length - 1) {
+                    bezierDialog();
+                    return;
+                }
+                setTool(InkEngine.Tool.INK);
+                eraser.setChecked(false);
+                engine.shape = InkEngine.Shape.values()[index];
+                mode.setText(labels[index]);
+                mode.setContentDescription(getString(R.string.tool_status, labels[index]));
+                Toast.makeText(this, R.string.drag_once, Toast.LENGTH_LONG).show();
+            }).show();
+    }
+
+    private void bezierDialog() {
+        int[] labels = {R.string.start_point, R.string.control_one, R.string.control_two, R.string.end_point};
+        EditText[] coords = new EditText[8];
+        LinearLayout panel = new LinearLayout(this);
+        panel.setId(R.id.bezier_points);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        TextView bounds = new TextView(this);
+        bounds.setText(getString(R.string.region_bounds, engine.width(), engine.height()));
+        panel.addView(bounds);
+        for (int i = 0; i < labels.length; i++) {
+            LinearLayout row = new LinearLayout(this);
+            TextView label = new TextView(this);
+            label.setText(labels[i]);
+            row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2));
+            for (int axis = 0; axis < 2; axis++) {
+                EditText input = new EditText(this);
+                String axisLabel = axis == 0 ? "X" : "Y";
+                input.setHint(axisLabel);
+                input.setContentDescription(getString(labels[i]) + " " + axisLabel);
+                input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED
+                    | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                coords[i * 2 + axis] = input;
+                row.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            }
+            panel.addView(row);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.bezier)
+            .setView(scroll).setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.apply, null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (surface.hasInput()) return;
+            float[] v = new float[8];
+            for (int i = 0; i < coords.length; i++) {
+                try {
+                    v[i] = Float.parseFloat(coords[i].getText().toString().replace(',', '.'));
+                } catch (NumberFormatException invalid) {
+                    coords[i].setError(getString(R.string.coordinate_required));
+                    coords[i].requestFocus();
+                    return;
+                }
+            }
+            try {
+                engine.addBezier(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+                eraser.setChecked(false);
+                layers.resetSelection();
+                changed();
+                dialog.dismiss();
+            } catch (IOException error) {
+                Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     SeekBar percentSlider(LinearLayout form, String title, float value) {
@@ -285,21 +432,44 @@ public class MainActivity extends Activity {
         brush.setCompoundDrawablesRelativeWithIntrinsicBounds(dot, null, null, null);
         brush.setCompoundDrawablePadding(5 * unit);
         brush.setText(getString(R.string.brush_size, Math.round(engine.brushSize())));
+        brush.setContentDescription(getString(R.string.brush_status, brush.getText(),
+            String.format(Locale.ROOT, "#%06X", engine.brushColor())));
     }
 
-    private void brushDialog() {
+    private void brushDialog(int index) {
         if (surface.hasInput()) return;
+        ToolSettings.Preset saved = index < 0 ? null : settings.preset(index);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         int margin = Math.round(20 * getResources().getDisplayMetrics().density);
         panel.setPadding(margin, margin / 2, margin, 0);
+        Button library = new Button(this);
+        library.setId(R.id.presets);
+        library.setText(R.string.presets);
+        library.setAllCaps(false);
+        if (saved == null && settings != null) panel.addView(library);
+        EditText name = new EditText(this);
+        name.setId(R.id.preset_name);
+        name.setSingleLine(true);
+        name.setHint(R.string.preset_name);
+        if (saved != null) name.setText(saved.name);
+        if (settings != null) panel.addView(name);
+
+        Spinner tool = new Spinner(this);
+        tool.setId(R.id.preset_tool);
+        tool.setContentDescription(getString(R.string.drawing_tool));
+        tool.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+            new String[]{getString(R.string.ink), getString(R.string.paint), getString(R.string.fill)}));
+        tool.setSelection((saved == null ? engine.tool : saved.tool).ordinal());
+        panel.addView(tool);
 
         EditText color = new EditText(this);
+        color.setId(R.id.preset_color);
         color.setContentDescription(getString(R.string.color_hex));
         color.setSingleLine(true);
         color.setFilters(new InputFilter[]{new InputFilter.LengthFilter(7)});
         color.setSelectAllOnFocus(true);
-        color.setText(String.format(Locale.ROOT, "#%06X", engine.brushColor()));
+        color.setText(String.format(Locale.ROOT, "#%06X", saved == null ? engine.brushColor() : saved.rgb));
         panel.addView(color);
         LinearLayout palette = new LinearLayout(this);
         for (String hex : new String[]{"#1B273D", "#D83850", "#F09B22", "#008A68", "#316CE4", "#973DBC"}) {
@@ -308,56 +478,219 @@ public class MainActivity extends Activity {
             swatch.setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor(hex)));
         }
         panel.addView(palette);
-
-        TextView label = new TextView(this);
-        panel.addView(label);
-        SeekBar size = new SeekBar(this);
-        size.setContentDescription(getString(R.string.diameter));
-        size.setMin(1);
-        size.setMax(64);
-        size.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                label.setText(getString(R.string.brush_diameter, value));
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        size.setProgress(Math.round(engine.brushSize()));
-        label.setText(getString(R.string.brush_diameter, size.getProgress()));
-        panel.addView(size);
-        LinearLayout rasterOptions = new LinearLayout(this);
-        rasterOptions.setOrientation(LinearLayout.VERTICAL);
-        SeekBar strength = percentSlider(rasterOptions, getString(R.string.paint_opacity), engine.paintOpacity);
-        SeekBar softness = percentSlider(rasterOptions, getString(R.string.edge_softness), engine.softness);
+        SeekBar size = slider(panel, getString(R.string.diameter), 1, 64,
+            saved == null ? Math.round(engine.brushSize()) : saved.diameter, R.string.brush_diameter);
+        size.setId(R.id.preset_size);
+        LinearLayout raster = new LinearLayout(this);
+        raster.setOrientation(LinearLayout.VERTICAL);
+        SeekBar strength = percentSlider(raster, getString(R.string.paint_opacity),
+            saved == null ? engine.paintOpacity : saved.opacity / 100f);
+        strength.setId(R.id.preset_opacity);
+        SeekBar softness = percentSlider(raster, getString(R.string.edge_softness),
+            saved == null ? engine.softness : saved.softness / 100f);
+        softness.setId(R.id.preset_softness);
         CheckBox lock = new CheckBox(this);
+        lock.setId(R.id.preset_alpha);
         lock.setText(R.string.lock_alpha);
-        lock.setChecked(engine.alphaLock);
-        rasterOptions.addView(lock);
-        if (engine.tool != InkEngine.Tool.INK) panel.addView(rasterOptions);
+        lock.setChecked(saved == null ? engine.alphaLock : saved.alphaLock);
+        raster.addView(lock);
+        panel.addView(raster);
+        raster.setVisibility(tool.getSelectedItemPosition() == 0 ? View.GONE : View.VISIBLE);
+        tool.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                raster.setVisibility(position == 0 ? View.GONE : View.VISIBLE);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle(engine.tool == InkEngine.Tool.INK ? getString(R.string.ink_brush) : getString(R.string.paint_brush))
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setTitle(saved == null ? R.string.brush : R.string.edit_preset)
             .setView(scroll)
             .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.apply, null)
-            .show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            .setPositiveButton(saved == null ? R.string.apply : R.string.save, null);
+        if (saved == null && settings != null) builder.setNeutralButton(R.string.save_preset, null);
+        AlertDialog dialog = builder.show();
+        library.setOnClickListener(view -> {
+            if (settings.size() == 0) {
+                Toast.makeText(this, R.string.no_presets, Toast.LENGTH_LONG).show();
+                return;
+            }
+            dialog.dismiss();
+            presetLibrary();
+        });
+        View.OnClickListener submit = view -> {
             String hex = color.getText().toString().trim();
             if (!hex.matches("#?[a-fA-F0-9]{6}")) {
                 color.setError(getString(R.string.invalid_rgb));
+                color.requestFocus();
+                return;
+            }
+            int rgb = Integer.parseInt(hex.replace("#", ""), 16);
+            InkEngine.Tool mode = InkEngine.Tool.values()[tool.getSelectedItemPosition()];
+            try {
+                if (saved == null && view == dialog.getButton(AlertDialog.BUTTON_POSITIVE)) {
+                    if (!applyBrush(mode, rgb, size.getProgress(), softness.getProgress(), strength.getProgress(),
+                            lock.isChecked())) return;
+                } else {
+                    String title = name.getText().toString().trim();
+                    if (!ToolSettings.validName(title)) {
+                        name.setError(getString(R.string.invalid_name, ToolSettings.MAX_NAME));
+                        name.requestFocus();
+                        return;
+                    }
+                    if (settings.duplicate(title, index)) {
+                        name.setError(getString(R.string.duplicate_preset));
+                        name.requestFocus();
+                        return;
+                    }
+                    if (saved == null && settings.size() >= ToolSettings.MAX_PRESETS) {
+                        name.setError(getString(R.string.preset_limit, ToolSettings.MAX_PRESETS));
+                        return;
+                    }
+                    settings.put(index, new ToolSettings.Preset(title, mode, rgb, size.getProgress(),
+                        softness.getProgress(), strength.getProgress(), lock.isChecked()));
+                    syncDirectory(getNoBackupFilesDir());
+                    Toast.makeText(this, R.string.preset_saved, Toast.LENGTH_SHORT).show();
+                }
+                dialog.dismiss();
+            } catch (IOException error) {
+                showError(detail(error));
+            }
+        };
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(submit);
+        if (saved == null && settings != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(submit);
+    }
+
+    private boolean applyBrush(InkEngine.Tool mode, int rgb, int diameter, int softness,
+                               int opacity, boolean lock) throws IOException {
+        if (mode != InkEngine.Tool.INK && engine.paintLayer < 0) {
+            Toast.makeText(this, R.string.need_paint, Toast.LENGTH_LONG).show();
+            return false;
+        }
+        engine.setBrush(rgb, diameter);
+        if (mode != InkEngine.Tool.INK) {
+            engine.paintOpacity = opacity / 100f;
+            engine.softness = softness / 100f;
+            engine.alphaLock = lock;
+        }
+        setTool(mode);
+        eraser.setChecked(false);
+        showBrush();
+        return true;
+    }
+
+    private void presetLibrary() {
+        String[] labels = new String[settings.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = settings.preset(i).name;
+        new AlertDialog.Builder(this).setTitle(R.string.presets)
+            .setItems(labels, (dialog, index) -> {
+                ToolSettings.Preset preset = settings.preset(index);
+                int mode = switch (preset.tool) {
+                    case INK -> R.string.ink;
+                    case PAINT -> R.string.paint;
+                    case FILL -> R.string.fill;
+                };
+                new AlertDialog.Builder(this).setTitle(preset.name)
+                    .setMessage(getString(R.string.preset_summary, getString(mode), preset.diameter,
+                        String.format(Locale.ROOT, "#%06X", preset.rgb)))
+                    .setPositiveButton(R.string.apply, (prompt, which) -> {
+                        try {
+                            applyBrush(preset.tool, preset.rgb, preset.diameter, preset.softness, preset.opacity,
+                                preset.alphaLock);
+                        } catch (IOException error) {
+                            showError(detail(error));
+                        }
+                    })
+                    .setNeutralButton(R.string.edit, (prompt, which) -> brushDialog(index))
+                    .setNegativeButton(R.string.delete, (prompt, which) ->
+                        new AlertDialog.Builder(this).setMessage(getString(R.string.delete_preset, preset.name))
+                            .setNegativeButton(R.string.cancel, null)
+                            .setPositiveButton(R.string.delete, (confirm, button) -> {
+                                try {
+                                    settings.delete(index);
+                                    syncDirectory(getNoBackupFilesDir());
+                                } catch (IOException error) {
+                                    showError(detail(error));
+                                }
+                            }).show())
+                    .show();
+            })
+            .setNegativeButton(R.string.cancel, null)
+            .show();
+    }
+
+    private void resetSettingsPrompt(String detail) {
+        new AlertDialog.Builder(this).setTitle(R.string.reset_tools)
+            .setMessage(getString(R.string.settings_unavailable) + "\n" + detail)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.reset, (dialog, which) -> {
+                try {
+                    session.tools = ToolSettings.reset(getNoBackupFilesDir());
+                    settings = session.tools;
+                    syncDirectory(getNoBackupFilesDir());
+                } catch (IOException error) {
+                    showError(detail(error));
+                }
+            }).show();
+    }
+
+    private void shortcutDialog() {
+        if (settings == null) {
+            resetSettingsPrompt("");
+            return;
+        }
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        StringBuilder keys = new StringBuilder();
+        ArrayList<String> names = new ArrayList<>();
+        for (char key = 'a'; key <= 'z'; key++) {
+            if (!ToolSettings.allowed(key)) continue;
+            char upper = Character.toUpperCase(key);
+            keys.append(key).append(upper);
+            names.add("Ctrl+" + upper);
+            names.add("Ctrl+Shift+" + upper);
+        }
+        int[] labels = {R.string.undo, R.string.redo, R.string.alt_redo};
+        int[] ids = {R.id.key_undo, R.id.key_redo, R.id.key_alt_redo};
+        Spinner[] pickers = new Spinner[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            TextView label = new TextView(this);
+            label.setText(labels[i]);
+            label.setLabelFor(ids[i]);
+            form.addView(label);
+            Spinner picker = new Spinner(this);
+            picker.setId(ids[i]);
+            picker.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
+            picker.setSelection(keys.indexOf(String.valueOf(settings.keys().charAt(i))));
+            pickers[i] = picker;
+            form.addView(picker);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.shortcuts)
+            .setNegativeButton(R.string.cancel, null)
+            .setNeutralButton(R.string.defaults, null)
+            .setPositiveButton(R.string.apply, null)
+            .setView(scroll).show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
+            for (int i = 0; i < pickers.length; i++) {
+                pickers[i].setSelection(keys.indexOf(String.valueOf(ToolSettings.DEFAULT_KEYS.charAt(i))));
+            }
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            StringBuilder selected = new StringBuilder();
+            for (Spinner picker : pickers) selected.append(keys.charAt(picker.getSelectedItemPosition()));
+            if (!ToolSettings.validKeys(selected.toString())) {
+                Toast.makeText(this, R.string.conflict, Toast.LENGTH_LONG).show();
                 return;
             }
             try {
-                engine.setBrush(Integer.parseInt(hex.replace("#", ""), 16), size.getProgress());
-                engine.paintOpacity = strength.getProgress() / 100f;
-                engine.softness = softness.getProgress() / 100f;
-                engine.alphaLock = lock.isChecked();
-                eraser.setChecked(false);
-                showBrush();
+                settings.setKeys(selected.toString());
+                syncDirectory(getNoBackupFilesDir());
                 dialog.dismiss();
             } catch (IOException error) {
-                color.setError(error.getMessage());
+                showError(detail(error));
             }
         });
     }
@@ -397,13 +730,16 @@ public class MainActivity extends Activity {
 
     private void history(boolean forward) {
         if (surface.hasInput()) {
-            if (!forward) surface.cancelInput();
+            if (!forward && !surface.pinching()) surface.cancelInput();
             return;
         }
         if (forward ? !engine.canRedo() : !engine.canUndo()) return;
+        Button active = forward ? redo : undo;
+        boolean focused = active.hasFocus();
         if (forward) engine.redo();
         else engine.undo();
         changed();
+        if (focused && !active.isEnabled()) (forward ? undo : redo).requestFocus();
     }
 
     private void save(boolean closeAfter) {
@@ -423,6 +759,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static void syncDirectory(File parent) throws IOException {
+        // The renamed entry must survive a power loss before success is reported.
+        try {
+            FileDescriptor directory = Os.open(parent.getPath(), OsConstants.O_RDONLY, 0);
+            try {
+                Os.fsync(directory);
+            } finally {
+                Os.close(directory);
+            }
+        } catch (ErrnoException error) {
+            throw new IOException(error);
+        }
+    }
+
     private void writePrivate(boolean closeAfter) {
         File pending = new File(getFilesDir(), "preview.crow.tmp");
         try {
@@ -435,15 +785,9 @@ public class MainActivity extends Activity {
                 ProjectFiles.verify(input, data);
             }
             Files.move(pending.toPath(), preview.toPath(), StandardCopyOption.ATOMIC_MOVE);
-            // The renamed entry must survive a power loss before the draft can be removed.
             try {
-                FileDescriptor directory = Os.open(getFilesDir().getPath(), OsConstants.O_RDONLY, 0);
-                try {
-                    Os.fsync(directory);
-                } finally {
-                    Os.close(directory);
-                }
-            } catch (ErrnoException error) {
+                syncDirectory(getFilesDir());
+            } catch (IOException error) {
                 throw new IOException(getString(R.string.uncertain_private), error);
             }
             session.imported = false;
@@ -472,6 +816,7 @@ public class MainActivity extends Activity {
     private void load() {
         try (InputStream input = Files.newInputStream(preview.toPath())) {
             engine.decode(ProjectFiles.read(input));
+            surface.setViewport(1, .5f, .5f);
             layers.resetSelection();
             session.source = null;
             session.imported = false;
@@ -630,6 +975,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 engine.decode(bytes);
+                surface.setViewport(1, .5f, .5f);
                 layers.resetSelection();
                 session.source = session.target;
                 session.imported = true;
@@ -658,7 +1004,12 @@ public class MainActivity extends Activity {
     }
 
     private void leave() {
-        if (layers.close() || !surface.finishInput()) return;
+        if (surface.hasInput()) return;
+        if (layers.close()) {
+            saveViewport();
+            return;
+        }
+        if (!surface.finishInput()) return;
         if (!engine.modified) {
             finish();
             return;
@@ -677,17 +1028,40 @@ public class MainActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && layers.isOpen()) {
-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) layers.close();
+            if (surface.hasInput()) return true;
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                layers.close();
+                saveViewport();
+            }
             return true;
         }
         if (Build.VERSION.SDK_INT < 33 && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) leave();
             return true;
         }
-        if (event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
+        View focus = getCurrentFocus();
+        if (event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()
+                && !event.isFunctionPressed() && !event.isSymPressed()
+                && (focus == null || !focus.onCheckIsTextEditor())) {
             int key = event.getKeyCode();
-            if (key == KeyEvent.KEYCODE_Z || key == KeyEvent.KEYCODE_Y
-                    || key == KeyEvent.KEYCODE_S || key == KeyEvent.KEYCODE_O) {
+            if (key == KeyEvent.KEYCODE_0 || key == KeyEvent.KEYCODE_PLUS
+                || key == KeyEvent.KEYCODE_EQUALS || key == KeyEvent.KEYCODE_MINUS) {
+                if (surface.hasInput()) return true;
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (key == KeyEvent.KEYCODE_0) surface.fitPage();
+                    else surface.zoomBy(key == KeyEvent.KEYCODE_MINUS ? .8f : 1.25f);
+                } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                    // Holding a zoom key should only sync local settings once.
+                    saveViewport();
+                }
+                return true;
+            }
+            int action = -1;
+            if (key >= KeyEvent.KEYCODE_A && key <= KeyEvent.KEYCODE_Z) {
+                int letter = (event.isShiftPressed() ? 'A' : 'a') + key - KeyEvent.KEYCODE_A;
+                action = (settings == null ? ToolSettings.DEFAULT_KEYS : settings.keys()).indexOf(letter);
+            }
+            if (action >= 0 || key == KeyEvent.KEYCODE_S || key == KeyEvent.KEYCODE_O) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     if (surface.hasInput() && (key == KeyEvent.KEYCODE_S || key == KeyEvent.KEYCODE_O)) {
                         return true;
@@ -695,7 +1069,7 @@ public class MainActivity extends Activity {
                     if (key == KeyEvent.KEYCODE_O) pick(OPEN);
                     else if (key == KeyEvent.KEYCODE_S && event.isShiftPressed()) pick(COPY);
                     else if (key == KeyEvent.KEYCODE_S) save(false);
-                    else history(key == KeyEvent.KEYCODE_Y || event.isShiftPressed());
+                    else history(action != 0);
                 }
                 return true;
             }
@@ -705,6 +1079,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         surface.cancelInput();
+        saveViewport();
         // A new launch may start before the old Activity receives onDestroy.
         if (isFinishing() && session.recoveryReady) {
             engine.closeRecovery();
@@ -714,7 +1089,6 @@ public class MainActivity extends Activity {
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
-        session.layersOpen = layers.isOpen();
         session.selectedLayer = layers.selectedId();
         return session;
     }

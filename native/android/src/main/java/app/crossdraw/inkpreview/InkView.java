@@ -16,6 +16,10 @@ import java.util.function.Consumer;
 
 final class InkView extends View {
     private final InkEngine engine;
+    private final Runnable viewportChanged;
+    float zoom = 1, centerX = .5f, centerY = .5f;
+    private int pinchA = -1, pinchB;
+    private float startSpan, startZoom, anchorX, anchorY;
     private final Consumer<Boolean> historyChanged;
     private Bitmap bitmap;
     private ByteBuffer pixels;
@@ -28,20 +32,27 @@ final class InkView extends View {
     private boolean drawing;
     private boolean erasing;
     private boolean pendingFill;
+    private InkEngine.Shape dragging;
+    private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private float x0, y0, x1, y1;
     private int seedX, seedY;
     private boolean leftPaper;
     private long strokeRevision;
     private boolean hovering;
     private float hoverX, hoverY;
 
-    InkView(Context context, InkEngine engine, Consumer<Boolean> historyChanged) {
+    InkView(Context context, InkEngine engine, Consumer<Boolean> historyChanged, Runnable viewportChanged) {
         super(context);
         this.engine = engine;
         this.historyChanged = historyChanged;
+        this.viewportChanged = viewportChanged;
         resize();
         setContentDescription(getContext().getString(R.string.drawing_surface));
         cursor.setColor(0xff086cad);
         cursor.setStyle(Paint.Style.STROKE);
+        outline.setStyle(Paint.Style.STROKE);
+        outline.setStrokeCap(Paint.Cap.ROUND);
+        outline.setStrokeJoin(Paint.Join.ROUND);
         cursor.setStrokeWidth(getResources().getDisplayMetrics().density);
     }
 
@@ -57,10 +68,79 @@ final class InkView extends View {
     }
 
     private void fit(int width, int height) {
-        float scale = Math.min(width / (float) bitmap.getWidth(), height / (float) bitmap.getHeight());
-        float x = (width - bitmap.getWidth() * scale) / 2;
-        float y = (height - bitmap.getHeight() * scale) / 2;
-        paper.set(x, y, width - x, height - y);
+        if (width == 0 || height == 0) return;
+        float scale = zoom * Math.min(width / (float) bitmap.getWidth(), height / (float) bitmap.getHeight());
+        float w = bitmap.getWidth() * scale, h = bitmap.getHeight() * scale;
+        float left = w <= width ? (width - w) / 2 : Math.max(width - w, Math.min(0, width * .5f - centerX * w));
+        float top = h <= height ? (height - h) / 2 : Math.max(height - h, Math.min(0, height * .5f - centerY * h));
+        paper.set(left, top, left + w, top + h);
+        setContentDescription(getContext().getString(R.string.surface_zoom, Math.round(100 * zoom)));
+    }
+
+    void setViewport(float factor, float x, float y) {
+        zoom = Math.max(1, Math.min(16, factor));
+        centerX = Math.max(0, Math.min(1, x));
+        centerY = Math.max(0, Math.min(1, y));
+        fit(getWidth(), getHeight());
+        invalidate();
+    }
+
+    void fitPage() {
+        if (hasInput()) return;
+        setViewport(1, .5f, .5f);
+    }
+
+    void zoomBy(float factor) {
+        if (hasInput()) return;
+        setViewport(zoom * factor, centerX, centerY);
+    }
+
+    private float span(MotionEvent event, int a, int b) {
+        return (float) Math.hypot(event.getX(a) - event.getX(b), event.getY(a) - event.getY(b));
+    }
+
+    private boolean navigate(MotionEvent event, int action, int index) {
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            int tool = event.getToolType(index);
+            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                if (pinchA >= 0) cancelInput();
+                return false;
+            }
+            if (pinchA >= 0) return true;
+            if (tool != MotionEvent.TOOL_TYPE_FINGER || (pointer >= 0 && pen)) return false;
+            for (int i = 0; i < event.getPointerCount(); i++) {
+                if (i == index || event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) continue;
+                // A second finger turns the pending finger stroke into navigation.
+                cancelInput();
+                pinchA = event.getPointerId(i);
+                pinchB = event.getPointerId(index);
+                startSpan = Math.max(1, span(event, i, index));
+                startZoom = zoom;
+                anchorX = ((event.getX(i) + event.getX(index)) * .5f - paper.left) / paper.width();
+                anchorY = ((event.getY(i) + event.getY(index)) * .5f - paper.top) / paper.height();
+                return true;
+            }
+        }
+        if (pinchA < 0) return false;
+        if (action == MotionEvent.ACTION_MOVE) {
+            int a = event.findPointerIndex(pinchA), b = event.findPointerIndex(pinchB);
+            if (a < 0 || b < 0) {
+                cancelInput();
+                return true;
+            }
+            float next = Math.max(1, Math.min(16, startZoom * span(event, a, b) / startSpan));
+            float x = (event.getX(a) + event.getX(b) - getWidth()) * .5f;
+            float y = (event.getY(a) + event.getY(b) - getHeight()) * .5f;
+            setViewport(next, anchorX - x / (paper.width() * next / zoom),
+                anchorY - y / (paper.height() * next / zoom));
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            int id = event.getPointerId(index);
+            if (id == pinchA || id == pinchB) {
+                pinchA = -1;
+                viewportChanged.run();
+            }
+        }
+        return true;
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -72,6 +152,20 @@ final class InkView extends View {
             dirty = false;
         }
         canvas.drawBitmap(bitmap, null, paper, paint);
+        if (dragging != null) {
+            canvas.save();
+            canvas.clipRect(paper);
+            canvas.translate(paper.left, paper.top);
+            canvas.scale(paper.width() / bitmap.getWidth(), paper.height() / bitmap.getHeight());
+            switch (dragging) {
+                case LINE -> canvas.drawLine(x0, y0, x1, y1, outline);
+                case RECTANGLE -> canvas.drawRect(Math.min(x0, x1), Math.min(y0, y1),
+                    Math.max(x0, x1), Math.max(y0, y1), outline);
+                case ELLIPSE -> canvas.drawOval(Math.min(x0, x1), Math.min(y0, y1),
+                    Math.max(x0, x1), Math.max(y0, y1), outline);
+            }
+            canvas.restore();
+        }
         if (hovering) {
             float unit = cursor.getStrokeWidth();
             if (engine.tool == InkEngine.Tool.FILL && !erasing) {
@@ -91,13 +185,30 @@ final class InkView extends View {
         postInvalidateOnAnimation();
     }
 
+    boolean pinching() { return pinchA >= 0; }
+
     boolean hasInput() {
-        return pointer != MotionEvent.INVALID_POINTER_ID;
+        return pointer != MotionEvent.INVALID_POINTER_ID || pinching();
     }
 
     boolean finishInput() {
+        if (pinchA >= 0) return false;
         pendingFill = false;
         pointer = MotionEvent.INVALID_POINTER_ID;
+        if (dragging != null) {
+            InkEngine.Shape shape = dragging;
+            dragging = null;
+            invalidate();
+            if (x0 == x1 && y0 == y1) return true;
+            try {
+                engine.addShape(shape.ordinal(), x0, y0, x1, y1);
+                historyChanged.accept(true);
+                return true;
+            } catch (IOException error) {
+                Toast.makeText(getContext(), error.getMessage(), Toast.LENGTH_LONG).show();
+                return false;
+            }
+        }
         if (!drawing) return true;
         drawing = false;
         boolean committed = engine.end();
@@ -111,7 +222,12 @@ final class InkView extends View {
     }
 
     void cancelInput() {
+        pinchA = -1;
         pendingFill = false;
+        if (dragging != null) {
+            dragging = null;
+            invalidate();
+        }
         if (drawing) {
             engine.cancel();
             drawing = false;
@@ -147,9 +263,9 @@ final class InkView extends View {
     }
 
     private void sample(float px, float py, float pressure) {
-        if (leftPaper || pendingFill || pressure <= 0) return;
+        if (leftPaper || pendingFill || (pressure <= 0 && dragging == null)) return;
         // Clamping off-page motion would drag the eraser along the edge.
-        if (!paper.contains(px, py)) {
+        if (dragging == null && !paper.contains(px, py)) {
             leftPaper = true;
             return;
         }
@@ -157,6 +273,19 @@ final class InkView extends View {
             (px - paper.left) * bitmap.getWidth() / paper.width()));
         float y = Math.max(0, Math.min(bitmap.getHeight() - 1,
             (py - paper.top) * bitmap.getHeight() / paper.height()));
+        if (!erasing && engine.shape != null) {
+            if (dragging == null) {
+                dragging = engine.shape;
+                x0 = x;
+                y0 = y;
+                outline.setStrokeWidth(engine.brushSize());
+                outline.setColor(0xff000000 | engine.brushColor());
+            }
+            x1 = x;
+            y1 = y;
+            invalidate();
+            return;
+        }
         if (drawing) {
             engine.push(x, y, pressure);
         } else {
@@ -192,13 +321,14 @@ final class InkView extends View {
             cancelInput();
             return true;
         }
+        if (action == MotionEvent.ACTION_DOWN) cancelInput();
+        if (navigate(event, action, index)) return true;
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             int tool = event.getToolType(index);
             if (tool == MotionEvent.TOOL_TYPE_MOUSE && !event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) {
                 return true;
             }
             boolean stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
-            if (action == MotionEvent.ACTION_DOWN) cancelInput();
             if (!paper.contains(event.getX(index), event.getY(index))) return true;
             // A palm may arrive before the pen. It must not take over a pen stroke.
             if (pointer != MotionEvent.INVALID_POINTER_ID && (pen || !stylus)) return true;

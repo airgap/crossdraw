@@ -15,6 +15,8 @@ final class InkEngine implements AutoCloseable {
     private long handle;
     private long recovery;
     enum Tool { INK, PAINT, FILL }
+    enum Shape { LINE, RECTANGLE, ELLIPSE }
+    Shape shape;
     Tool tool = Tool.INK;
     int paintLayer = -1;
     float softness;
@@ -49,10 +51,18 @@ final class InkEngine implements AutoCloseable {
     native void redo();
     native boolean canUndo();
     native boolean canRedo();
+    native String documentId();
     native int width();
     native int height();
     native int layerCount();
     native boolean isRaster(int index);
+    native void addShape(int kind, float x0, float y0, float x1, float y1) throws IOException;
+    native void addBezier(float x0, float y0, float x1, float y1, float x2, float y2,
+                          float x3, float y3) throws IOException;
+    native void renameLayer(int index, String name) throws IOException;
+    native int duplicateLayer(int index) throws IOException;
+    native void moveRegion(int index, int x, int y, int width, int height, int dx, int dy) throws IOException;
+    native void clearRegion(int index, int x, int y, int width, int height) throws IOException;
     native int pastePng(byte[] bytes) throws IOException;
     native int adjustmentCount(int index);
     native void addAdjustment(int index, int kind, int value, int contrast) throws IOException;

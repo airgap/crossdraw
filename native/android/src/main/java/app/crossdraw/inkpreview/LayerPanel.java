@@ -5,6 +5,9 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.ScrollView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
@@ -24,7 +27,7 @@ final class LayerPanel {
     private final InkEngine engine;
     private final InkView surface;
     private final Runnable changed;
-    private final Button toggle, up, down, visibility, delete, style, effects, addPaint;
+    private final Button toggle, up, down, visibility, delete, style, effects, addPaint, more;
     private final TextView heading;
     private final ListView list;
     private final LinearLayout panel;
@@ -108,6 +111,9 @@ final class LayerPanel {
         panel.addView(order);
         up = action(order, activity.getString(R.string.up));
         down = action(order, activity.getString(R.string.down));
+        more = action(order, activity.getString(R.string.more));
+        more.setId(R.id.more);
+        more.setContentDescription(activity.getString(R.string.layer_actions));
         LinearLayout actions = new LinearLayout(activity);
         panel.addView(actions);
         visibility = action(actions, activity.getString(R.string.hide));
@@ -185,6 +191,7 @@ final class LayerPanel {
         }
         style.setEnabled(active);
         effects.setEnabled(active);
+        more.setEnabled(active);
         if (active) list.setItemChecked(engine.layerCount() - 1 - index, true);
         else list.clearChoices();
         up.setEnabled(active && index < engine.layerCount() - 1);
@@ -268,6 +275,109 @@ final class LayerPanel {
         }
     }
 
+    private void layerActions() {
+        boolean raster = engine.paintLayer >= 0 && engine.layerVisible(index);
+        String[] choices = raster
+            ? new String[]{activity.getString(R.string.rename), activity.getString(R.string.duplicate),
+                activity.getString(R.string.move_region), activity.getString(R.string.clear_region)}
+            : new String[]{activity.getString(R.string.rename), activity.getString(R.string.duplicate)};
+        String layer = selected;
+        new AlertDialog.Builder(activity).setTitle(R.string.layer_actions)
+            .setNegativeButton(R.string.cancel, null)
+            .setItems(choices, (dialog, action) -> {
+                if (surface.hasInput() || !layer.equals(selected)) return;
+                if (action == 0) renameDialog(layer);
+                else if (action == 1) {
+                    try {
+                        selected = engine.layerId(engine.duplicateLayer(index));
+                        changed.run();
+                    } catch (IOException error) {
+                        Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                } else regionDialog(layer, action == 2);
+            }).show();
+    }
+
+    private void renameDialog(String layer) {
+        EditText name = new EditText(activity);
+        name.setId(R.id.layer_name);
+        name.setSingleLine(true);
+        name.setContentDescription(activity.getString(R.string.rename));
+        name.setText(engine.layerName(index));
+        name.setSelectAllOnFocus(true);
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(R.string.rename)
+            .setView(name).setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.apply, null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (surface.hasInput() || !layer.equals(selected)) return;
+            try {
+                long revision = engine.revision();
+                engine.renameLayer(index, name.getText().toString());
+                if (engine.revision() != revision) changed.run();
+                dialog.dismiss();
+            } catch (IOException error) {
+                name.setError(error.getMessage());
+            }
+        });
+    }
+
+    private void regionDialog(String layer, boolean move) {
+        int[] labels = {R.string.region_x, R.string.region_y, R.string.region_width,
+            R.string.region_height, R.string.region_dx, R.string.region_dy};
+        int[] ids = {R.id.region_x, R.id.region_y, R.id.region_width, R.id.region_height,
+            R.id.region_dx, R.id.region_dy};
+        EditText[] fields = new EditText[move ? 6 : 4];
+        LinearLayout form = new LinearLayout(activity);
+        form.setOrientation(LinearLayout.VERTICAL);
+        TextView bounds = new TextView(activity);
+        bounds.setText(activity.getString(R.string.region_bounds, engine.width(), engine.height()));
+        form.addView(bounds);
+        for (int i = 0; i < fields.length; i++) {
+            LinearLayout row = new LinearLayout(activity);
+            TextView label = new TextView(activity);
+            label.setText(labels[i]);
+            label.setLabelFor(ids[i]);
+            row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            EditText field = new EditText(activity);
+            field.setId(ids[i]);
+            field.setInputType(InputType.TYPE_CLASS_NUMBER | (i >= 4 ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0));
+            field.setSelectAllOnFocus(true);
+            if (i != 2 && i != 3) field.setText(String.valueOf(0));
+            row.addView(field, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            fields[i] = field;
+            form.addView(row);
+        }
+        ScrollView scroll = new ScrollView(activity);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+            .setTitle(move ? R.string.move_region : R.string.clear_region)
+            .setView(scroll).setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.apply, null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (surface.hasInput() || !layer.equals(selected)) return;
+            int[] values = new int[fields.length];
+            for (int i = 0; i < fields.length; i++) {
+                try {
+                    values[i] = Integer.parseInt(fields[i].getText().toString());
+                } catch (NumberFormatException error) {
+                    fields[i].setError(activity.getString(R.string.integer_required));
+                    fields[i].requestFocus();
+                    return;
+                }
+            }
+            int x = values[0], y = values[1], width = values[2], height = values[3];
+            try {
+                long revision = engine.revision();
+                if (move) engine.moveRegion(index, x, y, width, height, values[4], values[5]);
+                else engine.clearRegion(index, x, y, width, height);
+                if (engine.revision() != revision) changed.run();
+                dialog.dismiss();
+            } catch (IOException error) {
+                Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     void addRaster() {
         edit(addPaint);
     }
@@ -276,6 +386,10 @@ final class LayerPanel {
         if (surface.hasInput()) return;
         boolean focused = button.hasFocus();
         try {
+            if (button == more) {
+                layerActions();
+                return;
+            }
             if (button == effects) {
                 effectsDialog();
                 return;
