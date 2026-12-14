@@ -4,6 +4,7 @@ import { openContentAwareScale } from '@/ui/content-aware-scale'
 import { v4 as presetId } from 'uuid'
 import { PaintControls } from '@/ui/paint-controls'
 import { InkControls } from '@/ui/ink-controls'
+import { BrushNameDialog } from '@/ui/brush-name-dialog'
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
@@ -579,23 +580,26 @@ function BrushOptions() {
     setBrushSettings(patch)
     refreshPaintOptions()
   }, [])
+  const [naming, setNaming] = useState(false)
 
   return (
     <>
       <BrushPresetPicker />
       <div style={{ ...groupStyle, flexShrink: 0 }}>
-        <button
-          style={smallInputStyle}
-          onClick={() => {
-            const name = window.prompt(tr('Name this brush'))?.trim()
-            if (!name) return
-            const id = presetId()
-            savePreset({ id, name, category: 'custom', settings: { ...getBrushSettings(), ...getScatterSettings() } })
-            chooseBrush(id)
-          }}
-        >
+        <button style={smallInputStyle} aria-haspopup="dialog" onClick={() => setNaming(true)}>
           {tr('Save brush')}
         </button>
+        {naming && (
+          <BrushNameDialog
+            onCancel={() => setNaming(false)}
+            onSave={(name) => {
+              const id = presetId()
+              savePreset({ id, name, category: 'custom', settings: { ...getBrushSettings(), ...getScatterSettings() } })
+              setNaming(false)
+              chooseBrush(id)
+            }}
+          />
+        )}
         <button style={smallInputStyle} onClick={() => useEditorStore.getState().setActiveTool('smudge')}>
           {tr('Smudge')}
         </button>
