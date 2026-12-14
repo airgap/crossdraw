@@ -1082,3 +1082,37 @@ fn embedded_rgba_is_proofed_after_replacement_and_undo() -> Result<(), String> {
     assert!(proof(&file(&other)).is_err());
     Ok(())
 }
+
+#[test]
+fn sketch_reopens_in_the_drawing_editor_with_editable_pressure() -> Result<(), String> {
+    use crossdraw_engine::illustration::sketch;
+    let source = Drawing::new(96, 64)?.encode()?;
+    let samples = [[10., 20., 0.0], [32., 20., 0.5], [80., 20., 1.]];
+    let marked = sketch(&source, 0, 0x00aa33, 10., &samples)?;
+    let mut hand = Drawing::decode(&source)?;
+    hand.set_brush(0x00aa33, 10.)?;
+    hand.begin(10., 20., 0.);
+    hand.push(32., 20., 0.5);
+    hand.push(80., 20., 1.);
+    assert!(hand.end());
+    let mut reopened = Drawing::decode(&marked)?;
+    assert_eq!(reopened.pixels(), hand.pixels());
+    let png = Image::decode(&render(&marked, 0, &[], &[])?)?;
+    assert_eq!(png.sample(10, 23), Some(&[255, 255, 255, 255][..]));
+    assert_eq!(png.sample(80, 23), Some(&[0, 170, 51, 255][..]));
+    let svg = export_svg(&marked, 0)?;
+    assert!(svg.contains("<path ") && !svg.contains("<image"));
+    reopened.begin_erase(32., 20.);
+    assert!(reopened.end());
+    assert_ne!(reopened.pixels(), hand.pixels());
+    assert!(reopened.undo());
+    assert_eq!(reopened.pixels(), hand.pixels());
+    assert!(reopened.redo());
+    assert_eq!(
+        Drawing::decode(&reopened.encode()?)?.pixels(),
+        reopened.pixels()
+    );
+    assert!(sketch(&source, 1, 0, 1., &samples).is_err());
+    assert!(sketch(&source, 0, 0, 1., &[[1., 1., f32::NAN]]).is_err());
+    Ok(())
+}

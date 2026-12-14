@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inflateSync } from 'node:zlib'
+import { buildVariableStrokeOutline } from '../../src/render/variable-stroke.ts'
 import { encodeDocument, parseDocument } from '../../src/io/file-format.ts'
 
 const glue = process.argv[2]
@@ -133,6 +134,46 @@ const source = encode(design())
 // The browser writes the shared chunk once, whichever layers name it.
 assert.deepEqual(Object.keys(parseDocument(source.slice().buffer).chunks), ['tile'])
 const reference = { pdf: pdf(source, [0, 1, 2]), svg: export_svg(source, 0) }
+
+{
+  const decode = (bytes) => parseDocument(bytes.slice().buffer)
+  const original = decode(source)
+  const cases = [
+    [8, 5, 0.75],
+    [2, 10, 0, 36, 10, 1],
+    [4, 8, 0.25, 16, 8, 0.99, 16, 23, 0.1, 30, 23, 0.5],
+    [7, 12, 0.5, 27, 12, 0.9, 7, 12, 0.5],
+    [2.5, 17.9, 1, 4.8, 14.7, 0.24, 32.5, 18.1, 0.44, 32.5, 18.1, 0],
+  ]
+  for (const points of cases) {
+    const result = wasm.sketch(source, 0, '#ac5a2f', 5, new Float32Array(points))
+    const { document, chunks } = decode(result)
+    const stroke = document.artboards[0].layers.pop()
+    assert.deepEqual(document, original.document)
+    assert.deepEqual(chunks, original.chunks)
+    assert.equal(stroke.type, 'vector')
+    assert.equal(stroke.stroke.color, '#ac5a2f')
+    assert.equal(stroke.stroke.widthProfile.length, stroke.paths[0].segments.length)
+    assert.ok(stroke.stroke.widthProfile.length >= 2)
+    const web = buildVariableStrokeOutline(stroke.paths[0], stroke.stroke)
+    const svg = export_svg(result, 0)
+    const path = /<path d="([^"]+)" fill="#ac5a2f"/.exec(svg)
+    assert.ok(path)
+    const coords = path[1].match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi).map(Number)
+    assert.equal(coords.length, web.length * 2)
+    for (const [i, { x, y }] of web.entries()) {
+      assert.ok(Math.hypot(x - coords[2*i], y - coords[2*i+1]) < 1e-8, 'browser contour vertex ' + i)
+    }
+    assert.notDeepEqual(wasm.proof_artboard(result, 0, blank, blank), wasm.proof_artboard(source, 0, blank, blank))
+    assert.deepEqual(wasm.proof_artboard(result, 1, blank, blank), wasm.proof_artboard(source, 1, blank, blank))
+    parse(pdf(result, [0, 1, 0]))
+  }
+  for (const points of [[], [0, 0], [1, 1, NaN], [1, 1, 2], [-1, 1, 1], [41, 0, 1]]) {
+    assert.throws(() => wasm.sketch(source, 0, '#ac5a2f', 5, new Float32Array(points)))
+  }
+  assert.throws(() => wasm.sketch(source, 0, '#ac5a2f', 5, [1,1,1]))
+  assert.deepEqual(decode(source), original)
+}
 
 // Checks the header, cross-reference table and trailer, then returns object n at index n - 1,
 // each bounded by the next object's offset so binary stream data cannot end it early.

@@ -1222,6 +1222,36 @@ impl Ink {
 }
 
 #[wasm_bindgen]
+pub fn sketch(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    index: &JsValue,
+    color: &JsValue,
+    diameter: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Float32Array")] samples: &JsValue,
+) -> Result<Vec<u8>, String> {
+    let file = file_bytes(file_view(file, "file")?);
+    let points = samples
+        .dyn_ref::<Float32Array>()
+        .ok_or("Expected Float32Array pen samples")?;
+    let len = points.length();
+    if len == 0 || !len.is_multiple_of(3) || len > 32768 * 3 {
+        return Err("Expected 1 to 32768 x, y, pressure triples".into());
+    }
+    let points: Vec<_> = points
+        .to_vec()
+        .chunks_exact(3)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    crossdraw_engine::illustration::sketch(
+        &file,
+        board_index(index)?,
+        hex_color(color)?,
+        number(diameter, "diameter")? as f32,
+        &points,
+    )
+}
+
+#[wasm_bindgen]
 pub fn proof_artboard(
     file: &[u8],
     index: &JsValue,

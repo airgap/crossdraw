@@ -63,7 +63,7 @@ pub fn comic_pdf(
     regular: &[u8],
     bold: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let project = crate::checked::read(crate::crow::payload(bytes)?)?;
+    let project = super::ink::project(bytes, boards)?;
     let doc = &project.document;
     if !doc["metadata"]["iccProfile"].is_null() {
         return Err("Embedded working profiles are unsupported in comic PDFs".into());

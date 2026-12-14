@@ -41,7 +41,7 @@ pub(super) fn write(project: &Project<'_>) -> Result<Vec<u8>, String> {
 }
 
 impl Stroke {
-    fn layer(&self, width: u32, height: u32) -> Value {
+    pub(super) fn layer(&self, width: u32, height: u32) -> Value {
         // Keep decimal web slider values such as 0.3 stable across an f32 round trip.
         let opacity: Value =
             serde_json::from_str(&self.opacity.to_string()).expect("valid layer opacity");

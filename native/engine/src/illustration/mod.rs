@@ -1,9 +1,11 @@
 //! Read-only proof of one static comic artboard from a browser .crow file. It follows the
 //! browser artboard export for a bounded set of layers. Font metrics and antialiasing can differ.
+mod ink;
 pub mod pdf;
 mod svg;
 mod type_draw;
 
+pub use ink::sketch;
 pub use svg::export_svg;
 
 use crate::checked::Chunk;
@@ -51,7 +53,7 @@ type Origin = (f32, f32);
 /// Opaque PNG of artboard `index` at its full size, tagged with the document's sRGB or Display
 /// P3 profile. Pixel values are the document's nominal RGB, as in the browser export.
 pub fn render(bytes: &[u8], index: usize, regular: &[u8], bold: &[u8]) -> Result<Vec<u8>, String> {
-    let project = crate::checked::read(crate::crow::payload(bytes)?)?;
+    let project = ink::project(bytes, &[index])?;
     let doc = &project.document;
     if !doc["metadata"]["iccProfile"].is_null() {
         return Err("Embedded working profiles are unsupported in comic proofs".into());

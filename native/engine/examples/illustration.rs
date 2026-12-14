@@ -1,4 +1,4 @@
-use crossdraw_engine::illustration::{export_svg, pdf::comic_pdf, render};
+use crossdraw_engine::illustration::{export_svg, pdf::comic_pdf, render, sketch};
 use crossdraw_engine::{list_mask_layers, MaskCopy};
 use std::env;
 use std::ffi::OsStr;
@@ -8,6 +8,7 @@ use std::path::Path;
 
 const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png \
     | illustration pdf PROJECT.crow PAGE[,PAGE...] REGULAR.ttf BOLD.ttf NEW.pdf \
+    | illustration sketch PROJECT.crow PAGE RRGGBB DIAMETER SAMPLES.json NEW.crow \
     | illustration svg PROJECT.crow PAGE NEW.svg \
     | illustration upgrade PROJECT.crow NEW.crow \
     | illustration masks PROJECT.crow \
@@ -101,6 +102,28 @@ fn main() -> Result<(), String> {
                 &read(bold.as_ref())?,
             )?;
             write_new(out.as_ref(), &pdf)
+        }
+        [cmd, input, page, color, width, samples, out] if cmd == "sketch" => {
+            let hex = color
+                .to_str()
+                .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or(USAGE)?;
+            let rgb = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+            let diameter = width
+                .to_str()
+                .ok_or(USAGE)?
+                .parse::<f32>()
+                .map_err(|e| e.to_string())?;
+            let samples: Vec<[f32; 3]> = serde_json::from_slice(&read(samples.as_ref())?)
+                .map_err(|e| format!("Expected an array of [x, y, pressure] samples: {e}"))?;
+            let copy = sketch(
+                &read(input.as_ref())?,
+                one_based(page, "Page")?,
+                rgb,
+                diameter,
+                &samples,
+            )?;
+            write_new(out.as_ref(), &copy)
         }
         [cmd, input, page, out] if cmd == "svg" => {
             let svg = export_svg(&read(input.as_ref())?, one_based(page, "Page")?)?;

@@ -17,7 +17,7 @@ type Origin = (f64, f64);
 /// SVG text for artboard `index`. Layers keep their stacking, groups, translations, path
 /// segments and solid styles; opacity and masks composite as in the browser's export.
 pub fn export_svg(bytes: &[u8], index: usize) -> Result<String, String> {
-    let project = crate::checked::read(crate::crow::payload(bytes)?)?;
+    let project = super::ink::project(bytes, &[index])?;
     let doc = &project.document;
     if !doc["metadata"]["iccProfile"].is_null() {
         return Err("Embedded working profiles are unsupported in SVG export".into());
