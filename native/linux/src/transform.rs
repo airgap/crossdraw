@@ -13,6 +13,7 @@ pub(super) enum Mode {
     Layer,
     Style,
     Preferences,
+    Workspace,
     Shape,
     Area,
     Lasso,
@@ -138,6 +139,9 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
         }
         if mode == Mode::Lasso {
             return vec![super::lasso::controls(editor.clone())];
+        }
+        if mode == Mode::Workspace {
+            return vec![super::workspace::controls(editor.clone())];
         }
         if mode == Mode::Preferences {
             return vec![super::preferences::controls(editor.clone())];

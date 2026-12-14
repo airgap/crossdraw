@@ -16,6 +16,7 @@ mod raster;
 mod tablet;
 mod transform;
 mod viewport;
+mod workspace;
 
 use std::{
     cell::{Cell, RefCell},
@@ -47,6 +48,7 @@ const MIN_WINDOW: Size = Size { w: 624., h: 352. };
 #[derive(Clone, Copy, PartialEq)]
 enum Input {
     Pan,
+    Pinch,
     Pointer,
     Pen(u32),
     Eraser(u32),
@@ -112,6 +114,7 @@ struct Editor {
     geometry: geometry::Geometry,
     lasso: lasso::Lasso,
     viewport: viewport::Viewport,
+    workspace: workspace::Workspace,
     tools: Signal<Option<transform::Mode>>,
     frame_duration: Signal<String>,
     adjustments: adjustments::Settings,
@@ -182,6 +185,7 @@ impl Editor {
             geometry: geometry::Geometry::new(),
             lasso: lasso::Lasso::new(),
             viewport: viewport::Viewport::new(dir),
+            workspace: workspace::Workspace::new(dir),
             tools: signal(None),
             frame_duration: signal("100".into()),
             adjustments: adjustments::Settings::new(),
@@ -355,8 +359,12 @@ impl Editor {
             return;
         }
         self.owner.set(None);
-        if source == Input::Pan {
-            self.viewport.finish(cancel);
+        if matches!(source, Input::Pan | Input::Pinch) {
+            if source == Input::Pinch {
+                self.viewport.finish_pinch(cancel);
+            } else {
+                self.viewport.finish(cancel);
+            }
             self.sync_view();
             if !cancel {
                 self.remember_view();
@@ -691,17 +699,30 @@ impl Widget for Paper {
             );
         }
     }
+    fn geometry_changed(&mut self, rectangle: Option<Rect>) {
+        // Tablet coordinates are surface-relative even before the next pointer event.
+        if let Some(position) = rectangle {
+            self.0.origin.set(Point {
+                x: position.x,
+                y: position.y,
+            });
+        }
+    }
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) {
-        let position = cx.widget_rect();
-        self.0.origin.set(Point {
-            x: position.x,
-            y: position.y,
-        });
         match *event {
             Event::FocusIn => {
                 self.1.set(true);
                 self.0.clipboard.handle.get_or_init(|| cx.clipboard());
             }
+            Event::PinchBegin { pos, fingers: 2 } => {
+                if self.0.begin_pinch(pos) {
+                    cx.request_focus();
+                }
+            }
+            Event::PinchUpdate { delta, scale, .. } if self.0.owner.get() == Some(Input::Pinch) => {
+                self.0.pinch(delta, scale)
+            }
+            Event::PinchEnd { cancelled } => self.0.finish(Input::Pinch, cancelled),
             Event::Scroll { pos, delta, .. } if delta.y != 0. => self
                 .0
                 .zoom(2f32.powf((-delta.y / 120.).clamp(-4., 4.)), Some(pos)),
@@ -759,6 +780,7 @@ impl Widget for Paper {
                 self.0.paint.hover.set(None);
                 self.0.finish(Input::Pointer, true);
                 self.0.finish(Input::Pan, true);
+                self.0.finish(Input::Pinch, true);
                 cx.release_pointer();
             }
             Event::FocusOut => {
@@ -859,7 +881,7 @@ impl Widget for Shortcuts {
                 && !self.editor.busy.peek()
                 && matches!(
                     self.editor.tools.peek(),
-                    Some(transform::Mode::Frames(Some(_)))
+                    Some(transform::Mode::Frames(Some(_)) | transform::Mode::Workspace)
                 )
             {
                 self.editor.tools.set(None);
@@ -1032,7 +1054,7 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
             .into_element()
             .style(|s| {
                 s.size.width = taffy::Dimension::length(115.);
-                s.min_size.width = taffy::LengthPercentageAuto::length(80.);
+                s.min_size.width = taffy::LengthPercentageAuto::length(54.);
             }),
         label(Prop::compute(move || {
             format!("{} px", diameter.get().round() as u32)
@@ -1049,6 +1071,7 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
         history_button(editor, true),
     ))
     .style(toolbar_style)
+    .style(|s| s.gap.width = taffy::LengthPercentage::percent(8. / 1024.))
 }
 
 fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 'static) -> Element {
@@ -1095,6 +1118,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
     let trigger = open.clone();
     let rename = editor.clone();
     let duplicate = editor.clone();
+    let docking = editor.clone();
     let presets = editor.tools.clone();
     let shapes = editor.clone();
     let area = editor.clone();
@@ -1235,6 +1259,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                     MenuItem::new(tr!("Edit lettering in copy…"), lettering),
                     MenuItem::new(tr!("Edit mask in copy…"), file_button(FileAction::OpenMask)),
                     MenuItem::new(tr!("Polygon lasso"), move || lasso.start_lasso()),
+                    MenuItem::new(tr!("Workspace"), move || docking.open_workspace()),
                 ],
             ),
         )),
@@ -1310,25 +1335,39 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
         .autofocus()
         .focus_when(editor.focus_paper.clone())
         .style(|s| s.flex_grow = 1.);
-    let workspace = row((paper, layers::panel(editor.clone()))).style(|s| {
+    let layout = editor.workspace.layout.clone();
+    let panels = row((paper, layers::panel(editor.clone()))).style(move |s| {
         s.flex_grow = 1.;
-        s.min_size.height = taffy::LengthPercentageAuto::length(0.);
+        s.min_size = taffy::Size::length(0.);
+        if layout.get().layers_left {
+            s.flex_direction = taffy::FlexDirection::RowReverse;
+        }
+    });
+    let layout = editor.workspace.layout.clone();
+    let workspace = row((panels, workspace::rail(editor.clone()))).style(move |s| {
+        s.flex_grow = 1.;
+        s.min_size = taffy::Size::length(0.);
+        if layout.get().rail == workspace::Rail::Left {
+            s.flex_direction = taffy::FlexDirection::RowReverse;
+        }
     });
     let raster = raster::controls(editor.clone());
     let transforms = transform::controls(editor.clone(), choose.clone());
-    column((
-        workspace,
-        raster,
-        transforms,
-        brush,
-        toolbar,
-        Spoken(status),
-    ))
-    .style(|s| {
+    let layout = editor.workspace.layout.clone();
+    let bars = column((raster, transforms, brush, toolbar)).style(|s| s.flex_shrink = 0.);
+    let body = column((workspace, bars)).style(move |s| {
         s.flex_grow = 1.;
         s.min_size = taffy::Size::length(0.);
-    })
-    .into_element()
+        if layout.get().tools_top {
+            s.flex_direction = taffy::FlexDirection::ColumnReverse;
+        }
+    });
+    column((body, Spoken(status)))
+        .style(|s| {
+            s.flex_grow = 1.;
+            s.min_size = taffy::Size::length(0.);
+        })
+        .into_element()
 }
 
 fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {

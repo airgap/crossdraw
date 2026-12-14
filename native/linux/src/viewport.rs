@@ -34,11 +34,19 @@ struct Saved {
     layers: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Pinch {
+    at: Point,
+    doc: Point,
+    prior: View,
+}
+
 pub(super) struct Viewport {
     path: PathBuf,
     pub current: Signal<View>,
     size: Cell<Size>,
     drag: Cell<Option<(Point, View)>>,
+    pinch: Cell<Option<Pinch>>,
 }
 
 impl Viewport {
@@ -48,6 +56,7 @@ impl Viewport {
             current: signal(FIT),
             size: Cell::default(),
             drag: Cell::default(),
+            pinch: Cell::default(),
         }
     }
 
@@ -114,6 +123,13 @@ impl Viewport {
 
     pub fn finish(&self, cancel: bool) {
         let (_, prior) = self.drag.take().expect("active pan");
+        if cancel {
+            self.current.set(prior);
+        }
+    }
+
+    pub fn finish_pinch(&self, cancel: bool) {
+        let Pinch { prior, .. } = self.pinch.take().expect("active pinch");
         if cancel {
             self.current.set(prior);
         }
@@ -230,6 +246,72 @@ impl Editor {
         });
         self.sync_view();
     }
+
+    pub fn begin_pinch(&self, pos: Point) -> bool {
+        let r = self.paper.get();
+        if self.busy.peek()
+            || self.owner.get().is_some()
+            || !(pos.x.is_finite() && pos.y.is_finite())
+            || r.w <= 0.
+            || r.h <= 0.
+            || !self.viewport.contains(pos)
+        {
+            return false;
+        }
+        let prior = self.viewport.current.peek();
+        // The document point under the fingers is fixed at begin so later updates cannot drift.
+        self.viewport.pinch.set(Some(Pinch {
+            at: pos,
+            doc: Point {
+                x: (pos.x - r.x) / r.w,
+                y: (pos.y - r.y) / r.h,
+            },
+            prior,
+        }));
+        self.owner.set(Some(Input::Pinch));
+        self.paint.hover.set(None);
+        self.refresh();
+        true
+    }
+
+    pub fn pinch(&self, delta: Point, scale: f64) {
+        let Some(p) = self.viewport.pinch.get() else {
+            return;
+        };
+        let at = Point {
+            x: p.at.x + delta.x,
+            y: p.at.y + delta.y,
+        };
+        let r = self.paper.get();
+        if self.busy.peek()
+            || !(scale.is_finite() && scale > 0.)
+            || !(at.x.is_finite() && at.y.is_finite())
+            || r.w <= 0.
+            || r.h <= 0.
+        {
+            return;
+        }
+        // Scaling from the zoom at begin keeps rounding from compounding across updates.
+        let zoom = (p.prior.zoom * scale as f32).clamp(1., 16.);
+        // The live paper gives the span so a resize during the gesture keeps the anchor true.
+        let now = self.viewport.current.peek().zoom;
+        let size = self.viewport.size.get();
+        let center = |frame: f32, at: f32, doc: f32, span: f32| {
+            let c = (frame / 2. - at) / (span * zoom / now) + doc;
+            (!c.is_nan()).then(|| c.clamp(0., 1.))
+        };
+        let (Some(x), Some(y)) = (
+            center(size.w, at.x, p.doc.x, r.w),
+            center(size.h, at.y, p.doc.y, r.h),
+        ) else {
+            return;
+        };
+        self.viewport.pinch.set(Some(Pinch { at, ..p }));
+        self.viewport
+            .current
+            .set(if zoom == 1. { FIT } else { View { zoom, x, y } });
+        self.sync_view();
+    }
 }
 
 #[cfg(test)]
@@ -239,17 +321,26 @@ mod tests {
     use gravitas_ui::{event::MouseButton, testing::Harness};
     use std::rc::Rc;
 
+    fn harness(e: &Rc<Editor>) -> Harness {
+        let e = e.clone();
+        Harness::new(Size { w: 800., h: 590. }, 1., move || {
+            view(e, Rc::new(|_| panic!("unexpected chooser")), || {
+                panic!("unexpected quit")
+            })
+        })
+    }
+
+    fn fraction(r: Rect, p: Point) -> Point {
+        Point {
+            x: (p.x - r.x) / r.w,
+            y: (p.y - r.y) / r.h,
+        }
+    }
+
     #[test]
     fn wheel_anchor_pan_ink_and_recovery_use_document_coordinates() {
         let (dir, e) = test_editor(Drawing::new(128, 96).unwrap());
-        let mut h = Harness::new(Size { w: 800., h: 590. }, 1., {
-            let e = e.clone();
-            move || {
-                view(e, Rc::new(|_| panic!("unexpected chooser")), || {
-                    panic!("unexpected quit")
-                })
-            }
-        });
+        let mut h = harness(&e);
         h.frame();
         let fit = e.paper.get();
         let at = Point {
@@ -293,5 +384,120 @@ mod tests {
         e.chosen(FileAction::Open, Ok(Some(path)));
         assert!(e.viewport.current.peek() == FIT);
         assert!(!e.dirty.get());
+    }
+
+    #[test]
+    fn pinch_zooms_about_the_fingers_and_cancel_restores_exactly() {
+        let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+        let mut h = harness(&e);
+        h.frame();
+        let fit = e.paper.get();
+        let at = Point {
+            x: fit.x + fit.w * 0.25,
+            y: fit.y + fit.h * 0.4,
+        };
+        let revision = e.drawing.borrow().revision();
+        h.pinch(at, 3., Point { x: 0., y: 0. }, false);
+        h.frame();
+        let zoomed = e.paper.get();
+        let kept = e.viewport.current.peek();
+        assert!(kept.zoom == 3. && (zoomed.w / fit.w - 3.).abs() < 0.001);
+        let f = fraction(zoomed, at);
+        assert!((f.x - 0.25).abs() < 0.001 && (f.y - 0.4).abs() < 0.001);
+        assert!(e.owner.get().is_none());
+        h.pinch(at, 2., Point { x: 30., y: -20. }, true);
+        h.frame();
+        assert!(e.viewport.current.peek() == kept);
+        let back = e.paper.get();
+        assert!(back.x == zoomed.x && back.y == zoomed.y && back.w == zoomed.w);
+        assert!(e.owner.get().is_none());
+        assert_eq!(e.drawing.borrow().revision(), revision);
+    }
+
+    #[test]
+    fn pinch_is_refused_during_a_stroke_or_while_busy() {
+        let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+        let mut h = harness(&e);
+        h.frame();
+        let fit = e.paper.get();
+        let at = Point {
+            x: fit.x + fit.w * 0.5,
+            y: fit.y + fit.h * 0.5,
+        };
+        h.pointer_move(at);
+        h.pointer_button(MouseButton::Left, true);
+        assert!(e.owner.get() == Some(Input::Pointer));
+        h.pinch(at, 4., Point { x: 12., y: 9. }, false);
+        h.frame();
+        assert!(e.viewport.current.peek() == FIT);
+        assert!(e.owner.get() == Some(Input::Pointer));
+        assert!(!e.begin_pinch(at));
+        h.pointer_button(MouseButton::Left, false);
+        assert!(e.owner.get().is_none());
+        e.busy.set(true);
+        assert!(!e.begin_pinch(at));
+        e.pinch(Point { x: 0., y: 0. }, 4.);
+        e.busy.set(false);
+        assert!(e.viewport.current.peek() == FIT && e.owner.get().is_none());
+        assert!(e.begin_pinch(at));
+        e.busy.set(true);
+        e.pinch(Point::default(), 4.);
+        e.finish(Input::Pinch, false);
+        assert!(e.viewport.current.peek() == FIT && e.owner.get().is_none());
+    }
+
+    #[test]
+    fn pinch_updates_keep_the_document_point_under_the_moving_fingers() {
+        let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+        let mut h = harness(&e);
+        h.frame();
+        let fit = e.paper.get();
+        let at = Point {
+            x: fit.x + fit.w * 0.25,
+            y: fit.y + fit.h * 0.4,
+        };
+        let anchored = |p: Point| {
+            let f = fraction(e.paper.get(), p);
+            (f.x - 0.25).abs() < 0.001 && (f.y - 0.4).abs() < 0.001
+        };
+        assert!(e.begin_pinch(at));
+        let mut moved = at;
+        for (dx, dy, scale) in [(0., 0., 2.), (10., -6., 3.), (-4., 2., 4.)] {
+            e.pinch(Point { x: dx, y: dy }, scale);
+            moved = Point {
+                x: moved.x + dx,
+                y: moved.y + dy,
+            };
+            assert!(anchored(moved));
+        }
+        assert!((e.paper.get().w / fit.w - 4.).abs() < 0.001);
+        let before = e.viewport.current.peek();
+        e.pinch(Point { x: f32::NAN, y: 0. }, 2.);
+        e.pinch(
+            Point {
+                x: 0.,
+                y: f32::INFINITY,
+            },
+            2.,
+        );
+        for scale in [f64::NAN, f64::INFINITY, 0., -2.] {
+            e.pinch(Point { x: 0., y: 0. }, scale);
+        }
+        assert!(e.viewport.current.peek() == before && anchored(moved));
+        e.pinch(Point { x: 0., y: 0. }, 1e9);
+        assert!(e.viewport.current.peek().zoom == 16. && anchored(moved));
+        e.pinch(Point { x: 0., y: 0. }, 1e-9);
+        assert!(e.viewport.current.peek() == FIT);
+        e.pinch(Point { x: 5., y: 3. }, 4.);
+        moved = Point {
+            x: moved.x + 5.,
+            y: moved.y + 3.,
+        };
+        assert!(anchored(moved));
+        let committed = e.viewport.current.peek();
+        e.finish(Input::Pinch, false);
+        h.frame();
+        assert!(e.owner.get().is_none());
+        assert!(e.viewport.current.peek() == committed && anchored(moved));
     }
 }

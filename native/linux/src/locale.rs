@@ -96,6 +96,25 @@ macro_rules! translated {
 }
 
 macro_rules! es {
+    ("Workspace") => {"Espacio de trabajo"};
+    ("Workspace saved") => {"Diseño guardado"};
+    ("Layers left") => {"Capas a la izq."};
+    ("Layers right") => {"Capas a la der."};
+    ("Tools top") => {"Barra arriba"};
+    ("Tools bottom") => {"Barra abajo"};
+    ("Rail off") => {"Sin riel"};
+    ("Rail left") => {"Riel izq."};
+    ("Rail right") => {"Riel der."};
+    ("Reset layout") => {"Restablecer"};
+    ("Switch the side of the Layers panel") => {"Cambiar de lado el panel de capas"};
+    ("Switch the toolbar between top and bottom") => {"Mover la barra de herramientas arriba o abajo"};
+    ("Cycle the thumb rail through left, right and off") => {"Poner el riel a la izquierda, a la derecha u ocultarlo"};
+    ("Size +") => {"Grosor +"};
+    ("Size −") => {"Grosor −"};
+    ("Zoom +") => {"Zoom +"};
+    ("Zoom −") => {"Zoom −"};
+    ("Fit view") => {"Ajustar"};
+    ("Thumb rail") => {"Riel lateral"};
     ("+ Paint") => {"+ Pintura"};
     ("1 point") => {"1 punto"};
     ("90° left") => {"90° izquierda"};
@@ -218,7 +237,7 @@ macro_rules! es {
     ("Enter whole pixel vertex coordinates") => {"Introduce coordenadas de vértice en píxeles enteros"};
     ("Erase pixels on a paint layer or whole strokes in vector mode (E)") => {"Borrar píxeles en una capa de pintura o trazos enteros en modo vectorial (E)"};
     ("Erase whole strokes") => {"Borrar trazos completos"};
-    ("Eraser") => {"Borrador"};
+    ("Eraser") => {"Goma"};
     ("Expand") => {"Expandir"};
     ("Export") => {"Exportar"};
     ("Export APNG…") => {"Exportar APNG…"};
@@ -418,7 +437,7 @@ macro_rules! es {
     ("Show") => {"Mostrar"};
     ("Show a paint layer or create one with + Paint") => {"Muestra una capa de pintura o crea una con + Pintura"};
     ("Show or hide layers (L)") => {"Mostrar u ocultar capas (L)"};
-    ("Size") => {"Tamaño"};
+    ("Size") => {"Grosor"};
     ("Smudge") => {"Difuminar"};
     ("Smudge strength") => {"Intensidad de difuminado"};
     ("Softness") => {"Suavidad"};
@@ -547,6 +566,7 @@ mod tests {
         for name in [
             "Guardar copia…",
             "Deshacer",
+            "Rehacer",
             "Herramientas",
             "Color hexadecimal de tinta",
         ] {
