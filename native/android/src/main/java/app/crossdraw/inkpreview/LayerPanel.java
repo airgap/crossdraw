@@ -24,7 +24,7 @@ final class LayerPanel {
     private final InkEngine engine;
     private final InkView surface;
     private final Runnable changed;
-    private final Button toggle, up, down, visibility, delete, style, addPaint;
+    private final Button toggle, up, down, visibility, delete, style, effects, addPaint;
     private final TextView heading;
     private final ListView list;
     private final LinearLayout panel;
@@ -102,6 +102,8 @@ final class LayerPanel {
         panel.addView(tools);
         addPaint = action(tools, activity.getString(R.string.add_paint));
         style = action(tools, activity.getString(R.string.style));
+        effects = action(tools, activity.getString(R.string.effects));
+        effects.setId(R.id.effects);
         LinearLayout order = new LinearLayout(activity);
         panel.addView(order);
         up = action(order, activity.getString(R.string.up));
@@ -182,6 +184,7 @@ final class LayerPanel {
             activity.setTool(engine.paintLayer >= 0 ? InkEngine.Tool.PAINT : InkEngine.Tool.INK);
         }
         style.setEnabled(active);
+        effects.setEnabled(active);
         if (active) list.setItemChecked(engine.layerCount() - 1 - index, true);
         else list.clearChoices();
         up.setEnabled(active && index < engine.layerCount() - 1);
@@ -220,6 +223,51 @@ final class LayerPanel {
             }).show();
     }
 
+    private void effectsDialog() {
+        String layer = selected;
+        int count = engine.adjustmentCount(index);
+        String[] names = { activity.getString(R.string.invert), activity.getString(R.string.desaturate),
+            activity.getString(R.string.threshold), activity.getString(R.string.posterize),
+            activity.getString(R.string.brightness_contrast) };
+        AlertDialog.Builder dialog = new AlertDialog.Builder(activity)
+            .setTitle(activity.getString(R.string.adjustment_count, count))
+            .setNegativeButton(R.string.cancel, null)
+            .setItems(names, (choice, kind) -> {
+                if (kind < 2) {
+                    applyEffect(layer, kind, 0, 0);
+                    return;
+                }
+                LinearLayout form = new LinearLayout(activity);
+                form.setOrientation(LinearLayout.VERTICAL);
+                SeekBar amount = switch (kind) {
+                    case 2 -> activity.slider(form, names[kind], 0, 255, 128, R.string.amount);
+                    case 3 -> activity.slider(form, activity.getString(R.string.levels), 2, 256, 4, R.string.amount);
+                    case 4 -> activity.slider(form, activity.getString(R.string.brightness), -100, 100, 0, R.string.amount);
+                    default -> throw new IllegalArgumentException("Unknown adjustment");
+                };
+                SeekBar contrast = kind == 4
+                    ? activity.slider(form, activity.getString(R.string.contrast), -100, 100, 0, R.string.amount) : null;
+                new AlertDialog.Builder(activity).setTitle(names[kind]).setView(form)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.apply, (prompt, which) ->
+                        applyEffect(layer, kind, amount.getProgress(), contrast == null ? 0 : contrast.getProgress()))
+                    .show();
+            });
+        if (count > 0) dialog.setNeutralButton(R.string.clear_all, (prompt, which) -> applyEffect(layer, -1, 0, 0));
+        dialog.show();
+    }
+
+    private void applyEffect(String layer, int kind, int value, int contrast) {
+        if (surface.hasInput() || !layer.equals(selected)) return;
+        try {
+            if (kind < 0) engine.clearAdjustments(index);
+            else engine.addAdjustment(index, kind, value, contrast);
+            changed.run();
+        } catch (IOException error) {
+            Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
     void addRaster() {
         edit(addPaint);
     }
@@ -228,6 +276,10 @@ final class LayerPanel {
         if (surface.hasInput()) return;
         boolean focused = button.hasFocus();
         try {
+            if (button == effects) {
+                effectsDialog();
+                return;
+            }
             if (button == style) {
                 styleDialog();
                 return;

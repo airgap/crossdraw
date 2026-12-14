@@ -53,6 +53,14 @@ final class InkEngine implements AutoCloseable {
     native int height();
     native int layerCount();
     native boolean isRaster(int index);
+    native int pastePng(byte[] bytes) throws IOException;
+    native int adjustmentCount(int index);
+    native void addAdjustment(int index, int kind, int value, int contrast) throws IOException;
+    native void clearAdjustments(int index) throws IOException;
+    native int frameCount();
+    native int captureFrame(int durationMs) throws IOException;
+    native void clearFrames() throws IOException;
+    native void framePixels(int index, ByteBuffer rgba) throws IOException;
     native int newRaster() throws IOException;
     native float layerOpacity(int index);
     native int layerBlend(int index);

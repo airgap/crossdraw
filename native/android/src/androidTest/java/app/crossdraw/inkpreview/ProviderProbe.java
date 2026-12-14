@@ -95,20 +95,35 @@ final class ProviderProbe extends ContentProvider {
     private static void rasterExports(Context context, ContentResolver resolver, File target) throws IOException {
         Uri document = Uri.parse("content://app.crossdraw.inkpreview.probe/exports");
         try (InkEngine editor = new InkEngine(); InkEngine copy = new InkEngine()) {
+            Intent insert = MainActivity.documentIntent(context, MainActivity.INSERT_PNG);
+            if (!Intent.ACTION_OPEN_DOCUMENT.equals(insert.getAction()) || !"image/png".equals(insert.getType())
+                || !insert.hasCategory(Intent.CATEGORY_OPENABLE)) throw new AssertionError("Wrong PNG input picker");
             Files.write(target.toPath(), RasterProbe.flatPsd());
             editor.decode(ProjectFiles.open(resolver, document));
             if (editor.width() != 64 || editor.height() != 48 || !editor.isRaster(0)) {
                 throw new AssertionError("PSD provider import lost dimensions");
             }
+            byte[] png = editor.png();
+            Files.write(target.toPath(), png);
+            int pasted = editor.pastePng(ProjectFiles.open(resolver, document));
+            if (pasted != 1 || !editor.isRaster(pasted) || !Arrays.equals(Files.readAllBytes(target.toPath()), png)) {
+                throw new AssertionError("Provider PNG insertion failed or changed original");
+            }
+            editor.undo();
             editor.toggleLayer(0);
             int layer = editor.newRaster();
             editor.setBrush(0xc54437, 16);
             editor.beginRaster(layer, 10, 10, 1, false, 0, 1, false);
             if (!editor.end()) throw new AssertionError("Paint not committed");
             String[] types = {"image/png", "image/svg+xml", "image/png", "image/vnd.adobe.photoshop",
-                "application/pdf", "image/jpeg", "image/webp", "image/tiff", "image/gif"};
-            String[] endings = {".png", ".svg", ".png", ".psd", ".pdf", ".jpg", ".webp", ".tiff", ".gif"};
+                "application/pdf", "image/jpeg", "image/webp", "image/tiff", "image/gif", "image/gif"};
+            String[] endings = {".png", ".svg", ".png", ".psd", ".pdf", ".jpg", ".webp", ".tiff", ".gif", ".gif"};
             for (MainActivity.Output format : MainActivity.Output.values()) {
+                if (format == MainActivity.Output.ANIMATION) {
+                    editor.captureFrame(120);
+                    editor.toggleLayer(layer);
+                    editor.captureFrame(240);
+                }
                 int i = format.ordinal();
                 Intent intent = MainActivity.documentIntent(context, MainActivity.PNG + i);
                 if (!types[i].equals(intent.getType()) || !Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
@@ -120,6 +135,9 @@ final class ProviderProbe extends ContentProvider {
                 ProjectFiles.saveCopy(resolver, null, document, bytes);
                 byte[] saved = ProjectFiles.open(resolver, document);
                 if (saved.length == 0 || !Arrays.equals(saved, bytes)) throw new AssertionError("Bad " + format);
+                if (!Arrays.equals(saved, MainActivity.exportCopy(editor.encode(), format))) {
+                    throw new AssertionError("Export snapshot differs from provider copy " + format);
+                }
                 if (format == MainActivity.Output.PSD) {
                     copy.decode(saved);
                     if (copy.layerCount() != 2 || copy.layerVisible(0) || !Arrays.equals(copy.png(), editor.png())) {

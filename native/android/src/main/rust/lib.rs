@@ -1,4 +1,4 @@
-use crossdraw_engine::{Blend, Drawing, PaintOptions, Recovery};
+use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery};
 use jni::objects::{JByteBuffer, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
@@ -558,6 +558,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_exportImage(
             "alpha" => d.transparent_png()?,
             "jpg" => d.jpeg()?,
             "gif" => d.gif()?,
+            "animation" => d.animated_gif()?,
             "webp" => d.webp()?,
             "tiff" => d.tiff()?,
             "psd" => d.encode_psd()?,
@@ -566,4 +567,116 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_exportImage(
         };
         Ok(env.byte_array_from_slice(&bytes)?)
     })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_pastePng(
+    env: JNIEnv,
+    owner: JObject,
+    bytes: jbyteArray,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        Ok(d.paste_png(&env.convert_byte_array(bytes)?)? as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_adjustmentCount(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        Ok(d.adjustment_count(index as usize) as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_addAdjustment(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    kind: jint,
+    value: jint,
+    contrast: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        let adjustment = match kind {
+            0 => Adjustment::Invert,
+            1 => Adjustment::Desaturate,
+            2 => Adjustment::Threshold {
+                value: value.into(),
+            },
+            3 => Adjustment::Posterize {
+                levels: value.try_into()?,
+            },
+            4 => Adjustment::BrightnessContrast {
+                brightness: value.into(),
+                contrast: contrast.into(),
+            },
+            _ => return Err("Unsupported adjustment".into()),
+        };
+        d.add_adjustment(index as usize, adjustment)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_clearAdjustments(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.clear_adjustments(index as usize)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_frameCount(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_drawing(&env, owner, |d| Ok(d.frame_count() as jint))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_captureFrame(
+    env: JNIEnv,
+    owner: JObject,
+    duration: jint,
+) -> jint {
+    with_drawing(&env, owner, |d| {
+        Ok(d.capture_frame(duration as u32)? as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_clearFrames(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    with_drawing(&env, owner, |d| {
+        d.clear_frames()?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_framePixels(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    rgba: JByteBuffer,
+) {
+    with_drawing(&env, owner, |d| {
+        let pixels = d.frame_pixels(index as usize)?;
+        let buffer = env.get_direct_buffer_address(rgba)?;
+        if buffer.len() != pixels.len() {
+            return Err("Bitmap dimensions differ from the frame".into());
+        }
+        buffer.copy_from_slice(&pixels);
+        Ok(())
+    });
 }

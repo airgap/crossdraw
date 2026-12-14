@@ -70,6 +70,8 @@ public final class InputProbe extends Instrumentation {
             RecoveryProbe.run(scratch.toPath());
             LayerProbe.run(scratch.toPath());
             RasterProbe.run(scratch.toPath());
+            AnimationProbe.run(scratch.toPath());
+            report.putString("frames", "PASS five adjustments, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
             report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
                 LayerProbe.fixture(ProjectFiles.read(input));
@@ -100,10 +102,13 @@ public final class InputProbe extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 ProviderProbe.run(getTargetContext());
                 report.putString("provider", "PASS copy, byte verification, reopen, original and alias protection");
-                report.putString("exports", "PASS nine formats, PNG/WebP transparency, SVG geometry, PSD layers, MIME, names, provider readback");
+                report.putString("exports", "PASS ten formats, PNG/WebP transparency, SVG geometry, PSD layers, MIME, names, provider readback");
             }
             layers();
-            if (android.os.Build.VERSION.SDK_INT >= 29) rasterTools();
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                rasterTools();
+                animationTools();
+            }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
             report.putString("result", "PASS native Android MotionEvent injection");
@@ -529,6 +534,92 @@ public final class InputProbe extends Instrumentation {
             control(root, R.id.reopen).performClick();
             check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Raster reopen lost edits");
             report.putString("rasterTools", "PASS real layer tools, hover, pressured paint, pixel erase, style, fill, cancellation, Undo/Redo, Save and Reopen");
+        });
+    }
+
+    private static View frameWindow() {
+        for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            if (window.findViewById(R.id.duration) != null) return window;
+        }
+        throw new AssertionError("Missing Frames dialog");
+    }
+
+    private void animationTools() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> {
+            blank = draw();
+            control(root, R.id.effects).performClick();
+        });
+        onUi(() -> {
+            for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                ListView effects = find(window, ListView.class);
+                if (effects == null) continue;
+                for (int i = 0; i < effects.getCount(); i++) {
+                    if (!activity.getString(R.string.invert).equals(effects.getItemAtPosition(i))) continue;
+                    effects.performItemClick(effects.getAdapter().getView(i, null, effects), i, effects.getItemIdAtPosition(i));
+                    return;
+                }
+            }
+            throw new AssertionError("Missing invert choice");
+        });
+        onUi(() -> {
+            check(changed() > 0, "Adjustment did not change the selected layer");
+            int[] adjusted = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Adjustment Undo changed artwork");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(draw(), adjusted), "Adjustment Redo changed artwork");
+            blank = adjusted;
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View dialog = frameWindow();
+            android.widget.EditText duration = dialog.findViewById(R.id.duration);
+            duration.setText("19");
+            control(dialog, android.R.id.button1).performClick();
+            check(duration.getError() != null, "Accepted duration below GIF minimum");
+            duration.setText("120");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0, "Capturing a frame changed the canvas");
+            control(root, R.id.visibility).performClick();
+            check(changed() > 0, "Hidden paint still visible");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View dialog = frameWindow();
+            SeekBar scrub = dialog.findViewById(R.id.scrub);
+            check(scrub != null && scrub.getMax() == 0, "First frame missing");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> {
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() > 0, "Undo frame changed visibility");
+            ctrl(KeyEvent.KEYCODE_Y);
+            control(root, R.id.visibility).performClick();
+            check(changed() == 0, "Visibility restoration failed");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Effects lost when reopened");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View dialog = frameWindow();
+            SeekBar scrub = dialog.findViewById(R.id.scrub);
+            check(scrub.getMax() == 1 && scrub.getProgress() == 1, "Reopen lost frames");
+            android.widget.ImageView preview = dialog.findViewById(R.id.frame_preview);
+            Bitmap pixels = ((android.graphics.drawable.BitmapDrawable) preview.getDrawable()).getBitmap();
+            Bitmap hidden = pixels.copy(Bitmap.Config.ARGB_8888, false);
+            scrub.setProgress(0);
+            check(!hidden.sameAs(pixels), "Frame preview did not update visibility");
+            scrub.setProgress(1);
+            check(hidden.sameAs(pixels), "Preview did not restore second frame");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Preview mutated drawing");
+            report.putString("frameTools", "PASS adjustment, capture, duration validation, Undo/Redo, save, reopen and frame preview");
         });
     }
 

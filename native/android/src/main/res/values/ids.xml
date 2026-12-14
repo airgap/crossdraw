@@ -12,4 +12,9 @@
     <item name="delete" type="id" />
     <item name="style" type="id" />
     <item name="add_paint" type="id" />
+    <item name="effects" type="id" />
+    <item name="frames" type="id" />
+    <item name="frame_preview" type="id" />
+    <item name="scrub" type="id" />
+    <item name="duration" type="id" />
 </resources>

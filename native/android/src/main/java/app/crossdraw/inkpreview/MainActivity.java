@@ -31,6 +31,7 @@ import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
@@ -42,6 +43,7 @@ public class MainActivity extends Activity {
     private static final int COPY = 2;
     static final int PNG = 3;
     static final int SVG = 4;
+    static final int INSERT_PNG = 19;
     private static final int SAVE_AS = 20;
     private static final int SAVE_AND_CLOSE = 21;
 
@@ -54,7 +56,8 @@ public class MainActivity extends Activity {
         JPEG(R.string.format_jpeg, "image/jpeg", "jpg"),
         WEBP(R.string.format_webp, "image/webp", "webp"),
         TIFF(R.string.format_tiff, "image/tiff", "tiff"),
-        GIF(R.string.format_gif, "image/gif", "gif");
+        GIF(R.string.format_gif, "image/gif", "gif"),
+        ANIMATION(R.string.format_animation, "image/gif", "animation");
 
         final int label;
         final String mime, format;
@@ -136,7 +139,7 @@ public class MainActivity extends Activity {
         toggleLayers.setId(R.id.layers);
         toggleLayers.setContentDescription(getString(R.string.open_layers));
         int width = getResources().getConfiguration().screenWidthDp;
-        if (width < 1120) {
+        if (width < 1220) {
             toolbar = new LinearLayout(this);
             page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
@@ -147,6 +150,9 @@ public class MainActivity extends Activity {
         button(toolbar, getString(R.string.open), () -> pick(OPEN));
         button(toolbar, getString(R.string.save_copy), () -> pick(COPY));
         button(toolbar, getString(R.string.export), this::exportDialog);
+        button(toolbar, getString(R.string.frames), () -> {
+            if (!surface.hasInput()) FrameDialog.show(this, engine, this::changed);
+        }).setId(R.id.frames);
         surface = new InkView(this, engine, addedInk -> {
             if (addedInk) layers.resetSelection();
             changed();
@@ -210,9 +216,13 @@ public class MainActivity extends Activity {
 
     private void toolDialog() {
         if (surface.hasInput()) return;
-        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer)}
-            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected)};
+        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.insert_png)}
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.insert_png)};
         new AlertDialog.Builder(this).setTitle(R.string.drawing_tool).setItems(tools, (dialog, choice) -> {
+            if (choice == tools.length - 1) {
+                pick(INSERT_PNG);
+                return;
+            }
             eraser.setChecked(false);
             if (choice == 1) layers.addRaster();
             else setTool(switch (choice) {
@@ -225,16 +235,21 @@ public class MainActivity extends Activity {
     }
 
     SeekBar percentSlider(LinearLayout form, String title, float value) {
+        return slider(form, title, 0, 100, Math.round(value * 100), R.string.percentage);
+    }
+
+    SeekBar slider(LinearLayout form, String title, int low, int high, int initial, int format) {
         TextView label = new TextView(form.getContext());
         form.addView(label);
         SeekBar slider = new SeekBar(form.getContext());
         slider.setContentDescription(title);
-        slider.setMax(100);
-        slider.setProgress(Math.round(value * 100));
-        label.setText(getString(R.string.percentage, title, slider.getProgress()));
+        slider.setMax(high);
+        slider.setMin(low);
+        slider.setProgress(initial);
+        label.setText(getString(format, title, slider.getProgress()));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar slider, int amount, boolean user) {
-                label.setText(getString(R.string.percentage, title, amount));
+                label.setText(getString(format, title, amount));
             }
             @Override public void onStartTrackingTouch(SeekBar bar) {}
             @Override public void onStopTrackingTouch(SeekBar bar) {}
@@ -249,7 +264,9 @@ public class MainActivity extends Activity {
         String[] labels = new String[outputs.length];
         for (int i = 0; i < labels.length; i++) labels[i] = getString(outputs[i].label);
         new AlertDialog.Builder(this).setTitle(R.string.export_drawing).setItems(labels, (dialog, choice) -> {
-            if (outputs[choice] == Output.PSD) {
+            if (outputs[choice] == Output.ANIMATION && engine.frameCount() == 0) {
+                Toast.makeText(this, R.string.capture_first, Toast.LENGTH_LONG).show();
+            } else if (outputs[choice] == Output.PSD) {
                 new AlertDialog.Builder(this).setTitle(R.string.export_psd_title)
                     .setMessage(R.string.export_psd_warning)
                     .setNegativeButton(R.string.cancel, null)
@@ -486,16 +503,21 @@ public class MainActivity extends Activity {
     }
 
     static Intent documentIntent(Context context, int request) {
-        Intent intent = new Intent(request == OPEN ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
+        Intent intent = new Intent(request == OPEN || request == INSERT_PNG
+            ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         if (request == OPEN) return intent.setType("*/*");
+        if (request == INSERT_PNG) return intent.setType("image/png");
         if (request == COPY || request == SAVE_AS || request == SAVE_AND_CLOSE) {
             return intent.setType("application/octet-stream")
                 .putExtra(Intent.EXTRA_TITLE, context.getString(R.string.project_copy));
         }
         Output output = Output.values()[request - PNG];
-        String file = output == Output.ALPHA ? context.getString(R.string.export_transparent)
-            : context.getString(R.string.export_file, output.format);
+        String file = switch (output) {
+            case ALPHA -> context.getString(R.string.export_transparent);
+            case ANIMATION -> context.getString(R.string.export_animation);
+            default -> context.getString(R.string.export_file, output.format);
+        };
         return intent.setType(output.mime).putExtra(Intent.EXTRA_TITLE, file);
     }
 
@@ -513,7 +535,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != SAVE_AS && request != SAVE_AND_CLOSE
+        if (request != INSERT_PNG && request != SAVE_AS && request != SAVE_AND_CLOSE
                 && (request < OPEN || request >= PNG + Output.values().length)) return;
         // A recreated Activity without its retained session can hold a different drawing.
         if (session.request != request) {
@@ -530,13 +552,12 @@ public class MainActivity extends Activity {
             showError(getString(R.string.invalid_choice));
             return;
         }
+        Output format = request >= PNG && request < PNG + Output.values().length
+            ? Output.values()[request - PNG] : null;
         byte[] snapshot;
         try {
-            snapshot = switch (request) {
-                case OPEN -> null;
-                case COPY, SAVE_AS, SAVE_AND_CLOSE -> engine.encode();
-                default -> Output.values()[request - PNG].encode(engine);
-            };
+            // Encoding a large export can take seconds. An immutable snapshot survives rotation and closing.
+            snapshot = request == OPEN || request == INSERT_PNG ? null : engine.encode();
         } catch (IOException error) {
             session.request = 0;
             showError(error.getMessage());
@@ -547,8 +568,9 @@ public class MainActivity extends Activity {
         session.target = target;
         session.transfer = CompletableFuture.supplyAsync(() -> {
             try {
-                if (request == OPEN) return ProjectFiles.open(resolver, target);
-                ProjectFiles.saveCopy(resolver, source, target, snapshot);
+                if (request == OPEN || request == INSERT_PNG) return ProjectFiles.open(resolver, target);
+                byte[] output = format == null ? snapshot : exportCopy(snapshot, format);
+                ProjectFiles.saveCopy(resolver, source, target, output);
                 return null;
             } catch (IOException error) {
                 throw new CompletionException(error);
@@ -557,49 +579,72 @@ public class MainActivity extends Activity {
         observeTransfer();
     }
 
+    static byte[] exportCopy(byte[] project, Output format) throws IOException {
+        try (InkEngine copy = new InkEngine()) {
+            copy.decode(project);
+            return format.encode(copy);
+        }
+    }
+
     private void observeTransfer() {
-        boolean opening = session.request == OPEN;
-        boolean closing = session.request == SAVE_AND_CLOSE;
-        boolean saveAs = session.request == SAVE_AS || closing;
-        boolean exporting = !saveAs && session.request >= PNG;
+        boolean opening = session.request == OPEN || session.request == INSERT_PNG;
         progress = new AlertDialog.Builder(this)
             .setMessage(opening ? getString(R.string.opening) : getString(R.string.saving_copy))
             .setCancelable(false)
             .show();
-        session.transfer.whenComplete((bytes, error) -> runOnUiThread(() -> {
-            if (isDestroyed() || isFinishing()) return;
-            progress.dismiss();
-            progress = null;
-            session.transfer = null;
-            session.request = 0;
-            if (error != null) {
-                Throwable cause = error instanceof CompletionException ? error.getCause() : error;
-                showError(opening ? detail(cause) : getString(R.string.copy_failure, detail(cause)));
+        // A slow provider can outlive several Activity instances.
+        WeakReference<MainActivity> owner = new WeakReference<>(this);
+        session.transfer.whenComplete((bytes, error) -> {
+            MainActivity current = owner.get();
+            if (current != null) current.runOnUiThread(() -> current.completeTransfer(bytes, error));
+        });
+    }
+
+    private void completeTransfer(byte[] bytes, Throwable error) {
+        boolean inserting = session.request == INSERT_PNG;
+        boolean opening = inserting || session.request == OPEN;
+        boolean closing = session.request == SAVE_AND_CLOSE;
+        boolean saveAs = session.request == SAVE_AS || closing;
+        boolean exporting = !saveAs && session.request >= PNG;
+        if (isDestroyed() || isFinishing()) return;
+        progress.dismiss();
+        progress = null;
+        session.transfer = null;
+        session.request = 0;
+        if (error != null) {
+            Throwable cause = error instanceof CompletionException ? error.getCause() : error;
+            showError(opening ? detail(cause) : getString(R.string.copy_failure, detail(cause)));
+            return;
+        }
+        if (opening) {
+            if (surface.hasInput() || session.revision != engine.revision()) {
+                showError(getString(R.string.changed));
                 return;
             }
-            if (opening) {
-                if (surface.hasInput() || session.revision != engine.revision()) {
-                    showError(getString(R.string.changed));
+            try {
+                if (inserting) {
+                    layers.restoreSelection(engine.layerId(engine.pastePng(bytes)));
+                    setTool(InkEngine.Tool.PAINT);
+                    eraser.setChecked(false);
+                    changed();
                     return;
                 }
-                try {
-                    engine.decode(bytes);
-                    layers.resetSelection();
-                    session.source = session.target;
-                    session.imported = true;
-                    update(!clearDraft());
-                    showBrush();
-                } catch (IOException invalid) {
-                    showError(invalid.getMessage());
-                }
-            } else {
-                Toast.makeText(this, exporting ? getString(R.string.export_ready) : getString(R.string.copy_ready), Toast.LENGTH_SHORT).show();
-                if (saveAs && !surface.hasInput() && session.revision == engine.revision() && clearDraft()) {
-                    update(false);
-                    if (closing) finish();
-                }
+                engine.decode(bytes);
+                layers.resetSelection();
+                session.source = session.target;
+                session.imported = true;
+                update(!clearDraft());
+                showBrush();
+            } catch (IOException invalid) {
+                showError(invalid.getMessage());
             }
-        }));
+        } else {
+            Toast.makeText(this, exporting ? getString(R.string.export_ready) : getString(R.string.copy_ready), Toast.LENGTH_SHORT).show();
+            if (saveAs && !surface.hasInput() && session.revision == engine.revision() && clearDraft()) {
+                update(false);
+                if (closing) finish();
+            }
+        }
     }
 
     private String detail(Throwable error) {
