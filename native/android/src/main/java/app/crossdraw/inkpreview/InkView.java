@@ -340,7 +340,10 @@ final class InkView extends View {
         return true;
     }
 
-    private void sample(float px, float py, float pressure) {
+    private void sample(MotionEvent event, int index, int history) {
+        float px = history < 0 ? event.getX(index) : event.getHistoricalX(index, history);
+        float py = history < 0 ? event.getY(index) : event.getHistoricalY(index, history);
+        float pressure = history < 0 ? event.getPressure(index) : event.getHistoricalPressure(index, history);
         if (leftPaper || pendingFill || (pressure <= 0 && dragging == null)) return;
         // Clamping off-page motion would drag the eraser along the edge.
         if (dragging == null && !paper.contains(px, py)) {
@@ -364,8 +367,19 @@ final class InkView extends View {
             invalidate();
             return;
         }
+        boolean textured = engine.tool == InkEngine.Tool.TEXTURE && !erasing;
+        float tiltX = 0, tiltY = 0;
+        if (textured && stylus(contactTool)) {
+            // Android reports inclination from vertical and azimuth clockwise from screen up.
+            double degrees = Math.toDegrees(history < 0 ? event.getAxisValue(MotionEvent.AXIS_TILT, index)
+                : event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, index, history));
+            float azimuth = history < 0 ? event.getOrientation(index) : event.getHistoricalOrientation(index, history);
+            tiltX = (float) (degrees * Math.sin(azimuth));
+            tiltY = (float) (-degrees * Math.cos(azimuth));
+        }
         if (drawing) {
-            engine.push(x, y, pressure);
+            if (textured) engine.pushPen(x, y, pressure, tiltX, tiltY);
+            else engine.push(x, y, pressure);
         } else {
             strokeRevision = engine.revision();
             if ((engine.tool == InkEngine.Tool.FILL || engine.tool == InkEngine.Tool.FILL_VISIBLE) && !erasing) {
@@ -377,7 +391,10 @@ final class InkView extends View {
             }
             if (engine.tool != InkEngine.Tool.INK) {
                 try {
-                    if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
+                    if (textured) {
+                        engine.beginTexture(engine.paintLayer, x, y, pressure, tiltX, tiltY, engine.softness,
+                            engine.paintOpacity, engine.alphaLock, engine.dynamics.json());
+                    } else if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
                         engine.beginSmudge(engine.paintLayer, x, y, pressure, engine.smudgeSoftness,
                             engine.smudgeStrength, engine.smudgeAlphaLock);
                     } else {
@@ -476,10 +493,9 @@ final class InkView extends View {
         }
 
         for (int i = 0; i < event.getHistorySize(); i++) {
-            sample(event.getHistoricalX(index, i), event.getHistoricalY(index, i),
-                event.getHistoricalPressure(index, i));
+            sample(event, index, i);
         }
-        sample(event.getX(index), event.getY(index), event.getPressure(index));
+        sample(event, index, -1);
         // A coalesced packet needs one redraw request, even with many historical samples.
         if (drawing) refresh();
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {

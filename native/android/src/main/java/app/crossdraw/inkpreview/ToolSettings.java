@@ -46,9 +46,10 @@ final class ToolSettings {
         final InkEngine.Tool tool;
         final int rgb, diameter, softness, opacity;
         final boolean alphaLock;
+        final InkEngine.Dynamics dynamics;
 
         Preset(String name, InkEngine.Tool tool, int rgb, int diameter, int softness, int opacity,
-               boolean alphaLock) throws IOException {
+               boolean alphaLock, InkEngine.Dynamics dynamics) throws IOException {
             this.name = name.trim();
             if (!validName(this.name) || rgb < 0 || rgb > 0xffffff || diameter < 1 || diameter > 64
                     || softness < 0 || softness > 100 || opacity < 0 || opacity > 100) {
@@ -60,6 +61,18 @@ final class ToolSettings {
             this.softness = softness;
             this.opacity = opacity;
             this.alphaLock = alphaLock;
+            if ((tool == InkEngine.Tool.TEXTURE) != (dynamics != null)) throw new IOException("Invalid brush dynamics");
+            this.dynamics = dynamics;
+        }
+    }
+
+    private static InkEngine.Dynamics readDynamics(DataInputStream input) throws IOException {
+        try {
+            return new InkEngine.Dynamics(InkEngine.Texture.valueOf(input.readUTF()),
+                InkEngine.Calibration.valueOf(input.readUTF()), input.readUnsignedByte(), input.readUnsignedByte(),
+                input.readUnsignedByte(), input.readUnsignedShort(), input.readUnsignedByte());
+        } catch (IllegalArgumentException error) {
+            throw new IOException("Invalid brush dynamics", error);
         }
     }
 
@@ -105,7 +118,8 @@ final class ToolSettings {
                     throw new IOException("Unknown brush tool", invalid);
                 }
                 Preset brush = new Preset(name, tool, input.readInt(), input.readUnsignedByte(),
-                    input.readUnsignedByte(), input.readUnsignedByte(), input.readBoolean());
+                    input.readUnsignedByte(), input.readUnsignedByte(), input.readBoolean(),
+                    tool == InkEngine.Tool.TEXTURE ? readDynamics(input) : null);
                 if (duplicate(brush.name, -1)) throw new IOException("Duplicate brush");
                 brushes.add(brush);
             }
@@ -183,6 +197,17 @@ final class ToolSettings {
                 out.writeByte(brush.softness);
                 out.writeByte(brush.opacity);
                 out.writeBoolean(brush.alphaLock);
+                // Only the new tool carries dynamics, keeping older presets byte-compatible.
+                if (brush.tool == InkEngine.Tool.TEXTURE) {
+                    InkEngine.Dynamics d = brush.dynamics;
+                    out.writeUTF(d.texture().name());
+                    out.writeUTF(d.calibration().name());
+                    out.writeByte(d.spacing());
+                    out.writeByte(d.smoothing());
+                    out.writeByte(d.tilt());
+                    out.writeShort(d.scale());
+                    out.writeByte(d.depth());
+                }
             }
             CRC32 crc = new CRC32();
             crc.update(bytes.toByteArray());

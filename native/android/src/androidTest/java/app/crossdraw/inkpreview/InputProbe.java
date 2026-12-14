@@ -98,6 +98,7 @@ public final class InputProbe extends Instrumentation {
             check(es.getString(R.string.lasso).equals("Lazo poligonal")
                 && es.getString(R.string.fill_gap).equals("Cerrar huecos (px) · esta sesión")
                 && es.getString(R.string.fill_expand).equals("Expandir relleno (px) · esta sesión"), "Missing Spanish selection or fill labels");
+            check(es.getString(R.string.texture_brush).equals("Textura"), "Missing Spanish texture");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
             check(es.getString(R.string.rotate_counterclockwise).equals("Girar región 90° a la izquierda")
                 && es.getString(R.string.copy_region).equals("Copiar región a una capa nueva"), "Missing Spanish region labels");
@@ -160,6 +161,7 @@ public final class InputProbe extends Instrumentation {
                 fillTolerance();
                 lassoTools();
                 smudgeTools();
+                canvasBrush();
                 lightAndColor();
                 animationTools();
                 brushPresets();
@@ -1317,6 +1319,154 @@ public final class InputProbe extends Instrumentation {
             control(dialog, android.R.id.button2).performClick();
         });
         report.putString("smudge", "PASS raster mode, focus, hover, live transfer, cancel, coalesced pen, Undo, Redo, reopen and preset");
+    }
+
+    private void canvasBrush() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        Button mode = control(root, R.id.drawing_tool);
+        File file = new File(scratch, "preview.crow");
+        byte[] before = Files.readAllBytes(file.toPath());
+        onUi(() -> {
+            check(mode.requestFocusFromTouch(), "Canvas tool menu cannot take focus");
+            mode.performClick();
+        });
+        // A portable file reopens with one undo entry per layer.
+        onUi(() -> choose(activity.getString(R.string.new_paint_layer)));
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.texture_selected)));
+        onUi(() -> {
+            check(mode.hasFocus() && activity.getString(R.string.texture_brush).contentEquals(mode.getText()),
+                "Canvas selection lost focus or label");
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(((Spinner) dialog.findViewById(R.id.preset_tool)).getSelectedItemPosition()
+                == InkEngine.Tool.TEXTURE.ordinal(), "Brush selector did not follow Canvas");
+            ((EditText) dialog.findViewById(R.id.preset_name)).setText("Lino");
+            ((EditText) dialog.findViewById(R.id.preset_color)).setText("#e4471f");
+            ((SeekBar) dialog.findViewById(R.id.preset_size)).setProgress(32);
+            ((SeekBar) dialog.findViewById(R.id.preset_softness)).setProgress(37);
+            ((SeekBar) dialog.findViewById(R.id.preset_opacity)).setProgress(63);
+            control(dialog, android.R.id.button3).performClick();
+        });
+        check(new ToolSettings(scratch).preset(0).tool == InkEngine.Tool.TEXTURE, "Saved Canvas became Paint");
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.paint_selected)));
+        selectBrush(root, "Lino");
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> {
+            check(activity.getString(R.string.texture_brush).contentEquals(mode.getText()), "Lost Canvas preset");
+            blank = draw();
+            send(pen(MotionEvent.ACTION_HOVER_MOVE, -240, 160, 0, 0));
+            check(changed() > 0, "Missing Canvas hover");
+            send(pen(MotionEvent.ACTION_HOVER_EXIT, -240, 160, 0, 0));
+            send(pen(MotionEvent.ACTION_DOWN, -240, 160, .5f, 0));
+            check(changed() > 0, "Missing textured preview");
+            send(pen(MotionEvent.ACTION_CANCEL, -240, 160, 0, 0));
+            check(changed() == 0, "Cancelled Canvas left pixels");
+            send(pen(MotionEvent.ACTION_DOWN, -240, 160, .5f, 0));
+            MotionEvent move = pen(MotionEvent.ACTION_MOVE, -236, 160, .5f, 0);
+            for (int i = 2; i <= 48; i++) {
+                PointerCoords coords = point(-240 + 4 * i, 160, i % 2 == 0 ? .5f : .375f);
+                if (i < 48) coords.setAxisValue(MotionEvent.AXIS_TILT, (float) Math.toRadians(60));
+                move.addBatch(down + i, new PointerCoords[]{coords}, 0);
+            }
+            send(move);
+            send(pen(MotionEvent.ACTION_UP, -48, 160, 0, 0));
+            int[] textured = draw();
+            check(changed() > 0, "Canvas painted nothing");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Canvas Undo lost underlying pixels");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(textured, draw()), "Canvas Redo changed texture");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(Arrays.equals(textured, draw()), "Canvas changed on reopen");
+        });
+        try (InkEngine expected = new InkEngine(); InkEngine saved = new InkEngine()) {
+            saved.decode(Files.readAllBytes(file.toPath()));
+            for (int angle : new int[]{0, 60}) {
+                expected.decode(before);
+                expected.setBrush(0xe4471f, 32);
+                expected.beginTexture(expected.newRaster(), 272, 544, .5f, 0, 0, .37f, .63f, false,
+                    InkEngine.Dynamics.DEFAULT.json());
+                for (int i = 1; i <= 48; i++) {
+                    expected.pushPen(272 + i * 4, 544, i == 1 || i % 2 == 0 ? .5f : .375f, 0,
+                        i == 1 || i == 48 ? 0 : -angle);
+                }
+                check(expected.end() && Arrays.equals(expected.png(), saved.png()) == (angle == 60),
+                    "Historical Canvas tilt or pressure lost");
+            }
+        }
+        onUi(() -> {
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Reopened Canvas Undo failed");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(changed() > 0, "Reopened Canvas Redo failed");
+            ctrl(KeyEvent.KEYCODE_Z);
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+        });
+        selectBrush(root, "Lino");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button3).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            Spinner patterns = dialog.findViewById(R.id.brush_texture);
+            Spinner pressure = dialog.findViewById(R.id.pen_curve);
+            check(patterns.isShown() && patterns.getCount() == InkEngine.Texture.values().length
+                && pressure.getCount() == InkEngine.Calibration.values().length, "Missing texture options");
+            patterns.setSelection(InkEngine.Texture.NONE.ordinal());
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(!dialog.findViewById(R.id.texture_depth).isShown() && dialog.findViewById(R.id.spacing).isShown(),
+                "Plain dynamics should hide only texture scale and depth");
+            ((Spinner) dialog.findViewById(R.id.brush_texture)).setSelection(InkEngine.Texture.CROSSHATCH.ordinal());
+            ((Spinner) dialog.findViewById(R.id.pen_curve)).setSelection(InkEngine.Calibration.LIGHT.ordinal());
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(dialog.findViewById(R.id.texture_scale).isShown(), "Missing texture scale");
+            ((SeekBar) dialog.findViewById(R.id.spacing)).setProgress(31);
+            ((SeekBar) dialog.findViewById(R.id.smoothing)).setProgress(61);
+            ((SeekBar) dialog.findViewById(R.id.tilt_boost)).setProgress(72);
+            ((SeekBar) dialog.findViewById(R.id.texture_scale)).setProgress(158);
+            ((SeekBar) dialog.findViewById(R.id.texture_depth)).setProgress(38);
+            control(dialog, android.R.id.button1).performClick();
+        });
+        InkEngine.Dynamics custom = new InkEngine.Dynamics(InkEngine.Texture.CROSSHATCH, InkEngine.Calibration.LIGHT,
+            31, 61, 72, 158, 38);
+        check(custom.equals(new ToolSettings(scratch).preset(0).dynamics), "Lost edited brush parameters");
+        selectBrush(root, "Lino");
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> {
+            blank = draw();
+            send(pen(MotionEvent.ACTION_DOWN, -200, 160, .5f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, -120, 152, .75f, 0));
+            send(pen(MotionEvent.ACTION_UP, -120, 152, 0, 0));
+            check(changed() > 0, "Edited texture made no marks");
+            control(root, R.id.save).performClick();
+        });
+        try (InkEngine expected = new InkEngine(); InkEngine actual = new InkEngine()) {
+            expected.decode(before);
+            actual.decode(Files.readAllBytes(file.toPath()));
+            expected.setBrush(0xe4471f, 32);
+            expected.beginTexture(expected.layerCount() - 1, 312, 544, .5f, 0, 0, .37f, .63f, false, custom.json());
+            expected.pushPen(392, 536, .75f, 0, 0);
+            check(expected.end() && Arrays.equals(expected.png(), actual.png()), "Edited preset pixels differ");
+        }
+        onUi(() -> {
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Undo lost original paint after editing the preset");
+            control(root, R.id.save).performClick();
+        });
+        selectBrush(root, "Lino");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button2).performClick());
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.paint_selected)));
+        report.putString("texture", "PASS Canvas and custom crosshatch, pressure, historical tilt, cancellation, presets, PNG and reopened Undo/Redo");
     }
 
     private static View frameWindow() {

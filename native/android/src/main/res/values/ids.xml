@@ -63,4 +63,11 @@
     <item name="lasso_move" type="id" />
     <item name="lasso_remove" type="id" />
     <item name="lasso_points" type="id" />
+    <item name="brush_texture" type="id" />
+    <item name="pen_curve" type="id" />
+    <item name="spacing" type="id" />
+    <item name="smoothing" type="id" />
+    <item name="tilt_boost" type="id" />
+    <item name="texture_scale" type="id" />
+    <item name="texture_depth" type="id" />
 </resources>

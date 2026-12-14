@@ -294,6 +294,7 @@ public class MainActivity extends Activity {
         return switch (tool) {
             case INK -> R.string.ink;
             case PAINT -> R.string.paint;
+            case TEXTURE -> R.string.texture_brush;
             case FILL -> R.string.fill;
             case FILL_VISIBLE -> R.string.fill_visible;
             case SMUDGE -> R.string.smudge;
@@ -322,7 +323,7 @@ public class MainActivity extends Activity {
     private void toolDialog() {
         if (surface.hasInput() || session.request != 0) return;
         String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
-            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.texture_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
         ArrayList<String> options = new ArrayList<>(java.util.Arrays.asList(tools));
         int lassoChoice = engine.paintLayer >= 0 && engine.layerVisible(engine.paintLayer) ? options.size() : -1;
         if (lassoChoice >= 0) options.add(getString(R.string.lasso));
@@ -384,9 +385,10 @@ public class MainActivity extends Activity {
             else setTool(switch (choice) {
                 case 0 -> InkEngine.Tool.INK;
                 case 2 -> InkEngine.Tool.PAINT;
-                case 3 -> InkEngine.Tool.FILL;
-                case 4 -> InkEngine.Tool.FILL_VISIBLE;
-                case 5 -> InkEngine.Tool.SMUDGE;
+                case 3 -> InkEngine.Tool.TEXTURE;
+                case 4 -> InkEngine.Tool.FILL;
+                case 5 -> InkEngine.Tool.FILL_VISIBLE;
+                case 6 -> InkEngine.Tool.SMUDGE;
                 default -> throw new IllegalArgumentException("Unknown drawing tool");
             });
             if (choice != 1) mode.requestFocus();
@@ -574,22 +576,24 @@ public class MainActivity extends Activity {
                 : String.format(Locale.ROOT, "#%06X", engine.brushColor())));
     }
 
-    private Spinner levelSpinner(LinearLayout parent, int label, int id, int[] levels, int off, int current) {
+    private Spinner optionSpinner(LinearLayout parent, int label, int id, String[] choices, int current) {
         TextView title = new TextView(this);
         title.setText(label);
         title.setLabelFor(id);
         parent.addView(title);
         Spinner spinner = new Spinner(this);
         spinner.setId(id);
+        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, choices));
+        spinner.setSelection(current);
+        parent.addView(spinner);
+        return spinner;
+    }
+
+    private Spinner levelSpinner(LinearLayout parent, int label, int id, int[] levels, int off, int current) {
         String[] choices = new String[levels.length];
         choices[0] = getString(off);
         for (int i = 1; i < levels.length; i++) choices[i] = Integer.toString(levels[i]);
-        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, choices));
-        for (int i = 0; i < levels.length; i++) {
-            if (levels[i] == current) spinner.setSelection(i);
-        }
-        parent.addView(spinner);
-        return spinner;
+        return optionSpinner(parent, label, id, choices, java.util.Arrays.binarySearch(levels, current));
     }
 
     private void brushDialog(int index) {
@@ -662,6 +666,34 @@ public class MainActivity extends Activity {
         Spinner expand = levelSpinner(flood, R.string.fill_expand, R.id.fill_expand, pixels, R.string.fill_off,
             engine.fillExpand);
         raster.addView(flood);
+        LinearLayout dynamics = new LinearLayout(this);
+        dynamics.setOrientation(LinearLayout.VERTICAL);
+        InkEngine.Dynamics initial = saved != null && saved.tool == InkEngine.Tool.TEXTURE
+            ? saved.dynamics : engine.dynamics;
+        Spinner texture = optionSpinner(dynamics, R.string.texture_brush, R.id.brush_texture,
+            getResources().getStringArray(R.array.textures), initial.texture().ordinal());
+        Spinner curve = optionSpinner(dynamics, R.string.pen_curve, R.id.pen_curve,
+            getResources().getStringArray(R.array.pen_curves), initial.calibration().ordinal());
+        SeekBar spacing = slider(dynamics, getString(R.string.spacing), 1, 200, initial.spacing(), R.string.percentage);
+        spacing.setId(R.id.spacing);
+        SeekBar smoothing = slider(dynamics, getString(R.string.smoothing), 0, 90, initial.smoothing(), R.string.percentage);
+        smoothing.setId(R.id.smoothing);
+        SeekBar boost = slider(dynamics, getString(R.string.tilt_boost), 0, 100, initial.tilt(), R.string.percentage);
+        boost.setId(R.id.tilt_boost);
+        LinearLayout pattern = new LinearLayout(this);
+        pattern.setOrientation(LinearLayout.VERTICAL);
+        SeekBar scale = slider(pattern, getString(R.string.texture_scale), 10, 1000, initial.scale(), R.string.percentage);
+        scale.setId(R.id.texture_scale);
+        SeekBar depth = slider(pattern, getString(R.string.texture_depth), 0, 100, initial.depth(), R.string.percentage);
+        depth.setId(R.id.texture_depth);
+        texture.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                pattern.setVisibility(position == InkEngine.Texture.NONE.ordinal() ? View.GONE : View.VISIBLE);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        dynamics.addView(pattern);
+        raster.addView(dynamics);
         LinearLayout mix = new LinearLayout(this);
         mix.setOrientation(LinearLayout.VERTICAL);
         SeekBar mixStrength = percentSlider(mix, getString(R.string.smudge_power),
@@ -684,6 +716,7 @@ public class MainActivity extends Activity {
                 palette.setVisibility(smudge ? View.GONE : View.VISIBLE);
                 raster.setVisibility(smudge || kind == InkEngine.Tool.INK ? View.GONE : View.VISIBLE);
                 mix.setVisibility(smudge ? View.VISIBLE : View.GONE);
+                dynamics.setVisibility(kind == InkEngine.Tool.TEXTURE ? View.VISIBLE : View.GONE);
                 boolean fill = kind == InkEngine.Tool.FILL || kind == InkEngine.Tool.FILL_VISIBLE;
                 flood.setVisibility(saved == null && fill ? View.VISIBLE : View.GONE);
             }
@@ -710,6 +743,11 @@ public class MainActivity extends Activity {
         });
         View.OnClickListener submit = view -> {
             InkEngine.Tool mode = InkEngine.Tool.values()[tool.getSelectedItemPosition()];
+            InkEngine.Dynamics parameters = mode == InkEngine.Tool.TEXTURE
+                ? new InkEngine.Dynamics(InkEngine.Texture.values()[texture.getSelectedItemPosition()],
+                    InkEngine.Calibration.values()[curve.getSelectedItemPosition()], spacing.getProgress(),
+                    smoothing.getProgress(), boost.getProgress(), scale.getProgress(), depth.getProgress())
+                : null;
             boolean smudge = mode == InkEngine.Tool.SMUDGE;
             int opacity = (smudge ? mixStrength : strength).getProgress();
             int edge = (smudge ? mixSoftness : softness).getProgress();
@@ -726,7 +764,7 @@ public class MainActivity extends Activity {
             }
             try {
                 if (saved == null && view == dialog.getButton(AlertDialog.BUTTON_POSITIVE)) {
-                    if (!applyBrush(mode, rgb, size.getProgress(), edge, opacity, alphaLock)) return;
+                    if (!applyBrush(mode, rgb, size.getProgress(), edge, opacity, alphaLock, parameters)) return;
                     if (mode == InkEngine.Tool.FILL || mode == InkEngine.Tool.FILL_VISIBLE) {
                         engine.fillTolerance = levels[tolerance.getSelectedItemPosition()];
                         engine.fillGap = pixels[gap.getSelectedItemPosition()];
@@ -749,7 +787,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     settings.put(index, new ToolSettings.Preset(title, mode, rgb, size.getProgress(),
-                        edge, opacity, alphaLock));
+                        edge, opacity, alphaLock, parameters));
                     syncDirectory(getNoBackupFilesDir());
                     Toast.makeText(this, R.string.preset_saved, Toast.LENGTH_SHORT).show();
                 }
@@ -763,7 +801,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean applyBrush(InkEngine.Tool mode, int rgb, int diameter, int softness,
-                               int opacity, boolean lock) throws IOException {
+                               int opacity, boolean lock, InkEngine.Dynamics dynamics) throws IOException {
         if (mode != InkEngine.Tool.INK && engine.paintLayer < 0) {
             Toast.makeText(this, R.string.need_paint, Toast.LENGTH_LONG).show();
             return false;
@@ -778,6 +816,7 @@ public class MainActivity extends Activity {
             engine.softness = softness / 100f;
             engine.alphaLock = lock;
         }
+        if (mode == InkEngine.Tool.TEXTURE) engine.dynamics = dynamics;
         setTool(mode);
         eraser.setChecked(false);
         showBrush();
@@ -798,7 +837,7 @@ public class MainActivity extends Activity {
                     .setPositiveButton(R.string.apply, (prompt, which) -> {
                         try {
                             applyBrush(preset.tool, preset.rgb, preset.diameter, preset.softness, preset.opacity,
-                                preset.alphaLock);
+                                preset.alphaLock, preset.dynamics);
                         } catch (IOException error) {
                             showError(detail(error));
                         }

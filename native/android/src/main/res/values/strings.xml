@@ -50,6 +50,27 @@
     <string name="layer_style">Layer style</string>
     <string name="vector_ink">Vector ink</string>
     <string name="new_paint_layer">Add paint layer</string>
+    <string name="texture_brush">Texture</string>
+    <string name="texture_selected">Textured paint with pressure and tilt</string>
+    <string name="pen_curve">Pressure response</string>
+    <string name="spacing">Stamp spacing · brush diameter</string>
+    <string name="smoothing">Smoothing</string>
+    <string name="tilt_boost">Tilt boost</string>
+    <string name="texture_scale">Texture scale</string>
+    <string name="texture_depth">Texture depth</string>
+    <string-array name="textures">
+        <item>Canvas</item>
+        <item>Noise</item>
+        <item>Burlap</item>
+        <item>Brick</item>
+        <item>Crosshatch</item>
+        <item>None</item>
+    </string-array>
+    <string-array name="pen_curves">
+        <item>Linear</item>
+        <item>Light pressure</item>
+        <item>Heavy pressure</item>
+    </string-array>
     <string name="paint_selected">Paint on selected raster</string>
     <string name="fill_selected">Fill selected raster</string>
     <string name="color_hex">Brush color hex</string>

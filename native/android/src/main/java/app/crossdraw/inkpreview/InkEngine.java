@@ -50,7 +50,30 @@ final class InkEngine implements AutoCloseable {
     // Owned by JNI and retained across Activity configuration changes.
     private long handle;
     private long recovery;
-    enum Tool { INK, PAINT, FILL, FILL_VISIBLE, SMUDGE }
+    enum Tool { INK, PAINT, FILL, FILL_VISIBLE, SMUDGE, TEXTURE }
+    enum Texture { CANVAS, NOISE, BURLAP, BRICK, CROSSHATCH, NONE }
+    enum Calibration { LINEAR, LIGHT, HEAVY }
+
+    record Dynamics(Texture texture, Calibration calibration, int spacing, int smoothing, int tilt,
+                    int scale, int depth) {
+        static final Dynamics DEFAULT = new Dynamics(Texture.CANVAS, Calibration.LINEAR, 20, 20, 50, 100, 80);
+
+        Dynamics {
+            if (spacing < 1 || spacing > 200 || smoothing < 0 || smoothing > 90 || tilt < 0 || tilt > 100
+                    || scale < 10 || scale > 1000 || depth < 0 || depth > 100) {
+                throw new IllegalArgumentException("Brush setting outside the supported range");
+            }
+        }
+
+        String json() {
+            String pattern = texture == Texture.NONE ? "null" : "\"" + texture.name().toLowerCase(java.util.Locale.ROOT) + "\"";
+            return "{\"texture\":" + pattern + ",\"calibration\":\"" + calibration.name().toLowerCase(java.util.Locale.ROOT)
+                + "\",\"spacing\":" + spacing / 100f + ",\"smoothing\":" + smoothing + ",\"tiltBoost\":" + tilt
+                + ",\"textureScale\":" + scale + ",\"textureDepth\":" + depth + "}";
+        }
+    }
+
+    Dynamics dynamics = Dynamics.DEFAULT;
     enum Transform { FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE_CLOCKWISE, ROTATE_COUNTERCLOCKWISE }
     enum Shape { LINE, RECTANGLE, ELLIPSE }
     Shape shape;
@@ -139,6 +162,9 @@ final class InkEngine implements AutoCloseable {
     native void setLayerStyle(int index, float opacity, int blend) throws IOException;
     native void beginRaster(int index, float x, float y, float pressure, boolean erase, float softness,
                             float opacity, boolean alphaLock) throws IOException;
+    native void beginTexture(int index, float x, float y, float pressure, float tiltX, float tiltY,
+                            float softness, float opacity, boolean alphaLock, String dynamics) throws IOException;
+    native void pushPen(float x, float y, float pressure, float tiltX, float tiltY);
     native void beginSmudge(int index, float x, float y, float pressure, float softness,
                             float strength, boolean alphaLock) throws IOException;
     native void fillRaster(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;

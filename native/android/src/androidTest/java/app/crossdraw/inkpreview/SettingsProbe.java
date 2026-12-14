@@ -29,8 +29,8 @@ final class SettingsProbe {
         check(state.setViewport(new ToolSettings.Viewport("drawing", true, 3, .25f, .75f)),
             "Initial viewport not persisted");
         state.setKeys("uUr");
-        state.put(-1, new ToolSettings.Preset("  Tinta 🖌  ", InkEngine.Tool.INK, 0xf46300, 32, 0, 100, false));
-        state.put(-1, new ToolSettings.Preset("塗料", InkEngine.Tool.PAINT, 0x461089, 22, 57, 42, true));
+        state.put(-1, new ToolSettings.Preset("  Tinta 🖌  ", InkEngine.Tool.INK, 0xf46300, 32, 0, 100, false, null));
+        state.put(-1, new ToolSettings.Preset("塗料", InkEngine.Tool.PAINT, 0x461089, 22, 57, 42, true, null));
         ToolSettings restored = new ToolSettings(dir);
         check(restored.size() == 2 && restored.keys().equals("uUr") && restored.preset(0).name.equals("Tinta 🖌"),
             "Settings restart mismatch");
@@ -44,7 +44,7 @@ final class SettingsProbe {
         Path file = dir.toPath().resolve("tools.bin");
         byte[] baseline = Files.readAllBytes(file);
         try {
-            restored.put(1, new ToolSettings.Preset("TINTA 🖌", InkEngine.Tool.FILL, 1, 1, 0, 0, false));
+            restored.put(1, new ToolSettings.Preset("TINTA 🖌", InkEngine.Tool.FILL, 1, 1, 0, 0, false, null));
             throw new AssertionError("Reused name accepted");
         } catch (IOException expected) {
             check(Arrays.equals(baseline, Files.readAllBytes(file)), "Duplicate changed storage");
@@ -58,18 +58,27 @@ final class SettingsProbe {
                 "Interrupted write changed file or visible settings");
         }
         Files.delete(staging);
-        restored.put(1, new ToolSettings.Preset("Fill", InkEngine.Tool.FILL, 123, 64, 87, 77, false));
+        restored.put(1, new ToolSettings.Preset("Fill", InkEngine.Tool.FILL, 123, 64, 87, 77, false, null));
         restored.delete(0);
         restored.setKeys(ToolSettings.DEFAULT_KEYS);
         ToolSettings reopened = new ToolSettings(dir);
         check(reopened.size() == 1 && reopened.keys().equals("zZy")
             && reopened.preset(0).name.equals("Fill") && reopened.preset(0).tool == InkEngine.Tool.FILL,
             "Edit, delete or reset failed");
-        reopened.put(-1, new ToolSettings.Preset("Mezclar", InkEngine.Tool.SMUDGE, 0x005c3a, 33, 30, 78, true));
+        reopened.put(-1, new ToolSettings.Preset("Mezclar", InkEngine.Tool.SMUDGE, 0x005c3a, 33, 30, 78, true, null));
         ToolSettings.Preset smudge = new ToolSettings(dir).preset(1);
         check(smudge.tool == InkEngine.Tool.SMUDGE && smudge.diameter == 33
             && smudge.softness == 30 && smudge.opacity == 78 && smudge.alphaLock,
             "Smudge preset lost strength, size or alpha lock");
+        byte[] ordinary = Files.readAllBytes(file);
+        InkEngine.Dynamics grain = new InkEngine.Dynamics(InkEngine.Texture.CROSSHATCH, InkEngine.Calibration.HEAVY,
+            200, 90, 100, 1000, 0);
+        reopened.put(-1, new ToolSettings.Preset("Grain", InkEngine.Tool.TEXTURE, 1, 64, 13, 71, true, grain));
+        ToolSettings textured = new ToolSettings(dir);
+        check(grain.equals(textured.preset(2).dynamics) && textured.preset(1).dynamics == null,
+            "Texture settings changed or leaked to Smudge");
+        textured.delete(2);
+        check(Arrays.equals(Files.readAllBytes(file), ordinary), "Texture deletion changed existing presets");
         byte[] corrupt = Files.readAllBytes(file);
         corrupt[corrupt.length - 1] ^= 1;
         Files.write(file, corrupt);

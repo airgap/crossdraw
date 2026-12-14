@@ -1,7 +1,7 @@
 use crossdraw_engine::{
     list_mask_layers, list_text_layers, list_visibility_layers, Adjustment, Blend, Drawing,
-    FloodOptions, LayerVisibility, Lettering, MaskCopy, PaintOptions, Recovery, SelectionTransform,
-    VisibilityLayerInfo,
+    Dynamics, FloodOptions, LayerVisibility, Lettering, MaskCopy, PaintOptions, Recovery,
+    SelectionTransform, VisibilityLayerInfo,
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
 use jni::sys::{
@@ -651,6 +651,54 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginRaster(
                 alpha_lock: alpha_lock != 0,
             },
         )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginTexture(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+    tilt_x: jfloat,
+    tilt_y: jfloat,
+    softness: jfloat,
+    opacity: jfloat,
+    alpha_lock: jboolean,
+    settings: JString,
+) {
+    with_drawing(&env, owner, |d| {
+        let parameters = String::from(env.get_string(settings)?);
+        d.begin_preset(
+            index.try_into()?,
+            [x, y, pressure, tilt_x, tilt_y],
+            PaintOptions {
+                erase: false,
+                softness,
+                opacity,
+                alpha_lock: alpha_lock != 0,
+            },
+            Dynamics::parse(&parameters)?,
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_pushPen(
+    env: JNIEnv,
+    owner: JObject,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+    tilt_x: jfloat,
+    tilt_y: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.push_pen(x, y, pressure, tilt_x, tilt_y);
         Ok(())
     });
 }
