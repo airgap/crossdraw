@@ -275,7 +275,7 @@ fn earlier_draft_upgrades_with_visible_ink_and_undo_redo_intact() {
     assert_eq!(fs::read(path.join("draft-b")).unwrap(), old);
     assert!(fs::read(path.join("draft-a"))
         .unwrap()
-        .starts_with(b"CROWDR03"));
+        .starts_with(b"CROWDR04"));
     let mut recovered = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
     assert_eq!(recovered.layer_visible(0), Some(false));
     assert_eq!(recovered.layer_id(0), d.layer_id(0));

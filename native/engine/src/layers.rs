@@ -11,6 +11,7 @@ impl Stroke {
             length: 0.,
             hidden: false,
             raster: Some(rgba),
+            effects: Vec::new(),
             opacity: 1.,
             blend: Blend::Normal,
         }
@@ -47,7 +48,33 @@ impl Stroke {
         bounds
     }
 
-    pub(super) fn composite(&self, pixels: &mut [u8], width: u32, clip: [usize; 4]) {
+    fn tile(&self, width: u32, clip: [usize; 4], dst: &mut Vec<u8>) {
+        let [l, t, r, b] = clip;
+        let start = dst.len();
+        if let Some(data) = &self.raster {
+            for y in t..b {
+                let row = y * width as usize;
+                dst.extend_from_slice(&data[(row + l) * 4..(row + r) * 4]);
+            }
+        } else {
+            dst.resize(start + (b - t) * (r - l) * 4, 0);
+            self.render_ink(&mut dst[start..], width, clip);
+        }
+        if !self.effects.is_empty() {
+            for pixel in dst[start..].chunks_exact_mut(4) {
+                if pixel[3] != 0 {
+                    let color = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
+                    pixel[..3].copy_from_slice(&self.adjusted(color).to_be_bytes()[1..]);
+                }
+            }
+        }
+    }
+
+    pub(super) fn adjusted(&self, rgb: u32) -> u32 {
+        self.effects.iter().fold(rgb, |color, e| e.apply(color))
+    }
+
+    pub(super) fn composite(&self, pixels: &mut [u8], width: u32, clip: [usize; 4], opacity: f32) {
         let mut clip = clip;
         if self.raster.is_none() {
             let [l, t, r, b] = self.bounds();
@@ -64,14 +91,14 @@ impl Stroke {
         }
         let stride = width as usize * 4;
         let span = (right - left) * 4;
-        let mut ink;
-        let (source, start, step) = if let Some(raster) = &self.raster {
-            (raster, top * stride + left * 4, stride)
-        } else {
-            ink = vec![0; span * (bottom - top)];
-            self.render_ink(&mut ink, width, clip);
-            (&ink, 0, span)
-        };
+        let mut ink = Vec::new();
+        let (source, start, step) =
+            if let Some(raster) = self.raster.as_ref().filter(|_| self.effects.is_empty()) {
+                (raster, top * stride + left * 4, stride)
+            } else {
+                self.tile(width, clip, &mut ink);
+                (&ink, 0, span)
+            };
         for row in 0..bottom - top {
             let begin = start + row * step;
             let target = (row + top) * stride + left * 4;
@@ -79,10 +106,10 @@ impl Stroke {
                 .chunks_exact_mut(4)
                 .zip(source[begin..begin + span].chunks_exact(4))
             {
-                if src[3] == 0 || self.opacity == 0. {
+                if src[3] == 0 || opacity == 0. {
                     continue;
                 }
-                let a = self.opacity * f32::from(src[3]) / 255.;
+                let a = opacity * f32::from(src[3]) / 255.;
                 let base = f32::from(dst[3]) / 255.;
                 let alpha = a + base * (1. - a);
                 for i in 0..3 {
@@ -164,20 +191,11 @@ impl Drawing {
         if x > self.width || y > self.height || w > self.width - x || h > self.height - y {
             return Err("Tile outside document".into());
         }
-        if let Some(raster) = &layer.raster {
-            for row in 0..h {
-                let base = ((y + row) * self.width + x) * 4;
-                batch.extend_from_slice(&raster[base as usize..(base + w * 4) as usize]);
-            }
-        } else {
-            let start = batch.len();
-            batch.resize(start + (w * h * 4) as usize, 0);
-            layer.render_ink(
-                &mut batch[start..],
-                self.width,
-                [x as usize, y as usize, (x + w) as usize, (y + h) as usize],
-            );
-        }
+        layer.tile(
+            self.width,
+            [x as usize, y as usize, (x + w) as usize, (y + h) as usize],
+            batch,
+        );
         Ok(())
     }
 
@@ -195,6 +213,7 @@ impl Drawing {
                 &mut rgba,
                 self.width,
                 [0, 0, self.width as usize, self.height as usize],
+                layer.opacity,
             );
         }
         rgba

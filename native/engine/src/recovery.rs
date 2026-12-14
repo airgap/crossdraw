@@ -3,13 +3,16 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"CROWDR03";
+const MAGIC: &[u8; 8] = b"CROWDR04";
 
-const LIMIT: u64 = 32 * 1024 * 1024;
+const LIMIT: u64 = 36 * 1024 * 1024;
 const CORRUPT: &str = "Invalid draft. Keep the recovery directory for inspection.";
 
 fn supported(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC) || bytes.starts_with(b"CROWDR01") || bytes.starts_with(b"CROWDR02")
+    bytes.starts_with(MAGIC)
+        || bytes.starts_with(b"CROWDR03")
+        || bytes.starts_with(b"CROWDR01")
+        || bytes.starts_with(b"CROWDR02")
 }
 
 /// The open file owns the OS lock until the last drawing window closes.
@@ -244,8 +247,18 @@ impl Drawing {
             return Err(CORRUPT.into());
         }
         self.brush.validate()?;
+        if let Some(t) = self.animation() {
+            t.validate()?;
+        }
+        for edit in self.undo.iter().chain(&self.redo) {
+            if let Edit::Animation(Some(t)) = edit {
+                t.validate()?;
+            }
+        }
         let mut ids = std::collections::HashSet::new();
-        let mut unique = |id: &String| !id.is_empty() && id.len() <= 128 && ids.insert(id.clone());
+        let mut unique = |id: &String| {
+            !id.is_empty() && id != "__proto__" && id.len() <= 128 && ids.insert(id.clone())
+        };
         if !unique(&self.id) || !unique(&self.board) {
             return Err(CORRUPT.into());
         }
@@ -275,6 +288,7 @@ impl Drawing {
             }),
         ) {
             stroke.brush.validate()?;
+            super::effects::validate(&stroke.effects)?;
             total += stroke.points.len();
             bytes += stroke.raster_bytes();
             if total > 3 * MAX_POINTS
@@ -375,6 +389,13 @@ fn check_branch<'a>(
                     return Err(CORRUPT.into());
                 }
             }
+            Edit::Effects(index, effects) => {
+                if *index >= live.len() {
+                    return Err(CORRUPT.into());
+                }
+                super::effects::validate(effects)?;
+            }
+            Edit::Animation(_) => {}
             Edit::Toggle(i) => {
                 if *i >= live.len() {
                     return Err(CORRUPT.into());

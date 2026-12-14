@@ -1,6 +1,9 @@
 //! The same document, input and preview pixels back each native host.
 mod checked;
 mod crow;
+mod effects;
+pub use effects::Adjustment;
+use effects::Effect;
 mod export;
 mod images;
 mod layers;
@@ -8,8 +11,10 @@ mod paint;
 mod psd;
 pub use paint::PaintOptions;
 mod recovery;
+mod timeline;
 mod transform;
 pub use recovery::Recovery;
+pub use timeline::Timeline;
 
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +96,8 @@ struct Stroke {
     opacity: f32,
     #[serde(default)]
     blend: Blend,
+    #[serde(default)]
+    effects: Vec<Effect>,
 }
 
 // Each stack holds the inverse operation. Replacement edits retain the previous contents.
@@ -99,8 +106,10 @@ enum Edit {
     Remove(Vec<usize>),
     Restore(Vec<(usize, Stroke)>),
     Toggle(usize),
+    Animation(Option<Box<Timeline>>),
     Move(usize, usize),
     Style(usize, f32, Blend),
+    Effects(usize, Vec<Effect>),
     Replace(usize, Box<Stroke>),
     Pixels(usize, usize, usize, #[serde(with = "serde_bytes")] Vec<u8>),
 }
@@ -135,7 +144,9 @@ impl Edit {
         Self::Pixels(index, top * stride + left, span, patch)
     }
 
-    fn apply(self, strokes: &mut Vec<Stroke>, width: u32) -> Self {
+    fn apply(self, drawing: &mut Drawing) -> Self {
+        let strokes = &mut drawing.strokes;
+        let width = drawing.width;
         match self {
             Self::Pixels(index, start, span, mut patch) => {
                 let rgba = strokes[index].raster.as_mut().unwrap();
@@ -145,6 +156,13 @@ impl Edit {
                 }
                 Self::Pixels(index, start, span, patch)
             }
+            Self::Animation(value) => {
+                Self::Animation(std::mem::replace(&mut drawing.animation, value))
+            }
+            Self::Effects(index, effects) => Self::Effects(
+                index,
+                std::mem::replace(&mut strokes[index].effects, effects),
+            ),
             Self::Style(index, opacity, blend) => {
                 let s = &mut strokes[index];
                 let inverse = Self::Style(index, s.opacity, s.blend);
@@ -193,13 +211,23 @@ impl Edit {
             _ => 0,
         }
     }
+    fn timeline_bytes(&self) -> usize {
+        if let Self::Animation(Some(t)) = self {
+            t.budget()
+        } else {
+            0
+        }
+    }
+
     fn points(&self) -> usize {
         match self {
             Self::Remove(_)
             | Self::Toggle(_)
             | Self::Move(..)
+            | Self::Effects(..)
             | Self::Style(..)
-            | Self::Pixels(..) => 0,
+            | Self::Pixels(..)
+            | Self::Animation(_) => 0,
             Self::Replace(_, s) => s.points.len(),
             Self::Restore(paths) => paths.iter().map(|(_, s)| s.points.len()).sum(),
         }
@@ -258,6 +286,8 @@ pub struct Drawing {
     unit: Option<String>,
     #[serde(default)]
     dpi: Option<f64>,
+    #[serde(default)]
+    animation: Option<Box<Timeline>>,
 }
 
 impl Drawing {
@@ -276,6 +306,7 @@ impl Drawing {
             title: default_title(),
             unit: None,
             dpi: None,
+            animation: None,
             pixels: vec![255; count as usize * 4],
             strokes: Vec::new(),
             undo: VecDeque::new(),
@@ -317,6 +348,7 @@ impl Drawing {
             && self.title == other.title
             && self.unit == other.unit
             && self.dpi == other.dpi
+            && self.animation == other.animation
             && self.width == other.width
             && self.height == other.height
             && self.strokes == other.strokes
@@ -376,7 +408,7 @@ impl Drawing {
     }
 
     fn apply_layer_edit(&mut self, edit: Edit) {
-        let inverse = edit.apply(&mut self.strokes, self.width);
+        let inverse = edit.apply(self);
         self.record(inverse);
         self.replay();
     }
@@ -398,6 +430,7 @@ impl Drawing {
             length: 0.,
             hidden: false,
             raster: None,
+            effects: Vec::new(),
             opacity: 1.,
             blend: Blend::Normal,
         };
@@ -623,7 +656,7 @@ impl Drawing {
                 if indices.is_empty() {
                     return true;
                 }
-                Edit::Remove(indices).apply(&mut self.strokes, self.width)
+                Edit::Remove(indices).apply(self)
             }
             _ => return false,
         };
@@ -636,9 +669,15 @@ impl Drawing {
         self.undo.push_back(edit);
         let mut retained: usize = self.undo.iter().map(Edit::points).sum();
         let mut bytes: usize = self.undo.iter().map(Edit::raster_bytes).sum();
-        while self.undo.len() > MAX_STROKES || retained > MAX_POINTS * 2 || bytes > MAX_RASTER * 2 {
+        let mut animation: usize = self.undo.iter().map(Edit::timeline_bytes).sum();
+        while animation > 2 * 1024 * 1024
+            || self.undo.len() > MAX_STROKES
+            || retained > MAX_POINTS * 2
+            || bytes > MAX_RASTER * 2
+        {
             let old = self.undo.pop_front().expect("over budget history");
             retained -= old.points();
+            animation -= old.timeline_bytes();
             bytes -= old.raster_bytes();
         }
         self.revision += 1;
@@ -675,7 +714,8 @@ impl Drawing {
         let Some(edit) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(edit.apply(&mut self.strokes, self.width));
+        let inverse = edit.apply(self);
+        self.redo.push(inverse);
         self.revision += 1;
         self.replay();
         true
@@ -688,8 +728,8 @@ impl Drawing {
         let Some(edit) = self.redo.pop() else {
             return false;
         };
-        self.undo
-            .push_back(edit.apply(&mut self.strokes, self.width));
+        let inverse = edit.apply(self);
+        self.undo.push_back(inverse);
         self.revision += 1;
         self.replay();
         true
@@ -710,7 +750,12 @@ impl Drawing {
             {
                 continue;
             }
-            stroke.composite(&mut self.pixels, self.width, [left, top, right, bottom]);
+            stroke.composite(
+                &mut self.pixels,
+                self.width,
+                [left, top, right, bottom],
+                stroke.opacity,
+            );
         }
     }
 }

@@ -25,7 +25,7 @@ impl Stroke {
         let mut layer = json!({
             "id":self.id,"name":self.name,
             "visible":!self.hidden,"locked":false,"opacity":opacity,"blendMode":self.blend,
-            "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"effects":[]
+            "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"effects":self.effects
         });
         if self.raster.is_some() {
             layer["type"] = json!("raster");
@@ -87,12 +87,16 @@ impl Drawing {
         if let Some(dpi) = self.dpi {
             metadata["dpi"] = json!(dpi);
         }
-        json!({
+        let mut doc = json!({
             "id":self.id,"metadata":metadata,
             "artboards":[{"id":self.board,"name":"Artboard 1","x":0,"y":0,"width":self.width,"height":self.height,
                 "backgroundColor":"#ffffff","layers":layers}],
             "assets":{"gradients":[],"patterns":[],"colors":[]}
-        })
+        });
+        if let Some(t) = self.animation() {
+            doc["artboards"][0]["animation"] = json!(t);
+        }
+        doc
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
@@ -156,7 +160,7 @@ impl Drawing {
         let mut ids = HashSet::new();
         let mut id = |v: &Value| {
             let text = v.as_str().ok_or(UNSUPPORTED)?;
-            if text.is_empty() || !ids.insert(text.to_owned()) {
+            if text.is_empty() || text == "__proto__" || !ids.insert(text.to_owned()) {
                 return Err("Invalid or repeated project ID");
             }
             Ok(text.to_owned())
@@ -176,6 +180,12 @@ impl Drawing {
         drawing.dpi = doc["metadata"]["dpi"].as_f64();
         if !drawing.valid_metadata() {
             return Err(UNSUPPORTED.into());
+        }
+        if let Some(t) = board.get("animation") {
+            let timeline: super::Timeline =
+                serde_json::from_value(t.clone()).map_err(|_| UNSUPPORTED)?;
+            timeline.validate()?;
+            drawing.animation = Some(Box::new(timeline));
         }
         let mut count = 0;
         let mut travel = 0.;
@@ -198,10 +208,13 @@ impl Drawing {
                 })?,
                 points: Vec::new(),
                 raster: None,
+                effects: serde_json::from_value(layer["effects"].clone())
+                    .map_err(|_| UNSUPPORTED)?,
                 opacity: layer["opacity"].as_f64().ok_or(UNSUPPORTED)? as f32,
                 blend: serde_json::from_value(layer["blendMode"].clone())
                     .map_err(|_| UNSUPPORTED)?,
             };
+            super::effects::validate(&stroke.effects)?;
             if !(0.0..=1.0).contains(&stroke.opacity) {
                 return Err(UNSUPPORTED.into());
             }

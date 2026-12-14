@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { deflateSync } from 'node:zlib'
 import { unpack } from 'msgpackr'
 
 const url = pathToFileURL(process.argv[2])
@@ -526,3 +527,224 @@ assert.equal(ascii(transforms.png(), 12, 16), 'IHDR')
 assert.deepEqual([...transforms.jpeg().slice(0, 2)], [255, 216])
 assert.ok(['II', 'MM'].includes(ascii(transforms.tiff(), 0, 2)))
 transforms.free()
+
+// Hand-built PNGs give exact source pixels without an encoder dependency.
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1
+  return n >>> 0
+})
+const crc32 = (bytes) => {
+  let c = 0xffffffff
+  for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+const chunk = (type, data) => {
+  const out = Buffer.alloc(12 + data.length)
+  out.writeUInt32BE(data.length, 0)
+  out.write(type, 4, 'latin1')
+  out.set(data, 8)
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length)
+  return out
+}
+const encodePng = (width, rows, depth = 8) => {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(rows.length, 4)
+  header.set([depth, 6], 8)
+  const raw = Buffer.concat(rows.map((row) => Buffer.from([0, ...row])))
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+const swatch = [10, 20, 30, 128, 200, 100, 50, 255]
+const pasted = encodePng(2, [swatch])
+const swatchLayer = blank.slice()
+swatchLayer.set(swatch, 0)
+const tint = spot(1, 0)
+const paster = new Ink(edited)
+for (const broken of [
+  pasted.subarray(0, -8),
+  encodePng(1025, [new Array(1025 * 4).fill(0)]),
+  encodePng(1, new Array(769).fill([0, 0, 0, 0])),
+  encodePng(1, [new Array(8).fill(255)], 16),
+  original,
+]) {
+  assert.throws(() => paster.paste_png(broken))
+}
+paster.begin(24, 100, 1)
+assert.throws(() => paster.paste_png(pasted))
+paster.cancel()
+assert.equal(paster.layer_count(), top)
+assert.deepEqual(paster.pixels(), added)
+assert.equal(paster.paste_png(pasted), top)
+assert.equal(paster.is_raster(top), true)
+assert.deepEqual(paster.layer_pixels(top), swatchLayer)
+assert.deepEqual(at(paster.pixels(), tint), swatch.slice(4))
+const pastedScreen = paster.pixels()
+assert.ok(paster.undo())
+assert.equal(paster.layer_count(), top)
+assert.deepEqual(paster.pixels(), added)
+assert.ok(paster.redo())
+assert.deepEqual(paster.layer_pixels(top), swatchLayer)
+assert.deepEqual(paster.pixels(), pastedScreen)
+const pastedProject = paster.save()
+const repasted = new Ink(pastedProject)
+assert.equal(repasted.is_raster(top), true)
+assert.deepEqual(repasted.layer_pixels(top), swatchLayer)
+assert.deepEqual(repasted.pixels(), pastedScreen)
+repasted.free()
+// Each paste stores a full-canvas raster, so a third exceeds MAX_RASTER.
+assert.equal(paster.paste_png(pasted), top + 1)
+assert.throws(() => paster.paste_png(pasted))
+assert.equal(paster.layer_count(), top + 2)
+paster.free()
+
+const adjusted = new Ink(pastedProject)
+const plain = adjusted.pixels()
+for (let i = 0; i <= top; i++) assert.equal(adjusted.adjustment_count(i), 0)
+for (const target of [...invalid, top + 1]) {
+  assert.equal(adjusted.adjustment_count(target), undefined)
+  assert.throws(() => adjusted.add_adjustment(target, 'invert'))
+  assert.throws(() => adjusted.clear_adjustments(target))
+}
+for (const [kind, value, contrast, expected] of [
+  ['invert', undefined, undefined, [55, 155, 205]],
+  ['desaturate', undefined, undefined, [118, 118, 118]],
+  ['posterize', 4, undefined, [170, 85, 85]],
+  ['threshold', 128, undefined, [0, 0, 0]],
+  ['brightness-contrast', 10, 0, [226, 126, 76]],
+]) {
+  adjusted.add_adjustment(top, kind, value, contrast)
+  assert.equal(adjusted.adjustment_count(top), 1)
+  close(at(adjusted.pixels(), tint), [...expected, 255])
+  assert.ok(adjusted.undo())
+  assert.equal(adjusted.adjustment_count(top), 0)
+  assert.deepEqual(adjusted.pixels(), plain)
+}
+const rejected = [
+  ...[undefined, null, 0, '', 'Invert', 'color-adjust', 'brightness_contrast'].map((kind) => [kind]),
+  ['invert', 0],
+  ['invert', undefined, 0],
+  ['desaturate', null],
+  ...[undefined, null, '4', NaN, Infinity, -4, 1, 4.5, 257, 2 ** 16].map((v) => ['posterize', v]),
+  ['posterize', 4, 0],
+  ...[undefined, null, '128', NaN, Infinity, -1, 255.5].map((v) => ['threshold', v]),
+  ['threshold', 128, 0],
+  ...[undefined, null, '0', NaN, Infinity, -100.5, 100.5].flatMap((v) => [
+    ['brightness-contrast', v, 0],
+    ['brightness-contrast', 0, v],
+  ]),
+]
+adjusted.add_adjustment(top, 'invert')
+assert.ok(adjusted.undo())
+for (const args of rejected) assert.throws(() => adjusted.add_adjustment(top, ...args), `${args}`)
+assert.equal(adjusted.adjustment_count(top), 0)
+// A failed edit that touched history would have cleared the redo stack.
+assert.ok(adjusted.redo())
+assert.equal(adjusted.adjustment_count(top), 1)
+adjusted.add_adjustment(top, 'posterize', 2)
+adjusted.add_adjustment(top, 'threshold', 0)
+adjusted.add_adjustment(top, 'brightness-contrast', -100, 100)
+assert.equal(adjusted.adjustment_count(top), 4)
+assert.throws(() => adjusted.add_adjustment(top, 'desaturate'))
+assert.equal(adjusted.adjustment_count(top), 4)
+const stacked = adjusted.pixels()
+assert.notDeepEqual(stacked, plain)
+adjusted.begin(24, 300, 1)
+assert.throws(() => adjusted.add_adjustment(purple, 'invert'))
+assert.throws(() => adjusted.clear_adjustments(top))
+adjusted.cancel()
+assert.equal(adjusted.adjustment_count(purple), 0)
+assert.equal(adjusted.adjustment_count(top), 4)
+
+const effected = new Ink(adjusted.save())
+adjusted.free()
+assert.equal(effected.adjustment_count(top), 4)
+assert.deepEqual(effected.pixels(), stacked)
+effected.clear_adjustments(top)
+assert.equal(effected.adjustment_count(top), 0)
+assert.deepEqual(effected.pixels(), plain)
+assert.ok(effected.undo())
+assert.equal(effected.adjustment_count(top), 4)
+assert.deepEqual(effected.pixels(), stacked)
+// Clearing an empty stack records nothing, so the redo branch survives.
+effected.clear_adjustments(purple)
+assert.ok(effected.redo())
+assert.equal(effected.adjustment_count(top), 0)
+effected.free()
+
+const film = new Ink(pastedProject)
+assert.equal(film.frame_count(), 0)
+assert.equal(film.frame_duration(0), undefined)
+assert.throws(() => film.frame_pixels(0))
+assert.throws(() => film.animated_gif())
+film.clear_frames()
+assert.ok(film.undo())
+assert.equal(film.layer_count(), top)
+assert.ok(film.redo())
+assert.deepEqual(film.pixels(), pastedScreen)
+for (const value of [...invalid, 0, 19, 600001]) assert.throws(() => film.capture_frame(value))
+assert.equal(film.frame_count(), 0)
+assert.equal(film.capture_frame(100), 0)
+assert.equal(film.frame_count(), 1)
+assert.equal(film.frame_duration(0), 100)
+assert.deepEqual(film.frame_pixels(0), pastedScreen)
+film.toggle_layer(top)
+const hiddenPaste = film.pixels()
+assert.notDeepEqual(hiddenPaste, pastedScreen)
+assert.equal(film.capture_frame(250), 1)
+assert.equal(film.frame_count(), 2)
+assert.equal(film.frame_duration(1), 250)
+assert.deepEqual(film.frame_pixels(1), hiddenPaste)
+film.toggle_layer(top)
+// Frames keep their captured overrides after the live layer changes.
+assert.deepEqual(film.pixels(), pastedScreen)
+assert.deepEqual(film.frame_pixels(0), pastedScreen)
+assert.deepEqual(film.frame_pixels(1), hiddenPaste)
+for (const target of [...invalid, 2]) {
+  assert.equal(film.frame_duration(target), undefined)
+  assert.throws(() => film.frame_pixels(target))
+}
+const animation = film.animated_gif()
+assert.equal(ascii(animation, 0, 3), 'GIF')
+assert.ok(Buffer.from(animation).includes('NETSCAPE2.0'))
+film.begin(24, 300, 1)
+for (const call of [
+  () => film.capture_frame(100),
+  () => film.frame_pixels(0),
+  () => film.animated_gif(),
+  () => film.clear_frames(),
+]) {
+  assert.throws(call)
+}
+film.cancel()
+assert.equal(film.frame_count(), 2)
+assert.ok(film.undo())
+assert.ok(film.undo())
+assert.equal(film.frame_count(), 1)
+assert.equal(film.frame_duration(1), undefined)
+assert.ok(film.redo())
+assert.equal(film.frame_count(), 2)
+assert.deepEqual(film.frame_pixels(1), hiddenPaste)
+assert.ok(film.redo())
+assert.deepEqual(film.pixels(), pastedScreen)
+
+const reel = new Ink(film.save())
+assert.equal(reel.frame_count(), 2)
+for (let i = 0; i < 2; i++) {
+  assert.equal(reel.frame_duration(i), film.frame_duration(i))
+  assert.deepEqual(reel.frame_pixels(i), film.frame_pixels(i))
+}
+film.free()
+reel.clear_frames()
+assert.equal(reel.frame_count(), 0)
+assert.throws(() => reel.animated_gif())
+assert.ok(reel.undo())
+assert.equal(reel.frame_count(), 2)
+assert.ok(reel.redo())
+assert.equal(reel.frame_count(), 0)
+reel.free()

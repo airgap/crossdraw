@@ -43,7 +43,12 @@ impl Drawing {
         let mut svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="white"/>"#
         );
-        for stroke in self.strokes.iter().filter(|stroke| !stroke.hidden) {
+        for (index, stroke) in self
+            .strokes
+            .iter()
+            .enumerate()
+            .filter(|(_, stroke)| !stroke.hidden)
+        {
             write!(
                 svg,
                 r#"<g opacity="{}" style="mix-blend-mode:{}">"#,
@@ -51,7 +56,8 @@ impl Drawing {
                 stroke.blend.name().to_ascii_lowercase()
             )
             .unwrap();
-            if let Some(raster) = &stroke.raster {
+            if stroke.raster.is_some() {
+                let raster = &self.layer_pixels(index);
                 write!(
                     svg,
                     r#"<image width="{w}" height="{h}" href="data:image/png;base64,{}"/>"#,
@@ -61,7 +67,12 @@ impl Drawing {
                 svg.push_str("</g>");
                 continue;
             }
-            write!(svg, "<path fill=\"#{:06x}\" d=\"", stroke.brush.rgb).unwrap();
+            write!(
+                svg,
+                "<path fill=\"#{:06x}\" d=\"",
+                stroke.adjusted(stroke.brush.rgb)
+            )
+            .unwrap();
             let scale = stroke.brush.diameter * 0.5;
             // Give each stroke a single nonzero-winding outline with round caps at the samples.
             for (i, p) in stroke.points.iter().enumerate() {
@@ -123,7 +134,8 @@ impl Drawing {
         for (index, stroke) in self.strokes.iter().enumerate().filter(|(_, s)| !s.hidden) {
             let mut content = String::new();
             let mut resources = String::new();
-            if let Some(raster) = &stroke.raster {
+            if stroke.raster.is_some() {
+                let raster = &self.layer_pixels(index);
                 let alpha: Vec<u8> = raster.iter().skip(3).step_by(4).copied().collect();
                 let rgb: Vec<u8> = raster
                     .chunks_exact(4)
@@ -155,7 +167,7 @@ impl Drawing {
             }
             // A fill operator without a path is a content stream error.
             if !stroke.points.is_empty() {
-                let [_, red, green, blue] = stroke.brush.rgb.to_be_bytes();
+                let [_, red, green, blue] = stroke.adjusted(stroke.brush.rgb).to_be_bytes();
                 writeln!(
                     content,
                     "{} {} {} rg",

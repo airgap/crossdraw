@@ -93,3 +93,36 @@ test('native paint retains straight alpha and a separate editable ink layer in a
   expect(edited.chunks[paint.imageChunkId]!.data).toEqual(new Uint8Array(pixels.data))
   expect(source.data[3]).toBe(0)
 })
+
+test('native animation keeps frame timing, editable adjustments and unmodified paint in the web editor', async () => {
+  const { applyFrame, getFrameDuration, reorderFrame } = await import('@/animation/timeline')
+  const { applyInvert } = await import('@/filters/color-adjust')
+  const file = Bun.file(new URL('../native/fixtures/animation.crow', import.meta.url))
+  const { document, chunks } = parseDocument(await file.arrayBuffer())
+  const board = document.artboards[0]!
+  const timeline = board.animation!
+  const paint = board.layers[0]!
+  if (paint.type !== 'raster') throw new Error('Expected paint under ink')
+  expect(paint.effects![0]!.params).toEqual({ kind: 'color-adjust', adjustType: 'invert' })
+  expect(board.layers[1]!.effects![0]!.params).toEqual({ kind: 'color-adjust', adjustType: 'posterize', levels: 4 })
+  const source = chunks[paint.imageChunkId]!
+  const pixels = createCanvas(32, 16).getContext('2d').createImageData(32, 16) as ImageData
+  pixels.data.set(source.data)
+  const offset = 4 * (6 * source.width + 16)
+  expect([...applyInvert(pixels).data.slice(offset, offset + 4)]).toEqual([63, 175, 119, 128])
+  const states = (i: number) => applyFrame(timeline, i, board).layers.map((l) => [l.visible, l.opacity])
+  expect(states(0)).toEqual([
+    [true, 0.75],
+    [true, 0.5],
+  ])
+  expect(states(1)).toEqual([
+    [true, 1],
+    [false, 0.5],
+  ])
+  board.animation = reorderFrame(timeline, 0, 1)
+  const saved = parseDocument(encodeDocument(document, (id) => (id === paint.imageChunkId ? pixels : undefined)))
+  const reopened = saved.document.artboards[0]!
+  expect(reopened).toEqual(board)
+  expect([0, 1].map((i) => getFrameDuration(reopened.animation!, i))).toEqual([230, 120])
+  expect(saved.chunks[paint.imageChunkId]!.data).toEqual(source.data)
+})

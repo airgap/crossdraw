@@ -1,4 +1,4 @@
-use crossdraw_engine::{Blend, Drawing, PaintOptions};
+use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions};
 use wasm_bindgen::prelude::*;
 
 // Passing a JS number directly to a Wasm integer parameter silently turns
@@ -59,6 +59,68 @@ fn blend(value: &JsValue) -> Result<Blend, String> {
         Some("lighten") => Ok(Blend::Lighten),
         _ => Err("Expected blend to be normal, multiply, screen, darken or lighten".to_owned()),
     }
+}
+
+// The engine error for a bad index would name a layer.
+fn frame_index(value: &JsValue) -> Result<usize, String> {
+    layer_index(value).map_err(|_| "Expected a non-negative integer frame index".to_owned())
+}
+
+// Same coercion hazard as layer_index for the u32 duration.
+fn milliseconds(value: &JsValue) -> Result<u32, String> {
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (0.0..=u32::MAX as f64).contains(n))
+        .map(|n| n as u32)
+        .ok_or_else(|| "Expected an integer frame duration in milliseconds".to_owned())
+}
+
+// Truncating 4.5 to 4 levels would store a value the caller never chose.
+fn levels(value: &JsValue) -> Result<u16, String> {
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (0.0..=u16::MAX as f64).contains(n))
+        .map(|n| n as u16)
+        .ok_or_else(|| "Expected posterize levels to be an integer".to_owned())
+}
+
+const ADJUSTMENT_KINDS: &str =
+    "Expected kind to be invert, desaturate, posterize, threshold or brightness-contrast";
+
+fn adjustment(kind: &JsValue, value: &JsValue, contrast: &JsValue) -> Result<Adjustment, String> {
+    let number = |v: &JsValue, name: &str| {
+        v.as_f64()
+            .ok_or_else(|| format!("Expected {name} to be a number"))
+    };
+    let (adjustment, used) = match kind.as_string().as_deref() {
+        Some("invert") => (Adjustment::Invert, 0),
+        Some("desaturate") => (Adjustment::Desaturate, 0),
+        Some("posterize") => (
+            Adjustment::Posterize {
+                levels: levels(value)?,
+            },
+            1,
+        ),
+        Some("threshold") => (
+            Adjustment::Threshold {
+                value: number(value, "threshold")?,
+            },
+            1,
+        ),
+        Some("brightness-contrast") => (
+            Adjustment::BrightnessContrast {
+                brightness: number(value, "brightness")?,
+                contrast: number(contrast, "contrast")?,
+            },
+            2,
+        ),
+        _ => return Err(ADJUSTMENT_KINDS.to_owned()),
+    };
+    // An argument the kind ignores is a caller mistake, so it must not be dropped silently.
+    if [value, contrast][used..].iter().any(|v| !v.is_undefined()) {
+        return Err("Pass only the values this adjustment uses".to_owned());
+    }
+    Ok(adjustment)
 }
 
 #[wasm_bindgen]
@@ -330,5 +392,72 @@ impl Ink {
         y: f32,
     ) -> Result<(), String> {
         self.0.rotate_layer(layer_index(index)?, radians, x, y)
+    }
+
+    pub fn paste_png(&mut self, png: &[u8]) -> Result<usize, String> {
+        self.0.paste_png(png)
+    }
+
+    // The engine counts zero for a missing layer, which would read as an unadjusted layer.
+    pub fn adjustment_count(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<usize> {
+        let index = layer_index(index)
+            .ok()
+            .filter(|&i| i < self.0.layer_count())?;
+        Some(self.0.adjustment_count(index))
+    }
+
+    pub fn add_adjustment(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] kind: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number | undefined")] value: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number | undefined")] contrast: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        self.0
+            .add_adjustment(index, adjustment(kind, value, contrast)?)
+    }
+
+    pub fn clear_adjustments(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<(), String> {
+        self.0.clear_adjustments(layer_index(index)?)
+    }
+
+    pub fn capture_frame(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] duration_ms: &JsValue,
+    ) -> Result<usize, String> {
+        self.0.capture_frame(milliseconds(duration_ms)?)
+    }
+
+    pub fn frame_count(&self) -> usize {
+        self.0.frame_count()
+    }
+
+    pub fn frame_duration(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<f64> {
+        self.0.animation()?.duration(frame_index(index).ok()?)
+    }
+
+    pub fn frame_pixels(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<Vec<u8>, String> {
+        self.0.frame_pixels(frame_index(index)?)
+    }
+
+    pub fn animated_gif(&self) -> Result<Vec<u8>, String> {
+        self.0.animated_gif()
+    }
+
+    pub fn clear_frames(&mut self) -> Result<(), String> {
+        self.0.clear_frames()
     }
 }

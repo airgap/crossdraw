@@ -68,7 +68,11 @@ pub(super) fn read(mut payload: &[u8]) -> Result<Project<'_>, String> {
     }
     let mut document = Map::new();
     let mut chunks = BTreeMap::new();
-    let mut budget = Budget(320_000);
+    let mut budget = Budget {
+        nodes: 320_000,
+        overrides: super::timeline::MAX_ENTRIES,
+        frame_map: false,
+    };
     for _ in 0..fields {
         let name = key(&mut payload)?;
         if name == "rasterChunks" {
@@ -103,14 +107,18 @@ pub(super) fn read(mut payload: &[u8]) -> Result<Project<'_>, String> {
     })
 }
 
-struct Budget(usize);
+struct Budget {
+    nodes: usize,
+    overrides: usize,
+    frame_map: bool,
+}
 
 impl<'de> DeserializeSeed<'de> for &mut Budget {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Value, D::Error> {
-        self.0 = self
-            .0
+        self.nodes = self
+            .nodes
             .checked_sub(1)
             .ok_or_else(|| Error::custom("Project too complex"))?;
         de.deserialize_any(self)
@@ -155,6 +163,7 @@ impl<'de> Visitor<'de> for &mut Budget {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        self.frame_map = false;
         let mut values = Vec::new();
         while let Some(value) = seq.next_element_seed(&mut *self)? {
             values.push(value);
@@ -163,12 +172,27 @@ impl<'de> Visitor<'de> for &mut Budget {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let frame_map = std::mem::take(&mut self.frame_map);
         let mut values = Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            if key.len() > 64 || values.len() >= 32 || values.contains_key(&key) {
+            if frame_map {
+                self.overrides = self
+                    .overrides
+                    .checked_sub(1)
+                    .ok_or_else(|| Error::custom("Timeline override limit exceeded"))?;
+                if key.len() > 128 || key == "__proto__" {
+                    return Err(Error::custom("Invalid frame layer ID"));
+                }
+            } else if key.len() > 64 || values.len() >= 32 {
+                return Err(Error::custom("Unsupported project field"));
+            }
+            if values.contains_key(&key) {
                 return Err(Error::custom("Unsupported or duplicate project field"));
             }
-            values.insert(key, map.next_value_seed(&mut *self)?);
+            self.frame_map = matches!(key.as_str(), "layerVisibility" | "layerOpacity");
+            let value = map.next_value_seed(&mut *self)?;
+            self.frame_map = false;
+            values.insert(key, value);
         }
         Ok(Value::Object(values))
     }
