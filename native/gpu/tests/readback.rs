@@ -181,3 +181,35 @@ fn sub_half_opacity_does_not_round_up() {
         assert_eq!(check(&mut r, &d), [expected, expected, expected, 255]);
     }
 }
+
+#[test]
+fn every_raster_alpha_over_ink() {
+    let mut renderer = Renderer::new();
+    let mut d = Drawing::new(256, 256).unwrap();
+    d.set_brush(0x3868d0, 64.).unwrap();
+    d.begin(1., 128., 1.);
+    d.push(255., 128., 1.);
+    assert!(d.end());
+    let mut ramp = Vec::new();
+    for y in 0..=255u8 {
+        for x in 0..=255u8 {
+            ramp.extend([y, 255 - y, x, x]);
+        }
+    }
+    let i = d.add_raster("Alpha ramp".into(), ramp).unwrap();
+    for blend in [
+        Blend::Normal,
+        Blend::Multiply,
+        Blend::Screen,
+        Blend::Darken,
+        Blend::Lighten,
+    ] {
+        for opacity in [
+            0.7, 0.5, 1., 0.3, 0.125, 0.75, 0.625, 0.875, 0.99, 0.23, 0.65, 0.17,
+        ] {
+            d.set_layer_style(i, opacity, blend).unwrap();
+            println!("{blend:?} {opacity}");
+            check(&mut renderer, &d);
+        }
+    }
+}

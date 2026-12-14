@@ -31,15 +31,14 @@ fn composite(@builtin(global_invocation_id) id: vec3u) {
     var dst = vec3f(255.0);
     if batch.first == 0u { dst = rgb(paper[pixel]); }
     for (var i = 0u; i < batch.layers; i++) {
-        let base = i * (2u + batch.pixels);
-        let rgba = batch.data[base + 2u + pixel];
+        let base = i * (257u + batch.pixels);
+        let rgba = batch.data[base + 257u + pixel];
         if rgba >> 24u == 0u { continue; }
-        let opacity = bitcast<f32>(batch.data[base]);
-        // GPU reciprocal approximations can push exact half-byte ties below .5.
-        let alpha = select(opacity * f32(rgba >> 24u) / 255.0, opacity, (rgba >> 24u) == 255u);
-        let mixed = blend(batch.data[base + 1u], rgb(rgba), dst);
-        // Match the engine's quantization between layers, including ties.
-        let color = dst + (mixed - dst) * alpha;
+        let alpha = bitcast<f32>(batch.data[base + (rgba >> 24u)]);
+        let mixed = blend(batch.data[base + 256u], rgb(rgba), dst);
+        // Quantization must see the rounded product, not a fused multiply-add.
+        let delta = abs((mixed - dst) * alpha);
+        let color = select(dst - delta, dst + delta, mixed >= dst);
         let whole = floor(color);
         dst = whole + select(vec3f(0.0), vec3f(1.0), color - whole >= vec3f(0.5));
     }

@@ -11,7 +11,12 @@ use wgpu::BufferUsages as Usage;
 const SIDE: usize = 256;
 const BATCH: usize = 8;
 const TILE_BYTES: usize = SIDE * SIDE * 4;
-const UPLOAD_BYTES: usize = 12 + BATCH * (8 + TILE_BYTES);
+const UPLOAD_BYTES: usize = 12 + BATCH * (4 + 256 * 4 + TILE_BYTES);
+// Composited tiles share one map and wait per group of this many.
+const GROUP: usize = 16;
+// Queued uploads hold staging memory until their submission completes, so a
+// page with a thousand layers waits before queuing more than this.
+const STAGED_BYTES: usize = 4 * UPLOAD_BYTES;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -141,7 +146,11 @@ impl Compute {
             Usage::STORAGE | Usage::COPY_DST,
         );
         let paper = buffer("Paper tile", TILE_BYTES, Usage::STORAGE | Usage::COPY_SRC);
-        let download = buffer("Readback", TILE_BYTES, Usage::MAP_READ | Usage::COPY_DST);
+        let download = buffer(
+            "Readback",
+            GROUP * TILE_BYTES,
+            Usage::MAP_READ | Usage::COPY_DST,
+        );
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ink tiles"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -188,8 +197,12 @@ impl Compute {
             .collect();
         let mut intersecting = Vec::with_capacity(visible.len());
         let (width, height) = (d.width(), d.height());
-        let mut output = vec![0; width as usize * height as usize * 4];
+        // Tiles without visible layers are never dispatched, so they keep the
+        // paper white of this fresh frame instead of any earlier readback.
+        let mut output = vec![255; width as usize * height as usize * 4];
         let mut input = Vec::with_capacity(UPLOAD_BYTES);
+        let mut group = Vec::with_capacity(GROUP);
+        let mut staged = 0;
         // Only scratch buffers persist. A new drawing can have an identical
         // revision and dimensions to its predecessor with entirely different ink.
         for y in (0..height).step_by(SIDE) {
@@ -202,6 +215,9 @@ impl Compute {
                     if l < x + w && r > x && t < y + h && b > y {
                         intersecting.push(index);
                     }
+                }
+                if intersecting.is_empty() {
+                    continue;
                 }
                 let mut remaining = &intersecting[..];
                 let mut first = true;
@@ -220,30 +236,80 @@ impl Compute {
                             Blend::Darken => 3,
                             Blend::Lighten => 4,
                         };
-                        input.extend(opacity.to_le_bytes());
+                        // GPU division by 255 can cross a half-byte boundary.
+                        for a in 0..=255u8 {
+                            input.extend((opacity * f32::from(a) / 255.).to_le_bytes());
+                        }
                         input.extend(mode.to_le_bytes());
                         d.append_layer_tile(i, [x, y, w, h], &mut input)?;
                     }
-                    self.dispatch(&input, pixels, tail.is_empty())?;
+                    if staged + input.len() > STAGED_BYTES {
+                        self.wait()?;
+                        staged = 0;
+                    }
+                    staged += input.len();
+                    self.dispatch(&input, pixels, tail.is_empty().then_some(group.len()))?;
                     if tail.is_empty() {
                         break;
                     }
                     remaining = tail;
                     first = false;
                 }
-                let mapped = self.download.get_mapped_range(..u64::from(pixels) * 4);
-                for (row, data) in mapped.chunks_exact(w as usize * 4).enumerate() {
-                    let start = ((y as usize + row) * width as usize + x as usize) * 4;
-                    output[start..start + data.len()].copy_from_slice(data);
+                group.push([x, y, w, h]);
+                if group.len() == GROUP {
+                    self.read(&group, width, &mut output)?;
+                    group.clear();
+                    staged = 0;
                 }
-                drop(mapped);
-                self.download.unmap();
             }
+        }
+        if !group.is_empty() {
+            self.read(&group, width, &mut output)?;
         }
         Ok(output)
     }
 
-    fn dispatch(&self, input: &[u8], pixels: u32, last: bool) -> Result<(), String> {
+    /// Maps the group's readback slots once and copies each tile into the frame.
+    fn read(&self, tiles: &[[u32; 4]], width: u32, output: &mut [u8]) -> Result<(), String> {
+        let len = (tiles.len() * TILE_BYTES) as u64;
+        let (tx, rx) = mpsc::channel();
+        self.download
+            .map_async(wgpu::MapMode::Read, ..len, move |result| {
+                // A timed-out poll can drop the receiver before device cleanup.
+                let _ = tx.send(result);
+            });
+        self.wait()?;
+        rx.try_recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let mapped = self.download.get_mapped_range(..len);
+        for (slot, &[x, y, w, h]) in mapped.chunks_exact(TILE_BYTES).zip(tiles) {
+            let rows = slot[..(w * h * 4) as usize].chunks_exact(w as usize * 4);
+            for (row, data) in rows.enumerate() {
+                let start = ((y as usize + row) * width as usize + x as usize) * 4;
+                output[start..start + data.len()].copy_from_slice(data);
+            }
+        }
+        drop(mapped);
+        self.download.unmap();
+        Ok(())
+    }
+
+    fn wait(&self) -> Result<(), String> {
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .map_err(|e| e.to_string())?;
+        if let Some(error) = self.fault.get() {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
+
+    /// `slot` marks a tile's final layer batch, whose result goes to that readback slot.
+    fn dispatch(&self, input: &[u8], pixels: u32, slot: Option<usize>) -> Result<(), String> {
         if let Some(error) = self.fault.get() {
             return Err(error.clone());
         }
@@ -255,36 +321,18 @@ impl Compute {
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.dispatch_workgroups(pixels.div_ceil(64), 1, 1);
         }
-        let len = u64::from(pixels) * 4;
-        if last {
-            encoder.copy_buffer_to_buffer(&self.paper, 0, &self.download, 0, len);
+        if let Some(slot) = slot {
+            encoder.copy_buffer_to_buffer(
+                &self.paper,
+                0,
+                &self.download,
+                (slot * TILE_BYTES) as u64,
+                u64::from(pixels) * 4,
+            );
         }
-        let submission = self.queue.submit([encoder.finish()]);
+        self.queue.submit([encoder.finish()]);
         if let Some(error) = self.fault.get() {
             return Err(error.clone());
-        }
-        let (tx, rx) = mpsc::channel();
-        if last {
-            self.download
-                .map_async(wgpu::MapMode::Read, ..len, move |result| {
-                    // A timed-out poll can drop the receiver before device cleanup.
-                    let _ = tx.send(result);
-                });
-        }
-        // Backpressure bounds queue staging even on a page with a thousand layers.
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(Duration::from_secs(5)),
-            })
-            .map_err(|e| e.to_string())?;
-        if let Some(error) = self.fault.get() {
-            return Err(error.clone());
-        }
-        if last {
-            rx.try_recv()
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -317,5 +365,155 @@ mod tests {
             frame.source
         );
         assert!(frame.rgba.as_ref() == d.pixels());
+    }
+
+    fn ink(d: &mut Drawing, rgb: u32, from: (f32, f32), to: (f32, f32)) {
+        d.set_brush(rgb, 10.).unwrap();
+        d.begin(from.0, from.1, 0.6);
+        d.push(to.0, to.1, 1.);
+        assert!(d.end());
+    }
+
+    fn assert_matches_engine(renderer: &mut Renderer, d: &Drawing, what: &str) {
+        let frame = renderer.render(d);
+        assert!(
+            matches!(frame.source, Source::Wgpu { .. }),
+            "{what}: {:?}",
+            frame.source
+        );
+        let (rendered, engine) = (frame.rgba.as_ref(), d.pixels());
+        assert_eq!(rendered.len(), engine.len(), "{what}: frame size");
+        if let Some(first) = rendered.iter().zip(engine).position(|(a, b)| a != b) {
+            let pixel = first / 4;
+            panic!(
+                "{what}: first difference at x {} y {} channel {}: frame {} engine {}",
+                pixel % d.width() as usize,
+                pixel / d.width() as usize,
+                first % 4,
+                rendered[first],
+                engine[first],
+            );
+        }
+    }
+
+    fn nonempty_tiles(d: &Drawing) -> usize {
+        let mut count = 0;
+        for y in (0..d.height()).step_by(SIDE) {
+            for x in (0..d.width()).step_by(SIDE) {
+                let hit = (0..d.layer_count()).any(|i| {
+                    let [l, t, r, b] = d.layer_bounds(i).unwrap();
+                    l < x + SIDE as u32 && r > x && t < y + SIDE as u32 && b > y
+                });
+                count += usize::from(hit);
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn mixed_edge_and_blank_tiles_span_readback_groups() {
+        let mut renderer = Renderer::new();
+        // 9 × 6 tiles. The last column is 2 px wide and the last row 20 px high.
+        let mut d = Drawing::new(2050, 1300).unwrap();
+        assert_matches_engine(&mut renderer, &d, "Blank edge canvas");
+        // More than one layer batch accumulates in tile (0, 0).
+        let heavy = 3 * BATCH / 2;
+        for i in 0..heavy {
+            let offset = 20. + 12. * i as f32;
+            ink(
+                &mut d,
+                (0x10_2040 * (i as u32 + 1)) & 0xffffff,
+                (offset, 30.),
+                (offset + 40., 200.),
+            );
+        }
+        let columns = 2050usize.div_ceil(SIDE);
+        let rows = 1300usize.div_ceil(SIDE);
+        for ty in 0..rows {
+            for tx in 0..columns {
+                if (tx + ty) % 2 == 1 || (tx, ty) == (0, 0) {
+                    continue;
+                }
+                let left = (tx * SIDE) as f32;
+                let top = (ty * SIDE) as f32;
+                let right = (left + SIDE as f32).min(2050.);
+                let bottom = (top + SIDE as f32).min(1300.);
+                let (cx, cy) = ((left + right) / 2., (top + bottom) / 2.);
+                ink(
+                    &mut d,
+                    (tx as u32 * 0x1f + ty as u32 * 0x3d00) & 0xffffff,
+                    (cx - 30., cy),
+                    (cx + 30., cy),
+                );
+            }
+        }
+        let nonempty = nonempty_tiles(&d);
+        assert!(
+            nonempty > GROUP && nonempty < columns * rows,
+            "{nonempty} of {} tiles have ink",
+            columns * rows
+        );
+        assert_matches_engine(&mut renderer, &d, "Checkerboard ink");
+
+        for _ in 0..heavy {
+            d.delete_layer(0).unwrap();
+        }
+        assert!(nonempty_tiles(&d) < nonempty);
+        assert_matches_engine(&mut renderer, &d, "Tile (0, 0) cleared");
+        let frame = renderer.render(&d);
+        for row in frame.rgba.chunks_exact(2050 * 4).take(SIDE) {
+            assert!(row[..SIDE * 4].iter().all(|&c| c == 255));
+        }
+
+        let blank = Drawing::new(2050, 1300).unwrap();
+        assert_matches_engine(&mut renderer, &blank, "Blank after ink");
+    }
+
+    #[test]
+    fn raster_blends_match_engine_on_edge_tiles() {
+        let mut renderer = Renderer::new();
+        let (width, height) = (300, 260);
+        let mut d = Drawing::new(width, height).unwrap();
+        // Alpha stays 0 or 255 so GPU division cannot land on a different rounding tie.
+        let raster = |opaque: &dyn Fn(u32, u32) -> bool| {
+            let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+            for y in 0..height {
+                for x in 0..width {
+                    let a = if opaque(x, y) { 255 } else { 0 };
+                    rgba.extend([(x * 7) as u8, (y * 5) as u8, (x + y) as u8, a]);
+                }
+            }
+            rgba
+        };
+        let half = d
+            .add_raster("Half".into(), raster(&|x, _| x < width / 2))
+            .unwrap();
+        d.set_layer_style(half, 0.5, Blend::Normal).unwrap();
+        ink(&mut d, 0x3366cc, (20., 240.), (290., 20.));
+        let checks = d
+            .add_raster("Checks".into(), raster(&|x, y| (x / 16 + y / 16) % 2 == 0))
+            .unwrap();
+        d.set_layer_style(checks, 1., Blend::Multiply).unwrap();
+        assert_matches_engine(&mut renderer, &d, "Raster blends");
+    }
+
+    #[test]
+    fn largest_canvases_composite_sparse_ink() {
+        let mut renderer = Renderer::new();
+        for (width, height) in [(4096, 4096), (8192, 2048)] {
+            let mut d = Drawing::new(width, height).unwrap();
+            assert_matches_engine(&mut renderer, &d, &format!("Blank {width}x{height}"));
+            let (w, h) = (width as f32, height as f32);
+            ink(&mut d, 0xcc2200, (10., 10.), (300., 40.));
+            ink(
+                &mut d,
+                0x0044aa,
+                (w / 2. - 200., h / 2.),
+                (w / 2. + 200., h / 2. + 30.),
+            );
+            ink(&mut d, 0x118833, (w - 5., h - 5.), (w - 300., h - 40.));
+            assert!(nonempty_tiles(&d) < (width as usize / SIDE) * (height as usize / SIDE));
+            assert_matches_engine(&mut renderer, &d, &format!("Sparse {width}x{height}"));
+        }
     }
 }
