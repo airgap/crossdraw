@@ -1,5 +1,8 @@
 use crate::view::View;
-use crossdraw_engine::{Adjustment, Blend, Drawing, PaintOptions, Recovery, SelectionTransform};
+use crossdraw_engine::{
+    Adjustment, Blend, Drawing, Lettering, PaintOptions, Recovery, SelectionTransform,
+    TextLayerInfo,
+};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 #[cfg(windows)]
@@ -733,11 +736,15 @@ impl Editor {
             self.point = None;
         }
     }
-    fn read(path: &Path) -> Result<Self, String> {
+    pub fn read_input(path: &Path) -> Result<Vec<u8>, String> {
         let mut data = Vec::new();
         File::open(path)
             .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut data))
             .map_err(|e| format!("Cannot open {}. {e}", path.display()))?;
+        Ok(data)
+    }
+    fn read(path: &Path) -> Result<Self, String> {
+        let data = Self::read_input(path)?;
         let drawing = if data.starts_with(b"8BPS") {
             Drawing::decode_psd(&data)
         } else {
@@ -753,7 +760,7 @@ impl Editor {
         }
         Ok(())
     }
-    fn verify_copy(&self, file: &mut File, data: &[u8], format: Format) -> io::Result<()> {
+    fn read_back(file: &mut File, data: &[u8]) -> io::Result<Vec<u8>> {
         file.rewind()?;
         let mut saved = Vec::with_capacity(data.len());
         file.take(data.len() as u64 + 1).read_to_end(&mut saved)?;
@@ -763,6 +770,10 @@ impl Editor {
                 "Copy differs from the written bytes",
             ));
         }
+        Ok(saved)
+    }
+    fn verify_copy(&self, file: &mut File, data: &[u8], format: Format) -> io::Result<()> {
+        let saved = Self::read_back(file, data)?;
         if format == Format::Psd {
             let copy = Drawing::decode_psd(&saved)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -820,6 +831,43 @@ impl Editor {
             Format::TimelinePdf => self.drawing.animation_pdf()?,
             Format::Psd => self.drawing.encode_psd()?,
         };
+        Self::write_new(path, &data, |file| self.verify_copy(file, &data, format))
+    }
+
+    pub fn lettering_input(units: &[u16]) -> Result<String, String> {
+        // Rich Edit returns paragraph breaks as CR or CRLF. The web editor uses LF.
+        let text = String::from_utf16(units).map_err(|e| e.to_string())?;
+        Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
+    }
+
+    pub fn lettering_copy(
+        path: &Path,
+        source: &[u8],
+        layer: &TextLayerInfo,
+        input: &str,
+    ) -> Result<(), String> {
+        // A colon in the filename can create a stream on an existing file on NTFS.
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("crow"))
+            || path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(':'))
+        {
+            return Err("Choose a new .crow file for the lettering copy.".into());
+        }
+        let mut lettering = Lettering::open(source, &layer.board_id, &layer.layer_id)?;
+        lettering.select(0..lettering.text().len())?;
+        lettering.replace_selection(input)?;
+        let data = lettering.export()?;
+        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+    }
+
+    fn write_new(
+        path: &Path,
+        data: &[u8],
+        verify: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<(), String> {
         // A failed save must never truncate a previous drawing.
         let mut options = File::options();
         options.read(true).write(true).create_new(true);
@@ -835,9 +883,9 @@ impl Editor {
             }
         })?;
         if let Err(error) = file
-            .write_all(&data)
+            .write_all(data)
             .and_then(|()| file.sync_all())
-            .and_then(|()| self.verify_copy(&mut file, &data, format))
+            .and_then(|()| verify(&mut file))
         {
             // Deleting via the exclusive handle avoids a race with another file taking this name.
             #[cfg(windows)]
@@ -2767,6 +2815,78 @@ mod tests {
             .is_err());
         assert!(!s.editor.in_contact());
         assert_eq!(s.editor.drawing.layer_pixels(0), ink);
+    }
+
+    #[test]
+    fn lettering_copy_keeps_the_open_drawing_and_draft() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut session = dir.session();
+        session.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(20, 700)]))?;
+        let current = session.editor.drawing.revision();
+        let draft = session.recovery.restore()?.unwrap();
+        let stored = || {
+            ["draft-a", "draft-b"].map(|name| {
+                let path = dir.0.join(name);
+                path.exists().then(|| std::fs::read(path).unwrap())
+            })
+        };
+        let files = stored();
+        assert!(files.iter().any(Option::is_some));
+        let original = include_bytes!("../../fixtures/lettering.crow");
+        let input = dir.0.join("source.crow");
+        std::fs::write(&input, original).unwrap();
+        let source = Editor::read_input(&input)?;
+        let layers = crossdraw_engine::list_text_layers(&source)?;
+        let layer = &layers[0];
+        let text = "e\u{301} 👩‍🎨\r\n絵\rשָׁלוֹם\t!";
+        let text_utf16 = text.encode_utf16().collect::<Vec<_>>();
+        let text = &Editor::lettering_input(&text_utf16)?;
+        let copy = dir.0.join("Étude.CROW");
+        assert!(Editor::lettering_copy(&input, &source, layer, text).is_err());
+        Editor::lettering_copy(&copy, &source, layer, text)?;
+        assert!(Editor::lettering_copy(&copy, &source, layer, "other").is_err());
+        let reopened = Editor::read_input(&copy)?;
+        let editor = Lettering::open(&reopened, &layer.board_id, &layer.layer_id)?;
+        assert_eq!(editor.text(), "e\u{301} 👩‍🎨\n絵\nשָׁלוֹם\t!");
+        assert_eq!(Editor::read_input(&input)?, original);
+        assert_eq!(session.editor.drawing.revision(), current);
+        assert!(session.editor.dirty);
+        assert!(session.editor.drawing.matches_project(&draft));
+        assert!(session.recovery.restore()?.unwrap().matches_project(&draft));
+        assert_eq!(stored(), files);
+        Ok(())
+    }
+
+    #[test]
+    fn lettering_rejects_unpaired_surrogates() {
+        for units in [&[0xd800][..], &[0xdc00], &[0xd800, 65, 0xdc00]] {
+            assert!(Editor::lettering_input(units).is_err());
+        }
+    }
+
+    #[test]
+    fn lettering_copy_never_publishes_invalid_or_truncated_text() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let source = include_bytes!("../../fixtures/lettering.crow");
+        let layers = crossdraw_engine::list_text_layers(source)?;
+        let layer = &layers[0];
+        for name in ["bad.png", "source.crow:stream.crow"] {
+            assert!(Editor::lettering_copy(&dir.0.join(name), source, layer, "x").is_err());
+        }
+        let copy = dir.0.join("copy.crow");
+        let limit = "星".repeat(21845) + "!";
+        for text in ["bad\0value", &(limit.clone() + "!")] {
+            assert!(Editor::lettering_copy(&copy, source, layer, text).is_err());
+            assert!(!copy.exists());
+        }
+        assert!(Editor::lettering_copy(&copy, &source[..source.len() - 1], layer, "x").is_err());
+        assert!(!copy.exists());
+        Editor::lettering_copy(&copy, source, layer, &limit)?;
+        assert_eq!(
+            crossdraw_engine::list_text_layers(&Editor::read_input(&copy)?)?[0].text,
+            limit
+        );
+        Ok(())
     }
 
     #[test]

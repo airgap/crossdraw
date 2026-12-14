@@ -1,4 +1,5 @@
 mod dialog;
+mod lettering;
 mod presets;
 use crate::editor::{
     Editor, Format, FrameAction, LayerAction, Page, Region, Sample, SelectionAction, Session,
@@ -75,6 +76,7 @@ const REGION_ACTIONS: [(SelectionAction, &str); REGION_LAST - REGION_FIRST + 1] 
     ),
     (SelectionAction::Copy, "Copy to &new layer"),
 ];
+const LETTERING: usize = 29;
 const NEW_RASTER: usize = 30;
 const PAINT: usize = 31;
 const PIXEL_ERASE: usize = 32;
@@ -448,6 +450,7 @@ pub fn run() -> Result<(), String> {
             PLACE,
             "Place PNG as &new layer…\tCtrl+Shift+O",
         )?;
+        menu_text(file, MF_STRING, LETTERING, "&Edit lettering in copy…")?;
         for (id, _, label, _, _) in EXPORTS {
             menu_text(file, MF_STRING, id, label)?;
         }
@@ -612,7 +615,7 @@ pub fn run() -> Result<(), String> {
 }
 
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
-    let save = !matches!(action, OPEN | PLACE);
+    let save = !matches!(action, OPEN | PLACE | LETTERING);
     let (filter, ext, title) = match action {
         REGION_PNG => (
             "PNG image (*.png)\0*.png".to_owned(),
@@ -623,6 +626,11 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
             "PNG image (*.png)\0*.png".to_owned(),
             "png",
             "Place PNG as layer",
+        ),
+        LETTERING => (
+            "Crossdraw drawings (*.crow)\0*.crow".to_owned(),
+            "crow",
+            "Choose a drawing to edit lettering",
         ),
         OPEN => (
             "Drawings (*.crow, *.psd)\0*.crow;*.psd".to_owned(),
@@ -684,6 +692,19 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
         .position(|&c| c == 0)
         .ok_or("Invalid file path")?;
     Ok(Some(OsString::from_wide(&path[..end]).into()))
+}
+
+unsafe fn save_lettering(
+    hwnd: HWND,
+    source: &[u8],
+    layer: &crossdraw_engine::TextLayerInfo,
+    input: &str,
+) -> Result<bool, String> {
+    let Some(path) = choose(hwnd, SAVE)? else {
+        return Ok(false);
+    };
+    Editor::lettering_copy(&path, source, layer, input)?;
+    Ok(true)
 }
 
 unsafe fn save_copy(hwnd: HWND) -> Result<bool, String> {
@@ -1250,7 +1271,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
+    if matches!(id,LETTERING|PLACE|PASTE|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1279,6 +1300,16 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         OPEN => {
             if let Some(path) = choose(hwnd, OPEN)? {
                 open_drawing(hwnd, &path)?;
+            }
+        }
+        LETTERING => {
+            if let Some(path) = choose(hwnd, LETTERING)? {
+                let source = Editor::read_input(&path)?;
+                let layers = crossdraw_engine::list_text_layers(&source)?;
+                if layers.is_empty() {
+                    return Err("No editable text layers. Choose an uncompressed .crow v3 drawing with unlocked text.".into());
+                }
+                lettering::edit(hwnd, &source, &layers)?;
             }
         }
         PLACE | PASTE => {

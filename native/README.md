@@ -167,6 +167,8 @@ Follow [the Wayland build instructions](linux/README.md) for the required Gravit
 
 ### Windows
 
+Choose **File → Edit lettering in copy…**, open a .crow file and pick the board and text layer. Ctrl+Z and Ctrl+Y undo and redo typing inside the dialog. Save Copy writes to a new file. The dialog uses Windows Rich Edit in plain text mode. Glyph coverage depends on the installed fonts.
+
 Build on a Windows x64 development machine with the Rust MSVC toolchain, Visual Studio C++ build tools and the Windows SDK. The Win32 host uses pointer history, GDI and native file dialogs. Press C for color. Use the Layers menu or Page Up and Page Down to select strokes. Ctrl+H toggles visibility. Ctrl+Page Up and Ctrl+Page Down reorder the selection. Delete removes it. Drafts live under `%LOCALAPPDATA%\Crossdraw\InkPreview\Recovery`. Ctrl+O opens an ink project. You can also supply one project path on the command line. Save Copy requires a new filename.
 
 ```sh

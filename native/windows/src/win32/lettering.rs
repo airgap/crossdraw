@@ -1,0 +1,434 @@
+use super::*;
+use crossdraw_engine::TextLayerInfo;
+use windows_sys::Win32::{
+    System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+    UI::Controls::{EM_CANUNDO, EM_EMPTYUNDOBUFFER, EM_GETLIMITTEXT, EM_UNDO},
+};
+
+const LIST: i32 = 40;
+const EDITOR: i32 = 41;
+const UNDO: i32 = 42;
+const REDO: i32 = 43;
+// windows-sys 0.61 omits these Richedit.h messages and flags.
+const EM_EXLIMITTEXT: u32 = WM_USER + 53;
+const EM_SETEVENTMASK: u32 = WM_USER + 69;
+const EM_REDO: u32 = WM_USER + 84;
+const EM_CANREDO: u32 = WM_USER + 85;
+const EM_SETTEXTMODE: u32 = WM_USER + 89;
+const EM_GETTEXTMODE: u32 = WM_USER + 90;
+const TM_PLAINTEXT: usize = 1;
+const TM_MULTILEVELUNDO: usize = 8;
+const TM_MULTICODEPAGE: usize = 32;
+const ENM_CHANGE: isize = 1;
+// Valid lettering is at most 64 KiB of UTF-8: one UTF-16 unit per byte, or two
+// for a CRLF break. Text that reaches this limit is always over 64 KiB, so a
+// paste cut short by the control is refused by validation instead of saved.
+const LIMIT: usize = 2 * 64 * 1024 + 2;
+const FULL: &str = "The text reached the editor limit, so the last input was cut short. Lettering is limited to 64 KiB.";
+const CHANGED: &str = "Windows would alter characters in this lettering. Use the web editor.";
+
+type Item<'a> = (&'a str, u16, [u16; 4], u32, &'a str);
+
+struct Target<'a> {
+    source: &'a [u8],
+    layer: &'a TextLayerInfo,
+    index: usize,
+}
+
+pub(super) unsafe fn edit(
+    hwnd: HWND,
+    source: &[u8],
+    layers: &[TextLayerInfo],
+) -> Result<(), String> {
+    // RICHEDIT50W must remain registered for the lifetime of the dialogs.
+    thread_local! { static LOADED: Cell<bool> = const { Cell::new(false) }; }
+    if !LOADED.get() {
+        if LoadLibraryExW(w!("msftedit.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32).is_null() {
+            return Err(last_error());
+        }
+        LOADED.set(true);
+    }
+    let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
+    let default = WS_TABSTOP | BS_DEFPUSHBUTTON as u32;
+    let picker_template = template(
+        "Edit lettering",
+        [420, 170],
+        &[
+            (
+                "Static",
+                0xffff,
+                [8, 6, 404, 10],
+                0,
+                "&Text layers by board, bottom to top:",
+            ),
+            ("ListBox", LIST as u16, [8, 18, 404, 124], list, ""),
+            ("Button", IDOK as u16, [304, 150, 52, 14], default, "&Edit…"),
+            (
+                "Button",
+                IDCANCEL as u16,
+                [360, 150, 52, 14],
+                WS_TABSTOP,
+                "Cancel",
+            ),
+        ],
+    );
+    let param = std::ptr::from_ref(&layers) as LPARAM;
+    let choice = modal(hwnd, &picker_template, Some(picker), param)?;
+    if choice == IDCANCEL as isize {
+        return Ok(());
+    }
+    let index = (choice - 3) as usize;
+    let target = Target {
+        source,
+        layer: layers.get(index).ok_or("Choose a text layer.")?,
+        index,
+    };
+    let text = WS_TABSTOP
+        | WS_BORDER
+        | WS_VSCROLL
+        | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
+    let editor_template = template(
+        "Edit lettering",
+        [420, 250],
+        &[
+            (
+                "Static",
+                0xffff,
+                [8, 6, 404, 10],
+                0,
+                "&Text (Ctrl+Z undo, Ctrl+Y redo):",
+            ),
+            ("RICHEDIT50W", EDITOR as u16, [8, 18, 404, 200], text, ""),
+            ("Button", UNDO as u16, [8, 228, 50, 14], WS_TABSTOP, "&Undo"),
+            (
+                "Button",
+                REDO as u16,
+                [62, 228, 50, 14],
+                WS_TABSTOP,
+                "&Redo",
+            ),
+            (
+                "Button",
+                IDOK as u16,
+                [292, 228, 64, 14],
+                WS_TABSTOP,
+                "Save &Copy…",
+            ),
+            (
+                "Button",
+                IDCANCEL as u16,
+                [360, 228, 52, 14],
+                WS_TABSTOP,
+                "Cancel",
+            ),
+        ],
+    );
+    modal(
+        hwnd,
+        &editor_template,
+        Some(editor),
+        std::ptr::from_ref(&target) as LPARAM,
+    )
+    .map(drop)
+}
+
+// Templates hold only fixed strings. File-derived names and text reach the
+// controls through messages, where they are never parsed as template data.
+fn template(title: &str, size: [u16; 2], items: &[Item]) -> Vec<u32> {
+    let style =
+        WS_CAPTION | WS_POPUP | WS_SYSMENU | (DS_MODALFRAME | DS_CENTER | DS_SETFONT) as u32;
+    let mut words = vec![
+        style as u16,
+        (style >> 16) as u16,
+        0,
+        0,
+        items.len() as u16,
+        0,
+        0,
+        size[0],
+        size[1],
+        0,
+        0,
+    ];
+    words.extend(title.encode_utf16().chain([0, 9]));
+    words.extend("Segoe UI".encode_utf16().chain([0]));
+    for &(class, id, rect, extra, text) in items {
+        let style = WS_CHILD | WS_VISIBLE | extra;
+        words.resize(words.len().next_multiple_of(2), 0);
+        words.extend([style as u16, (style >> 16) as u16, 0, 0]);
+        words.extend(rect);
+        words.push(id);
+        words.extend(class.encode_utf16().chain([0]));
+        words.extend(text.encode_utf16().chain([0, 0]));
+    }
+    // DLGTEMPLATE and each of its DLGITEMTEMPLATE records need DWORD alignment.
+    words.resize(words.len().next_multiple_of(2), 0);
+    words
+        .chunks_exact(2)
+        .map(|pair| u32::from(pair[0]) | (u32::from(pair[1]) << 16))
+        .collect()
+}
+
+unsafe fn modal(
+    hwnd: HWND,
+    template: &[u32],
+    proc: DLGPROC,
+    param: LPARAM,
+) -> Result<isize, String> {
+    match DialogBoxIndirectParamW(
+        GetModuleHandleW(null()),
+        template.as_ptr().cast(),
+        hwnd,
+        proc,
+        param,
+    ) {
+        -1 | 0 => Err(last_error()),
+        result => Ok(result),
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+// Keeps a file-supplied string on one row and stops control or bidirectional
+// override characters from disguising the rest of the label.
+fn clean(text: &str, max: usize) -> String {
+    let mut out: String = text
+        .chars()
+        .take(max)
+        .map(|c| match c {
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    if text.chars().nth(max).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn label(layer: &TextLayerInfo, index: usize) -> String {
+    let board = if layer.board_name.trim().is_empty() {
+        &layer.board_id
+    } else {
+        &layer.board_name
+    };
+    let name = if layer.name.trim().is_empty() {
+        "Unnamed"
+    } else {
+        &layer.name
+    };
+    // Keep adjacent RTL names on their own sides of each separator.
+    format!(
+        "{}. Board {} · Layer {} · Text “{}”",
+        index + 1,
+        clean(board, 20),
+        clean(name, 24),
+        clean(&layer.text, 32)
+    )
+}
+
+unsafe extern "system" fn picker(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            let layers = *(l as *const &[TextLayerInfo]);
+            for (index, layer) in layers.iter().enumerate() {
+                let row = wide(&label(layer, index));
+                // LB_ERR and LB_ERRSPACE are both negative.
+                if SendDlgItemMessageW(hwnd, LIST, LB_ADDSTRING, 0, row.as_ptr() as LPARAM) < 0 {
+                    report(hwnd, "Windows could not list every text layer.");
+                    EndDialog(hwnd, IDCANCEL as isize);
+                    return 1;
+                }
+            }
+            SendDlgItemMessageW(hwnd, LIST, LB_SETCURSEL, 0, 0);
+            1
+        }
+        WM_CLOSE => {
+            EndDialog(hwnd, IDCANCEL as isize);
+            1
+        }
+        WM_COMMAND => {
+            match (w as u16 as i32, (w >> 16) as u16 as u32) {
+                (IDOK, _) | (LIST, LBN_DBLCLK) => {
+                    let index = SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0);
+                    if index < 0 {
+                        report(hwnd, "Choose a text layer.");
+                    } else {
+                        // The first two positive results are reserved for IDOK and IDCANCEL.
+                        EndDialog(hwnd, 3 + index);
+                    }
+                }
+                (IDCANCEL, _) => {
+                    EndDialog(hwnd, IDCANCEL as isize);
+                }
+                _ => return 0,
+            }
+            1
+        }
+        _ => 0,
+    }
+}
+
+// RichEdit may count CRLF breaks differently in its length and its copy, so
+// use a buffer with space beyond the copied text.
+unsafe fn read(edit: HWND) -> Result<String, String> {
+    SetLastError(ERROR_SUCCESS);
+    let length = GetWindowTextLengthW(edit);
+    if length == 0 && GetLastError() != ERROR_SUCCESS {
+        return Err(last_error());
+    }
+    let mut buffer = vec![0u16; length as usize + 2];
+    loop {
+        SetLastError(ERROR_SUCCESS);
+        let copied = GetWindowTextW(edit, buffer.as_mut_ptr(), buffer.len() as i32);
+        if copied == 0 && GetLastError() != ERROR_SUCCESS {
+            return Err(last_error());
+        }
+        let copied = copied as usize;
+        if copied + 1 < buffer.len() {
+            return Editor::lettering_input(&buffer[..copied]);
+        }
+        if buffer.len() > 2 * LIMIT + 2 {
+            return Err("The text editor returned more text than it can hold.".into());
+        }
+        buffer.resize(buffer.len() * 2, 0);
+    }
+}
+
+unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
+    // The modal loop ends before the target on edit's stack goes out of scope.
+    SetLastError(ERROR_SUCCESS);
+    if SetWindowLongPtrW(hwnd, GWLP_USERDATA, l) == 0 && GetLastError() != ERROR_SUCCESS {
+        return Err(last_error());
+    }
+    let target = &*(l as *const Target);
+    let title = wide(&format!(
+        "Edit lettering — {}",
+        label(target.layer, target.index)
+    ));
+    if SetWindowTextW(hwnd, title.as_ptr()) == 0 {
+        return Err(last_error());
+    }
+    let edit = GetDlgItem(hwnd, EDITOR);
+    if edit.is_null() {
+        return Err(last_error());
+    }
+    // Plain text keeps pasted formatting out. The mode requires an empty control.
+    let mode = TM_PLAINTEXT | TM_MULTILEVELUNDO | TM_MULTICODEPAGE;
+    if SetWindowTextW(edit, w!("")) == 0 {
+        return Err(last_error());
+    }
+    if SendMessageW(edit, EM_SETTEXTMODE, mode, 0) != 0
+        || SendMessageW(edit, EM_GETTEXTMODE, 0, 0) as usize & mode != mode
+    {
+        return Err("The Windows text editor could not switch to plain text.".into());
+    }
+    SendMessageW(edit, EM_EXLIMITTEXT, 0, LIMIT as LPARAM);
+    if SendMessageW(edit, EM_GETLIMITTEXT, 0, 0) < LIMIT as LRESULT {
+        return Err("The Windows text editor refused the 64 KiB lettering limit.".into());
+    }
+    let original = &target.layer.text;
+    let text = wide(&original.replace('\n', "\r\n"));
+    if SetWindowTextW(edit, text.as_ptr()) == 0 {
+        return Err(last_error());
+    }
+    // RichEdit stores breaks as CR and can rewrite NUL, CR and other controls.
+    if read(edit)? != *original {
+        return Err(CHANGED.into());
+    }
+    // Undo must stop at the original text.
+    SendMessageW(edit, EM_EMPTYUNDOBUFFER, 0, 0);
+    SendMessageW(edit, EM_SETEVENTMASK, 0, ENM_CHANGE);
+    buttons(hwnd);
+    Ok(())
+}
+
+unsafe fn buttons(hwnd: HWND) {
+    for (id, query) in [(UNDO, EM_CANUNDO), (REDO, EM_CANREDO)] {
+        let enabled = SendDlgItemMessageW(hwnd, EDITOR, query, 0, 0) != 0;
+        EnableWindow(GetDlgItem(hwnd, id), enabled.into());
+    }
+}
+
+unsafe fn save(hwnd: HWND) -> Result<bool, String> {
+    let target = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Target)
+        .as_ref()
+        .ok_or("Choose a text layer.")?;
+    let input = read(GetDlgItem(hwnd, EDITOR))?;
+    super::save_lettering(hwnd, target.source, target.layer, &input)
+}
+
+unsafe fn cancel(hwnd: HWND) {
+    let target = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Target);
+    let edit = GetDlgItem(hwnd, EDITOR);
+    let unchanged = read(edit).is_ok_and(|text| text == target.layer.text);
+    if unchanged
+        || MessageBoxW(
+            hwnd,
+            w!("Discard the changes to this text?"),
+            w!("Edit lettering"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    {
+        EndDialog(hwnd, IDCANCEL as isize);
+    } else {
+        SetFocus(edit);
+    }
+}
+
+unsafe extern "system" fn editor(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            if let Err(error) = init(hwnd, l) {
+                report(hwnd, &error);
+                EndDialog(hwnd, IDCANCEL as isize);
+            }
+            1
+        }
+        // Escape arrives as IDCANCEL, or as WM_CLOSE when a multiline control keeps the key.
+        WM_CLOSE => {
+            cancel(hwnd);
+            1
+        }
+        WM_COMMAND => {
+            let id = w as u16 as i32;
+            match (id, (w >> 16) as u16 as u32) {
+                (EDITOR, EN_CHANGE) => buttons(hwnd),
+                (EDITOR, EN_MAXTEXT) => report(hwnd, FULL),
+                (UNDO | REDO, BN_CLICKED) => {
+                    let action = if id == UNDO { EM_UNDO } else { EM_REDO };
+                    SendDlgItemMessageW(hwnd, EDITOR, action, 0, 0);
+                    // Back to the text before a button can disable itself while focused.
+                    SetFocus(GetDlgItem(hwnd, EDITOR));
+                    buttons(hwnd);
+                }
+                // A cancelled or failed chooser keeps the dialog, text and undo history.
+                (IDOK, _) => match save(hwnd) {
+                    Ok(true) => {
+                        EndDialog(hwnd, IDOK as isize);
+                    }
+                    result => {
+                        if let Err(error) = result {
+                            report(hwnd, &error);
+                        }
+                        // A closed file picker can leave focus on Save Copy, swallowing Ctrl+Z.
+                        SetFocus(GetDlgItem(hwnd, EDITOR));
+                    }
+                },
+                (IDCANCEL, _) => {
+                    cancel(hwnd);
+                }
+                _ => return 0,
+            }
+            1
+        }
+        _ => 0,
+    }
+}
