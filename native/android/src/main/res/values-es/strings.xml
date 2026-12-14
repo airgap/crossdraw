@@ -150,6 +150,7 @@
     <string name="delete_preset">¿Eliminar el pincel guardado «%1$s»?</string>
     <string name="settings_unavailable">No se pudieron cargar los pinceles y los atajos. El archivo original está protegido. Se usan los atajos predeterminados. Al restablecer se archiva el archivo anterior y se recuperan los valores predeterminados.</string>
     <string name="alt_redo">Rehacer (alternativo)</string>
+    <string name="navigation_shortcuts">Ctrl + rueda amplía o reduce en el puntero. Usa Ctrl + flechas o arrastra con el botón central para desplazar el lienzo. Esc cancela el arrastre. Ctrl + 0 ajusta la página.</string>
     <string name="shortcuts">Atajos de teclado</string>
     <string name="defaults">Restablecer</string>
     <string name="conflict">Elige un atajo diferente para cada acción.</string>

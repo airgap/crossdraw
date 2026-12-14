@@ -110,6 +110,7 @@ public class MainActivity extends Activity {
     private InkEngine engine;
     private AlertDialog progress;
     private InkView surface;
+    private int navigationKey = -1;
     private LayerPanel layers;
     private Button undo, redo, save, reopen, brush, mode, frames;
     private ToggleButton eraser;
@@ -258,6 +259,7 @@ public class MainActivity extends Activity {
     }
 
     private void saveViewport() {
+        if (surface.panning()) return;
         session.view = new ToolSettings.Viewport(engine.documentId(),
             session.lasso != null ? session.lassoLayers : layers.isOpen(),
             surface.zoom, surface.centerX, surface.centerY);
@@ -865,6 +867,9 @@ public class MainActivity extends Activity {
             pickers[i] = picker;
             form.addView(picker);
         }
+        TextView navigation = new TextView(this);
+        navigation.setText(R.string.navigation_shortcuts);
+        form.addView(navigation);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.shortcuts)
@@ -933,7 +938,7 @@ public class MainActivity extends Activity {
 
     private void history(boolean forward) {
         if (surface.hasInput()) {
-            if (!forward && !surface.pinching()) surface.cancelInput();
+            if (!forward && !surface.pinching() && !surface.panning()) surface.cancelInput();
             return;
         }
         if (forward ? !engine.canRedo() : !engine.canUndo()) return;
@@ -1261,6 +1266,16 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        // A USB keyboard can release Ctrl and the navigation key in one report.
+        if (event.getAction() == KeyEvent.ACTION_UP && event.getKeyCode() == navigationKey) {
+            navigationKey = -1;
+            saveViewport();
+            return true;
+        }
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && surface.panning()) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) surface.cancelInput();
+            return true;
+        }
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && surface.lasso != null) {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) surface.lasso.cancel();
             return true;
@@ -1282,15 +1297,17 @@ public class MainActivity extends Activity {
                 && !event.isFunctionPressed() && !event.isSymPressed()
                 && (focus == null || !focus.onCheckIsTextEditor())) {
             int key = event.getKeyCode();
-            if (key == KeyEvent.KEYCODE_0 || key == KeyEvent.KEYCODE_PLUS
+            int dx = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
+            int dy = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
+            boolean pan = !event.isShiftPressed() && (dx != 0 || dy != 0);
+            if (pan || key == KeyEvent.KEYCODE_0 || key == KeyEvent.KEYCODE_PLUS
                 || key == KeyEvent.KEYCODE_EQUALS || key == KeyEvent.KEYCODE_MINUS) {
                 if (surface.hasInput()) return true;
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    if (key == KeyEvent.KEYCODE_0) surface.fitPage();
+                    navigationKey = key;
+                    if (pan) surface.panBy(dx, dy);
+                    else if (key == KeyEvent.KEYCODE_0) surface.fitPage();
                     else surface.zoomBy(key == KeyEvent.KEYCODE_MINUS ? .8f : 1.25f);
-                } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                    // Holding a zoom key should only sync local settings once.
-                    saveViewport();
                 }
                 return true;
             }
@@ -1318,8 +1335,8 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        surface.cancelInput();
-        saveViewport();
+        navigationKey = -1;
+        surface.pause();
         // A new launch may start before the old Activity receives onDestroy.
         if (isFinishing() && session.recoveryReady) {
             engine.closeRecovery();

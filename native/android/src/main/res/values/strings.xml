@@ -150,6 +150,7 @@
     <string name="delete_preset">Delete the saved brush “%1$s”?</string>
     <string name="settings_unavailable">Cannot load saved brushes and shortcuts. The original file is protected. Default shortcuts are active. Reset archives the old file and restores defaults.</string>
     <string name="alt_redo">Alternate Redo</string>
+    <string name="navigation_shortcuts">Ctrl + wheel zooms at the pointer. Use Ctrl + arrows or drag with the middle button to pan. Esc cancels a drag. Ctrl + 0 fits the page.</string>
     <string name="shortcuts">Keyboard shortcuts</string>
     <string name="defaults">Defaults</string>
     <string name="conflict">Choose a different shortcut for each command.</string>

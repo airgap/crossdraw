@@ -253,6 +253,99 @@ public final class InputProbe extends Instrumentation {
             0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0);
     }
 
+    private void wheel(int modifiers, float steps) {
+        long now = SystemClock.uptimeMillis();
+        PointerProperties mouse = new PointerProperties();
+        mouse.id = 3;
+        mouse.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        PointerCoords coords = point(0, 100, 0);
+        coords.setAxisValue(MotionEvent.AXIS_VSCROLL, steps);
+        MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
+            new PointerProperties[]{mouse}, new PointerCoords[]{coords}, modifiers, 0,
+            1, 1, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+        try {
+            boolean handled = view.dispatchGenericMotionEvent(event);
+            if (modifiers == KeyEvent.META_CTRL_ON) check(handled, "Ctrl+wheel ignored");
+        } finally { event.recycle(); }
+    }
+
+    private void middle(int action, float y) {
+        boolean down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE;
+        send(tool(action, 0, y, down ? 1 : 0, 0, MotionEvent.TOOL_TYPE_MOUSE,
+            down ? MotionEvent.BUTTON_TERTIARY : 0));
+    }
+
+    private void accessoryNavigation() {
+        wheel(0, 1);
+        wheel(KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON, 1);
+        check(view.zoom == 1, "Unbound wheel zoomed");
+        wheel(KeyEvent.META_CTRL_ON, 1);
+        check(view.zoom == 1.25f && Math.abs((view.centerY - .5f) * 768 - 20) < .01f,
+            "Wheel lost the document point under the cursor");
+        wheel(KeyEvent.META_CTRL_ON, -1);
+        check(view.zoom == 1 && view.centerY == .5f, "Reverse wheel missed fit");
+        wheel(KeyEvent.META_CTRL_ON, 4);
+        float y = view.centerY, x = view.centerX, zoom = view.zoom;
+        ctrl(KeyEvent.KEYCODE_DPAD_DOWN);
+        check(view.centerY > y && view.centerX == x, "Ctrl+Down failed");
+        ctrl(KeyEvent.KEYCODE_DPAD_UP);
+        ctrl(KeyEvent.KEYCODE_DPAD_LEFT);
+        check(view.centerX < x && Math.abs(view.centerY - y) < .001f, "Ctrl+Up/Left failed");
+        ctrl(KeyEvent.KEYCODE_DPAD_RIGHT);
+        check(Math.abs(view.centerX - x) < .001f, "Ctrl+Right failed");
+        y = view.centerY;
+        for (int stop = 0; stop < 4; stop++) {
+            middle(MotionEvent.ACTION_DOWN, 0);
+            middle(MotionEvent.ACTION_MOVE, 60);
+            check(view.hasInput() && Math.abs((y - view.centerY) * zoom * 768 - 60) < .01f,
+                "Middle drag missed document anchor");
+            wheel(KeyEvent.META_CTRL_ON, 1);
+            ctrl(KeyEvent.KEYCODE_DPAD_UP);
+            check(view.zoom == zoom && Math.abs((y - view.centerY) * zoom * 768 - 60) < .01f,
+                "Shortcut displaced drag");
+            if (stop == 0) middle(MotionEvent.ACTION_CANCEL, 60);
+            if (stop == 1) {
+                view.onWindowFocusChanged(false);
+                view.onWindowFocusChanged(true);
+            }
+            if (stop == 2) {
+                for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                    check(activity.dispatchKeyEvent(new KeyEvent(action, KeyEvent.KEYCODE_ESCAPE)), "Unhandled Esc");
+                }
+            }
+            if (stop == 3) middle(MotionEvent.ACTION_UP, 60);
+            check(!view.hasInput() && (stop == 3 ? view.centerY < y : view.centerY == y),
+                "Middle drag completion " + stop);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            float saved = view.centerY;
+            middle(MotionEvent.ACTION_DOWN, 0);
+            middle(MotionEvent.ACTION_MOVE, 80);
+            send(tool(MotionEvent.ACTION_UP, 0, 80, 0, MotionEvent.FLAG_CANCELED, MotionEvent.TOOL_TYPE_MOUSE, 0));
+            check(!view.hasInput() && view.centerY == saved, "Canceled mouse release kept a drag");
+        }
+        ctrl(KeyEvent.KEYCODE_0);
+        check(changed() == 0, "Panning changed pixels");
+        send(tool(MotionEvent.ACTION_DOWN, -70, 0, 1, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+        middle(MotionEvent.ACTION_DOWN, 0);
+        middle(MotionEvent.ACTION_UP, 80);
+        check(view.hasInput(), "Mouse interrupted finger ink");
+        send(tool(MotionEvent.ACTION_UP, 70, 0, 0, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+        check(changed() > 0, "Finger ink lost");
+        ctrl(KeyEvent.KEYCODE_Z);
+        send(pen(MotionEvent.ACTION_DOWN, -70, 0, 1, 0));
+        wheel(KeyEvent.META_CTRL_ON, 2);
+        ctrl(KeyEvent.KEYCODE_DPAD_LEFT);
+        middle(MotionEvent.ACTION_DOWN, 0);
+        middle(MotionEvent.ACTION_MOVE, 80);
+        middle(MotionEvent.ACTION_UP, 80);
+        send(pen(MotionEvent.ACTION_UP, 70, 0, 0, 0));
+        check(view.zoom == 1 && changed() > 0, "Mouse interrupted pen");
+        ctrl(KeyEvent.KEYCODE_Z);
+        check(changed() == 0, "Undo after accessory input");
+        report.putString("accessories", "PASS cursor zoom, keyboard and middle pan, interruption and pen ownership");
+    }
+
     private void interruptedCommands() {
         for (int button : new int[]{MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_TERTIARY}) {
             send(tool(MotionEvent.ACTION_DOWN, 120, 110, 1, 0, MotionEvent.TOOL_TYPE_MOUSE, button));
@@ -2165,6 +2258,13 @@ public final class InputProbe extends Instrumentation {
             KeyEvent.KEYCODE_EQUALS, 0, KeyEvent.META_CTRL_ON)), "Zoom key-up ignored"));
         check(new ToolSettings(scratch).viewport().zoom == view.zoom, "Zoom not saved on release");
         onUi(() -> {
+            check(activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_DPAD_DOWN, 0, KeyEvent.META_CTRL_ON)), "Ctrl+Down ignored");
+            check(activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN, 0, 0)), "Ctrl released first lost pan");
+        });
+        check(view.centerY > .5f && new ToolSettings(scratch).viewport().y == view.centerY, "Pan not saved");
+        onUi(() -> {
             ctrl(KeyEvent.KEYCODE_0);
             ctrl(KeyEvent.KEYCODE_EQUALS);
             check(view.zoom == 1.25f, "Zoom before restart failed");
@@ -2317,6 +2417,7 @@ public final class InputProbe extends Instrumentation {
         thirdFinger();
         burst();
         interruptedCommands();
+        accessoryNavigation();
         send(pen(MotionEvent.ACTION_HOVER_MOVE, 0, 0, 0, 0));
         check(changed() > 0, "no hover ring");
         int[] upright = draw();

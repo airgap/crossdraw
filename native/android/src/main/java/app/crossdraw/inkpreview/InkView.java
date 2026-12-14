@@ -7,6 +7,8 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.os.Build;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Toast;
@@ -20,6 +22,8 @@ final class InkView extends View {
     float zoom = 1, centerX = .5f, centerY = .5f;
     private int pinchA = -1, pinchB;
     private float startSpan, startZoom, anchorX, anchorY;
+    private boolean panning;
+    private float priorCenterX, priorCenterY;
     private final Consumer<Boolean> historyChanged;
     private Bitmap bitmap;
     private ByteBuffer pixels;
@@ -28,7 +32,7 @@ final class InkView extends View {
     private final Paint cursor = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean dirty = true;
     private int pointer = MotionEvent.INVALID_POINTER_ID;
-    private boolean pen;
+    private int contactTool;
     private boolean drawing;
     private boolean erasing;
     private boolean pendingFill;
@@ -96,8 +100,51 @@ final class InkView extends View {
         setViewport(zoom * factor, centerX, centerY);
     }
 
+    void panBy(int dx, int dy) {
+        if (hasInput() || zoom == 1 || paper.isEmpty()) return;
+        setViewport(zoom, (getWidth() * (.5f + .1f * dx) - paper.left) / paper.width(),
+            (getHeight() * (.5f + .1f * dy) - paper.top) / paper.height());
+    }
+
+    @Override public boolean onGenericMotionEvent(MotionEvent event) {
+        if (event.getActionMasked() != MotionEvent.ACTION_SCROLL || !event.isFromSource(InputDevice.SOURCE_MOUSE)
+            || !KeyEvent.metaStateHasModifiers(event.getMetaState(), KeyEvent.META_CTRL_ON)) {
+            return super.onGenericMotionEvent(event);
+        }
+        float steps = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+        float x = event.getX(), y = event.getY();
+        if (hasInput() || !paper.contains(x, y) || !Float.isFinite(steps)) return true;
+        float next = Math.max(1, Math.min(16, zoom * (float) Math.pow(1.25, steps)));
+        if (next == zoom) return true;
+        if (next == 1) fitPage();
+        else {
+            anchorX = (x - paper.left) / paper.width();
+            anchorY = (y - paper.top) / paper.height();
+            position(next, x, y);
+        }
+        // A wheel burst should sync the settings directory only once.
+        removeCallbacks(viewportChanged);
+        postDelayed(viewportChanged, 180);
+        return true;
+    }
+
+    void pause() {
+        removeCallbacks(viewportChanged);
+        cancelInput();
+        viewportChanged.run();
+    }
+
+    private void position(float next, float x, float y) {
+        setViewport(next, anchorX + (getWidth() * .5f - x) / (paper.width() * next / zoom),
+            anchorY + (getHeight() * .5f - y) / (paper.height() * next / zoom));
+    }
+
     private float span(MotionEvent event, int a, int b) {
         return (float) Math.hypot(event.getX(a) - event.getX(b), event.getY(a) - event.getY(b));
+    }
+
+    private static boolean stylus(int tool) {
+        return tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
     }
 
     private boolean navigate(MotionEvent event, int action, int index) {
@@ -110,7 +157,7 @@ final class InkView extends View {
                 next = event.findPointerIndex(lifted == pinchA ? pinchB : pinchA);
             } else {
                 int tool = event.getToolType(index);
-                if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                if (stylus(tool)) {
                     if (pinching()) {
                         cancelInput();
                         viewportChanged.run();
@@ -122,7 +169,7 @@ final class InkView extends View {
                 // The pen can still be down outside the page when another finger arrives.
                 for (int i = 0; i < event.getPointerCount(); i++) {
                     int type = event.getToolType(i);
-                    if (type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER) return true;
+                    if (stylus(type)) return true;
                 }
             }
             for (int i = 0; next >= 0 && i < event.getPointerCount(); i++) {
@@ -146,10 +193,7 @@ final class InkView extends View {
                 return true;
             }
             float next = Math.max(1, Math.min(16, startZoom * span(event, a, b) / startSpan));
-            float x = (event.getX(a) + event.getX(b) - getWidth()) * .5f;
-            float y = (event.getY(a) + event.getY(b) - getHeight()) * .5f;
-            setViewport(next, anchorX - x / (paper.width() * next / zoom),
-                anchorY - y / (paper.height() * next / zoom));
+            position(next, (event.getX(a) + event.getX(b)) * .5f, (event.getY(a) + event.getY(b)) * .5f);
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             int id = event.getPointerId(index);
             if (id == pinchA || id == pinchB) {
@@ -214,12 +258,14 @@ final class InkView extends View {
 
     boolean pinching() { return pinchA >= 0; }
 
+    boolean panning() { return panning; }
+
     boolean hasInput() {
-        return pointer != MotionEvent.INVALID_POINTER_ID || pinching();
+        return pointer != MotionEvent.INVALID_POINTER_ID || pinching() || panning;
     }
 
     boolean finishInput() {
-        if (pinchA >= 0) return false;
+        if (pinching() || panning) return false;
         pendingFill = false;
         pointer = MotionEvent.INVALID_POINTER_ID;
         if (dragging != null) {
@@ -249,6 +295,10 @@ final class InkView extends View {
     }
 
     void cancelInput() {
+        if (panning) {
+            panning = false;
+            setViewport(zoom, priorCenterX, priorCenterY);
+        }
         pinchA = -1;
         pendingFill = false;
         if (dragging != null) {
@@ -273,9 +323,7 @@ final class InkView extends View {
     }
 
     @Override public boolean onHoverEvent(MotionEvent event) {
-        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS
-            && event.getToolType(0) != MotionEvent.TOOL_TYPE_ERASER
-            && event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) {
+        if (!stylus(event.getToolType(0)) && event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) {
             return super.onHoverEvent(event);
         }
         if (hasInput()) return true;
@@ -351,6 +399,23 @@ final class InkView extends View {
     @Override public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         int index = event.getActionIndex();
+        if (event.getToolType(index) == MotionEvent.TOOL_TYPE_MOUSE) {
+            // Mouse and pen events can reuse a pointer ID on different input devices.
+            if ((pointer != MotionEvent.INVALID_POINTER_ID && contactTool != MotionEvent.TOOL_TYPE_MOUSE)
+                || pinching()) return true;
+            if (panning && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
+                if (Build.VERSION.SDK_INT >= 33 && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                    cancelInput();
+                    return true;
+                }
+                position(zoom, event.getX(), event.getY());
+                if (action == MotionEvent.ACTION_UP) {
+                    panning = false;
+                    viewportChanged.run();
+                }
+                return true;
+            }
+        }
         if (action == MotionEvent.ACTION_CANCEL) {
             cancelInput();
             return true;
@@ -360,18 +425,25 @@ final class InkView extends View {
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             int tool = event.getToolType(index);
             if (tool == MotionEvent.TOOL_TYPE_MOUSE && !event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) {
+                if (action == MotionEvent.ACTION_DOWN && event.getButtonState() == MotionEvent.BUTTON_TERTIARY
+                    && zoom > 1 && paper.contains(event.getX(), event.getY())) {
+                    panning = true;
+                    priorCenterX = centerX;
+                    priorCenterY = centerY;
+                    anchorX = (event.getX() - paper.left) / paper.width();
+                    anchorY = (event.getY() - paper.top) / paper.height();
+                }
                 return true;
             }
-            boolean stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
-            if (pointer != MotionEvent.INVALID_POINTER_ID && (pen || !stylus)) return true;
+            if (pointer != MotionEvent.INVALID_POINTER_ID && (stylus(contactTool) || !stylus(tool))) return true;
             // A pen landing in the gutter still identifies the pending finger as a palm.
             cancelInput();
             if (!paper.contains(event.getX(index), event.getY(index))) return true;
-            pen = stylus;
+            contactTool = tool;
             leftPaper = false;
             // Releasing a barrel button mid-stroke must not switch back to ink.
             erasing = engine.eraser || tool == MotionEvent.TOOL_TYPE_ERASER
-                || (stylus && event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY));
+                || (stylus(tool) && event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY));
             pointer = event.getPointerId(index);
             requestUnbufferedDispatch(event);
         } else if (action == MotionEvent.ACTION_MOVE) {
