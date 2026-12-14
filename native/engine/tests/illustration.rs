@@ -1,5 +1,5 @@
 use crossdraw_color::Image;
-use crossdraw_engine::illustration::render;
+use crossdraw_engine::illustration::{export_svg, render};
 use crossdraw_engine::{Blend, Drawing};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -486,5 +486,320 @@ fn paragraph_spacing_adds_no_space_like_the_browser_layout() -> Result<(), Strin
     indented["paragraphIndent"] = json!(8);
     let error = typeset(&indented).unwrap_err();
     assert!(error.contains("paragraphIndent"), "{error}");
+    Ok(())
+}
+
+// A 40 x 30 sRGB page: SVG hex colors are sRGB.
+fn page(layers: Value) -> Value {
+    json!({"id":"book","metadata":{"colorspace":"srgb"},"artboards":[
+      {"id":"page","name":"Page","x":0,"y":0,"width":40,"height":30,
+       "backgroundColor":"#FFFFFF","layers":layers}
+    ]})
+}
+
+#[test]
+fn svg_keeps_exact_cubic_handles_groups_and_browser_opacity() -> Result<(), String> {
+    let curve = json!({
+      "type":"vector","id":"curve","name":"Curve","visible":true,"opacity":0.5,"locked":false,
+      "transform":{"x":1.5,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"blendMode":"normal",
+      "fill":{"type":"solid","opacity":0.5,"color":"#FF0000"},
+      "stroke":{"color":"#0000ff","opacity":1,"width":1.5,"position":"center",
+        "linecap":"round","linejoin":"miter","miterLimit":4},
+      "paths":[{"id":"bend","closed":true,"segments":[
+        {"type":"move","x":0,"y":0},
+        {"type":"cubic","cp1x":1.25,"cp1y":-0.5,"cp2x":7.125,"cp2y":3.0000001,"x":8,"y":6},
+        {"type":"line","x":0,"y":6},{"type":"close"}]}]
+    });
+    let rule = json!({
+      "type":"vector","id":"rule","name":"Rule","visible":true,"opacity":1,"locked":false,
+      "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"blendMode":"normal",
+      "fill":null,
+      "stroke":{"color":"#000000","opacity":1,"width":2,"position":"center",
+        "linecap":"butt","linejoin":"bevel","miterLimit":10},
+      "paths":[{"id":"stem","closed":false,"segments":[
+        {"type":"move","x":0,"y":0},{"type":"line","x":4,"y":0}]}]
+    });
+    let group = json!({
+      "type":"group","id":"panel","name":"Panel","visible":true,"locked":false,"opacity":0.5,
+      "blendMode":"normal","transform":{"x":3,"y":2,"scaleX":1,"scaleY":1,"rotation":0},
+      "children":[rule]
+    });
+    let mut hidden = rectangle(2, 2, "#00ff00");
+    hidden["visible"] = json!(false);
+    let bytes = file(&page(json!([curve, group, hidden])));
+    // An ungrouped layer's opacity multiplies each paint, as on the browser canvas; a group
+    // composites once. Hidden layers stay editable but undisplayed.
+    assert_eq!(
+        export_svg(&bytes, 0)?,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 40 30">
+  <rect width="40" height="30" fill="#ffffff"/>
+  <g transform="translate(1.5 0)">
+    <path d="M0 0 C1.25 -0.5 7.125 3.0000001 8 6 L0 6 Z" fill="#ff0000" fill-opacity="0.25" stroke="#0000ff" stroke-width="1.5" stroke-opacity="0.5" stroke-linecap="round" stroke-linejoin="miter" stroke-miterlimit="10"/>
+  </g>
+  <g transform="translate(3 2)" opacity="0.5">
+    <g>
+      <path d="M0 0 L4 0" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="butt" stroke-linejoin="bevel"/>
+    </g>
+  </g>
+  <g display="none">
+    <path d="M0 0 L2 0 L2 2 L0 2 Z" fill="#00ff00"/>
+  </g>
+</svg>
+"##
+    );
+    let error = export_svg(&bytes, 1).unwrap_err();
+    assert!(error.contains("existing artboard"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn svg_masks_intersect_each_path_in_the_browser_placement() -> Result<(), String> {
+    let mut clip = rectangle(5, 3, "#ffffff");
+    clip["transform"]["x"] = json!(1);
+    clip["transform"]["y"] = json!(1);
+    clip["paths"].as_array_mut().unwrap().push(json!({
+      "id":"hole","closed":true,"fillRule":"evenodd","segments":[
+        {"type":"move","x":0,"y":0},{"type":"line","x":4,"y":0},
+        {"type":"line","x":0,"y":4},{"type":"close"}]
+    }));
+    let mut masked = rectangle(8, 6, "#ff0000");
+    masked["transform"]["x"] = json!(2);
+    masked["transform"]["y"] = json!(1);
+    masked["opacity"] = json!(0.5);
+    masked["maskType"] = json!("vector");
+    masked["mask"] = clip;
+    // A comic frame's mask sits inside the frame's transform; other masks sit outside.
+    let frame = json!({
+      "type":"group","id":"panel","name":"Panel","visible":true,"locked":false,"opacity":1,
+      "blendMode":"normal","comicFrame":{"kind":"panel","width":8,"height":6,"gutter":0},
+      "transform":{"x":3,"y":2,"scaleX":1,"scaleY":1,"rotation":0},
+      "mask":rectangle(8, 6, "#ffffff"),"children":[rectangle(8, 6, "#00ff00")]
+    });
+    let doc = page(json!([masked, frame]));
+    assert_eq!(
+        export_svg(&file(&doc), 0)?,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 40 30">
+  <rect width="40" height="30" fill="#ffffff"/>
+  <defs><clipPath id="clip-1"><path d="M0 0 L5 0 L5 3 L0 3 Z" transform="translate(1 1)"/></clipPath></defs>
+  <defs><clipPath id="clip-2"><path d="M0 0 L4 0 L0 4 Z" transform="translate(1 1)" clip-rule="evenodd"/></clipPath></defs>
+  <g clip-path="url(#clip-1)">
+    <g clip-path="url(#clip-2)">
+      <g transform="translate(2 1)" opacity="0.5">
+        <path d="M0 0 L8 0 L8 6 L0 6 Z" fill="#ff0000"/>
+      </g>
+    </g>
+  </g>
+  <defs><clipPath id="clip-3"><path d="M0 0 L8 0 L8 6 L0 6 Z" transform="translate(3 2)"/></clipPath></defs>
+  <g clip-path="url(#clip-3)">
+    <g transform="translate(3 2)">
+      <g>
+        <path d="M0 0 L8 0 L8 6 L0 6 Z" fill="#00ff00"/>
+      </g>
+    </g>
+  </g>
+</svg>
+"##
+    );
+    let mut hidden = doc.clone();
+    hidden["artboards"][0]["layers"][0]["visible"] = json!(false);
+    let svg = export_svg(&file(&hidden), 0)?;
+    assert!(
+        svg.contains("<g display=\"none\" clip-path=\"url(#clip-1)\">"),
+        "{svg}"
+    );
+    for (path, value, message) in [
+        ("/mask/visible", json!(false), "Hidden masks"),
+        ("/mask/paths", json!([]), "without paths"),
+        ("/mask/type", json!("raster"), "vector clip masks"),
+        ("/maskType", json!("alpha"), "vector clip masks"),
+        ("/mask/transform/scaleX", json!(2), "Scaled"),
+        ("/paths/0/fillRule", json!("evenodd"), "Even-odd"),
+    ] {
+        let mut copy = doc.clone();
+        let layer = &mut copy["artboards"][0]["layers"][0];
+        match layer.pointer_mut(path) {
+            Some(slot) => *slot = value,
+            None => layer["paths"][0]["fillRule"] = value,
+        }
+        let error = export_svg(&file(&copy), 0).unwrap_err();
+        assert!(error.contains(message), "{path}: {error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn svg_patterns_keep_unscaled_tile_pixels_as_rectangles() -> Result<(), String> {
+    let tile = Pixels {
+        width: 3,
+        height: 1,
+        data: vec![255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 128],
+    };
+    let tone = json!({
+      "type":"fill","id":"tone","name":"Tone","visible":true,"opacity":0.5,"locked":false,
+      "transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0},"blendMode":"normal",
+      "fillType":"pattern","patternImageId":"dots","patternScale":1,"patternRotation":0
+    });
+    let panel = |x: f64, tone: &Value| {
+        page(json!([{
+          "type":"group","id":"panel","name":"Panel","visible":true,"locked":false,"opacity":1,
+          "blendMode":"normal","transform":{"x":x,"y":3,"scaleX":1,"scaleY":1,"rotation":0},
+          "children":[tone]
+        }]))
+    };
+    let svg = export_svg(&raster_file(&panel(2., &tone), &[("dots", &tile)]), 0)?;
+    // Tiling starts at the group origin and the fill covers a board-sized rectangle there.
+    assert_eq!(
+        svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 40 30">
+  <rect width="40" height="30" fill="#ffffff"/>
+  <g transform="translate(2 3)">
+    <defs><pattern id="pattern-1" patternUnits="userSpaceOnUse" width="3" height="1">
+      <rect x="0" y="0" width="2" height="1" fill="#ff0000"/>
+      <rect x="2" y="0" width="1" height="1" fill="#0000ff" fill-opacity="0.5019607843137255"/>
+    </pattern></defs>
+    <rect width="40" height="30" fill="url(#pattern-1)" fill-opacity="0.5"/>
+  </g>
+</svg>
+"##
+    );
+    for (x, field, value, message) in [
+        (2., "patternScale", json!(2), "unscaled"),
+        (2., "patternRotation", json!(45), "Rotated"),
+        (
+            2.,
+            "patternImageId",
+            json!("missing"),
+            "Missing pattern raster",
+        ),
+        (2.5, "patternScale", json!(1), "whole pixels"),
+    ] {
+        let mut changed = tone.clone();
+        changed[field] = value;
+        let bytes = raster_file(&panel(x, &changed), &[("dots", &tile)]);
+        let error = export_svg(&bytes, 0).unwrap_err();
+        assert!(error.contains(message), "{field}: {error}");
+    }
+    let mut short = tile.clone();
+    short.data.truncate(8);
+    let error = export_svg(&raster_file(&panel(2., &tone), &[("dots", &short)]), 0).unwrap_err();
+    assert!(error.contains("Invalid raster chunk"), "{error}");
+    let paint = page(json!([raster("paint", "dots", 0., 0., 3, 1)]));
+    let error = export_svg(&raster_file(&paint, &[("dots", &tile)]), 0).unwrap_err();
+    assert!(error.contains("Raster layers"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn svg_refuses_content_it_would_lose_or_restyle() {
+    let doc = page(json!([rectangle(6, 5, "#7281c4")]));
+    assert!(export_svg(&file(&doc), 0).is_ok());
+    let dashed = json!({"color":"#000000","opacity":1,"width":2,"position":"center",
+      "linecap":"butt","linejoin":"miter","miterLimit":10,"dasharray":[2,1]});
+    let mut inside = dashed.clone();
+    inside["dasharray"] = json!(null);
+    inside["position"] = json!("inside");
+    #[rustfmt::skip]
+    let cases = [
+        ("/metadata/colorspace", json!("p3"), "sRGB documents"),
+        ("/metadata/iccProfile", json!({"name":"custom"}), "Embedded working profiles"),
+        ("~/transform/rotation", json!(30), "Scaled, rotated or skewed"),
+        ("~/fill/type", json!("gradient"), "solid vector fills"),
+        ("~/stroke", dashed, "plain centered strokes"),
+        ("~/stroke", inside, "plain centered strokes"),
+        ("~/paths/0/segments/1/type", json!("quadratic"), "move, line, cubic and close"),
+        ("~/paths/0/closed", json!(false), "closed flag"),
+        ("~/shapeParams", json!({"shapeType":"rectangle","width":6,"height":5}), "shapeParams"),
+        ("~/blendMode", json!("multiply"), "Blend modes"),
+        ("~/effects", json!([{"type":"shadow"}]), "layer effects"),
+        ("~/clipToBelow", json!(true), "Clipping groups"),
+        ("~/type", json!("text"), "Text layers"),
+        ("~/type", json!("adjustment"), "group, vector and fill layers only"),
+    ];
+    for (path, value, message) in cases {
+        let mut copy = doc.clone();
+        // "~" stands for the only layer; missing fields are added.
+        let target = match path.strip_prefix('~') {
+            Some(rest) => (&mut copy["artboards"][0]["layers"][0], rest),
+            None => (&mut copy, path),
+        };
+        let (parent, key) = target.1.rsplit_once('/').unwrap();
+        target.0.pointer_mut(parent).unwrap()[key] = value;
+        let error = export_svg(&file(&copy), 0).unwrap_err();
+        assert!(error.contains(message), "{path}: {error}");
+    }
+    // Hidden layers are written, so they must be exportable too.
+    let mut hidden = doc.clone();
+    hidden["artboards"][0]["layers"][0]["visible"] = json!(false);
+    hidden["artboards"][0]["layers"][0]["fill"]["type"] = json!("gradient");
+    let error = export_svg(&file(&hidden), 0).unwrap_err();
+    assert!(error.contains("solid vector fills"), "{error}");
+}
+
+#[test]
+fn svg_mask_paths_share_the_proofs_pass_limit() -> Result<(), String> {
+    // One-point paths cost a single segment each, so only the pass limit bounds how deeply
+    // their clips nest around the layer.
+    let dot = json!({"id":"dot","closed":false,"segments":[{"type":"move","x":0,"y":0}]});
+    let masked = |paths: usize| {
+        let mut layer = rectangle(8, 6, "#ff0000");
+        let mut mask = rectangle(5, 3, "#ffffff");
+        mask["paths"] = Value::Array(vec![dot.clone(); paths]);
+        layer["maskType"] = json!("vector");
+        layer["mask"] = mask;
+        layer
+    };
+    let svg = export_svg(&file(&page(json!([masked(32), masked(32)]))), 0)?;
+    assert_eq!(svg.matches("<clipPath ").count(), 64);
+    // Each layer's 32 clips nest below the root, then its group and its path.
+    let indent = svg.lines().map(|l| l.len() - l.trim_start().len()).max();
+    assert_eq!(indent, Some(2 * 34));
+    // The limit covers the whole artboard, not each mask.
+    for layers in [json!([masked(65)]), json!([masked(32), masked(33)])] {
+        let error = export_svg(&file(&page(layers)), 0).unwrap_err();
+        assert!(error.contains("limits"), "{error}");
+    }
+    let error = render(&file(&page(json!([masked(65)]))), 0, &[], &[]).unwrap_err();
+    assert!(error.contains("limits"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn svg_writes_tiny_values_exactly_in_their_shortest_form() -> Result<(), String> {
+    // Plain decimals would spell the smallest subnormal with over 300 digits.
+    let tiny = 5e-324_f64;
+    let mut layer = rectangle(6, 5, "#7281c4");
+    layer["transform"]["x"] = json!(tiny);
+    layer["transform"]["y"] = json!(-1e-7);
+    layer["fill"]["opacity"] = json!(tiny);
+    layer["stroke"] = json!({"color":"#000000","opacity":2.5e-308,"width":tiny,
+      "position":"center","linecap":"butt","linejoin":"bevel"});
+    layer["paths"][0]["segments"] = json!([
+      {"type":"move","x":tiny,"y":-tiny},
+      {"type":"cubic","cp1x":tiny,"cp1y":tiny,"cp2x":1.5e-10,"cp2y":0.001,"x":65536,"y":0.25},
+      {"type":"close"}
+    ]);
+    assert_eq!(
+        export_svg(&file(&page(json!([layer.clone()]))), 0)?,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 40 30">
+  <rect width="40" height="30" fill="#ffffff"/>
+  <g transform="translate(5e-324 -1e-7)">
+    <path d="M5e-324 -5e-324 C5e-324 5e-324 1.5e-10 1e-3 65536 0.25 Z" fill="#7281c4" fill-opacity="5e-324" stroke="#000000" stroke-width="5e-324" stroke-opacity="2.5e-308" stroke-linecap="butt" stroke-linejoin="bevel"/>
+  </g>
+</svg>
+"##
+    );
+    // The written text reads back as the saved values, not as zero.
+    for (text, value) in [("5e-324", tiny), ("-1e-7", -1e-7), ("1e-3", 0.001)] {
+        assert_eq!(text.parse::<f64>(), Ok(value), "{text}");
+    }
+    // Path data stays proportional to the segment count.
+    let cubic = json!({"type":"cubic","cp1x":tiny,"cp1y":tiny,"cp2x":tiny,"cp2y":tiny,
+      "x":tiny,"y":tiny});
+    let mut segments = vec![json!({"type":"move","x":tiny,"y":tiny})];
+    segments.extend(vec![cubic; 1000]);
+    segments.push(json!({"type":"close"}));
+    layer["paths"][0]["segments"] = Value::Array(segments);
+    let svg = export_svg(&file(&page(json!([layer]))), 0)?;
+    assert!(svg.len() < 64 * 1000, "{} bytes", svg.len());
     Ok(())
 }

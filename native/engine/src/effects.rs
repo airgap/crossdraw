@@ -6,8 +6,8 @@ use std::fmt;
 use uuid::Uuid;
 
 /// Serializes as the web `params` object of a `color-adjust`, `brightness-contrast`,
-/// `exposure`, `shadow-highlight` or `photo-filter` effect. Values use the web document's
-/// units, so vibrance is in percent.
+/// `exposure`, `shadow-highlight`, `photo-filter` or `black-white` effect. Values use the
+/// web document's units, so vibrance is in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Adjustment {
     Invert,
@@ -55,6 +55,16 @@ pub enum Adjustment {
     ChannelGray {
         weights: [f64; 3],
     },
+    /// `black-white`: BT.709 grey where each hue slider, -200 to 300, brightens or darkens
+    /// its hue. The optional web `tintColor` is not modeled, so tinted mixers are refused.
+    BlackWhite {
+        reds: f64,
+        yellows: f64,
+        greens: f64,
+        cyans: f64,
+        blues: f64,
+        magentas: f64,
+    },
 }
 
 const KINDS: &[&str] = &[
@@ -63,6 +73,7 @@ const KINDS: &[&str] = &[
     "exposure",
     "shadow-highlight",
     "photo-filter",
+    "black-white",
 ];
 const ADJUST_TYPES: &[&str] = &[
     "invert",
@@ -92,6 +103,12 @@ const FIELDS: &[&str] = &[
     "preserveLuminosity",
     "channelMatrix",
     "channelGray",
+    "reds",
+    "yellows",
+    "greens",
+    "cyans",
+    "blues",
+    "magentas",
 ];
 const UNSUPPORTED: &str = "Unsupported color adjustment params";
 const COLOR: &str = "Photo filter colors must be lowercase #rrggbb";
@@ -100,6 +117,8 @@ const MIXER_SOURCE: &str = "Channel mixers need exactly one of channelMatrix or 
 const MIXER_FIELDS: &str = "channelMatrix and channelGray belong only to channel-mixer adjustments";
 const WEIGHTS: &str = "Channel mixer weights must be finite numbers";
 const NOT_MIXER: &str = "Only channel mixer adjustments can be edited as a channel mixer";
+const BLACK_WHITE: &str = "Choose black and white hue values from -200 to 300";
+const TINT: &str = "Black and white tintColor is not supported";
 
 // The web parses with parseInt, which also takes uppercase or partly invalid digits, but
 // only lowercase #rrggbb is written back unchanged by serialization.
@@ -127,6 +146,7 @@ impl Adjustment {
             Self::Exposure { .. } => "exposure",
             Self::ShadowHighlight { .. } => "shadow-highlight",
             Self::PhotoFilter { .. } => "photo-filter",
+            Self::BlackWhite { .. } => "black-white",
             _ => "color-adjust",
         }
     }
@@ -184,6 +204,19 @@ impl Adjustment {
             ),
             Self::ChannelMatrix { rows } => (rows.iter().flatten().all(|w| w.is_finite()), WEIGHTS),
             Self::ChannelGray { weights } => (weights.iter().all(|w| w.is_finite()), WEIGHTS),
+            Self::BlackWhite {
+                reds,
+                yellows,
+                greens,
+                cyans,
+                blues,
+                magentas,
+            } => (
+                [reds, yellows, greens, cyans, blues, magentas]
+                    .iter()
+                    .all(|v| (-200.0..=300.).contains(v)),
+                BLACK_WHITE,
+            ),
         };
         if !valid {
             return Err(message.into());
@@ -282,6 +315,38 @@ impl Adjustment {
             Self::ChannelGray {
                 weights: [wr, wg, wb],
             } => [clamp255(wr * r + wg * g + wb * b); 3],
+            // applyBlackWhiteMixer without a tint. Luminance is taken from the 0-1 channels
+            // rather than divided afterwards, so every f64 rounding step matches.
+            Self::BlackWhite {
+                reds,
+                yellows,
+                greens,
+                cyans,
+                blues,
+                magentas,
+            } => {
+                let sliders = [reds, yellows, greens, cyans, blues, magentas];
+                let [r, g, b] = [r / 255., g / 255., b / 255.];
+                let mut lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let max = r.max(g).max(b);
+                let chroma = max - r.min(g).min(b);
+                if chroma > 0.001 {
+                    let hue = if max == r {
+                        ((g - b) / chroma + 6.) % 6.
+                    } else if max == g {
+                        (b - r) / chroma + 2.
+                    } else {
+                        (r - g) / chroma + 4.
+                    };
+                    // Each sector lerps toward the next slider, with magentas wrapping to reds.
+                    let sector = hue.floor().min(5.);
+                    let from = sector as usize;
+                    let (start, end) = (sliders[from], sliders[(from + 1) % 6]);
+                    let adj = start + (end - start) * (hue - sector);
+                    lum += adj / 100. * chroma * 0.5;
+                }
+                [clamp255(lum * 255.); 3]
+            }
         }
     }
 }
@@ -298,6 +363,7 @@ impl Serialize for Adjustment {
             | Self::ChannelMatrix { .. }
             | Self::ChannelGray { .. } => 3,
             Self::Vibrance { .. } | Self::Exposure { .. } | Self::PhotoFilter { .. } => 4,
+            Self::BlackWhite { .. } => 7,
         };
         let mut params = serializer.serialize_struct("Params", len)?;
         params.serialize_field("kind", self.kind())?;
@@ -357,6 +423,21 @@ impl Serialize for Adjustment {
             Self::ChannelGray { weights } => {
                 params.serialize_field("adjustType", "channel-mixer")?;
                 params.serialize_field("channelGray", &weights)?;
+            }
+            Self::BlackWhite {
+                reds,
+                yellows,
+                greens,
+                cyans,
+                blues,
+                magentas,
+            } => {
+                params.serialize_field("reds", &reds)?;
+                params.serialize_field("yellows", &yellows)?;
+                params.serialize_field("greens", &greens)?;
+                params.serialize_field("cyans", &cyans)?;
+                params.serialize_field("blues", &blues)?;
+                params.serialize_field("magentas", &magentas)?;
             }
         }
         params.end()
@@ -542,6 +623,12 @@ struct Slots {
     preserve_luminosity: Option<bool>,
     channel_matrix: Option<Matrix>,
     channel_gray: Option<Gray>,
+    reds: Option<f64>,
+    yellows: Option<f64>,
+    greens: Option<f64>,
+    cyans: Option<f64>,
+    blues: Option<f64>,
+    magentas: Option<f64>,
 }
 
 impl Slots {
@@ -601,6 +688,14 @@ impl Slots {
                 density: self.density.take()?,
                 preserve_luminosity: self.preserve_luminosity.take()?,
             },
+            ("black-white", None) => Adjustment::BlackWhite {
+                reds: self.reds.take()?,
+                yellows: self.yellows.take()?,
+                greens: self.greens.take()?,
+                cyans: self.cyans.take()?,
+                blues: self.blues.take()?,
+                magentas: self.magentas.take()?,
+            },
             _ => return None,
         };
         let leftover = self.levels.is_some()
@@ -620,6 +715,12 @@ impl Slots {
                 self.shadows,
                 self.highlights,
                 self.density,
+                self.reds,
+                self.yellows,
+                self.greens,
+                self.cyans,
+                self.blues,
+                self.magentas,
             ]
             .iter()
             .any(Option::is_some);
@@ -660,6 +761,14 @@ impl<'de> Visitor<'de> for ParamsVisitor {
                     preserve_luminosity: element(&mut seq, 3)?,
                 }
             }
+            "black-white" => Adjustment::BlackWhite {
+                reds: element(&mut seq, 1)?,
+                yellows: element(&mut seq, 2)?,
+                greens: element(&mut seq, 3)?,
+                cyans: element(&mut seq, 4)?,
+                blues: element(&mut seq, 5)?,
+                magentas: element(&mut seq, 6)?,
+            },
             "color-adjust" => {
                 let adjust_type: String = element(&mut seq, 1)?;
                 match adjust_type.as_str() {
@@ -713,9 +822,17 @@ impl<'de> Visitor<'de> for ParamsVisitor {
                 }
                 "channelMatrix" => once(&mut s.channel_matrix, &mut map, "channelMatrix")?,
                 "channelGray" => once(&mut s.channel_gray, &mut map, "channelGray")?,
+                "reds" => once(&mut s.reds, &mut map, "reds")?,
+                "yellows" => once(&mut s.yellows, &mut map, "yellows")?,
+                "greens" => once(&mut s.greens, &mut map, "greens")?,
+                "cyans" => once(&mut s.cyans, &mut map, "cyans")?,
+                "blues" => once(&mut s.blues, &mut map, "blues")?,
+                "magentas" => once(&mut s.magentas, &mut map, "magentas")?,
                 // Curves change the render and are not modeled, so even empty ones are refused
                 // rather than dropped on save.
                 "inputCurves" | "outputCurves" => return Err(de::Error::custom(CURVES)),
+                // Any tintColor, even null or empty, would be dropped or misrendered on save.
+                "tintColor" => return Err(de::Error::custom(TINT)),
                 other => return Err(de::Error::unknown_field(other, FIELDS)),
             }
         }
@@ -934,6 +1051,24 @@ mod tests {
 
     fn gray(weights: [f64; 3]) -> Adjustment {
         Adjustment::ChannelGray { weights }
+    }
+
+    fn black_white([reds, yellows, greens, cyans, blues, magentas]: [f64; 6]) -> Adjustment {
+        Adjustment::BlackWhite {
+            reds,
+            yellows,
+            greens,
+            cyans,
+            blues,
+            magentas,
+        }
+    }
+
+    /// A black and white mixer with only slider `i` (reds first) moved to `value`.
+    fn black_white_only(i: usize, value: f64) -> Adjustment {
+        let mut sliders = [0.; 6];
+        sliders[i] = value;
+        black_white(sliders)
     }
 
     /// Applies `edit` to a copy of `base` and checks the effect is refused with `expected`.
@@ -2235,5 +2370,257 @@ mod tests {
         assert_eq!(recovered.layer_pixels(i), swapped);
         assert_eq!(recovered.strokes[i].effects[0].id, id);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn black_white_json_keeps_its_web_form() {
+        let effect = Effect::new(black_white([40., 60., 40., 60., 20., 80.])).unwrap();
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(
+            value,
+            json!({"id": effect.id, "type": "black-white", "enabled": true, "opacity": 1,
+                "params": {"kind": "black-white", "reds": 40.0, "yellows": 60.0,
+                    "greens": 40.0, "cyans": 60.0, "blues": 20.0, "magentas": 80.0}})
+        );
+        assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
+
+        for params in [
+            json!({"kind": "black-white", "reds": 0, "yellows": 0, "greens": 0, "cyans": 0,
+                "blues": 0, "magentas": 0}),
+            json!({"kind": "black-white", "reds": -200, "yellows": 300, "greens": -200,
+                "cyans": 300, "blues": -200, "magentas": 300}),
+            json!({"magentas": 12.5, "blues": -0.25, "cyans": 33.3, "greens": -7,
+                "yellows": 250, "reds": -150, "kind": "black-white"}),
+        ] {
+            let web = json!({"id": ID, "type": "black-white", "enabled": false, "opacity": 1,
+                "params": params});
+            let effect: Effect = serde_json::from_value(web.clone()).unwrap();
+            assert!(!effect.enabled && effect.id == ID);
+            let saved = serde_json::to_value(&effect).unwrap();
+            assert!(crate::checked::equivalent(&saved, &web), "{saved}");
+            assert_eq!(saved["params"].as_object().unwrap().len(), 7);
+        }
+    }
+
+    #[test]
+    fn black_white_json_rejects_what_it_cannot_reproduce() {
+        let valid = json!({"id": ID, "type": "black-white", "enabled": true, "opacity": 1,
+            "params": {"kind": "black-white", "reds": 40, "yellows": 60, "greens": 40,
+                "cyans": 60, "blues": 20, "magentas": 80}});
+        assert!(serde_json::from_value::<Effect>(valid.clone()).is_ok());
+        for (field, value, expected) in [
+            // Tinting goes through HSL helpers this engine does not reproduce.
+            ("tintColor", json!("#e0c090"), TINT),
+            ("tintColor", json!(""), TINT),
+            ("tintColor", Value::Null, TINT),
+            ("reds", json!(300.5), BLACK_WHITE),
+            ("yellows", json!(-200.01), BLACK_WHITE),
+            ("magentas", json!(1000), BLACK_WHITE),
+            ("greens", Value::Null, "invalid type: null"),
+            ("cyans", json!("0"), "invalid type: string"),
+            ("blues", json!(true), "invalid type: boolean"),
+            ("adjustType", json!("black-white"), UNSUPPORTED),
+            ("levels", json!(4), UNSUPPORTED),
+            ("shadows", json!(0), UNSUPPORTED),
+            ("density", json!(0), UNSUPPORTED),
+            ("channelGray", json!([1, 0, 0]), MIXER_FIELDS),
+            ("kind", json!("color-adjust"), UNSUPPORTED),
+            ("kind", json!("blackWhite"), UNSUPPORTED),
+            ("whites", json!(0), "unknown field `whites`"),
+        ] {
+            rejects(&valid, |v| v["params"][field] = value, expected);
+        }
+        for field in [
+            "kind", "reds", "yellows", "greens", "cyans", "blues", "magentas",
+        ] {
+            let remove = |v: &mut Value| {
+                v["params"].as_object_mut().unwrap().remove(field);
+            };
+            rejects(&valid, remove, UNSUPPORTED);
+        }
+        rejects(
+            &valid,
+            |v| v["type"] = json!("color-adjust"),
+            "type matching params.kind",
+        );
+        rejects(&valid, |v| v["opacity"] = json!(0.5), "opacity 1");
+        rejects(&valid, |v| v["id"] = json!("black-white-1"), "UUIDs");
+
+        let duplicate = format!(
+            r#"{{"id":"{ID}","type":"black-white","enabled":true,"opacity":1,"params":{{"kind":"black-white","reds":0,"yellows":0,"greens":0,"cyans":0,"blues":0,"magentas":0,"reds":0}}}}"#
+        );
+        let error = serde_json::from_str::<Effect>(&duplicate)
+            .err()
+            .expect("duplicate accepted");
+        assert!(
+            error.to_string().contains("duplicate field `reds`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn black_white_sliders_must_be_in_the_web_range() {
+        for i in 0..6 {
+            for bad in [
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                300.001,
+                -200.001,
+            ] {
+                let adjustment = black_white_only(i, bad);
+                assert_eq!(
+                    Effect::new(adjustment).err().as_deref(),
+                    Some(BLACK_WHITE),
+                    "{adjustment:?}"
+                );
+            }
+            for good in [-200., 300., -0., 12.5] {
+                assert!(Effect::new(black_white_only(i, good)).is_ok());
+            }
+        }
+        let mut effect = Effect::new(black_white([0.; 6])).unwrap();
+        effect.adjustment = black_white_only(2, f64::NAN);
+        assert!(serde_json::to_value(&effect).is_err());
+        assert!(rmp_serde::to_vec(&effect).is_err());
+        assert!(rmp_serde::to_vec_named(&effect).is_err());
+    }
+
+    #[test]
+    fn black_white_compact_drafts_round_trip_positionally() {
+        let effects: Vec<Effect> = [
+            black_white([100., -100., 0., 12.5, -0.5, 300.]),
+            black_white([-200.; 6]),
+        ]
+        .into_iter()
+        .map(|a| Effect::new(a).unwrap())
+        .collect();
+        let compact = rmp_serde::to_vec(&effects).unwrap();
+        assert!(rmp_serde::from_slice::<Vec<Effect>>(&compact).unwrap() == effects);
+        let named = rmp_serde::to_vec_named(&effects).unwrap();
+        assert!(rmp_serde::from_slice::<Vec<Effect>>(&named).unwrap() == effects);
+        let bytes = rmp_serde::to_vec(&effects[0]).unwrap();
+        let positional = ("black-white", 100., -100., 0., 12.5, -0.5, 300.);
+        assert!(bytes.ends_with(&rmp_serde::to_vec(&positional).unwrap()));
+
+        let id = effects[0].id.as_str();
+        fn wrap<P: serde::Serialize>(id: &str, kind: &str, params: P) -> Vec<u8> {
+            rmp_serde::to_vec(&(id, kind, true, 1, params)).unwrap()
+        }
+        let decode = |bytes: Vec<u8>| rmp_serde::from_slice::<Effect>(&bytes);
+        let bw = "black-white";
+        let effect = decode(wrap(id, bw, (bw, 10, -20, 0, 0, 0, 300))).unwrap();
+        assert!(effect.adjustment == black_white([10., -20., 0., 0., 0., 300.]));
+        for bad in [
+            wrap(id, bw, (bw,)),
+            wrap(id, bw, (bw, 0, 0, 0, 0, 0)),
+            wrap(id, bw, (bw, 0, 0, 0, 0, 0, 0, 0)),
+            wrap(id, bw, (bw, 0, 0, 0, 0, 0, 0, "#ff0000")),
+            wrap(id, bw, (bw, 301, 0, 0, 0, 0, 0)),
+            wrap(id, bw, (bw, 0, 0, 0, 0, 0, -201)),
+            wrap(id, bw, (bw, 0, 0, "0", 0, 0, 0)),
+            wrap(id, bw, (bw, 0., 0., 0., 0., 0., f64::NAN)),
+            wrap(id, bw, ("color-adjust", bw, 0, 0, 0, 0, 0, 0)),
+            wrap(id, "color-adjust", (bw, 0, 0, 0, 0, 0, 0)),
+            rmp_serde::to_vec(&(id, bw, true, 0.5, (bw, 0, 0, 0, 0, 0, 0))).unwrap(),
+        ] {
+            assert!(decode(bad.clone()).is_err(), "{bad:02x?}");
+        }
+    }
+
+    #[test]
+    fn black_white_math_matches_color_adjust_ts() {
+        let flat = black_white([0.; 6]);
+        // Neutral sliders give BT.709 grey of the 0-1 channels.
+        assert_eq!(apply(flat, 0xff0000), 0x363636);
+        assert_eq!(apply(flat, 0xffff00), 0xededed);
+        assert_eq!(apply(flat, 0x00ff00), 0xb6b6b6);
+        assert_eq!(apply(flat, 0xff8000), 0x929292);
+        assert_eq!(apply(flat, 0xff0080), 0x3f3f3f);
+        // Red has chroma 1, so reds 100 adds half of full scale and the ends clamp.
+        assert_eq!(apply(black_white_only(0, 100.), 0xff0000), 0xb6b6b6);
+        assert_eq!(apply(black_white_only(0, -200.), 0xff0000), 0x000000);
+        assert_eq!(apply(black_white_only(0, 300.), 0xff0000), 0xffffff);
+        // Yellow's hue is exactly 1, which the web reads from the yellows slider alone.
+        assert_eq!(apply(black_white_only(1, -100.), 0xffff00), 0x6d6d6d);
+        assert_eq!(apply(black_white_only(0, -100.), 0xffff00), 0xededed);
+        assert_eq!(apply(black_white_only(2, 50.), 0x00ff00), 0xf6f6f6);
+        // Orange (hue 0.502) lerps about half way from reds to yellows.
+        assert_eq!(apply(black_white_only(1, 100.), 0xff8000), 0xd2d2d2);
+        // Max in blue: hue 3.498 lerps from cyans toward blues.
+        assert_eq!(apply(black_white_only(4, -100.), 0x0080ff), 0x2e2e2e);
+        // Hue 5.498 lerps from magentas back toward reds.
+        assert_eq!(apply(black_white_only(5, 100.), 0xff0080), 0x7f7f7f);
+        // A chroma of 1/255 is already above the web's 0.001 cutoff.
+        assert_eq!(apply(black_white_only(0, 300.), 0x010000), 0x020202);
+        assert_eq!(apply(flat, 0x010000), 0x000000);
+
+        // At the six pure hues only the matching slider changes the result.
+        let pure = [0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff];
+        for (i, &rgb) in pure.iter().enumerate() {
+            for j in 0..6 {
+                let moved = apply(black_white_only(j, 100.), rgb);
+                assert_eq!(moved == apply(flat, rgb), i != j, "{rgb:06x} slider {j}");
+            }
+        }
+        // Greys have no chroma, so no slider setting changes them.
+        let loud = black_white([300., -200., 300., -200., 300., -200.]);
+        for c in 0..=255u32 {
+            let grey = c * 0x010101;
+            assert_eq!(apply(flat, grey), grey);
+            assert_eq!(apply(loud, grey), grey);
+        }
+        let mut effect = Effect::new(loud).unwrap();
+        effect.enabled = false;
+        assert_eq!(effect.apply(0x123456), 0x123456);
+    }
+
+    #[test]
+    fn black_white_edits_undo_redo_reopen_and_survive_rejections() {
+        let mut d = crate::Drawing::new(2, 1).unwrap();
+        let i = d
+            .add_raster("Photo".into(), vec![255, 0, 0, 180, 255, 255, 0, 255])
+            .unwrap();
+        let other = d
+            .add_raster("Other".into(), vec![1, 2, 3, 255, 4, 5, 6, 128])
+            .unwrap();
+        let before = d.layer_pixels(i);
+        let untouched = d.layer_pixels(other);
+
+        let mixer = black_white([100., -100., 0., 0., 0., 0.]);
+        d.add_adjustment(i, mixer).unwrap();
+        let mixed = d.layer_pixels(i);
+        assert_eq!(mixed, [182, 182, 182, 180, 109, 109, 109, 255]);
+        assert_eq!(d.adjustment(i, 0), Some(mixer));
+        let stack = d.strokes[i].effects.clone();
+
+        // Rejected edits leave both layers, the stack and history as they were.
+        assert_eq!(
+            d.add_adjustment(i, black_white_only(5, 300.5)),
+            Err(BLACK_WHITE.to_string())
+        );
+        assert_eq!(
+            d.set_channel_mixer(i, 0, gray([1., 0., 0.])),
+            Err(NOT_MIXER.to_string())
+        );
+        assert!(d.strokes[i].effects == stack);
+        assert_eq!(d.layer_pixels(i), mixed);
+        assert_eq!(d.adjustment_count(other), 0);
+        assert_eq!(d.layer_pixels(other), untouched);
+
+        let saved = crate::Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(saved.matches_project(&d));
+        assert!(saved.strokes[i].effects == stack);
+        assert_eq!(saved.layer_pixels(i), mixed);
+        assert_eq!(saved.layer_pixels(other), untouched);
+
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), before);
+        assert_eq!(d.adjustment_count(i), 0);
+        assert!(d.redo());
+        assert!(!d.redo());
+        assert_eq!(d.layer_pixels(i), mixed);
+        assert!(d.strokes[i].effects == stack);
+        assert!(d.matches_project(&saved));
     }
 }

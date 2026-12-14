@@ -122,6 +122,7 @@ enum Keys {
     #[default]
     Fields,
     Text,
+    OpenTypeFeatures,
     Overrides,
     Cels,
 }
@@ -194,7 +195,7 @@ impl<'de> Visitor<'de> for &mut Budget {
         let mut values = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             let left = match keys {
-                Keys::Fields | Keys::Text => None,
+                Keys::Fields | Keys::Text | Keys::OpenTypeFeatures => None,
                 Keys::Overrides => Some(&mut self.overrides),
                 Keys::Cels => Some(&mut self.cels),
             };
@@ -204,6 +205,10 @@ impl<'de> Visitor<'de> for &mut Budget {
                     .ok_or_else(|| Error::custom("Timeline override or cel limit exceeded"))?;
                 if key.len() > 128 || key == "__proto__" {
                     return Err(Error::custom("Invalid frame layer or cel ID"));
+                }
+            } else if matches!(keys, Keys::OpenTypeFeatures) && key.len() <= 64 {
+                if values.len() >= 64 {
+                    return Err(Error::custom("openTypeFeatures has more than 64 entries"));
                 }
             } else if key.len() > 64 || values.len() >= 32 {
                 return Err(Error::custom("Unsupported project field"));
@@ -215,6 +220,7 @@ impl<'de> Visitor<'de> for &mut Budget {
                 "layerVisibility" | "layerOpacity" => Keys::Overrides,
                 "cels" => Keys::Cels,
                 "text" => Keys::Text,
+                "openTypeFeatures" => Keys::OpenTypeFeatures,
                 _ => Keys::Fields,
             };
             let value = map.next_value_seed(&mut *self)?;

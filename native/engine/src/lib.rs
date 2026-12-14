@@ -9,7 +9,9 @@ pub use effects::Adjustment;
 use effects::Effect;
 mod export;
 mod handles;
-pub use handles::{list_cubic_segments, CubicHandles, CubicSegmentInfo, Handle};
+pub use handles::{
+    list_cubic_segments, CubicHandles, CubicSegmentInfo, Handle, SnapOptions, Snapped,
+};
 #[cfg(feature = "illustration")]
 pub mod illustration;
 mod images;
@@ -18,6 +20,8 @@ mod lettering;
 pub use lettering::{list_text_layers, Lettering, TextLayerInfo};
 mod mask_edit;
 pub use mask_edit::{list_mask_layers, MaskCopy, MaskLayerInfo};
+mod migrate;
+pub use migrate::upgrade_project;
 mod pages;
 pub use pages::Pages;
 mod paint;
@@ -27,11 +31,15 @@ mod reconcile;
 pub use reconcile::{reconcile, Reconciliation};
 mod recovery;
 mod selection;
+mod smart;
+pub use smart::{list_smart_objects, SmartObjectInfo, SmartPng};
+mod symbol;
 mod timeline;
 mod transform;
 mod visibility;
 pub use recovery::Recovery;
 pub use selection::SelectionTransform;
+pub use symbol::{list_symbol_fills, SymbolFill, SymbolFillInfo};
 pub use timeline::Timeline;
 pub use visibility::{list_visibility_layers, LayerVisibility, VisibilityLayerInfo};
 

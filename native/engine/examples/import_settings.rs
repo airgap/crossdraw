@@ -3,7 +3,7 @@
 //! Dry run (default): import_settings FILE.json...
 //! Import:            import_settings --copy NEW_FOLDER FILE.json...
 //!
-//! schema.txt (contract version 1) is authoritative. A file is eligible only when it is
+//! Version 1 follows the portable settings exporter. A file is eligible only when it is
 //! byte for byte what the exporter writes: 2-space JSON, LF, trailing newline, closed key
 //! sets at every level, exact types and bounds, unique keys and preset ids. Files holding
 //! anything that looks like a credential or a file path are refused.
@@ -206,7 +206,8 @@ const MAPPING: &Table = &[
 ];
 
 const SECRET_WORDS: &[&str] = &[
-    "password",
+    "password=",
+    "password:",
     "passwd",
     "passphrase",
     "api_key",
@@ -238,7 +239,6 @@ const SECRET_PREFIXES: &[&str] = &[
     "xoxb-",
     "xoxp-",
     "akia",
-    "asia",
     "aiza",
     "ya29.",
 ];
@@ -563,7 +563,10 @@ fn check_preset(value: &Json, at: &str, ids: &mut HashSet<String>) -> Result<boo
     }
     let name_at = format!("{at}.name");
     let name = string(need(fields, at, "name")?, &name_at)?;
-    if !(1..=200).contains(&name.encode_utf16().count()) || name.chars().any(char::is_control) {
+    if !(1..=200).contains(&name.encode_utf16().count())
+        || name.chars().any(char::is_control)
+        || name.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
+    {
         return Err(format!(
             "{name_at} must be 1 to 200 UTF-16 code units without control characters"
         ));
@@ -694,10 +697,10 @@ fn issue_path_fits(source: &str, path: &str) -> bool {
     true
 }
 
-/// The rule from schema.txt section 4, checked on the lower-cased combo.
+/// The exporter checks the original length before folding modifier names.
 fn is_combo(combo: &str) -> bool {
     let lower = combo.to_lowercase();
-    if !(1..=64).contains(&lower.encode_utf16().count()) {
+    if !(1..=64).contains(&combo.encode_utf16().count()) {
         return false;
     }
     let mut parts: Vec<&str> = lower.split('+').collect();
@@ -713,7 +716,8 @@ fn is_combo(combo: &str) -> bool {
     }
     // eventToCombo() writes the space bar as a literal " ".
     key == " "
-        || ((1..=24).contains(&key.encode_utf16().count())
+        || (!MODIFIERS.contains(&key)
+            && (1..=24).contains(&key.encode_utf16().count())
             && !key
                 .chars()
                 .any(|c| c.is_control() || c.is_whitespace() || c == '\u{feff}'))
@@ -810,7 +814,7 @@ fn looks_like_credential(text: &str) -> bool {
     };
     // Long mixed letter and digit runs read as keys or digests; UUIDs break every 12.
     let opaque = |run: &str| {
-        run.len() >= 32
+        run.len() >= 40
             && run.bytes().filter(u8::is_ascii_digit).count() >= 4
             && run.bytes().filter(u8::is_ascii_alphabetic).count() >= 4
     };
@@ -1890,6 +1894,8 @@ mod tests {
             "+",
             "ctrl+",
             "ctrl++",
+            "ctrl+shift",
+            "meta",
             "ctrl+ctrl+z",
             "Ctrl+ctrl+z",
             "hyper+z",
@@ -1942,7 +1948,18 @@ mod tests {
             "shortcuts.overrides.tool.brush looks like a credential",
         );
         // Ordinary names with a slash or digits stay eligible.
-        assert!(validate(name("\"Wet/Dry 2B\"").as_bytes()).is_ok());
+        for label in ["Wet/Dry 2B", "Asia-Calligraphy-Brush", "Password pencil"] {
+            assert!(validate(name(&format!("\"{label}\"")).as_bytes()).is_ok());
+        }
+        assert!(validate(name("\"   \"").as_bytes()).is_err());
+        assert!(validate(
+            fixture_with(
+                "\"legacy:pencil.2\"",
+                "\"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6\""
+            )
+            .as_bytes()
+        )
+        .is_ok());
     }
 
     #[test]

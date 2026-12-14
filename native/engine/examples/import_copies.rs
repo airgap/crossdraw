@@ -5,8 +5,10 @@
 //!
 //! Originals are only opened for reading. Copies are staged in a hidden sibling of
 //! NEW_FOLDER and appear together through a single folder rename.
+//!
+//! A file is eligible as a single-board Drawing or as a page set that `Pages` opens.
 
-use crossdraw_engine::Drawing;
+use crossdraw_engine::{Drawing, Pages};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -121,8 +123,74 @@ fn run(dest: Option<&Path>, files: &[PathBuf]) -> bool {
 
 #[derive(Debug)]
 struct Layers {
+    /// None for a single-board project.
+    pages: Option<usize>,
     count: usize,
     raster: usize,
+}
+
+/// The two readers refuse each other's files, so a file opens as one kind only.
+enum Opened {
+    Single(Box<Drawing>),
+    Pages(Pages),
+}
+
+impl Opened {
+    fn open(bytes: &[u8]) -> Result<Self, String> {
+        match Drawing::decode(bytes) {
+            Ok(drawing) => Ok(Self::Single(Box::new(drawing))),
+            Err(single) => Pages::open(bytes).map(Self::Pages).map_err(|pages| {
+                if pages == single {
+                    single
+                } else {
+                    format!("{single}. As a page set: {pages}")
+                }
+            }),
+        }
+    }
+
+    /// Writes a native save and reopens it with the same reader.
+    fn resave(&self) -> Result<Self, String> {
+        match self {
+            Self::Single(d) => Drawing::decode(&d.encode()?).map(Box::new).map(Self::Single),
+            Self::Pages(p) => Pages::open(&p.encode()?).map(Self::Pages),
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Single(a), Self::Single(b)) => a.matches_project(b),
+            (Self::Pages(a), Self::Pages(b)) => a.matches_project(b),
+            _ => false,
+        }
+    }
+
+    fn layers(&self) -> Layers {
+        let drawings: Vec<&Drawing> = match self {
+            Self::Single(d) => vec![d],
+            Self::Pages(p) => (0..p.names().len())
+                .map(|i| p.page(i).expect("Every board name has a page"))
+                .collect(),
+        };
+        let raster = |d: &Drawing| {
+            (0..d.layer_count()).filter(|&i| d.is_raster(i)).count() * d.pixels().len()
+        };
+        Layers {
+            pages: matches!(self, Self::Pages(_)).then_some(drawings.len()),
+            count: drawings.iter().map(|d| d.layer_count()).sum(),
+            raster: drawings.iter().map(|&d| raster(d)).sum(),
+        }
+    }
+}
+
+/// Import publishes the original bytes, but eligibility also requires a safe native save.
+fn verify(bytes: &[u8]) -> Result<(Opened, Layers), String> {
+    let opened = Opened::open(bytes)?;
+    if !opened.resave()?.matches(&opened) {
+        return Err("Reopening a native save would change the imported project".into());
+    }
+    let layers = opened.layers();
+    Ok((opened, layers))
 }
 
 #[derive(Debug)]
@@ -138,8 +206,12 @@ impl Entry {
     fn describe(&self) -> String {
         let verdict = match &self.verdict {
             Ok(layers) => format!(
-                "eligible: {} layers, {} raster bytes",
-                layers.count, layers.raster
+                "eligible: {}{} layers, {} raster bytes",
+                layers
+                    .pages
+                    .map_or(String::new(), |n| format!("{n} pages, ")),
+                layers.count,
+                layers.raster
             ),
             Err(e) => format!("ineligible: {e}"),
         };
@@ -155,16 +227,7 @@ impl Entry {
 fn inventory(path: &Path) -> Result<Entry, String> {
     let name = path.file_name().ok_or("has no file name")?.to_owned();
     let (bytes, len, sha256) = read_regular(path)?;
-    let verdict = Drawing::decode(&bytes).and_then(|drawing| {
-        let count = drawing.layer_count();
-        let raster = (0..count).filter(|&i| drawing.is_raster(i)).count() * drawing.pixels().len();
-        // Import publishes the original bytes, but eligibility also requires a safe native save.
-        let saved = drawing.encode()?;
-        if !Drawing::decode(&saved)?.matches_project(&drawing) {
-            return Err("Reopening a native save would change the imported project".into());
-        }
-        Ok(Layers { count, raster })
-    });
+    let verdict = verify(&bytes).map(|(_, layers)| layers);
     Ok(Entry {
         path: path.to_owned(),
         name,
@@ -266,7 +329,7 @@ fn import(entries: &[Entry], dest: &Path) -> Result<Vec<PathBuf>, String> {
         _ => Path::new("."),
     };
     let target = parent.join(name);
-    if !fs::metadata(parent)
+    if !fs::symlink_metadata(parent)
         .map_err(|e| format!("{}: {e}", parent.display()))?
         .is_dir()
     {
@@ -321,6 +384,17 @@ fn import(entries: &[Entry], dest: &Path) -> Result<Vec<PathBuf>, String> {
             target.display()
         )
     })?;
+    for entry in entries {
+        let path = target.join(&entry.name);
+        let copy = inventory(&path)
+            .map_err(|e| format!("Published {} but readback failed: {e}", path.display()))?;
+        if copy.sha256 != entry.sha256 || copy.len != entry.len || copy.verdict.is_err() {
+            return Err(format!(
+                "Published {} failed verification. Keep the original.",
+                path.display()
+            ));
+        }
+    }
     Ok(leftovers)
 }
 
@@ -349,9 +423,15 @@ fn stage(entries: &[Entry], staging: &Path, created: &mut Vec<PathBuf>) -> Resul
         if len != entry.len || sha256 != entry.sha256 {
             return Err(format!("{source} changed after it was inventoried"));
         }
-        let original = Drawing::decode(&bytes).map_err(|e| format!("{source}: {e}"))?;
+        let (original, _) = verify(&bytes).map_err(|e| format!("{source}: {e}"))?;
         let copy = staging.join(&entry.name);
-        let mut file = File::options()
+        let mut options = File::options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
             .write(true)
             .create_new(true)
             .open(&copy)
@@ -367,8 +447,8 @@ fn stage(entries: &[Entry], staging: &Path, created: &mut Vec<PathBuf>) -> Resul
         if written_len != len || written_sha != sha256 || written != bytes {
             return Err(format!("{} does not match {source}", copy.display()));
         }
-        let reopened = Drawing::decode(&written).map_err(|e| format!("{}: {e}", copy.display()))?;
-        if !reopened.matches_project(&original) {
+        let reopened = Opened::open(&written).map_err(|e| format!("{}: {e}", copy.display()))?;
+        if !reopened.matches(&original) {
             return Err(format!(
                 "{} reopens differently from {source}",
                 copy.display()
@@ -414,6 +494,9 @@ fn sync_dir(_: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crossdraw_engine::Blend;
+    use serde::{Deserialize, Serialize};
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
 
     fn scratch() -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -440,6 +523,10 @@ mod tests {
 
     // The raster layer makes the file span several read chunks.
     fn project(paint: bool) -> Vec<u8> {
+        drawing(paint).encode().unwrap()
+    }
+
+    fn drawing(paint: bool) -> Drawing {
         let mut drawing = Drawing::new(256, 192).unwrap();
         drawing.begin(4., 4., 0.5);
         drawing.push(120., 90., 1.);
@@ -451,7 +538,63 @@ mod tests {
                 .set_layer_style(index, 0.5, Blend::Multiply)
                 .unwrap();
         }
-        drawing.encode().unwrap()
+        drawing
+    }
+
+    // The payload as the web editor writes it, so tests can assemble page sets.
+    #[derive(Serialize, Deserialize)]
+    struct Raw {
+        #[serde(
+            rename = "rasterChunks",
+            default,
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        chunks: BTreeMap<String, Pixels>,
+        #[serde(flatten)]
+        doc: BTreeMap<String, Value>,
+    }
+
+    #[derive(Clone, Serialize, Deserialize)]
+    struct Pixels {
+        width: u32,
+        height: u32,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    }
+
+    fn file(raw: &Raw) -> Vec<u8> {
+        let mut bytes = b"DESIGN\x03\0\0\0\0\0".to_vec();
+        let payload = rmp_serde::to_vec_named(raw).unwrap();
+        bytes.extend((payload.len() as u32).to_le_bytes());
+        bytes.extend(payload);
+        bytes
+    }
+
+    /// `doc`'s document holding each drawing's board, in order, under a name and offset.
+    fn page_set(doc: &Drawing, boards: &[(&str, i32, &Drawing)]) -> Raw {
+        let parse =
+            |d: &Drawing| -> Raw { rmp_serde::from_slice(&d.encode().unwrap()[16..]).unwrap() };
+        let mut out = parse(doc);
+        out.chunks.clear();
+        let mut list = Vec::new();
+        for &(name, x, d) in boards {
+            let mut f = parse(d);
+            out.chunks.append(&mut f.chunks);
+            let mut board = f.doc.remove("artboards").unwrap()[0].take();
+            board["name"] = json!(name);
+            board["x"] = json!(x);
+            list.push(board);
+        }
+        out.doc.insert("artboards".into(), Value::Array(list));
+        out
+    }
+
+    fn board(raw: &mut Raw, index: usize) -> &mut Value {
+        &mut raw.doc.get_mut("artboards").unwrap()[index]
+    }
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
     }
 
     #[test]
@@ -606,6 +749,33 @@ mod tests {
             [".out.crow-import-earlier.partial", "in", "out"]
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checks_private_modes_and_refuses_linked_parent() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = scratch();
+        let input = root.join("source.crow");
+        write(&input, &project(false));
+        let link = root.join("parent");
+        symlink(&root, &link).unwrap();
+        let entry = inventory(&input).unwrap();
+        let entries = [entry];
+        assert!(import(&entries, &link.join("out")).is_err());
+        let out = root.join("out");
+        assert!(!out.exists());
+        import(&entries, &out).unwrap();
+        assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(
+            fs::metadata(out.join("source.crow"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -774,5 +944,267 @@ mod tests {
         assert_eq!(listing(&root), ["big.crow"]);
         assert_eq!(fs::read(&big).unwrap(), bytes);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn page_set_with_raster_boards_is_verified_and_published_byte_for_byte() {
+        let root = scratch();
+        let cover = drawing(true);
+        let mut inside = drawing(true);
+        inside.toggle_layer(0).unwrap();
+        let bytes = file(&page_set(
+            &cover,
+            &[("Cover", 0, &cover), ("Inside", 300, &inside)],
+        ));
+        // Only the page-set reader accepts it.
+        assert!(Drawing::decode(&bytes).is_err());
+        let source = root.join("in/book.crow");
+        write(&source, &bytes);
+        let before = modified(&source);
+
+        let entry = inventory(&source).unwrap();
+        let layers = entry.verdict.as_ref().unwrap();
+        assert_eq!(
+            (layers.pages, layers.count, layers.raster),
+            (Some(2), 4, 2 * 256 * 192 * 4)
+        );
+        assert!(
+            entry.describe().contains("\teligible: 2 pages, 4 layers, "),
+            "{}",
+            entry.describe()
+        );
+
+        let dest = root.join("out");
+        assert!(run(Some(&dest), &[source.clone()]));
+        assert_eq!(listing(&dest), ["book.crow"]);
+        let copy = fs::read(dest.join("book.crow")).unwrap();
+        assert_eq!(copy, bytes);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert_eq!(modified(&source), before);
+        let Opened::Pages(pages) = Opened::open(&copy).unwrap() else {
+            panic!("copy is not a page set");
+        };
+        assert_eq!(pages.names(), ["Cover", "Inside"]);
+        assert!(pages.page(0).unwrap().matches_project(&cover));
+        assert_eq!(pages.page(1).unwrap().layer_visible(0), Some(false));
+        assert_eq!(listing(&root), ["in", "out"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn mixed_single_legacy_and_page_set_files_import_together() {
+        let root = scratch();
+        let (a, b) = (drawing(false), drawing(true));
+        let mut legacy = project(true);
+        legacy[6] = 2;
+        let sources = [
+            (root.join("in/single.crow"), project(false)),
+            (root.join("in/legacy.crow"), legacy),
+            (
+                root.join("in/pages.crow"),
+                file(&page_set(&a, &[("One", 0, &a), ("Two", -50, &b)])),
+            ),
+        ];
+        let mut before = Vec::new();
+        for (path, bytes) in &sources {
+            write(path, bytes);
+            before.push(modified(path));
+        }
+        let paths: Vec<_> = sources.iter().map(|(p, _)| p.clone()).collect();
+        let kinds: Vec<_> = paths
+            .iter()
+            .map(|p| inventory(p).unwrap().verdict.unwrap().pages)
+            .collect();
+        assert_eq!(kinds, [None, None, Some(2)]);
+
+        let dest = root.join("out");
+        assert!(run(Some(&dest), &paths));
+        assert_eq!(listing(&dest), ["legacy.crow", "pages.crow", "single.crow"]);
+        for ((path, bytes), time) in sources.iter().zip(before) {
+            assert_eq!(
+                fs::read(dest.join(path.file_name().unwrap())).unwrap(),
+                *bytes
+            );
+            assert_eq!(fs::read(path).unwrap(), *bytes);
+            assert_eq!(modified(path), time);
+        }
+        assert_eq!(listing(&root), ["in", "out"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_or_unsupported_page_sets_are_refused_and_left_unchanged() {
+        let root = scratch();
+        let (a, b) = (drawing(true), drawing(true));
+        let base = || page_set(&a, &[("One", 0, &a), ("Two", 300, &b)]);
+        let good = file(&base());
+        let edit = |change: fn(&mut Raw)| {
+            let mut raw = base();
+            change(&mut raw);
+            file(&raw)
+        };
+        let mut v2 = good.clone();
+        v2[6] = 2;
+        let mut trailing = good.clone();
+        trailing.push(0);
+        let len = (trailing.len() - 16) as u32;
+        trailing[12..16].copy_from_slice(&len.to_le_bytes());
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            ("truncated", good[..good.len() - 1].to_vec(), ".crow v3"),
+            ("legacy-header", v2, ".crow v3"),
+            ("trailing-data", trailing, "Extra data after project"),
+            (
+                "same-name",
+                edit(|f| board(f, 1)["name"] = json!("One")),
+                "Page sets need",
+            ),
+            (
+                "same-position",
+                edit(|f| board(f, 1)["x"] = json!(0)),
+                "Page sets need",
+            ),
+            (
+                "other-size",
+                edit(|f| board(f, 1)["width"] = json!(255)),
+                "Page sets need",
+            ),
+            (
+                "shared-chunk",
+                edit(|f| {
+                    board(f, 1)["layers"][1]["imageChunkId"] =
+                        board(f, 0)["layers"][1]["imageChunkId"].clone()
+                }),
+                "shared between pages",
+            ),
+            (
+                "orphan-chunk",
+                edit(|f| {
+                    let pixels = f.chunks.values().next().unwrap().clone();
+                    f.chunks.insert("orphan".into(), pixels);
+                }),
+                "shared between pages or unused",
+            ),
+            (
+                "missing-chunk",
+                edit(|f| {
+                    let id = board(f, 1)["layers"][1]["imageChunkId"].clone();
+                    f.chunks.remove(id.as_str().unwrap());
+                }),
+                "Missing raster data",
+            ),
+            (
+                "repeated-layer-id",
+                edit(|f| board(f, 1)["layers"][0]["id"] = board(f, 0)["layers"][0]["id"].clone()),
+                "repeat across pages",
+            ),
+            (
+                "animated",
+                edit(|f| {
+                    board(f, 1)["animation"] =
+                        json!({"frames":[],"fps":12,"loop":true,"currentFrame":0})
+                }),
+                "Animated",
+            ),
+            (
+                "group-layer",
+                edit(|f| {
+                    let group = json!({"id":"panel","type":"group","name":"Panel","visible":true,
+                        "locked":false,"opacity":1,"blendMode":"normal","children":[]});
+                    board(f, 1)["layers"].as_array_mut().unwrap().push(group);
+                }),
+                "ink and full-canvas raster layers only",
+            ),
+        ];
+        let single = root.join("in/single.crow");
+        write(&single, &project(false));
+        for (label, bytes, reason) in &cases {
+            let path = root.join(format!("in/{label}.crow"));
+            write(&path, bytes);
+            let before = modified(&path);
+            let entry = inventory(&path).unwrap();
+            let error = entry.verdict.as_ref().unwrap_err();
+            assert!(error.contains(reason), "{label}: {error}");
+            assert!(entry.describe().contains("\tineligible: "), "{label}");
+            assert!(!run(None, &[single.clone(), path.clone()]), "{label}");
+            assert!(
+                !run(Some(&root.join("out")), &[single.clone(), path.clone()]),
+                "{label}"
+            );
+            assert_eq!(listing(&root), ["in"], "{label}");
+            assert_eq!(fs::read(&path).unwrap(), *bytes, "{label}");
+            assert_eq!(modified(&path), before, "{label}");
+        }
+        // The intact set beside them stays eligible.
+        let intact = root.join("in/intact.crow");
+        write(&intact, &good);
+        assert!(run(None, &[single, intact]));
+        assert_eq!(listing(&root), ["in"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reordered_page_set_after_inventory_is_not_published() {
+        let root = scratch();
+        let (a, b) = (drawing(true), drawing(false));
+        let single = root.join("in/a.crow");
+        let single_bytes = project(false);
+        write(&single, &single_bytes);
+        let book = root.join("in/book.crow");
+        write(
+            &book,
+            &file(&page_set(&a, &[("One", 0, &a), ("Two", 300, &b)])),
+        );
+        let entries = [inventory(&single).unwrap(), inventory(&book).unwrap()];
+        assert!(entries.iter().all(|e| e.verdict.is_ok()));
+        // Still a valid set, with the same boards in another order.
+        let swapped = file(&page_set(&a, &[("Two", 300, &b), ("One", 0, &a)]));
+        assert!(verify(&swapped).is_ok());
+        write(&book, &swapped);
+
+        let err = import(&entries, &root.join("out")).unwrap_err();
+        assert!(err.contains("changed after it was inventoried"), "{err}");
+        assert!(err.contains("Nothing was published"), "{err}");
+        assert_eq!(listing(&root), ["in"]);
+        assert_eq!(listing(&root.join("in")), ["a.crow", "book.crow"]);
+        assert_eq!(fs::read(&single).unwrap(), single_bytes);
+        assert_eq!(fs::read(&book).unwrap(), swapped);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn page_set_match_requires_same_boards_names_order_positions_and_layers() {
+        let (a, mut b, other) = (drawing(true), drawing(true), drawing(true));
+        let open = |raw: Raw| Opened::open(&file(&raw)).unwrap();
+        let base = open(page_set(&a, &[("One", 0, &a), ("Two", 300, &b)]));
+        assert!(base.matches(&open(page_set(&a, &[("One", 0, &a), ("Two", 300, &b)]))));
+        assert!(base.resave().unwrap().matches(&base));
+
+        let mut lowered = page_set(&a, &[("One", 0, &a), ("Two", 300, &b)]);
+        board(&mut lowered, 1)["y"] = json!(-8);
+        let variants = [
+            ("order", page_set(&a, &[("Two", 300, &b), ("One", 0, &a)])),
+            ("name", page_set(&a, &[("One", 0, &a), ("Three", 300, &b)])),
+            ("x", page_set(&a, &[("One", 0, &a), ("Two", 301, &b)])),
+            ("y", lowered),
+            (
+                "document",
+                page_set(&b, &[("One", 0, &a), ("Two", 300, &b)]),
+            ),
+            (
+                "board",
+                page_set(&a, &[("One", 0, &a), ("Two", 300, &other)]),
+            ),
+        ];
+        for (label, raw) in variants {
+            assert!(!base.matches(&open(raw)), "{label}");
+        }
+        b.toggle_layer(1).unwrap();
+        let hidden = open(page_set(&a, &[("One", 0, &a), ("Two", 300, &b)]));
+        assert!(!base.matches(&hidden) && !hidden.matches(&base));
+
+        // A single board never matches a page set, even its own first page.
+        let single = Opened::open(&a.encode().unwrap()).unwrap();
+        assert!(!single.matches(&base) && !base.matches(&single));
+        assert!(single.resave().unwrap().matches(&single));
     }
 }

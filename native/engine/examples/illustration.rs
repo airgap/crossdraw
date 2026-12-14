@@ -1,4 +1,4 @@
-use crossdraw_engine::illustration::render;
+use crossdraw_engine::illustration::{export_svg, pdf::comic_pdf, render};
 use crossdraw_engine::{list_mask_layers, MaskCopy};
 use std::env;
 use std::ffi::OsStr;
@@ -7,6 +7,9 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png \
+    | illustration pdf PROJECT.crow PAGE[,PAGE...] REGULAR.ttf BOLD.ttf NEW.pdf \
+    | illustration svg PROJECT.crow PAGE NEW.svg \
+    | illustration upgrade PROJECT.crow NEW.crow \
     | illustration masks PROJECT.crow \
     | illustration enable-mask|disable-mask PROJECT.crow NUMBER NEW.crow";
 
@@ -84,6 +87,29 @@ fn toggle(input: &Path, number: &OsStr, out: &Path, enable: bool) -> Result<(), 
 fn main() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [cmd, input, pages, regular, bold, out] if cmd == "pdf" => {
+            let boards = pages
+                .to_str()
+                .ok_or(USAGE)?
+                .split(',')
+                .map(|page| one_based(OsStr::new(page), "Page"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let pdf = comic_pdf(
+                &read(input.as_ref())?,
+                &boards,
+                &read(regular.as_ref())?,
+                &read(bold.as_ref())?,
+            )?;
+            write_new(out.as_ref(), &pdf)
+        }
+        [cmd, input, page, out] if cmd == "svg" => {
+            let svg = export_svg(&read(input.as_ref())?, one_based(page, "Page")?)?;
+            write_new(out.as_ref(), svg.as_bytes())
+        }
+        [cmd, input, out] if cmd == "upgrade" => {
+            let copy = crossdraw_engine::upgrade_project(&read(input.as_ref())?)?;
+            write_new(out.as_ref(), &copy)
+        }
         [input, page, regular, bold, out] => {
             let index = one_based(page, "Page")?;
             let bytes = render(

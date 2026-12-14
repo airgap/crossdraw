@@ -3,13 +3,17 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 use tiny_skia::{Color, FillRule, Mask, Paint, Path, PathBuilder, Rect, Transform};
-use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
 const LIMIT: f32 = 1.0e6;
 const SPACING: f32 = 1.0e4;
 const MAX_LINES: usize = 10_000;
 const MAX_GLYPHS: usize = 100_000;
 const MAX_COVERAGE: f64 = 268_435_456.0;
+const MAX_AXES: usize = 64;
+type Axes = Vec<([u8; 4], f32)>;
+const WGHT: [u8; 4] = *b"wght";
+const AXIS_KEYS: &[&str] = &["tag", "name", "min", "max", "default", "value"];
 const KEYS: &[&str] = &[
     "text",
     "textMode",
@@ -147,6 +151,190 @@ fn check_transform(layer: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// An OpenType tag as the OpenType spec and CSS spell it: exactly four printable ASCII
+/// characters, with spaces only as trailing padding.
+fn tag(text: &str, what: &str) -> Result<[u8; 4], String> {
+    let invalid = || {
+        let shown: String = text.chars().take(8).collect();
+        format!("Unsupported {what} tag {shown:?}")
+    };
+    let bytes: [u8; 4] = text.as_bytes().try_into().map_err(|_| invalid())?;
+    let printable = bytes.iter().all(|b| (0x20..=0x7e).contains(b));
+    let padded = bytes[0] != b' ' && bytes.windows(2).all(|w| w[0] != b' ' || w[1] == b' ');
+    if printable && padded {
+        Ok(bytes)
+    } else {
+        Err(invalid())
+    }
+}
+
+/// `openTypeFeatures` as glyph-paths.ts applies it: every `true` entry turns its feature on
+/// in addition to the shaper's defaults. The browser drops `false` entries rather than
+/// turning a default such as `kern` or `liga` off, so they request nothing here either.
+fn features(layer: &Map<String, Value>) -> Result<Vec<([u8; 4], u32)>, String> {
+    let map = match field(layer, "openTypeFeatures") {
+        None => return Ok(Vec::new()),
+        // An empty list was already accepted as "no features" before features were drawn.
+        Some(Value::Array(list)) if list.is_empty() => return Ok(Vec::new()),
+        Some(Value::Object(map)) => map,
+        Some(_) => return Err("openTypeFeatures must be an object".into()),
+    };
+
+    let mut on = Vec::new();
+    for (key, value) in map {
+        let feature = tag(key, "OpenType feature")?;
+        match value {
+            Value::Bool(true) => on.push((feature, 1)),
+            Value::Bool(false) => {}
+            _ => return Err(format!("openTypeFeatures {key} must be true or false")),
+        }
+    }
+    Ok(on)
+}
+
+/// `fontVariationAxes` entries exactly as `FontVariationAxis` in document.ts stores them.
+/// `min`, `max` and `default` describe the font the browser picked, so they are only
+/// checked for consistency; the supplied font's own axis range is enforced when applied.
+fn axes(layer: &Map<String, Value>) -> Result<Axes, String> {
+    let Some(list) = field(layer, "fontVariationAxes") else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or("fontVariationAxes must be an array")?;
+    if list.len() > MAX_AXES {
+        return Err(format!(
+            "fontVariationAxes has more than {MAX_AXES} entries"
+        ));
+    }
+    let mut out: Axes = Vec::with_capacity(list.len());
+    for entry in list {
+        let entry = entry
+            .as_object()
+            .ok_or("fontVariationAxes entries must be objects")?;
+        if let Some(key) = entry.keys().find(|k| !AXIS_KEYS.contains(&k.as_str())) {
+            return Err(format!("Unsupported fontVariationAxes field {key}"));
+        }
+        let text = field(entry, "tag")
+            .and_then(Value::as_str)
+            .ok_or("fontVariationAxes tag must be a string")?;
+        let axis = tag(text, "font axis")?;
+        if field(entry, "name").and_then(Value::as_str).is_none() {
+            return Err(format!("fontVariationAxes {text} name must be a string"));
+        }
+        // JSON numbers are finite, but large ones still overflow f32.
+        let number = |key: &str| -> Result<f32, String> {
+            let Some(value) = field(entry, key).and_then(Value::as_f64) else {
+                return Err(format!("fontVariationAxes {text} {key} must be a number"));
+            };
+            let value = value as f32;
+            if value.is_finite() {
+                Ok(value)
+            } else {
+                Err(format!("fontVariationAxes {text} {key} is not finite"))
+            }
+        };
+        let (min, max) = (number("min")?, number("max")?);
+        let (default, value) = (number("default")?, number("value")?);
+        if !(min..=max).contains(&default) {
+            return Err(format!(
+                "fontVariationAxes {text} default is outside its min and max"
+            ));
+        }
+        if !(min..=max).contains(&value) {
+            return Err(format!(
+                "fontVariationAxes {text} value is outside its min and max"
+            ));
+        }
+        if out.iter().any(|&(t, _)| t == axis) {
+            return Err(format!("fontVariationAxes repeats {text}"));
+        }
+        out.push((axis, value));
+    }
+    Ok(out)
+}
+
+fn wght_axis(bytes: &[u8]) -> Result<Option<ttf_parser::VariationAxis>, String> {
+    let face = Face::parse(bytes, 0).map_err(|e| format!("Invalid font: {e}"))?;
+    let tag = Tag::from_bytes(&WGHT);
+    Ok(face.variation_axes().into_iter().find(|a| a.tag == tag))
+}
+
+/// The supplied font and the axis settings that shaping, measuring and drawing all share.
+///
+/// Like the browser export, a stored `wght` replaces `fontWeight`: it becomes the canvas
+/// font weight, rounded as `Math.round` rounds. It drives the regular font's own `wght`
+/// axis when it has one. Static fonts only stand for the weights they already represent,
+/// 400 for regular and 700 for bold, as `fontWeight` maps them.
+///
+/// Without a stored `wght`, the canvas font weight is `fontWeight` itself, and the browser
+/// sets a variable face's `wght` axis to it rather than leaving the face at its built-in
+/// default. So that weight is applied explicitly. If the face cannot represent it, the
+/// layer is refused rather than clamped.
+///
+/// `featured` says whether any OpenType feature is on. The browser's glyph-path renderer
+/// adds `fontWeight` as `wght` only when `fontVariationAxes` is stored. Without that list
+/// it draws at the face's default `wght`, which canvas does not do. A layer where the two
+/// renderers would draw different weights is refused.
+fn typeface<'a>(
+    layer: &Map<String, Value>,
+    regular: &'a [u8],
+    bold: &'a [u8],
+    featured: bool,
+) -> Result<(&'a [u8], Axes), String> {
+    let use_bold = match field(layer, "fontWeight") {
+        None => false,
+        Some(v) if matches!(v.as_str(), Some("normal" | "400")) || v.as_f64() == Some(400.0) => {
+            false
+        }
+        Some(v) if matches!(v.as_str(), Some("bold" | "700")) || v.as_f64() == Some(700.0) => true,
+        Some(_) => return Err("Unsupported fontWeight".into()),
+    };
+    let mut axes = axes(layer)?;
+    let Some(index) = axes.iter().position(|&(t, _)| t == WGHT) else {
+        let (bytes, weight) = if use_bold {
+            (bold, 700.0)
+        } else {
+            (regular, 400.0)
+        };
+        if let Some(axis) = wght_axis(bytes)? {
+            if featured && field(layer, "fontVariationAxes").is_none() && axis.def_value != weight {
+                return Err(format!(
+                    "openTypeFeatures without fontVariationAxes draw at the font's default \
+                     wght {}, not fontWeight {weight}",
+                    axis.def_value
+                ));
+            }
+            if !(axis.min_value..=axis.max_value).contains(&weight) {
+                return Err(format!(
+                    "fontWeight {weight} is outside the font's wght axis range"
+                ));
+            }
+            axes.push((WGHT, weight));
+        }
+        return Ok((bytes, axes));
+    };
+    let weight = (axes[index].1 + 0.5).floor();
+    // The browser drops a ctx.font whose weight is not a CSS weight and keeps the old font.
+    if !(1.0..=1000.0).contains(&weight) {
+        return Err("fontVariationAxes wght is not a CSS font weight".into());
+    }
+    axes[index].1 = weight;
+    let bytes = if wght_axis(regular)?.is_some() || weight == 400.0 {
+        regular
+    } else if weight == 700.0 {
+        bold
+    } else {
+        return Err(format!(
+            "fontVariationAxes wght {weight} needs a regular font with a wght axis"
+        ));
+    };
+    if wght_axis(bytes)?.is_none() {
+        axes.remove(index);
+    }
+    Ok((bytes, axes))
+}
+
 fn em_top(face: &Face, size: f32) -> Result<f32, String> {
     let (ascender, descender) = match (face.typographic_ascender(), face.typographic_descender()) {
         (Some(a), Some(d)) if a != 0 || d != 0 => (a, d),
@@ -214,6 +402,64 @@ fn pens(
     Ok(out)
 }
 
+/// One text layer's laid-out glyphs, shaped once and shared by every output.
+pub(super) struct PlacedOutlines<'a> {
+    /// Glyph outlines in font units with y up, each stored once per layer.
+    pub(super) paths: &'a [Path],
+    /// Index into `paths` and the glyph origin on the page. Each outline maps to the page
+    /// through `Transform::from_row(scale, 0, 0, -scale, x, y)`.
+    pub(super) placed: &'a [(usize, f32, f32)],
+    pub(super) scale: f32,
+    /// Area text box, in page pixels.
+    pub(super) clip: Option<Rect>,
+    /// Straight RGB from 0 to 1.
+    pub(super) color: [f32; 3],
+    /// Text color alpha times layer opacity, above zero.
+    pub(super) alpha: f32,
+}
+
+/// Receives the outlines `trace_outlines` lays out. Called at most once per text layer.
+pub(super) trait OutlineSink {
+    fn outlines(&mut self, run: PlacedOutlines<'_>) -> Result<(), String>;
+}
+
+struct PixmapOutlines<'p>(&'p mut tiny_skia::Pixmap);
+
+impl OutlineSink for PixmapOutlines<'_> {
+    fn outlines(&mut self, run: PlacedOutlines<'_>) -> Result<(), String> {
+        let pixmap = &mut *self.0;
+        let mask = if let Some(rect) = run.clip {
+            let mut mask =
+                Mask::new(pixmap.width(), pixmap.height()).ok_or("Cannot allocate text clip")?;
+            mask.fill_path(
+                &PathBuilder::from_rect(rect),
+                FillRule::Winding,
+                true,
+                Transform::identity(),
+            );
+            Some(mask)
+        } else {
+            None
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        let [r, g, b] = run.color;
+        paint.set_color(Color::from_rgba(r, g, b, run.alpha).ok_or("Invalid text color")?);
+        for &(path, dx, dy) in run.placed {
+            pixmap.fill_path(
+                &run.paths[path],
+                &paint,
+                FillRule::Winding,
+                Transform::from_row(run.scale, 0.0, 0.0, -run.scale, dx, dy),
+                mask.as_ref(),
+            );
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn paint(
     pixmap: &mut tiny_skia::Pixmap,
     layer: &serde_json::Value,
@@ -222,6 +468,24 @@ pub(super) fn paint(
     opacity: f32,
     regular: &[u8],
     bold: &[u8],
+) -> Result<(), String> {
+    let page = (pixmap.width(), pixmap.height());
+    let mut sink = PixmapOutlines(pixmap);
+    trace_outlines(page, layer, x, y, opacity, regular, bold, &mut sink)
+}
+
+/// Validates and lays out a text layer on a `page` of the given pixel size, then hands the
+/// visible glyph outlines to `sink`. Glyphs wholly outside the page or text box are culled.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn trace_outlines(
+    page: (u32, u32),
+    layer: &serde_json::Value,
+    x: f32,
+    y: f32,
+    opacity: f32,
+    regular: &[u8],
+    bold: &[u8],
+    sink: &mut dyn OutlineSink,
 ) -> Result<(), String> {
     super::fields(layer, KEYS)?;
     let layer = layer.as_object().ok_or("Text layer must be an object")?;
@@ -243,23 +507,11 @@ pub(super) fn paint(
     neutral(layer, "opticalMarginAlignment", |v| {
         v.as_bool() == Some(false)
     })?;
-    neutral(layer, "fontVariationAxes", |v| {
-        v.as_array().is_some_and(Vec::is_empty)
-    })?;
-    neutral(layer, "openTypeFeatures", |v| {
-        v.as_array().is_some_and(Vec::is_empty) || v.as_object().is_some_and(Map::is_empty)
-    })?;
     if string(layer, "fontFamily", None)? != "sans-serif" {
         return Err("Unsupported fontFamily".into());
     }
-    let use_bold = match field(layer, "fontWeight") {
-        None => false,
-        Some(v) if matches!(v.as_str(), Some("normal" | "400")) || v.as_f64() == Some(400.0) => {
-            false
-        }
-        Some(v) if matches!(v.as_str(), Some("bold" | "700")) || v.as_f64() == Some(700.0) => true,
-        Some(_) => return Err("Unsupported fontWeight".into()),
-    };
+    let features = features(layer)?;
+    let (bytes, axes) = typeface(layer, regular, bold, !features.is_empty())?;
 
     let text = string(layer, "text", None)?;
     if text.len() > MAX_BYTES {
@@ -326,21 +578,27 @@ pub(super) fn paint(
     };
     let visible_lines = columns.saturating_mul(max_lines);
 
-    let bytes = if use_bold { bold } else { regular };
-    let face = Face::parse(bytes, 0).map_err(|e| format!("Invalid font: {e}"))?;
+    let mut face = Face::parse(bytes, 0).map_err(|e| format!("Invalid font: {e}"))?;
+    // One axis list drives shaping and measuring (through `fonts`) and the outlines and
+    // vertical metrics read from `face`. `Font::new` rejects axes the font lacks and
+    // values outside the font's own range.
+    let fonts = [Font::new(bytes, 0, &axes)?];
+    for &(axis, value) in &axes {
+        face.set_variation(Tag::from_bytes(&axis), value)
+            .ok_or("Unsupported variable font")?;
+    }
     let upem = face.units_per_em();
     if upem == 0 {
         return Err("Font has no units per em".into());
     }
     let scale = size / f32::from(upem);
     let ascent = em_top(&face, size)?;
-    let fonts = [Font::new(bytes, 0, &[])?];
     let style = Style {
         size_px: size,
         line_height_px: line_height,
         vertical: false,
         language: None,
-        features: &[],
+        features: &features,
     };
 
     let mut paragraphs = Vec::new();
@@ -408,7 +666,7 @@ pub(super) fn paint(
         None
     };
     let (mut vl, mut vt) = (0f32, 0f32);
-    let (mut vr, mut vb) = (pixmap.width() as f32, pixmap.height() as f32);
+    let (mut vr, mut vb) = (page.0 as f32, page.1 as f32);
     if let Some(c) = clip {
         (vl, vt, vr, vb) = (
             c.left().max(vl),
@@ -559,35 +817,14 @@ pub(super) fn paint(
     if placed.is_empty() || alpha <= 0.0 {
         return Ok(());
     }
-    let mask = if let Some(rect) = clip {
-        let mut mask =
-            Mask::new(pixmap.width(), pixmap.height()).ok_or("Cannot allocate text clip")?;
-        mask.fill_path(
-            &PathBuilder::from_rect(rect),
-            FillRule::Winding,
-            true,
-            Transform::identity(),
-        );
-        Some(mask)
-    } else {
-        None
-    };
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
-    paint
-        .set_color(Color::from_rgba(rgba[0], rgba[1], rgba[2], alpha).ok_or("Invalid text color")?);
-    for (path, dx, dy) in placed {
-        pixmap.fill_path(
-            &paths[path],
-            &paint,
-            FillRule::Winding,
-            Transform::from_row(scale, 0.0, 0.0, -scale, dx, dy),
-            mask.as_ref(),
-        );
-    }
-    Ok(())
+    sink.outlines(PlacedOutlines {
+        paths: &paths,
+        placed: &placed,
+        scale,
+        clip,
+        color: [rgba[0], rgba[1], rgba[2]],
+        alpha,
+    })
 }
 
 #[cfg(test)]

@@ -25,6 +25,58 @@ const MAX_COORD: f64 = 65_536.;
 const MAX_HISTORY: usize = 1024;
 // Indexed by `Handle as usize * 2`, then x before y.
 const KEYS: [&str; 6] = ["cp1x", "cp1y", "cp2x", "cp2y", "x", "y"];
+const PLACEMENT: &str = "Snapping needs the artboard's numeric x, y, width and height";
+const TRANSFORMED: &str = "Snapping supports translated layers in untransformed groups only";
+const GUIDES: &str = "Artboard guides must hold horizontal and vertical lists of numbers";
+const OPTIONS: &str =
+    "Snapping needs a positive finite zoom and threshold, and a grid size of at least 1";
+// The web `Transform` fields. Anything else could change where the layer sits.
+const TRANSFORM_KEYS: [&str; 9] = [
+    "x", "y", "scaleX", "scaleY", "rotation", "skewX", "skewY", "anchorX", "anchorY",
+];
+
+/// The web editor store's snap preferences, field for field. Layer-edge snapping
+/// (`snapToLayers`) is not supported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapOptions {
+    /// `snapEnabled`
+    pub enabled: bool,
+    /// `snapToGuides`
+    pub guides: bool,
+    /// `snapToGrid`; the grid also has to be shown, as in the web editor.
+    pub grid: bool,
+    /// `showGrid`
+    pub show_grid: bool,
+    /// `snapToArtboard`: edges and centre.
+    pub artboard: bool,
+    /// `snapToPixel`
+    pub pixel: bool,
+    /// `gridSize`, document units.
+    pub grid_size: f64,
+    /// `snapThreshold`, screen pixels.
+    pub threshold: f64,
+    /// `viewport.zoom`; the document tolerance is `threshold / zoom`.
+    pub zoom: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Snapped {
+    /// As `set` returns: false when the point was already there.
+    pub moved: bool,
+    /// Document-space snap lines to draw, as `snapLinesV` and `snapLinesH`.
+    pub vertical: Option<f64>,
+    pub horizontal: Option<f64>,
+}
+
+// Where layer coordinates sit in the document, mapped as the web node tool maps them.
+struct Frame {
+    // Document position of layer point (0, 0).
+    origin: [f64; 2],
+    // Artboard x, y, width, height.
+    board: [f64; 4],
+    // Artboard-relative vertical then horizontal guides, so they index by axis.
+    guides: Result<[Vec<f64>; 2], &'static str>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
@@ -76,6 +128,8 @@ pub struct CubicHandles {
     // Each entry holds the point a handle had before the edit it reverses.
     undo: VecDeque<(Handle, [f64; 2])>,
     redo: Vec<(Handle, [f64; 2])>,
+    // A refusal only blocks snapping; plain edits do not need the placement.
+    frame: Result<Frame, &'static str>,
 }
 
 impl CubicHandles {
@@ -145,6 +199,7 @@ impl CubicHandles {
             points,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            frame: frame(&project.document, board, &layer),
         })
     }
 
@@ -173,6 +228,81 @@ impl CubicHandles {
         }
         self.redo.clear();
         Ok(true)
+    }
+
+    /// `set`, after snapping the point's document position as the web `snapPoint` does
+    /// to guides, grid and artboard edges. `x` and `y` are layer coordinates, as for
+    /// `set`. With snapping disabled, or no target enabled, the point moves to `x`, `y`
+    /// exactly. A refusal leaves the point and both history stacks unchanged.
+    pub fn snap(
+        &mut self,
+        handle: Handle,
+        x: f64,
+        y: f64,
+        options: &SnapOptions,
+    ) -> Result<Snapped, String> {
+        if !in_range(x) || !in_range(y) {
+            return Err(RANGE.into());
+        }
+        let grid = options.grid && options.show_grid;
+        let active =
+            options.enabled && (options.guides || grid || options.artboard || options.pixel);
+        let mut target = [x, y];
+        let mut lines = [None, None];
+        if active {
+            let positive = |v: f64| v.is_finite() && v > 0.;
+            let size = options.grid_size;
+            if !positive(options.zoom)
+                || !positive(options.threshold)
+                || (grid && !(size.is_finite() && size >= 1.))
+            {
+                return Err(OPTIONS.into());
+            }
+            let frame = self.frame.as_ref().map_err(|e| e.to_string())?;
+            let guides = if options.guides {
+                Some(frame.guides.as_ref().map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
+            let tolerance = options.threshold / options.zoom;
+            for axis in 0..2 {
+                let at = frame.origin[axis] + target[axis];
+                let (start, length) = (frame.board[axis], frame.board[axis + 2]);
+                // Same order as the web editor, which keeps the first of equal distances.
+                let candidates = guides
+                    .into_iter()
+                    .flat_map(|g| &g[axis])
+                    .map(|&g| start + g)
+                    .chain(grid.then(|| js_round((at - start) / size) * size + start))
+                    .chain(
+                        options
+                            .artboard
+                            .then_some([start, start + length / 2., start + length])
+                            .into_iter()
+                            .flatten(),
+                    );
+                let (mut best, mut distance) = (None, tolerance);
+                for candidate in candidates {
+                    if (at - candidate).abs() < distance {
+                        distance = (at - candidate).abs();
+                        best = Some(candidate);
+                    }
+                }
+                if options.pixel {
+                    best = Some(js_round(best.unwrap_or(at)));
+                }
+                if let Some(line) = best {
+                    target[axis] = line - frame.origin[axis];
+                }
+                lines[axis] = best;
+            }
+        }
+        let moved = self.set(handle, target[0], target[1])?;
+        Ok(Snapped {
+            moved,
+            vertical: lines[0],
+            horizontal: lines[1],
+        })
     }
 
     pub fn undo(&mut self) -> bool {
@@ -245,6 +375,75 @@ fn encode(out: &mut Vec<u8>, value: f64) -> Result<Value, String> {
 fn number(mut bytes: &[u8]) -> Option<f64> {
     let value = f64::deserialize(&mut rmp_serde::Deserializer::new(&mut bytes)).ok()?;
     bytes.is_empty().then_some(value)
+}
+
+// JavaScript's Math.round: halves go toward positive infinity, unlike f64::round.
+fn js_round(value: f64) -> f64 {
+    let floor = value.floor();
+    if value - floor >= 0.5 {
+        floor + 1.
+    } else {
+        floor
+    }
+}
+
+fn frame(doc: &Value, board: usize, layer: &[usize]) -> Result<Frame, &'static str> {
+    let board = &doc["artboards"][board];
+    let mut rect = [0.; 4];
+    for (slot, key) in rect.iter_mut().zip(["x", "y", "width", "height"]) {
+        *slot = board[key].as_f64().ok_or(PLACEMENT)?;
+    }
+    let (mut layers, mut origin) = (&board["layers"], [rect[0], rect[1]]);
+    for (depth, &index) in layer.iter().enumerate() {
+        let item = &layers[index];
+        let [x, y] = translation(&item["transform"])?;
+        if depth + 1 == layer.len() {
+            origin = [origin[0] + x, origin[1] + y];
+        } else {
+            // The renderer offsets children by a group's translation; the web node tool
+            // does not, so the two would disagree on where the point is.
+            if x != 0. || y != 0. {
+                return Err(TRANSFORMED);
+            }
+            layers = &item["children"];
+        }
+    }
+    Ok(Frame {
+        origin,
+        board: rect,
+        guides: guides(&board["guides"]),
+    })
+}
+
+// Scale, rotation and skew pivot around bounds the browser computes, so only a pure
+// translation maps layer coordinates to the document exactly.
+fn translation(t: &Value) -> Result<[f64; 2], &'static str> {
+    let map = t.as_object().ok_or(TRANSFORMED)?;
+    let is = |k: &str, v: f64| t[k].as_f64() == Some(v);
+    let unset = |k: &str| t[k].is_null() || is(k, 0.);
+    let anchor = |k: &str| t[k].is_null() || t[k].is_number();
+    if map.keys().any(|k| !TRANSFORM_KEYS.contains(&k.as_str()))
+        || !(is("scaleX", 1.) && is("scaleY", 1.) && is("rotation", 0.))
+        || !(unset("skewX") && unset("skewY") && anchor("anchorX") && anchor("anchorY"))
+    {
+        return Err(TRANSFORMED);
+    }
+    match (t["x"].as_f64(), t["y"].as_f64()) {
+        (Some(x), Some(y)) => Ok([x, y]),
+        _ => Err(TRANSFORMED),
+    }
+}
+
+// `Artboard.guides` is optional; when present both lists are required.
+fn guides(value: &Value) -> Result<[Vec<f64>; 2], &'static str> {
+    if value.is_null() {
+        return Ok([Vec::new(), Vec::new()]);
+    }
+    let list = |key: &str| -> Result<Vec<f64>, &'static str> {
+        let items = value[key].as_array().ok_or(GUIDES)?;
+        items.iter().map(|g| g.as_f64().ok_or(GUIDES)).collect()
+    };
+    Ok([list("vertical")?, list("horizontal")?])
 }
 
 // Borrowed, so a scan over many segments allocates nothing per segment; callers copy
@@ -384,6 +583,9 @@ fn text(value: &Value) -> &str {
 fn control(value: &Value) -> bool {
     text(value).chars().any(char::is_control)
 }
+
+#[cfg(test)]
+mod snap_tests;
 
 #[cfg(test)]
 mod tests {

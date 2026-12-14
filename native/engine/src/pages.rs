@@ -143,6 +143,19 @@ impl Pages {
             .ok_or_else(|| MISSING.into())
     }
 
+    /// Same boards in the same order, each with the same name, position, board ID and
+    /// saved project state, including layer and raster chunk IDs and layer visibility.
+    pub fn matches_project(&self, other: &Pages) -> bool {
+        self.pages.len() == other.pages.len()
+            && self.pages.iter().zip(&other.pages).all(|(a, b)| {
+                a.name == b.name
+                    && a.x == b.x
+                    && a.y == b.y
+                    && a.board == b.board
+                    && a.drawing.matches_project(&b.drawing)
+            })
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.check()?;
         let modified = crow::now()?;

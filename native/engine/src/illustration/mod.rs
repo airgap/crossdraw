@@ -1,14 +1,18 @@
 //! Read-only proof of one static comic artboard from a browser .crow file. It follows the
 //! browser artboard export for a bounded set of layers. Font metrics and antialiasing can differ.
+pub mod pdf;
+mod svg;
 mod type_draw;
+
+pub use svg::export_svg;
 
 use crate::checked::Chunk;
 use crossdraw_color::{Image, Profile};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use tiny_skia::{
-    Color, ColorU8, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, Paint, Path,
-    PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Stroke, Transform,
+    Color, ColorU8, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, MaskType, Paint,
+    Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Stroke, Transform,
 };
 
 const UNSUPPORTED: &str =
@@ -135,77 +139,136 @@ impl Proof<'_> {
         origin: Origin,
         depth: usize,
     ) -> Result<(), String> {
-        for layer in layers {
+        let mut next = 0;
+        while next < layers.len() {
+            let layer = &layers[next];
+            next += 1;
             spend(&mut self.layers, 1)?;
-            layer.as_object().ok_or(UNSUPPORTED)?;
-            // A clipping run changes how its base composites, even when parts are hidden.
-            if !matches!(layer["clipToBelow"], Value::Null | Value::Bool(false)) {
-                return Err("Clipping groups are not supported".into());
-            }
-            let visible = layer["visible"].as_bool().ok_or(UNSUPPORTED)?;
-            let opacity = unit(&layer["opacity"])?;
-            if !visible || opacity == 0. {
-                continue;
-            }
-            if layer["blendMode"] != "normal" || !empty(&layer["effects"]) {
-                return Err("Blend modes and layer effects are not supported".into());
-            }
-            // maskDefault grays the uncovered area; alpha masks composite the mask as a layer.
-            if !layer["maskDefault"].is_null()
-                || !(layer["maskType"].is_null() || layer["maskType"] == "vector")
-            {
-                return Err("Only vector clip masks are supported".into());
-            }
-            let mask = match &layer["mask"] {
-                Value::Null => None,
-                m => m["visible"].as_bool().ok_or(UNSUPPORTED)?.then_some(m),
-            };
-            let group = layer["type"] == "group";
-            if !group && mask.is_none() {
-                self.leaf(target, layer, origin, opacity)?;
-                continue;
-            }
-            // Like the browser, groups and masked layers render alone, then composite once with
-            // their opacity and mask. Painting children straight onto the target would differ
-            // where they overlap under partial opacity or anti-aliased mask edges.
-            if depth == MAX_DEPTH {
-                return Err(COMPLEX.into());
-            }
-            spend(&mut self.passes, 1)?;
-            let mut buffer = Pixmap::new(self.width, self.height).ok_or(TOO_LARGE)?;
-            let mut placement = origin;
-            if group {
-                fields(layer, &["children", "comicFrame"])?;
-                let (x, y) = offset(layer)?;
-                let inner = (origin.0 + x, origin.1 + y);
-                let children = layer["children"].as_array().ok_or(UNSUPPORTED)?;
-                self.stack(&mut buffer, children, inner, depth + 1)?;
-                // The browser places a comic frame's mask inside the frame's own transform.
-                match layer["comicFrame"] {
-                    Value::Null => {}
-                    Value::Object(_) => {
-                        keys(&layer["comicFrame"], &["width", "height", "gutter", "kind"])?;
-                        placement = inner;
-                    }
-                    _ => return Err(UNSUPPORTED.into()),
+            let orphan = clips(layer)?;
+            // Like the browser, the clipped layers directly above a base form its run.
+            let start = next;
+            while let Some(above) = layers.get(next) {
+                if !clips(above)? {
+                    break;
                 }
-            } else {
-                self.leaf(&mut buffer, layer, origin, 1.)?;
+                spend(&mut self.layers, 1)?;
+                next += 1;
             }
-            let clip = mask.map(|m| self.mask(m, placement)).transpose()?;
-            let paint = PixmapPaint {
-                opacity,
-                ..PixmapPaint::default()
-            };
-            target.draw_pixmap(
-                0,
-                0,
-                buffer.as_ref(),
-                &paint,
-                Transform::identity(),
-                clip.as_ref(),
-            );
+            // A run with no base below it in this list is never drawn, as in the browser.
+            if !orphan {
+                self.layer(target, layer, &layers[start..next], origin, depth)?;
+            }
         }
+        Ok(())
+    }
+
+    // Composites `layer` with the clipping `run` above it, which is empty for unclipped layers.
+    fn layer(
+        &mut self,
+        target: &mut Pixmap,
+        layer: &Value,
+        run: &[Value],
+        origin: Origin,
+        depth: usize,
+    ) -> Result<(), String> {
+        let visible = layer["visible"].as_bool().ok_or(UNSUPPORTED)?;
+        let opacity = unit(&layer["opacity"])?;
+        // A hidden or fully transparent base hides its whole clipping run, as in the browser.
+        if !visible || opacity == 0. {
+            return Ok(());
+        }
+        if layer["blendMode"] != "normal" || !empty(&layer["effects"]) {
+            return Err("Blend modes and layer effects are not supported".into());
+        }
+        // maskDefault grays the uncovered area; alpha masks composite the mask as a layer.
+        if !layer["maskDefault"].is_null()
+            || !(layer["maskType"].is_null() || layer["maskType"] == "vector")
+        {
+            return Err("Only vector clip masks are supported".into());
+        }
+        let mask = match &layer["mask"] {
+            Value::Null => None,
+            m => m["visible"].as_bool().ok_or(UNSUPPORTED)?.then_some(m),
+        };
+        let group = layer["type"] == "group";
+        if !group && mask.is_none() && run.is_empty() {
+            return self.leaf(target, layer, origin, opacity);
+        }
+        // Like the browser, groups, masked layers and clipping bases render alone, then
+        // composite once with their opacity and mask. Painting children straight onto the target
+        // would differ where they overlap under partial opacity or anti-aliased mask edges.
+        // A clipping run isolates its base even when every clipped layer is hidden.
+        if depth == MAX_DEPTH {
+            return Err(COMPLEX.into());
+        }
+        spend(&mut self.passes, 1)?;
+        let mut buffer = Pixmap::new(self.width, self.height).ok_or(TOO_LARGE)?;
+        let mut placement = origin;
+        if group {
+            fields(layer, &["children", "comicFrame"])?;
+            let (x, y) = offset(layer)?;
+            let inner = (origin.0 + x, origin.1 + y);
+            let children = layer["children"].as_array().ok_or(UNSUPPORTED)?;
+            self.stack(&mut buffer, children, inner, depth + 1)?;
+            // The browser places a comic frame's mask inside the frame's own transform.
+            match layer["comicFrame"] {
+                Value::Null => {}
+                Value::Object(_) => {
+                    keys(&layer["comicFrame"], &["width", "height", "gutter", "kind"])?;
+                    placement = inner;
+                }
+                _ => return Err(UNSUPPORTED.into()),
+            }
+        } else {
+            self.leaf(&mut buffer, layer, origin, 1.)?;
+        }
+        if !run.is_empty() {
+            // Clipped layers sit in the base's parent, not inside a group base.
+            self.clip(&mut buffer, run, origin, depth + 1)?;
+        }
+        // The base's own mask applies after its clipping run, before its opacity.
+        let clip = mask.map(|m| self.mask(m, placement)).transpose()?;
+        let paint = PixmapPaint {
+            opacity,
+            ..PixmapPaint::default()
+        };
+        target.draw_pixmap(
+            0,
+            0,
+            buffer.as_ref(),
+            &paint,
+            Transform::identity(),
+            clip.as_ref(),
+        );
+        Ok(())
+    }
+
+    // The browser makes the isolated base opaque in its straight colors, composites each clipped
+    // layer onto it as an unclipped layer of its own, then restores the base's alpha. Clipped
+    // layers thus blend with the base's colors, and only the base's coverage shows.
+    fn clip(
+        &mut self,
+        buffer: &mut Pixmap,
+        run: &[Value],
+        origin: Origin,
+        depth: usize,
+    ) -> Result<(), String> {
+        // Keeping the base's coverage and rewriting every pixel is another full-canvas pass.
+        spend(&mut self.passes, 1)?;
+        let coverage = Mask::from_pixmap(buffer.as_ref(), MaskType::Alpha);
+        for pixel in buffer.pixels_mut() {
+            // getImageData reports uncovered pixels as transparent black.
+            let c = match pixel.alpha() {
+                0 => ColorU8::from_rgba(0, 0, 0, 0),
+                _ => pixel.demultiply(),
+            };
+            *pixel = ColorU8::from_rgba(c.red(), c.green(), c.blue(), 255).premultiply();
+        }
+        for layer in run {
+            self.layer(buffer, layer, &[], origin, depth)?;
+        }
+        // Every pixel is still opaque, so this sets each alpha to the base's.
+        buffer.apply_mask(&coverage);
         Ok(())
     }
 
@@ -567,6 +630,16 @@ fn offset(layer: &Value) -> Result<Origin, String> {
         return Err("Scaled, rotated or skewed layers are not supported".into());
     }
     Ok((coord(&t["x"])?, coord(&t["y"])?))
+}
+
+// Whether a layer clips to the layer below it.
+fn clips(layer: &Value) -> Result<bool, String> {
+    layer.as_object().ok_or(UNSUPPORTED)?;
+    match layer["clipToBelow"] {
+        Value::Null | Value::Bool(false) => Ok(false),
+        Value::Bool(true) => Ok(true),
+        _ => Err(UNSUPPORTED.into()),
+    }
 }
 
 fn fields(layer: &Value, extra: &[&str]) -> Result<(), String> {

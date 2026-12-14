@@ -53,6 +53,7 @@ impl Drawing {
         }
         // The decoder silently skips malformed iCCP and late color tags. Reject those
         // chunks by presence before dropping metadata the editor cannot preserve.
+        let mut has_color_data = false;
         let mut chunks = bytes.get(8..).ok_or("Incomplete PNG")?;
         while let Some(header) = chunks.get(..8) {
             let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
@@ -60,6 +61,7 @@ impl Drawing {
                 b"iCCP" | b"cICP" | b"eXIf" => {
                     return Err("Paste a PNG without a profile or orientation metadata".into())
                 }
+                b"gAMA" | b"cHRM" => has_color_data = true,
                 b"IEND" => break,
                 _ => {}
             }
@@ -80,8 +82,7 @@ impl Drawing {
         }
         if info.bit_depth == png::BitDepth::Sixteen
             || info.animation_control.is_some()
-            || (info.srgb.is_none()
-                && (info.source_chromaticities.is_some() || info.source_gamma.is_some()))
+            || (info.srgb.is_none() && has_color_data)
         {
             return Err("Paste a static, 8-bit sRGB PNG without an embedded profile".into());
         }
@@ -160,6 +161,22 @@ mod tests {
                 .contains("profile or orientation"));
             assert!(!d.can_undo());
         }
+    }
+
+    #[test]
+    fn paste_refuses_gamma_without_srgb_and_keeps_existing_history() {
+        let mut d = Drawing::new(1, 1).unwrap();
+        let mut bytes = d.transparent_png().unwrap();
+        d.paste_png(&bytes).unwrap();
+        let mut chunk = 4u32.to_be_bytes().to_vec();
+        chunk.extend(b"gAMA");
+        chunk.extend(100_000u32.to_be_bytes());
+        chunk.extend(crc32fast::hash(&chunk[4..]).to_be_bytes());
+        bytes.splice(33..33, chunk);
+        assert!(d.paste_png(&bytes).unwrap_err().contains("sRGB"));
+        assert_eq!(d.layer_count(), 1);
+        assert!(d.undo());
+        assert!(!d.can_undo());
     }
 
     #[test]
