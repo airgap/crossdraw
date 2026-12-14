@@ -1677,6 +1677,32 @@ impl SymbolFillCopy {
 }
 
 #[wasm_bindgen]
+pub fn linked_pngs(file: &[u8]) -> Result<Vec<JsValue>, String> {
+    Ok(crossdraw_engine::list_linked_pngs(file)?
+        .into_iter()
+        .map(|(s, name)| {
+            JsValue::from_str(&format!(
+                "{} · {} · {} × {} · {}",
+                s.name, s.board_name, s.width, s.height, name
+            ))
+        })
+        .collect())
+}
+
+#[wasm_bindgen]
+pub fn refresh_linked_png(
+    file: &[u8],
+    index: &JsValue,
+    name: &str,
+    png: &[u8],
+) -> Result<Vec<u8>, String> {
+    let index = layer_index(index)?;
+    let sources = crossdraw_engine::list_linked_pngs(file)?;
+    let (info, _) = sources.get(index).ok_or("Choose a linked PNG")?;
+    crossdraw_engine::refresh_linked_png(file, &info.layer_id, name, png)
+}
+
+#[wasm_bindgen]
 pub struct SmartPngCopy(crossdraw_engine::SmartPng);
 
 #[wasm_bindgen]

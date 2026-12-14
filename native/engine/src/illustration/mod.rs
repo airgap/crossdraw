@@ -722,6 +722,8 @@ fn embedded(layer: &Value, budget: &mut usize) -> Result<Embedded, String> {
         layer,
         &[
             "sourceType",
+            "linkedPath",
+            "linkedHash",
             "embeddedData",
             "cachedWidth",
             "cachedHeight",
@@ -729,11 +731,19 @@ fn embedded(layer: &Value, budget: &mut usize) -> Result<Embedded, String> {
         ],
     )?;
     let source = &layer["embeddedData"];
-    if layer["sourceType"] != "embedded"
-        || source["format"] != "png"
-        || !empty(&layer["smartFilters"])
+    if layer["sourceType"] == "linked" {
+        crate::smart::check_link(
+            layer["linkedPath"].as_str().ok_or(UNSUPPORTED)?,
+            layer["linkedHash"].as_str().ok_or(UNSUPPORTED)?,
+        )?;
+    } else if layer["sourceType"] != "embedded"
+        || !layer["linkedPath"].is_null()
+        || !layer["linkedHash"].is_null()
     {
-        return Err("Only unfiltered embedded PNG sources can be proofed".into());
+        return Err(UNSUPPORTED.into());
+    }
+    if source["format"] != "png" || !empty(&layer["smartFilters"]) {
+        return Err("Only unfiltered PNG caches can be proofed".into());
     }
     keys(
         source,

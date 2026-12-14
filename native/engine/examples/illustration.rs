@@ -1,7 +1,7 @@
 use crossdraw_engine::illustration::{
     export_svg, pdf::comic_pdf, render, render_transparent, sketch,
 };
-use crossdraw_engine::{list_mask_layers, MaskCopy};
+use crossdraw_engine::{list_linked_pngs, list_mask_layers, refresh_linked_png, MaskCopy};
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -14,6 +14,7 @@ const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf 
     | illustration sketch PROJECT.crow PAGE RRGGBB DIAMETER SAMPLES.json NEW.crow \
     | illustration svg PROJECT.crow PAGE NEW.svg \
     | illustration upgrade PROJECT.crow NEW.crow \
+    | illustration links PROJECT.crow | illustration refresh PROJECT.crow NUMBER SOURCE.png NEW.crow \
     | illustration masks PROJECT.crow \
     | illustration enable-mask|disable-mask PROJECT.crow NUMBER NEW.crow";
 
@@ -144,6 +145,40 @@ fn main() -> Result<(), String> {
                 &read(bold.as_ref())?,
             )?;
             write_new(out.as_ref(), &bytes)
+        }
+        [cmd, input] if cmd == "links" => {
+            let mut stdout = io::stdout().lock();
+            for (i, (info, name)) in list_linked_pngs(&read(input.as_ref())?)?.iter().enumerate() {
+                writeln!(
+                    stdout,
+                    "{}\t{:?}\t{:?}\t{:?}\t{}x{}",
+                    i + 1,
+                    info.board_name,
+                    info.name,
+                    name,
+                    info.width,
+                    info.height
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            stdout.flush().map_err(|e| e.to_string())
+        }
+        [cmd, input, number, source, out] if cmd == "refresh" => {
+            let bytes = read(input.as_ref())?;
+            let index = one_based(number, "Image")?;
+            let targets = list_linked_pngs(&bytes)?;
+            let (info, expected) = targets
+                .get(index)
+                .ok_or("Choose a source listed by illustration links")?;
+            let path = Path::new(source);
+            if path.file_name().and_then(OsStr::to_str) != Some(expected) {
+                return Err(format!("Select {expected:?}"));
+            }
+            let copy = refresh_linked_png(&bytes, &info.layer_id, expected, &read(path)?)?;
+            if bytes == copy {
+                return Err("The selected file already matches the saved source".into());
+            }
+            write_new(out.as_ref(), &copy)
         }
         [input, page, regular, bold, out] => {
             let index = one_based(page, "Page")?;

@@ -63,23 +63,30 @@ pub fn linked_assets(bytes: &[u8]) -> Result<std::collections::BTreeSet<(String,
         let name = layer["linkedPath"]
             .as_str()
             .ok_or("Missing linked asset name")?;
-        if matches!(name, "" | "." | "..")
-            || name.contains(['/', '\\', ':'])
-            || name.chars().any(char::is_control)
-        {
-            return Err("Expected a linked asset basename".into());
-        }
         let digest = layer["linkedHash"]
             .as_str()
-            .filter(|v| {
-                v.len() == 64
-                    && v.bytes()
-                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-            })
-            .ok_or("Missing or invalid linked asset SHA-256")?;
+            .ok_or("Missing linked asset SHA-256")?;
+        check_link(name, digest)?;
         links.insert((name.to_owned(), digest.to_owned()));
     }
     Ok(links)
+}
+
+pub(super) fn check_link(name: &str, digest: &str) -> Result<(), String> {
+    if matches!(name, "" | "." | "..")
+        || name.contains(['/', '\\', ':'])
+        || name.chars().any(char::is_control)
+    {
+        return Err("Expected a linked asset basename".into());
+    }
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        return Err("Invalid linked asset SHA-256".into());
+    }
+    Ok(())
 }
 
 const MALFORMED: &str = "Malformed project data";
@@ -112,11 +119,75 @@ pub struct SmartObjectInfo {
 /// Smart objects that `SmartPng::open` accepts, by board, then bottom to top, depth first.
 pub fn list_smart_objects(bytes: &[u8]) -> Result<Vec<SmartObjectInfo>, String> {
     let root = parse(payload(bytes)?)?;
-    Ok(scan(&root)?
+    Ok(scan(&root, false)?
         .into_iter()
         .filter(|f| f.refusal.is_none())
         .map(|f| f.info)
         .collect())
+}
+
+/// Eligible linked images use cached pixels until the user supplies a new file.
+pub fn list_linked_pngs(bytes: &[u8]) -> Result<Vec<(SmartObjectInfo, String)>, String> {
+    let root = parse(payload(bytes)?)?;
+    scan(&root, true)?
+        .into_iter()
+        .filter(|hit| hit.refusal.is_none())
+        .map(|hit| {
+            let name = hit
+                .layer
+                .get("linkedPath")
+                .and_then(Node::str)
+                .ok_or(MALFORMED)?;
+            Ok((hit.info, name.to_owned()))
+        })
+        .collect()
+}
+
+/// Refresh one cache from a user-selected file. The digest covers the PNG file;
+/// the base64 cache covers the decoded straight RGBA. Neither includes a grant.
+pub fn refresh_linked_png(
+    bytes: &[u8],
+    layer_id: &str,
+    name: &str,
+    png: &[u8],
+) -> Result<Vec<u8>, String> {
+    use sha2::{Digest, Sha256};
+    let root = parse(payload(bytes)?)?;
+    let hit = scan(&root, true)?
+        .into_iter()
+        .find(|hit| hit.info.layer_id == layer_id)
+        .ok_or(NOT_FOUND)?;
+    if let Some(reason) = hit.refusal {
+        return Err(reason.into());
+    }
+    if hit.layer.get("linkedPath").and_then(Node::str) != Some(name) {
+        return Err("Select the named PNG source".into());
+    }
+    let rgba = STANDARD.encode(decode_png(png, hit.info.width, hit.info.height)?);
+    let hash = format!("{:x}", Sha256::digest(png));
+    let mut copy = bytes.to_vec();
+    let data = hit.data.ok_or(MALFORMED)?;
+    let digest = hit.layer.get("linkedHash").ok_or(MALFORMED)?;
+    for (field, replacement) in [(data, &rgba), (digest, &hash)] {
+        if field.str().ok_or(MALFORMED)?.len() != replacement.len() {
+            return Err(MALFORMED.into());
+        }
+        let end = 16 + field.span.end;
+        copy[end - replacement.len()..end].copy_from_slice(replacement.as_bytes());
+    }
+    let after = parse(payload(&copy)?)?;
+    let check = scan(&after, true)?
+        .into_iter()
+        .find(|entry| entry.info.layer_id == layer_id)
+        .ok_or(NOT_FOUND)?;
+    if check.refusal.is_some()
+        || check.info != hit.info
+        || check.data.and_then(Node::str) != Some(&rgba)
+        || check.layer.get("linkedHash").and_then(Node::str) != Some(&hash)
+    {
+        return Err("Refreshed image failed readback".into());
+    }
+    Ok(copy)
 }
 
 pub struct SmartPng {
@@ -135,7 +206,7 @@ pub struct SmartPng {
 impl SmartPng {
     pub fn open(bytes: &[u8], layer_id: &str) -> Result<Self, String> {
         let root = parse(payload(bytes)?)?;
-        let mut hits = scan(&root)?
+        let mut hits = scan(&root, false)?
             .into_iter()
             .filter(|f| f.info.layer_id == layer_id);
         let found = hits.next().ok_or(NOT_FOUND)?;
@@ -305,11 +376,12 @@ fn decode_png(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> 
 
 struct Found<'a> {
     info: SmartObjectInfo,
+    layer: &'a Node<'a>,
     data: Option<&'a Node<'a>>,
     refusal: Option<&'static str>,
 }
 
-fn scan<'a>(root: &'a Node<'a>) -> Result<Vec<Found<'a>>, String> {
+fn scan<'a>(root: &'a Node<'a>, linked: bool) -> Result<Vec<Found<'a>>, String> {
     if !matches!(root.kind, Kind::Map(_)) {
         return Err(MALFORMED.into());
     }
@@ -322,6 +394,7 @@ fn scan<'a>(root: &'a Node<'a>) -> Result<Vec<Found<'a>>, String> {
         None | Some(Kind::Nil) | Some(Kind::Str("srgb"))
     ) && absent(metadata.get("iccProfile"));
     let mut scan = Scan {
+        linked,
         ids,
         found: Vec::new(),
         board_id: "",
@@ -352,6 +425,7 @@ fn scan<'a>(root: &'a Node<'a>) -> Result<Vec<Found<'a>>, String> {
 }
 
 struct Scan<'a> {
+    linked: bool,
     ids: HashMap<&'a str, usize>,
     found: Vec<Found<'a>>,
     board_id: &'a str,
@@ -398,12 +472,20 @@ impl<'a> Scan<'a> {
                 Some(AMBIGUOUS)
             } else if name.chars().any(char::is_control) {
                 Some(UNSAFE)
-            } else if text("sourceType") == Some("linked")
-                || !absent(layer.get("linkedPath"))
-                || !absent(layer.get("linkedHash"))
+            } else if self.linked
+                && (text("sourceType") != Some("linked")
+                    || text("linkedPath")
+                        .zip(text("linkedHash"))
+                        .is_none_or(|(name, hash)| check_link(name, hash).is_err()))
+            {
+                Some("Select a linked image with a valid source name and SHA-256")
+            } else if !self.linked
+                && (text("sourceType") == Some("linked")
+                    || !absent(layer.get("linkedPath"))
+                    || !absent(layer.get("linkedHash")))
             {
                 Some(LINKED)
-            } else if text("sourceType") != Some("embedded")
+            } else if (!self.linked && text("sourceType") != Some("embedded"))
                 || field("format").and_then(Node::str) != Some("png")
                 || !absent(field("project"))
                 || data.is_none()
@@ -422,6 +504,7 @@ impl<'a> Scan<'a> {
             }
         });
         self.found.push(Found {
+            layer,
             info: SmartObjectInfo {
                 board_id: self.board_id.to_owned(),
                 board_name: self.board_name.to_owned(),
@@ -904,6 +987,38 @@ mod tests {
         }
         assert!(s.redo());
         assert_eq!(s.rgba().unwrap(), NEW);
+    }
+
+    #[test]
+    fn explicit_refresh_changes_only_the_named_png_and_its_hash() {
+        use sha2::{Digest, Sha256};
+        let mut doc = base();
+        let layer = so(&mut doc);
+        layer["sourceType"] = json!("linked");
+        layer["linkedPath"] = json!("ocean.png");
+        layer["linkedHash"] = json!("a".repeat(64));
+        let bytes = file(doc.clone());
+        assert!(list_smart_objects(&bytes).unwrap().is_empty());
+        let sources = list_linked_pngs(&bytes).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].1, "ocean.png");
+        let png = rgba_png(2, 1, &NEW);
+        let refresh =
+            |bytes: &[u8], name: &str, png: &[u8]| refresh_linked_png(bytes, "so", name, png);
+        assert!(refresh(&bytes, "other.png", &png).is_err());
+        assert!(refresh(&bytes, "ocean.png", &rgba_png(1, 2, &NEW)).is_err());
+        assert!(refresh(&bytes, "ocean.png", &png[..20]).is_err());
+        let copy = refresh(&bytes, "ocean.png", &png).unwrap();
+        assert_eq!(copy, refresh(&copy, "ocean.png", &png).unwrap());
+        assert_eq!(file(doc.clone()), bytes);
+        so(&mut doc)["linkedHash"] = json!(format!("{:x}", Sha256::digest(&png)));
+        so(&mut doc)["embeddedData"]["data"] = json!(STANDARD.encode(NEW));
+        assert_eq!(file(doc.clone()), copy);
+        group(&mut doc)["locked"] = json!(true);
+        assert!(refresh(&file(doc.clone()), "ocean.png", &png).is_err());
+        group(&mut doc)["locked"] = json!(false);
+        doc["metadata"]["colorspace"] = json!("p3");
+        assert!(refresh(&file(doc), "ocean.png", &png).is_err());
     }
 
     #[test]
