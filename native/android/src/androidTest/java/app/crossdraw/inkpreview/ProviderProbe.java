@@ -11,13 +11,21 @@ import android.graphics.pdf.PdfRenderer;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
+import android.os.ProxyFileDescriptorCallback;
+import android.os.storage.StorageManager;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 import android.util.Xml;
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.nio.channels.FileLock;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -25,6 +33,12 @@ import java.util.Arrays;
 
 // In-process provider backed only by a fresh file in the test run's cache.
 final class ProviderProbe extends ContentProvider {
+    private enum Fault { NONE, REDIRECT, DENIED, EXPIRED, REVOKED, STREAM, UNSUPPORTED, CORRUPT, LOCKED, QUOTA, VERIFY_QUOTA }
+    private Fault fault = Fault.NONE;
+    private File original;
+    private boolean writeRequested;
+    private volatile boolean quotaReached;
+    private Handler handler;
     private final File file;
 
     private ProviderProbe(File file) {
@@ -45,7 +59,127 @@ final class ProviderProbe extends ContentProvider {
     }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
+        boolean write = mode.contains("w");
+        if (fault == Fault.DENIED || (fault == Fault.EXPIRED && write)
+            || (fault == Fault.REVOKED && writeRequested && !write)) throw new SecurityException("Grant expired");
+        if (write && fault == Fault.UNSUPPORTED) throw new FileNotFoundException("No random access");
+        if (write) writeRequested = true;
+        boolean verifyQuota = fault == Fault.VERIFY_QUOTA && writeRequested && !write;
+        if (verifyQuota || (write && (fault == Fault.STREAM || fault == Fault.QUOTA))) {
+            try {
+                if (fault == Fault.STREAM) {
+                    ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+                    pipe[0].close();
+                    return pipe[1];
+                }
+                StorageManager storage = getContext().getSystemService(StorageManager.class);
+                ParcelFileDescriptor proxy = storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_WRITE,
+                    new ProxyFileDescriptorCallback() {
+                        @Override public long onGetSize() { return verifyQuota ? file.length() : 0; }
+                        @Override public int onRead(long offset, int size, byte[] data) throws ErrnoException {
+                            quotaReached = true;
+                            throw new ErrnoException("readback", OsConstants.ENOSPC);
+                        }
+                        @Override public int onWrite(long offset, int size, byte[] data) throws ErrnoException {
+                            quotaReached = true;
+                            throw new ErrnoException("quota", OsConstants.ENOSPC);
+                        }
+                        @Override public void onRelease() {}
+                    }, handler);
+                if (verifyQuota) return proxy;
+                // AppFuse rejects locks before client writes. Exercise ENOSPC during provider allocation instead.
+                try (FileOutputStream staging = new ParcelFileDescriptor.AutoCloseOutputStream(proxy)) {
+                    staging.write(0);
+                    throw new AssertionError("Provider allocated storage despite quota");
+                } catch (IOException quota) {
+                    FileNotFoundException refused = new FileNotFoundException("Cannot allocate destination");
+                    refused.initCause(quota);
+                    throw refused;
+                }
+            } catch (FileNotFoundException refused) {
+                throw refused;
+            } catch (IOException failed) {
+                throw new AssertionError("Cannot create test descriptor", failed);
+            }
+        }
+        boolean redirected = write && fault == Fault.REDIRECT;
+        boolean changed = !write && writeRequested && fault == Fault.CORRUPT;
+        return ParcelFileDescriptor.open(redirected || changed ? original : file, ParcelFileDescriptor.parseMode(mode));
+    }
+
+    private static void failures(Context context) throws IOException {
+        File original = File.createTempFile("original", ".crow", context.getCacheDir());
+        File target = File.createTempFile("copy", ".crow", context.getCacheDir());
+        HandlerThread io = new HandlerThread("quota-provider");
+        io.start();
+        try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
+            editor.begin(110, 112, .4f);
+            editor.push(126, 160, .91f);
+            if (!editor.end()) throw new AssertionError("Cannot create source");
+            byte[] prior = editor.encode();
+            Files.write(original.toPath(), prior);
+            editor.begin(345, 111, .65f);
+            editor.push(400, 100, .4f);
+            if (!editor.end()) throw new AssertionError("Cannot modify source");
+            byte[] data = editor.encode();
+            ProviderProbe provider = new ProviderProbe(target);
+            provider.original = original;
+            provider.handler = new Handler(io.getLooper());
+            ProviderInfo info = new ProviderInfo();
+            info.authority = "app.crossdraw.inkpreview.faults";
+            provider.attachInfo(context, info);
+            ContentResolver resolver = ContentResolver.wrap(provider);
+            Uri source = Uri.parse("content://" + info.authority + "/source");
+            Uri destination = Uri.parse("content://" + info.authority + "/new");
+            for (Fault fault : Fault.values()) {
+                Files.write(target.toPath(), new byte[0]);
+                provider.fault = fault;
+                provider.writeRequested = false;
+                provider.quotaReached = false;
+                try (FileOutputStream competitor = fault == Fault.LOCKED ? new FileOutputStream(target) : null;
+                     FileLock held = competitor == null ? null : competitor.getChannel().lock()) {
+                    ProjectFiles.saveCopy(resolver, source, destination, data);
+                    if (fault != Fault.NONE) throw new AssertionError("Reported success for " + fault);
+                    reopened.decode(ProjectFiles.open(resolver, destination));
+                    if (!Arrays.equals(reopened.png(), editor.png())) throw new AssertionError("Reopen mismatch");
+                } catch (IOException failure) {
+                    if (fault == Fault.NONE) throw failure;
+                    if (fault == Fault.QUOTA || fault == Fault.VERIFY_QUOTA) {
+                        Throwable root = failure;
+                        while (root.getCause() != null) root = root.getCause();
+                        boolean noSpace = root instanceof ErrnoException errno && errno.errno == OsConstants.ENOSPC;
+                        if (!provider.quotaReached || (!noSpace && !root.toString().contains("ENOSPC")
+                                && !root.toString().contains(android.system.Os.strerror(OsConstants.ENOSPC)))) {
+                            throw new AssertionError("Expected provider ENOSPC", failure);
+                        }
+                    } else {
+                        int reason = switch (fault) {
+                            case REDIRECT -> R.string.already_exists;
+                            case DENIED, EXPIRED, REVOKED -> R.string.provider_denied;
+                            case STREAM, UNSUPPORTED, LOCKED -> R.string.provider_create;
+                            case CORRUPT -> R.string.changed_copy;
+                            default -> throw new AssertionError(fault);
+                        };
+                        if (!(failure instanceof ProjectFiles.Problem problem) || problem.reason != reason) {
+                            throw new AssertionError("Incorrect error for " + fault, failure);
+                        }
+                    }
+                } finally {
+                    if (!Arrays.equals(prior, Files.readAllBytes(original.toPath()))) {
+                        throw new AssertionError("Overwrote original through " + fault);
+                    }
+                }
+                if (fault == Fault.NONE || fault == Fault.REVOKED || fault == Fault.CORRUPT || fault == Fault.VERIFY_QUOTA) {
+                    if (!Arrays.equals(data, Files.readAllBytes(target.toPath()))) {
+                        throw new AssertionError("Unexpected copy bytes for " + fault);
+                    }
+                } else if (target.length() != 0) throw new AssertionError("Changed target for " + fault);
+            }
+        } finally {
+            io.quitSafely();
+            Files.delete(target.toPath());
+            Files.delete(original.toPath());
+        }
     }
 
     private static void export(Context context, ContentResolver resolver, File target, InkEngine editor, int type)
@@ -179,6 +313,7 @@ final class ProviderProbe extends ContentProvider {
     }
 
     static void run(Context context) throws IOException, XmlPullParserException {
+        failures(context);
         File target = File.createTempFile("probe", ".crow", context.getCacheDir());
         try (InkEngine original = new InkEngine(); InkEngine reopened = new InkEngine()) {
             ProviderProbe provider = new ProviderProbe(target);

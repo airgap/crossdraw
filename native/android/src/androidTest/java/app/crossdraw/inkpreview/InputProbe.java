@@ -130,7 +130,7 @@ public final class InputProbe extends Instrumentation {
             }
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 ProviderProbe.run(getTargetContext());
-                report.putString("provider", "PASS copy, byte verification, reopen, original and alias protection");
+                report.putString("provider", "PASS copy, reopen, alias and redirected source protection, denial, revoked grants, pipe, ENOSPC and readback");
                 report.putString("exports", "PASS eleven exports, PNG/WebP transparency, SVG geometry, PSD layers, timeline PDF pages, MIME, names, provider readback");
             }
             layers();

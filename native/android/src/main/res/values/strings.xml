@@ -100,7 +100,8 @@
     <string name="provider_open">The provider could not open this file.</string>
     <string name="choose_original">Choose a new file, separate from the original.</string>
     <string name="already_exists">This file already has content. Choose a new file.</string>
-    <string name="provider_create">The provider could not create the copy.</string>
+    <string name="provider_create">Choose a new, empty file in Downloads or another folder that supports reading, writing and locking files.</string>
+    <string name="provider_denied">Access was denied or expired. Choose the file again and allow access.</string>
     <string name="changed_copy">The saved copy differs from the drawing.</string>
     <string name="incomplete">The saved copy is incomplete.</string>
     <string name="project_copy">Drawing copy.crow</string>

@@ -100,7 +100,8 @@
     <string name="provider_open">El proveedor no pudo abrir este archivo.</string>
     <string name="choose_original">Elige un archivo nuevo, distinto del original.</string>
     <string name="already_exists">Este archivo ya tiene contenido. Elige un archivo nuevo.</string>
-    <string name="provider_create">El proveedor no pudo crear la copia.</string>
+    <string name="provider_create">Elige un archivo nuevo y vacío en Descargas o en otra carpeta que permita leer, escribir y bloquear archivos.</string>
+    <string name="provider_denied">El acceso se denegó o caducó. Vuelve a elegir el archivo y permite el acceso.</string>
     <string name="changed_copy">La copia guardada no coincide con el dibujo.</string>
     <string name="incomplete">La copia guardada está incompleta.</string>
     <string name="project_copy">Copia del dibujo.crow</string>
