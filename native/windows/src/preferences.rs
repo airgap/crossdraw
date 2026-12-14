@@ -156,11 +156,31 @@ pub struct Workspace {
     pub spanish: bool,
 }
 
+// Keeping this file separate lets the preceding preview read its strict preset schema after rollback.
+impl Workspace {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let file = match File::open(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            result => result.map_err(|e| e.to_string())?,
+        };
+        let mut bytes = Vec::new();
+        file.take(1025)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 1024 {
+            return Err("Workspace settings exceed 1 KiB.".into());
+        }
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    }
+
+    pub fn save(self, path: &Path) -> Result<(), String> {
+        write_local(path, &serde_json::to_vec(&self).map_err(|e| e.to_string())?)
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences {
-    #[serde(default)]
-    pub workspace: Workspace,
     pub presets: Vec<Preset>,
     pub undo: Option<Binding>,
     pub redo: Option<Binding>,

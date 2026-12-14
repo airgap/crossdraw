@@ -349,6 +349,16 @@ pub(super) unsafe fn layout(hwnd: HWND) -> Result<(), String> {
     if previous == Some(p) {
         return Ok(());
     }
+    // A system text-size change can move the page between pointer samples.
+    if previous.is_some_and(|old| old.viewport != p.viewport) {
+        finish_pan(hwnd);
+        TOUCH.with_borrow_mut(crate::view::Touch::reset);
+        hover(hwnd, None);
+        with_editor(Editor::cancel);
+        if GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+    }
     // Stored first so `viewport` agrees with the buttons during re-entrant messages.
     HOT.set(None);
     s.plan = Some(p);
@@ -374,6 +384,12 @@ pub(super) unsafe fn layout(hwnd: HWND) -> Result<(), String> {
             ) == 0
             {
                 let error = last_error();
+                if index_of(&s, GetFocus()).is_some() {
+                    SetFocus(hwnd);
+                }
+                for &child in &s.buttons {
+                    ShowWindow(child, SW_HIDE);
+                }
                 // Forces a full retry on the next layout call.
                 s.plan = None;
                 PANEL.set(Some(s));

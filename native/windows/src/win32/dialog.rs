@@ -90,7 +90,8 @@ pub(super) unsafe fn prompt(
 unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> isize {
     match msg {
         WM_INITDIALOG => {
-            SendDlgItemMessageW(hwnd, EDIT, EM_SETLIMITTEXT, 128, 0);
+            // An extra unit lets us refuse a long paste before a clipped coordinate looks valid.
+            SendDlgItemMessageW(hwnd, EDIT, EM_SETLIMITTEXT, 129, 0);
             SendDlgItemMessageW(hwnd, EDIT, EM_SETSEL, 0, -1);
             1
         }
@@ -101,15 +102,21 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, _l: LPARAM) ->
         WM_COMMAND => {
             match w as u16 as i32 {
                 IDOK => {
-                    let mut value = [0u16; 129];
+                    let mut value = [0u16; 130];
                     SetLastError(ERROR_SUCCESS);
-                    if GetDlgItemTextW(hwnd, EDIT, value.as_mut_ptr(), 129) == 0
-                        && GetLastError() != ERROR_SUCCESS
-                    {
+                    let len = GetDlgItemTextW(hwnd, EDIT, value.as_mut_ptr(), 130);
+                    if len == 0 && GetLastError() != ERROR_SUCCESS {
                         report(hwnd, &last_error());
                         return 1;
                     }
-                    RESPONSE.set(value);
+                    if len > 128 {
+                        report(
+                            hwnd,
+                            tr("This value is too long to edit without truncation."),
+                        );
+                        return 1;
+                    }
+                    RESPONSE.set(std::array::from_fn(|i| value[i]));
                     EndDialog(hwnd, IDOK as isize);
                 }
                 IDCANCEL => {

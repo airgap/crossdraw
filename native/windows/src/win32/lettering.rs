@@ -237,7 +237,7 @@ pub(super) fn wide(text: &str) -> Vec<u16> {
 
 // Keeps a file-supplied string on one row and stops control or bidirectional
 // override characters from disguising the rest of the label.
-fn clean(text: &str, max: usize) -> String {
+pub(super) fn clean(text: &str, max: usize) -> String {
     let mut out: String = text
         .chars()
         .take(max)

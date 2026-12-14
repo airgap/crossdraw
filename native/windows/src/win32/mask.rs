@@ -9,8 +9,8 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 
 const LAYER: i32 = 50;
 const CHECK: i32 = 51;
-const UNDO: i32 = 52;
-const REDO: i32 = 53;
+pub(super) const UNDO: i32 = 52;
+pub(super) const REDO: i32 = 53;
 
 struct Draft {
     copy: MaskCopy,
@@ -112,7 +112,7 @@ pub(super) unsafe fn edit(
 
 // A modal dialog bypasses the main accelerator loop. Confine shortcuts to
 // its own controls so nested file pickers keep their native behavior.
-unsafe extern "system" fn keys(
+pub(super) unsafe extern "system" fn keys(
     hwnd: HWND,
     msg: u32,
     w: WPARAM,

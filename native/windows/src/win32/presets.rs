@@ -27,21 +27,6 @@ pub(super) fn load(path: PathBuf) -> Result<(), String> {
     })
 }
 
-pub(super) fn workspace() -> Option<crate::preferences::Workspace> {
-    SETTINGS.with(|s| s.get().map(|(_, p)| p.borrow().workspace))
-}
-
-pub(super) fn save_workspace(workspace: crate::preferences::Workspace) -> Result<(), String> {
-    SETTINGS.with(|s| {
-        let (path, settings) = s.get().ok_or("Settings unavailable")?;
-        let mut next = settings.borrow().clone();
-        next.workspace = workspace;
-        next.save(path)?;
-        settings.replace(next);
-        Ok(())
-    })
-}
-
 pub(super) fn history(key: u16, ctrl: bool, shift: bool, alt: bool) -> Option<usize> {
     SETTINGS.with(|s| {
         s.get()?

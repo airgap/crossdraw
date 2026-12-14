@@ -27,6 +27,40 @@ pub const SHADOW_HIGHLIGHT: Adjustment = Adjustment::ShadowHighlight {
     shadows: 25.,
     highlights: 25.,
 };
+// The web mixer's BT.709 luminance is neutral with all six hue offsets at zero.
+pub const BLACK_WHITE_DEFAULTS: &str = "0 0 0 0 0 0";
+pub const BLACK_WHITE_ERROR: &str =
+    "Enter six numbers from -200 to 300 for red, yellow, green, cyan, blue and magenta.";
+
+/// Red, yellow, green, cyan, blue and magenta sliders separated by whitespace.
+pub fn parse_black_white(input: &str) -> Result<Adjustment, String> {
+    let mut values = input.split_whitespace();
+    let mut sliders = [0.; 6];
+    for slider in &mut sliders {
+        *slider = values
+            .next()
+            // Plain decimals only: `f64::from_str` also takes `inf`, `NaN` and exponents.
+            .filter(|s| {
+                s.bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'.' | b'+' | b'-'))
+            })
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && (-200.0..=300.).contains(v))
+            .ok_or(BLACK_WHITE_ERROR)?;
+    }
+    if values.next().is_some() {
+        return Err(BLACK_WHITE_ERROR.into());
+    }
+    let [reds, yellows, greens, cyans, blues, magentas] = sliders;
+    Ok(Adjustment::BlackWhite {
+        reds,
+        yellows,
+        greens,
+        cyans,
+        blues,
+        magentas,
+    })
+}
 
 pub struct Page {
     pub client: [i32; 2],
@@ -925,6 +959,16 @@ impl Editor {
         Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
     }
 
+    #[cfg(windows)]
+    pub fn handles_copy(
+        path: &Path,
+        handles: &crossdraw_engine::CubicHandles,
+    ) -> Result<(), String> {
+        Self::crow_path(path, "curve")?;
+        let data = handles.save()?;
+        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+    }
+
     fn crow_path(path: &Path, copy: &str) -> Result<(), String> {
         // A colon in the filename can create a stream on an existing file on NTFS.
         if !path
@@ -1255,6 +1299,107 @@ mod tests {
         assert_eq!(s.editor.drawing.revision(), revision);
         assert!(s.save_copy(&copy).is_err());
         assert_eq!(Editor::read(&copy)?.drawing.pixels(), stacked);
+        Ok(())
+    }
+
+    #[test]
+    fn black_white_prompt_parses_strictly_and_starts_neutral() {
+        let bw = |v: [f64; 6]| Adjustment::BlackWhite {
+            reds: v[0],
+            yellows: v[1],
+            greens: v[2],
+            cyans: v[3],
+            blues: v[4],
+            magentas: v[5],
+        };
+        assert_eq!(parse_black_white(BLACK_WHITE_DEFAULTS), Ok(bw([0.; 6])));
+        assert_eq!(
+            parse_black_white("40 60 40 60 20 80"),
+            Ok(bw([40., 60., 40., 60., 20., 80.]))
+        );
+        assert_eq!(
+            parse_black_white(" -200\t300\n0 +12.5 .5 -0.25 "),
+            Ok(bw([-200., 300., 0., 12.5, 0.5, -0.25]))
+        );
+        for bad in [
+            "",
+            "40 60 40 60 20",
+            "40 60 40 60 20 80 0",
+            "40,60,40,60,20,80",
+            "300.001 0 0 0 0 0",
+            "0 0 0 0 0 -200.5",
+            "inf 0 0 0 0 0",
+            "NaN 0 0 0 0 0",
+            "1e2 0 0 0 0 0",
+            "0x10 0 0 0 0 0",
+            "-- 0 0 0 0 0",
+            "1-2 0 0 0 0 0",
+        ] {
+            assert_eq!(
+                parse_black_white(bad),
+                Err(BLACK_WHITE_ERROR.into()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_black_white_undo_recover_and_reopen_exactly() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let mut source = Drawing::new(2, 1)?;
+        source.add_raster("Tones".into(), vec![20, 30, 40, 255, 230, 220, 200, 255])?;
+        let png = source.transparent_png()?;
+        s.edit(|e| e.paste(&png))?;
+        s.save_copy(&dir.0.join("tones.crow"))?;
+        let base = s.editor.drawing.pixels().to_vec();
+        // Expected greys follow applyBlackWhiteMixer: the dark pixel sits halfway between
+        // cyan and blue, the light one two thirds of the way from red to yellow.
+        for (name, input, expected) in [
+            (
+                "neutral",
+                BLACK_WHITE_DEFAULTS,
+                [29u8, 29, 29, 255, 221, 221, 221, 255],
+            ),
+            (
+                "positive",
+                "40 60 40 60 20 80",
+                [33u8, 33, 33, 255, 229, 229, 229, 255],
+            ),
+            (
+                "custom",
+                "300 -200 300 -200 300 -200",
+                [34u8, 34, 34, 255, 216, 216, 216, 255],
+            ),
+        ] {
+            let effect = parse_black_white(input)?;
+            assert!(!s.editor.dirty, "{name}");
+            s.edit(|e| e.adjustment(Some(effect)))?;
+            assert!(s.editor.dirty, "{name}");
+            assert_eq!(s.editor.drawing.adjustment(0, 0), Some(effect), "{name}");
+            let edited = s.editor.drawing.pixels().to_vec();
+            assert_eq!(&edited[..8], expected, "{name}");
+            assert_eq!(s.recovery.restore()?.unwrap().pixels(), edited, "{name}");
+            s.editor.history(false);
+            assert_eq!(s.editor.drawing.adjustment_count(0), 0, "{name}");
+            assert_eq!(s.editor.drawing.pixels(), base, "{name}");
+            s.editor.history(true);
+            assert_eq!(s.editor.drawing.adjustment(0, 0), Some(effect), "{name}");
+            assert_eq!(s.editor.drawing.pixels(), edited, "{name}");
+            let copy = dir.0.join(format!("{name}.crow"));
+            s.save_copy(&copy)?;
+            let reopened = Editor::read(&copy)?;
+            assert_eq!(reopened.drawing.adjustment_count(0), 1, "{name}");
+            assert_eq!(reopened.drawing.adjustment(0, 0), Some(effect), "{name}");
+            assert!(
+                reopened.drawing.matches_project(&s.editor.drawing),
+                "{name}"
+            );
+            assert_eq!(reopened.drawing.pixels(), edited, "{name}");
+            s.edit(|e| e.adjustment(None))?;
+            assert_eq!(s.editor.drawing.pixels(), base, "{name}");
+            s.save_copy(&dir.0.join(format!("{name}-cleared.crow")))?;
+        }
         Ok(())
     }
 
@@ -1800,23 +1945,34 @@ mod tests {
             br#"{"presets":[],"undo":{"shift":false,"key":74},"redo":null}"#,
         )
         .unwrap();
-        let mut settings = Preferences::load(&path)?;
-        assert_eq!(settings.workspace, Workspace::default());
+        let bytes = std::fs::read(&path).unwrap();
+        let settings = Preferences::load(&path)?;
+        let workspace = dir.0.join("workspace.json");
+        assert_eq!(Workspace::load(&workspace)?, Workspace::default());
         assert_eq!(
             settings.history(b'J'.into(), true, false, false),
             Some(false)
         );
-        settings.workspace = Workspace {
+        let layout = Workspace {
             dock: Dock::Bottom,
             backdrop: Backdrop::Dark,
             spanish: true,
         };
+        layout.save(&workspace)?;
+        assert_eq!(Workspace::load(&workspace)?, layout);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         settings.save(&path)?;
-        assert_eq!(Preferences::load(&path)?, settings);
-        let bad = std::fs::read_to_string(&path)
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(Workspace::load(&workspace)?, layout);
+        let bad = std::fs::read_to_string(&workspace)
             .unwrap()
             .replace("Bottom", "Bad");
-        std::fs::write(&path, bad).unwrap();
+        std::fs::write(&workspace, bad).unwrap();
+        assert!(Workspace::load(&workspace).is_err());
+        std::fs::write(&workspace, vec![b' '; 1025]).unwrap();
+        assert!(Workspace::load(&workspace).is_err());
+        assert_eq!(Preferences::load(&path)?, settings);
+        std::fs::write(&path, br#"{"presets":[],"invalid":true}"#).unwrap();
         assert!(Preferences::load(&path).is_err());
         Ok(())
     }

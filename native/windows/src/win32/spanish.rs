@@ -42,6 +42,43 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ),
     ("Export &layered PSD…", "Exportar PSD por &capas…"),
     ("E&xit\tAlt+F4", "&Salir\tAlt+F4"),
+    ("Edit cubic &handles in copy…", "Editar tiradores de c&urva en una copia…"),
+    ("Choose a drawing to edit cubic handles", "Elige un dibujo para editar tiradores de curva"),
+    ("Choose a new .crow file for the curve copy.", "Elige un archivo .crow nuevo para la copia de la curva."),
+    ("No editable cubic segments. Choose an uncompressed .crow v3 drawing with unlocked curves on a static board.",
+    "No hay segmentos cúbicos editables. Elige un dibujo .crow v3 sin comprimir con curvas desbloqueadas en una mesa estática."),
+    ("Handle editor unavailable.","El editor de tiradores no está disponible."),
+    ("Type two numbers, x then y, separated by a space.","Escribe dos números, x e y, separados por un espacio."),
+    ("Control 1","Control 1"),
+    ("Control 2","Control 2"),
+    ("Anchor","Ancla"),
+    ("Control &1 · x {0}, y {1}","Control &1 · x {0}, y {1}"),
+    ("Control &2 · x {0}, y {1}","Control &2 · x {0}, y {1}"),
+    ("&Anchor · x {0}, y {1}","&Ancla · x {0}, y {1}"),
+    ("Segment {2} · {0} · Path {1}","Segmento {2} · {0} · Trazado {1}"),
+    ("Edit cubic handles","Editar tiradores de curva"),
+    ("&Cubic segments by board, bottom to top:","Segmentos &cúbicos por mesa, de abajo arriba:"),
+    ("Windows could not list every cubic segment.","Windows no pudo mostrar todos los segmentos cúbicos."),
+    ("Choose a cubic segment.","Elige un segmento cúbico."),
+    ("Layer coordinates. Snap within 4 document units or round to whole pixels.","Coordenadas de capa. Ajusta a 4 unidades del documento o redondea a píxeles enteros."),
+    ("Snap to &guides","Ajustar a &guías"),
+    ("Snap to art&board","Ajustar a la &mesa"),
+    ("Snap to 8 px gri&d","Ajustar a la c&uadrícula de 8 px"),
+    ("Snap to whole &pixels","Ajustar a &píxeles enteros"),
+    ("Edit cubic handles — {0}","Editar tiradores de curva — {0}"),
+    ("Windows could not initialize the handle editor shortcuts.","Windows no pudo activar los atajos del editor de tiradores."),
+    ("Type x then y in layer coordinates, separated by a space. Now x {0}, y {1}.","Escribe x e y en coordenadas de la capa, separadas por un espacio. Ahora x {0}, y {1}."),
+    ("as typed","sin ajuste"),
+    ("The point was already there.","El punto ya estaba ahí."),
+    ("Moved exactly as typed.","Se usaron las coordenadas exactas."),
+    ("Snapped to document x {0}, y {1}.","Ajuste en el documento a x {0}, y {1}."),
+    ("Discard the changes to these handles?","¿Descartar los cambios de estos tiradores?"),
+    ("Coordinates must be finite numbers within ±65536","Las coordenadas deben ser números finitos entre -65536 y 65536"),
+    ("Snapping supports translated layers in untransformed groups only","El ajuste solo admite capas trasladadas en grupos sin transformar"),
+    ("Artboard guides must hold horizontal and vertical lists of numbers","Las guías de la mesa requieren listas numéricas horizontales y verticales"),
+    ("Snapping needs the artboard's numeric x, y, width and height","El ajuste requiere valores numéricos de x, y, ancho y alto de la mesa"),
+    ("Workspace settings exceed 1 KiB.", "Los ajustes del espacio superan 1 KiB."),
+    ("Workspace settings are disabled. Repair or move {0} and restart. {1}", "Los ajustes del espacio están desactivados. Repara o mueve {0} y reinicia. {1}"),
     // File dialogs
     ("Export PNG", "Exportar PNG"),
     ("Export transparent PNG", "Exportar PNG transparente"),
@@ -270,6 +307,16 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     (
         "&Shadows +25, highlights +25",
         "&Sombras +25, iluminaciones +25",
+    ),
+    ("Black and &white…", "Blanco y &negro…"),
+    ("Black and white", "Blanco y negro"),
+    (
+        "Red, yellow, green, cyan, blue and magenta, each from -200 to 300, separated by spaces.",
+        "Rojo, amarillo, verde, cian, azul y magenta, cada uno de -200 a 300, separados por espacios.",
+    ),
+    (
+        "Enter six numbers from -200 to 300 for red, yellow, green, cyan, blue and magenta.",
+        "Escribe seis números de -200 a 300 para rojo, amarillo, verde, cian, azul y magenta.",
     ),
     (
         "&Remove all adjustments from layer",
@@ -749,6 +796,7 @@ mod tests {
                 "Place PNG as &new layer…\tCtrl+Shift+O",
                 "&Edit lettering in copy…",
                 "Edit vector mas&k in copy…",
+                "Edit cubic &handles in copy…",
             ]
             .into_iter()
             .chain(EXPORTS.map(|e| e.2))
@@ -798,8 +846,9 @@ mod tests {
             EFFECTS
                 .map(|e| e.2)
                 .into_iter()
-                .chain(["&Remove all adjustments from layer"])
+                .chain([BLACK_WHITE_LABEL, "&Remove all adjustments from layer"])
                 .collect(),
+            vec!["Black and white", BLACK_WHITE_HINT, "OK", "Cancel"],
             ["Capture shares artwork. Playback uses saved visibility and opacity."]
                 .into_iter()
                 .chain(CAPTURES.map(|c| c.2))
@@ -872,6 +921,8 @@ mod tests {
                 "Save &Copy…",
                 "Cancel",
             ],
+            vec!["&Cubic segments by board, bottom to top:", "&Edit…", "Cancel"],
+            vec!["Control &1 · x {0}, y {1}", "Control &2 · x {0}, y {1}", "&Anchor · x {0}, y {1}", "Layer coordinates. Snap within 4 document units or round to whole pixels.", "Snap to &guides", "Snap to art&board", "Snap to 8 px gri&d", "Snap to whole &pixels", "&Undo", "&Redo", "Save &Copy…", "Cancel"],
         ];
         groups.extend([TOLERANCES, GAPS, EXPANSIONS].map(|c| c.map(|t| t.2).to_vec()));
         groups

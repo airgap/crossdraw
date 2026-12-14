@@ -1,5 +1,6 @@
 mod clipboard;
 mod dialog;
+mod handles;
 mod lettering;
 mod mask;
 mod panel;
@@ -8,7 +9,7 @@ mod spanish;
 mod workspace;
 use crate::editor::{
     Editor, Format, FrameAction, LayerAction, Page, Region, Sample, SelectionAction, Session,
-    Shape, Tool, SHADOW_HIGHLIGHT, WARM_PHOTO_FILTER,
+    Shape, Tool, BLACK_WHITE_DEFAULTS, SHADOW_HIGHLIGHT, WARM_PHOTO_FILTER,
 };
 use crate::transform::Transform;
 use crossdraw_engine::{Adjustment, Blend, Drawing, SelectionTransform};
@@ -139,6 +140,7 @@ const EXPANSIONS: [(usize, u8, &str); 3] = [
     (EXPAND_FIRST + 1, 1, "&1 px"),
     (EXPAND_FIRST + 2, 2, "&2 px"),
 ];
+const HANDLES: usize = 66;
 const LASSO: usize = 60;
 const LASSO_COPY: usize = 61;
 const LASSO_CUT: usize = 62;
@@ -259,6 +261,11 @@ const EFFECTS: [(usize, Adjustment, &str); 17] = [
     (415, WARM_PHOTO_FILTER, "Photo &filter #ec8a00 25%"),
     (416, SHADOW_HIGHLIGHT, "&Shadows +25, highlights +25"),
 ];
+// Kept clear of 400..=LAST_EFFECT, which dispatches by array position, so presets can grow.
+const BLACK_WHITE: usize = 450;
+const BLACK_WHITE_LABEL: &str = "Black and &white…";
+const BLACK_WHITE_HINT: &str =
+    "Red, yellow, green, cyan, blue and magenta, each from -200 to 300, separated by spaces.";
 const SHAPES: [(usize, Shape, &str, &str, &str); 4] = [
     (
         700,
@@ -517,12 +524,13 @@ pub fn run() -> Result<(), String> {
         result => result?,
     };
     APP.with(|cell| assert!(cell.set(RefCell::new(session)).is_ok()));
+    let layout = workspace::load(recovery.with_file_name("workspace.json"));
     let settings = presets::load(recovery.with_file_name("preferences.json"));
     unsafe {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
             return Err(last_error());
         }
-        workspace::init()?;
+        let contrast = workspace::contrast();
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
@@ -578,6 +586,7 @@ pub fn run() -> Result<(), String> {
         )?;
         menu_text(file, MF_STRING, LETTERING, tr("&Edit lettering in copy…"))?;
         menu_text(file, MF_STRING, MASK, tr("Edit vector mas&k in copy…"))?;
+        menu_text(file, MF_STRING, HANDLES, tr("Edit cubic &handles in copy…"))?;
         for (id, _, label, _, _) in EXPORTS {
             menu_text(file, MF_STRING, id, tr(label))?;
         }
@@ -617,6 +626,7 @@ pub fn run() -> Result<(), String> {
         for (id, _, label) in EFFECTS {
             menu_text(adjustments, MF_STRING, id, tr(label))?;
         }
+        menu_text(adjustments, MF_STRING, BLACK_WHITE, tr(BLACK_WHITE_LABEL))?;
         menu_text(adjustments, MF_SEPARATOR, 0, "")?;
         menu_text(
             adjustments,
@@ -710,14 +720,19 @@ pub fn run() -> Result<(), String> {
         if hwnd.is_null() {
             return Err(last_error());
         }
-        panel::create(hwnd)?;
-        panel::layout(hwnd)?;
+        if let Err(error) = panel::create(hwnd).and_then(|()| panel::layout(hwnd)) {
+            // Optional controls must not block access to a recovered drawing.
+            panel::destroy(hwnd);
+            report(hwnd, &error);
+        }
         refresh(hwnd);
         if let Some(warning) = with_session(|s| s.view_warning.take()) {
             report(hwnd, &warning);
         }
-        if let Err(error) = settings {
-            report(hwnd, &error);
+        for result in [layout, contrast, settings] {
+            if let Err(error) = result {
+                report(hwnd, &error);
+            }
         }
         if let Some(error) = launch_error {
             report(hwnd, &error);
@@ -746,7 +761,7 @@ pub fn run() -> Result<(), String> {
 }
 
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
-    let save = !matches!(action, OPEN | PLACE | LETTERING | MASK);
+    let save = !matches!(action, OPEN | PLACE | LETTERING | MASK | HANDLES);
     // Only the description before each NUL is translated; the patterns after it
     // are what the dialog matches against.
     let (filter, ext, title) = match action {
@@ -769,6 +784,11 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
             "Choose a drawing to switch a vector mask",
+        ),
+        HANDLES => (
+            format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
+            "crow",
+            "Choose a drawing to edit cubic handles",
         ),
         OPEN => (
             format!("{}\0*.crow;*.psd", tr("Drawings (*.crow, *.psd)")),
@@ -1448,7 +1468,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,LETTERING|MASK|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT)
+    if matches!(id,LETTERING|MASK|HANDLES|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT|BLACK_WHITE)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1522,6 +1542,16 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 mask::edit(hwnd, &source, &layers)?;
             }
         }
+        HANDLES => {
+            if let Some(path) = choose(hwnd, HANDLES)? {
+                let source = Editor::read_input(&path)?;
+                let segments = crossdraw_engine::list_cubic_segments(&source)?;
+                if segments.is_empty() {
+                    return Err(tr("No editable cubic segments. Choose an uncompressed .crow v3 drawing with unlocked curves on a static board.").into());
+                }
+                handles::edit(hwnd, &source, &segments)?;
+            }
+        }
         PLACE | PASTE => {
             let data = if id == PASTE {
                 clipboard::read_png(hwnd)?
@@ -1556,6 +1586,24 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         CLEAR_EFFECTS => edit(|e| e.adjustment(None))?,
         300..=303 => edit(|e| e.frame(FrameAction::Capture(CAPTURES[id - 300].1)))?,
         400..=LAST_EFFECT => edit(|e| e.adjustment(Some(EFFECTS[id - 400].1)))?,
+        BLACK_WHITE => {
+            // Only typing mistakes reopen the prompt with the text kept. Engine refusals,
+            // such as a full effect stack, are reported once because retyping cannot help.
+            let mut text = BLACK_WHITE_DEFAULTS.to_owned();
+            let effect = loop {
+                let Some(input) =
+                    dialog::prompt(hwnd, tr("Black and white"), tr(BLACK_WHITE_HINT), &text)?
+                else {
+                    return Ok(());
+                };
+                match crate::editor::parse_black_white(&input) {
+                    Ok(effect) => break effect,
+                    Err(error) => report(hwnd, &error),
+                }
+                text = input;
+            };
+            edit(|e| e.adjustment(Some(effect)))?;
+        }
         SAVE => {
             save_copy(hwnd)?;
         }
@@ -2333,6 +2381,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             for (id, _, _) in EFFECTS {
                 enable(id, can_adjust);
             }
+            enable(BLACK_WHITE, can_adjust);
             for (id, _, _) in CAPTURES {
                 enable(id, true);
             }
@@ -2702,6 +2751,45 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), count, "{keys:?}");
         assert!(keys.contains(&'f') && keys.contains(&'s'));
+    }
+
+    #[test]
+    fn black_white_command_sits_outside_presets_without_a_shortcut() {
+        assert!(!(400..=LAST_EFFECT).contains(&BLACK_WHITE));
+        assert!(EFFECTS
+            .iter()
+            .all(|e| e.0 != BLACK_WHITE && e.2 != BLACK_WHITE_LABEL));
+        assert!(!EFFECTS
+            .iter()
+            .any(|e| matches!(e.1, Adjustment::BlackWhite { .. })));
+        for key in 0..=0xffu16 {
+            for (control, shift) in [(false, false), (true, false), (false, true), (true, true)] {
+                let action = shortcut(WM_KEYDOWN, key, control, shift, false);
+                assert_ne!(action, Some(BLACK_WHITE), "{key:#x}");
+            }
+        }
+        fn english(text: &str) -> &str {
+            text
+        }
+        for language in [english as fn(&str) -> &str, spanish::translate] {
+            let mut keys: Vec<char> = EFFECTS
+                .iter()
+                .map(|e| e.2)
+                .chain([BLACK_WHITE_LABEL, "&Remove all adjustments from layer"])
+                .filter_map(|label| {
+                    let (_, rest) = language(label).split_once('&')?;
+                    rest.chars().next().map(|c| c.to_ascii_lowercase())
+                })
+                .collect();
+            let count = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), count, "{keys:?}");
+        }
+        assert_eq!(spanish::translate(BLACK_WHITE_LABEL), "Blanco y &negro…");
+        // `report` translates the parse error, which no menu or dialog group lists.
+        let error = crate::editor::BLACK_WHITE_ERROR;
+        assert_ne!(spanish::translate(error), error);
     }
 
     #[test]

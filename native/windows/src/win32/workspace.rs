@@ -13,6 +13,7 @@ pub(super) const SPANISH: usize = 737;
 
 thread_local! {
     // Native menus and dialog captions must use one language for their whole lifetime.
+    static SETTINGS: OnceCell<(PathBuf, Cell<Workspace>)> = const { OnceCell::new() };
     static SPANISH_UI: Cell<bool> = const { Cell::new(false) };
     static HIGH_CONTRAST: Cell<bool> = const { Cell::new(true) };
 }
@@ -22,7 +23,7 @@ pub(super) fn is_spanish() -> bool {
 }
 
 pub(super) fn dock() -> Dock {
-    presets::workspace().map_or(Dock::Hidden, |state| state.dock)
+    current().map_or(Dock::Hidden, |state| state.dock)
 }
 
 pub(super) unsafe fn contrast() -> Result<(), String> {
@@ -44,9 +45,23 @@ pub(super) unsafe fn contrast() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) unsafe fn init() -> Result<(), String> {
-    SPANISH_UI.set(presets::workspace().is_some_and(|w| w.spanish));
-    contrast()
+fn current() -> Option<Workspace> {
+    SETTINGS.with(|s| s.get().map(|(_, w)| w.get()))
+}
+
+pub(super) fn load(path: PathBuf) -> Result<(), String> {
+    let state = Workspace::load(&path).map_err(|e| {
+        trf(
+            "Workspace settings are disabled. Repair or move {0} and restart. {1}",
+            &[&path.display().to_string(), &e],
+        )
+    })?;
+    SETTINGS.with(|s| {
+        s.set((path, Cell::new(state)))
+            .map_err(|_| tr("Settings already loaded"))
+    })?;
+    SPANISH_UI.set(state.spanish);
+    Ok(())
 }
 
 pub(super) unsafe fn menu(view: HMENU) -> Result<(), String> {
@@ -74,7 +89,7 @@ pub(super) unsafe fn menu(view: HMENU) -> Result<(), String> {
 }
 
 pub(super) unsafe fn checks(menu: HMENU) {
-    let settings = presets::workspace();
+    let settings = current();
     let Workspace {
         dock,
         backdrop,
@@ -108,7 +123,7 @@ pub(super) unsafe fn checks(menu: HMENU) {
 }
 
 pub(super) unsafe fn change(hwnd: HWND, id: usize) -> Result<(), String> {
-    let mut next = presets::workspace().ok_or("Settings unavailable")?;
+    let mut next = current().ok_or("Settings unavailable")?;
     let previous = next;
     match id {
         HIDE => next.dock = Dock::Hidden,
@@ -123,7 +138,12 @@ pub(super) unsafe fn change(hwnd: HWND, id: usize) -> Result<(), String> {
     if previous == next {
         return Ok(());
     }
-    presets::save_workspace(next)?;
+    SETTINGS.with(|s| -> Result<(), String> {
+        let (path, settings) = s.get().ok_or(tr("Settings unavailable"))?;
+        next.save(path)?;
+        settings.set(next);
+        Ok(())
+    })?;
     if previous.dock != next.dock {
         hover(hwnd, None);
         panel::layout(hwnd)?;
@@ -148,7 +168,7 @@ fn background(choice: Backdrop, high_contrast: bool) -> Option<COLORREF> {
 }
 
 pub(super) unsafe fn fill(dc: HDC, canvas: &RECT) {
-    let choice = presets::workspace().map_or(Backdrop::System, |w| w.backdrop);
+    let choice = current().map_or(Backdrop::System, |w| w.backdrop);
     let brush = match background(choice, HIGH_CONTRAST.get()) {
         Some(color) => {
             SetDCBrushColor(dc, color);
