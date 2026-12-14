@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { createCanvas, loadImage, ImageData } from '@napi-rs/canvas'
+import { applyFilterLayerToCanvas } from '../../src/effects/filter-layer.ts'
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { parseDocument, encodeDocument } from '../../src/io/file-format.ts'
@@ -99,3 +101,67 @@ assert.deepEqual(imageData(editor.save()), imageData(unmasked))
 editor.free()
 reopened.free()
 console.log('Vector mask changes one byte, reopens in browser format and restores the rendered crop')
+
+{
+  globalThis.ImageData = ImageData
+  const width = 64
+  const height = 32
+  const ctx = createCanvas(width, height).getContext('2d')
+  const rgba = ctx.createImageData(width, height)
+  for (let i = 0; i < width * height; i++) {
+    const c = i & 255
+    const rgb = i < 256 ? [c, c, c] : [c, (i * 71 + (i >> 3)) & 255, (i * 47 + (i >> 6)) & 255]
+    rgba.data.set([...rgb, 255], 4 * i)
+  }
+  const common = {
+    locked: false, visible: true, opacity: 1, blendMode: 'normal', effects: [],
+    transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
+  }
+  const base = { ...common, type: 'raster', id: 'base', name: 'Swatches', width, height, imageChunkId: 'rgb' }
+  const filters = [
+    { kind: 'levels', blackPoint: 17, whitePoint: 235, gamma: 1.45 },
+    { kind: 'curves', points: [[192, 218], [48, 32], [118, 148]] },
+    { kind: 'hue-sat', hue: -85, saturation: 27, lightness: -15 },
+    { kind: 'hue-sat', hue: 360, saturation: -100, lightness: 15 },
+    { kind: 'color-balance', shadows: -45, midtones: 12, highlights: 23 },
+    { kind: 'color-balance', shadows: [-44, 34, 7], midtones: [2, 19, -61], highlights: [0, 2, 83], preserveLuminosity: true },
+  ]
+  const masks = [
+    undefined,
+    { type: 'luminosity-range', min: 65, max: 188, feather: 37 },
+    { type: 'hue-range', centerHue: 353, range: 72, feather: 22 },
+  ]
+  const image = { ...board, width, height, layers: [] }
+  const copy = (list) => {
+    image.layers = [base, ...list]
+    return new Uint8Array(encodeDocument({ ...document, artboards: [image] }, () => rgba))
+  }
+  const pixels = async (file) => {
+    const bitmap = await loadImage(Buffer.from(render(file, 0)))
+    const out = createCanvas(width, height).getContext('2d')
+    out.drawImage(bitmap, 0, 0)
+    return out.getImageData(0, 0, width, height).data
+  }
+  const checkFilters = async (stack) => {
+    const file = copy(stack)
+    ctx.putImageData(rgba, 0, 0)
+    for (const layer of stack) applyFilterLayerToCanvas(ctx, layer, width, height)
+    const expected = ctx.getImageData(0, 0, width, height).data
+    const actual = await pixels(file)
+    const mismatch = actual.findIndex((v, i) => v !== expected[i])
+    assert.equal(mismatch, -1, JSON.stringify([stack, mismatch, actual[mismatch], expected[mismatch]]))
+  }
+  const layer = (filterParams, i) => ({ ...common, type: 'filter', id: 'adj-' + i, name: filterParams.kind, filterParams })
+  await checkFilters([])
+  await checkFilters(filters.map(layer))
+  for (const params of filters) {
+    for (const rangeMask of masks) await checkFilters([{ ...layer(params, 0), rangeMask }])
+  }
+  for (const bad of [
+    { kind: 'levels', blackPoint: 250, whitePoint: 100, gamma: 1 },
+    { kind: 'curves', points: [[100, 10], [100, 30]] },
+    { kind: 'hue-sat', hue: 10, saturation: -40 },
+    { kind: 'color-balance', shadows: [3, 5], midtones: 0, highlights: 0 },
+  ]) assert.throws(() => render(copy([layer(bad, 0)]), 0))
+  console.log('Levels, curves, HSL, color balance and feathered hue and luminance masks match the web CPU path')
+}

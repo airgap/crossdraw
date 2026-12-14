@@ -1,5 +1,6 @@
 //! Read-only proof of one static comic artboard from a browser .crow file. It follows the
 //! browser artboard export for a bounded set of layers. Font metrics and antialiasing can differ.
+mod filters;
 mod ink;
 pub mod pdf;
 mod svg;
@@ -195,6 +196,13 @@ impl Proof<'_> {
             Value::Null => None,
             m => m["visible"].as_bool().ok_or(UNSUPPORTED)?.then_some(m),
         };
+        if layer["type"] == "filter" {
+            if depth != 0 || !layer["mask"].is_null() || !run.is_empty() || clips(layer)? {
+                return Err("Only standalone artboard filters are supported".into());
+            }
+            spend(&mut self.passes, 1)?;
+            return filters::apply(target, layer);
+        }
         let instance = layer["type"] == "symbol-instance";
         let group = instance || layer["type"] == "group";
         if !group && mask.is_none() && run.is_empty() {
