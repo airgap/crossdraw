@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -108,6 +109,24 @@ public class MainActivity extends Activity {
     private Button undo, redo, save, reopen, brush, mode, frames;
     private ToggleButton eraser;
     private File preview;
+    private Layout layout;
+
+    private record Layout(boolean compact, boolean split, boolean stacked, boolean scrollLayers) {
+        static Layout forWindow(Configuration config) {
+            int width = config.screenWidthDp;
+            int height = config.screenHeightDp;
+            float commandWidth = 102 * Math.max(1, config.fontScale);
+            boolean compact = width < 6 * commandWidth || height < 420;
+            boolean stacked = width < 480 && height >= 580;
+            return new Layout(compact, !compact && width < 12 * commandWidth, stacked, stacked || height < 520);
+        }
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        // A resize within Android's resource buckets can cross a toolbar or panel breakpoint.
+        if (!layout.equals(Layout.forWindow(config))) recreate();
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -130,12 +149,9 @@ public class MainActivity extends Activity {
         page.setMotionEventSplittingEnabled(false);
         page.setBackgroundColor(0xff202632);
         page.setFitsSystemWindows(true);
-        int width = getResources().getConfiguration().screenWidthDp;
-        int height = getResources().getConfiguration().screenHeightDp;
-        float commandWidth = 102 * Math.max(1, getResources().getConfiguration().fontScale);
-        boolean compact = width < 6 * commandWidth || height < 420;
+        layout = Layout.forWindow(getResources().getConfiguration());
         LinearLayout toolbar = new LinearLayout(this);
-        if (compact) {
+        if (layout.compact()) {
             HorizontalScrollView commands = new HorizontalScrollView(this);
             commands.setContentDescription(getString(R.string.commands));
             commands.setScrollbarFadingEnabled(false);
@@ -171,7 +187,7 @@ public class MainActivity extends Activity {
         });
         toggleLayers.setId(R.id.layers);
         toggleLayers.setContentDescription(getString(R.string.open_layers));
-        if (!compact && width < 12 * commandWidth) {
+        if (layout.split()) {
             toolbar = new LinearLayout(this);
             page.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
@@ -192,14 +208,14 @@ public class MainActivity extends Activity {
             changed();
         }, this::saveViewport);
         LinearLayout workspace = new LinearLayout(this);
-        boolean stacked = width < 480 && height >= 580;
+        boolean stacked = layout.stacked();
         workspace.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         workspace.setMotionEventSplittingEnabled(false);
         page.addView(workspace, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         workspace.addView(surface, stacked
             ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1)
             : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        layers = new LayerPanel(this, engine, surface, this::changed, toggleLayers, workspace, stacked);
+        layers = new LayerPanel(this, engine, surface, this::changed, toggleLayers, workspace, stacked, layout.scrollLayers());
         setContentView(page);
         if (!fresh) layers.restoreSelection(session.selectedLayer);
         update(engine.modified);

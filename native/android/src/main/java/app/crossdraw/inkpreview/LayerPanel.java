@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.text.InputType;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.view.View;
 import android.view.ViewGroup;
@@ -36,7 +37,7 @@ final class LayerPanel {
     private int index = -1;
 
     LayerPanel(MainActivity activity, InkEngine engine, InkView surface, Runnable changed,
-               Button toggle, LinearLayout workspace, boolean stacked) {
+               Button toggle, LinearLayout workspace, boolean stacked, boolean scrollLayers) {
         this.activity = activity;
         this.engine = engine;
         this.surface = surface;
@@ -103,20 +104,31 @@ final class LayerPanel {
         });
         panel.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         LinearLayout tools = new LinearLayout(activity);
-        panel.addView(tools);
+        LinearLayout order = tools;
+        LinearLayout actions = tools;
+        // Three rows of wrapped labels can leave less than one layer visible.
+        if (scrollLayers) {
+            HorizontalScrollView commands = new HorizontalScrollView(activity);
+            commands.setContentDescription(activity.getString(R.string.layer_commands));
+            commands.setScrollbarFadingEnabled(false);
+            commands.addView(tools);
+            panel.addView(commands);
+        } else {
+            order = new LinearLayout(activity);
+            actions = new LinearLayout(activity);
+            panel.addView(tools);
+            panel.addView(order);
+            panel.addView(actions);
+        }
         addPaint = action(tools, activity.getString(R.string.add_paint));
         style = action(tools, activity.getString(R.string.style));
         effects = action(tools, activity.getString(R.string.effects));
         effects.setId(R.id.effects);
-        LinearLayout order = new LinearLayout(activity);
-        panel.addView(order);
         up = action(order, activity.getString(R.string.up));
         down = action(order, activity.getString(R.string.down));
         more = action(order, activity.getString(R.string.more));
         more.setId(R.id.more);
         more.setContentDescription(activity.getString(R.string.layer_actions));
-        LinearLayout actions = new LinearLayout(activity);
-        panel.addView(actions);
         visibility = action(actions, activity.getString(R.string.hide));
         delete = action(actions, activity.getString(R.string.delete));
         addPaint.setId(R.id.add_paint);
@@ -136,7 +148,10 @@ final class LayerPanel {
         button.setMinHeight(Math.round(48 * row.getResources().getDisplayMetrics().density));
         button.setBackgroundResource(R.drawable.layer_control);
         button.setOnClickListener(this::edit);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        boolean scrolling = row.getParent() instanceof HorizontalScrollView;
+        if (scrolling) button.setSingleLine();
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+            scrolling ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, ViewGroup.LayoutParams.WRAP_CONTENT, scrolling ? 0 : 1);
         int gap = Math.round(row.getResources().getDisplayMetrics().density * 2);
         params.setMargins(gap, gap, gap, gap);
         row.addView(button, params);

@@ -152,6 +152,7 @@
     <string name="defaults">Restablecer</string>
     <string name="conflict">Elige un atajo diferente para cada acción.</string>
     <string name="more">Más</string>
+    <string name="layer_commands">Comandos de capa</string>
     <string name="layer_actions">Acciones de capa</string>
     <string name="rename">Renombrar capa</string>
     <string name="duplicate">Duplicar capa</string>

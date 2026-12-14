@@ -152,6 +152,7 @@
     <string name="defaults">Defaults</string>
     <string name="conflict">Choose a different shortcut for each command.</string>
     <string name="more">More</string>
+    <string name="layer_commands">Layer commands</string>
     <string name="layer_actions">Layer actions</string>
     <string name="rename">Rename layer</string>
     <string name="duplicate">Duplicate layer</string>

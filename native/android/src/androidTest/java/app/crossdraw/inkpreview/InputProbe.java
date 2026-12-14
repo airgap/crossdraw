@@ -36,7 +36,7 @@ public final class InputProbe extends Instrumentation {
     private final Bundle report = new Bundle();
     private Activity activity;
     private volatile Activity latest;
-    private volatile boolean compact;
+    private volatile boolean compact, shortWindow;
     private InkView view;
     private long down;
     private float cx, cy, scale;
@@ -53,9 +53,9 @@ public final class InputProbe extends Instrumentation {
             @Override protected void attachBaseContext(Context context) {
                 if (compact) {
                     Configuration configuration = new Configuration();
-                    configuration.screenWidthDp = 360;
-                    configuration.screenHeightDp = 640;
-                    configuration.fontScale = 1.25f;
+                    configuration.screenWidthDp = shortWindow ? 640 : 360;
+                    configuration.screenHeightDp = shortWindow ? 400 : 640;
+                    configuration.fontScale = shortWindow ? 1.5f : 1.25f;
                     context = context.createConfigurationContext(configuration);
                 }
                 super.attachBaseContext(context);
@@ -151,6 +151,7 @@ public final class InputProbe extends Instrumentation {
                 offPageShape();
                 navigation();
                 viewportRestart();
+                shortWindowLayers();
             }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
@@ -1387,6 +1388,56 @@ public final class InputProbe extends Instrumentation {
             0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0);
     }
 
+    private void shortWindowLayers() throws Throwable {
+        Activity previous = activity;
+        compact = true;
+        shortWindow = true;
+        onUi(previous::recreate);
+        for (int i = 0; i < 80 && latest == previous; i++) SystemClock.sleep(50);
+        check(latest != previous, "Landscape recreation did not run");
+        activity = latest;
+        waitForIdleSync();
+        onUi(() -> {
+            View root = activity.findViewById(android.R.id.content);
+            view = find(root, InkView.class);
+            float density = root.getResources().getDisplayMetrics().density;
+            int w = Math.round(640 * density);
+            int h = Math.round(400 * density);
+            root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, w, h);
+            ListView layers = find(root, ListView.class);
+            check(layers.isShown() && layers.getHeight() >= Math.round(96 * density)
+                && layers.getChildCount() > 0, "Layer commands crowded out the list");
+            android.widget.HorizontalScrollView commands = find((View) layers.getParent(),
+                android.widget.HorizontalScrollView.class);
+            check(commands != null && activity.getString(R.string.layer_commands)
+                .contentEquals(commands.getContentDescription()), "Layer commands unnamed");
+            check(control(commands, R.id.delete).getHeight() >= Math.round(48 * density)
+                && control(commands, R.id.more).requestFocusFromTouch(), "Compact actions unreachable");
+            check(view.getWidth() > 0 && view.getHeight() > 0, "Layer panel covered drawing");
+        });
+        // ViewRootImpl performs Tab navigation only after the Activity dispatch returns.
+        int[] order = {R.id.visibility, R.id.delete, R.id.visibility, R.id.more};
+        for (int i = 0; i < order.length; i++) {
+            int id = order[i];
+            boolean reverse = i >= 2;
+            long now = SystemClock.uptimeMillis();
+            for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                sendKeySync(new KeyEvent(now, now, action, KeyEvent.KEYCODE_TAB, 0,
+                    reverse ? KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON : 0));
+            }
+            waitForIdleSync();
+            onUi(() -> {
+                Button expected = activity.findViewById(id);
+                check(expected.hasFocus(), "Tab skipped " + expected.getText());
+            });
+        }
+        shortWindow = false;
+        compact = false;
+        report.putString("shortWindow", "PASS layer list, actions and canvas at 640 × 400dp and 150% text");
+    }
+
     private void viewportRestart() throws Throwable {
         Activity previous = activity;
         long now = SystemClock.uptimeMillis();
@@ -1508,6 +1559,9 @@ public final class InputProbe extends Instrumentation {
             check(((View) list.getParent()).getVisibility() == View.VISIBLE && list.getHeight() > 0
                 && view.getHeight() > 0 && view.getWidth() > 0, "Lost panel or canvas in compact layout");
             check(find(rebuilt, android.widget.HorizontalScrollView.class) != null, "Compact commands unavailable");
+            check(list.getHeight() >= Math.round(96 * rebuilt.getResources().getDisplayMetrics().density)
+                && find((View) list.getParent(), android.widget.HorizontalScrollView.class) != null,
+                "Layer commands crowded out the stacked list");
             check(view.zoom == stored.zoom && view.centerX == stored.x && view.centerY == stored.y,
                 "Recreation lost pan or zoom");
             check(control(rebuilt, R.id.undo).getHeight() >= Math.round(48 * rebuilt.getResources().getDisplayMetrics().density),
