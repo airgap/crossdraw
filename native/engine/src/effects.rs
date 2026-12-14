@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
-/// Serializes as the web `params` object of a `color-adjust`, `brightness-contrast` or
-/// `exposure` effect. Values use the web document's units, so vibrance is in percent.
+/// Serializes as the web `params` object of a `color-adjust`, `brightness-contrast`,
+/// `exposure`, `shadow-highlight` or `photo-filter` effect. Values use the web document's
+/// units, so vibrance is in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Adjustment {
     Invert,
@@ -32,9 +33,26 @@ pub enum Adjustment {
         offset: f64,
         gamma: f64,
     },
+    /// `shadows` and `highlights`, each -100 to 100.
+    ShadowHighlight {
+        shadows: f64,
+        highlights: f64,
+    },
+    /// `color` is 0xRRGGBB, written as lowercase `#rrggbb`. Density 0 to 100.
+    PhotoFilter {
+        color: u32,
+        density: f64,
+        preserve_luminosity: bool,
+    },
 }
 
-const KINDS: &[&str] = &["color-adjust", "brightness-contrast", "exposure"];
+const KINDS: &[&str] = &[
+    "color-adjust",
+    "brightness-contrast",
+    "exposure",
+    "shadow-highlight",
+    "photo-filter",
+];
 const ADJUST_TYPES: &[&str] = &["invert", "desaturate", "posterize", "threshold", "vibrance"];
 const FIELDS: &[&str] = &[
     "kind",
@@ -48,8 +66,28 @@ const FIELDS: &[&str] = &[
     "exposure",
     "offset",
     "gamma",
+    "shadows",
+    "highlights",
+    "color",
+    "density",
+    "preserveLuminosity",
 ];
 const UNSUPPORTED: &str = "Unsupported color adjustment params";
+const COLOR: &str = "Photo filter colors must be lowercase #rrggbb";
+
+// The web parses with parseInt, which also takes uppercase or partly invalid digits, but
+// only lowercase #rrggbb is written back unchanged by serialization.
+fn hex_color(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6
+        || !digits
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
 
 /// The web `clamp255`: `Math.round` after clamping, which matches `f64::round` for v >= 0.
 fn clamp255(v: f64) -> u8 {
@@ -61,13 +99,15 @@ impl Adjustment {
         match self {
             Self::BrightnessContrast { .. } => "brightness-contrast",
             Self::Exposure { .. } => "exposure",
+            Self::ShadowHighlight { .. } => "shadow-highlight",
+            Self::PhotoFilter { .. } => "photo-filter",
             _ => "color-adjust",
         }
     }
 
     // Documented web ranges from color-adjust.ts. The web silently rounds and clamps
-    // posterize levels and clamps gamma up to 0.01, so a stored value must already be the
-    // one that renders.
+    // posterize levels and clamps gamma up to 0.01 and photo filter density into 0 to 100,
+    // so a stored value must already be the one that renders.
     fn validate(self) -> Result<(), String> {
         let percent = |v: f64| (-100.0..=100.).contains(&v);
         let (valid, message) = match self {
@@ -100,6 +140,17 @@ impl Adjustment {
                     && (-0.5..=0.5).contains(&offset)
                     && (0.01..=10.).contains(&gamma),
                 "Choose exposure from -5 to 5, offset from -0.5 to 0.5 and gamma from 0.01 to 10",
+            ),
+            Self::ShadowHighlight {
+                shadows,
+                highlights,
+            } => (
+                percent(shadows) && percent(highlights),
+                "Choose shadows and highlights from -100 to 100",
+            ),
+            Self::PhotoFilter { color, density, .. } => (
+                color <= 0xff_ffff && (0.0..=100.).contains(&density),
+                "Choose a photo filter color from #000000 to #ffffff and density from 0 to 100",
             ),
         };
         if !valid {
@@ -160,6 +211,37 @@ impl Adjustment {
                     clamp255(v.powf(inv_gamma) * 255.)
                 })
             }
+            Self::ShadowHighlight {
+                shadows,
+                highlights,
+            } => {
+                let (shadows, highlights) = (shadows / 100., highlights / 100.);
+                let lum = luminance / 255.;
+                let shadow_w = (1. - lum * 2.5).max(0.);
+                let highlight_w = (lum * 2.5 - 1.5).max(0.);
+                let lift = shadows * shadow_w * 80. - highlights * highlight_w * 80.;
+                rgb.map(|c| clamp255(f64::from(c) + lift))
+            }
+            Self::PhotoFilter {
+                color,
+                density,
+                preserve_luminosity,
+            } => {
+                let [_, fr, fg, fb] = color.to_be_bytes();
+                let t = (density / 100.).clamp(0., 1.);
+                let mut mixed =
+                    [(r, fr), (g, fg), (b, fb)].map(|(c, f)| c * (1. - t) + f64::from(f) * t);
+                if preserve_luminosity {
+                    let [r, g, b] = mixed;
+                    let mixed_luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    // A black mix cannot be rescaled, so the web leaves it black.
+                    if mixed_luminance > 0. {
+                        let scale = luminance / mixed_luminance;
+                        mixed = mixed.map(|c| c * scale);
+                    }
+                }
+                mixed.map(clamp255)
+            }
         }
     }
 }
@@ -169,8 +251,11 @@ impl Serialize for Adjustment {
         self.validate().map_err(<S::Error as ser::Error>::custom)?;
         let len = match self {
             Self::Invert | Self::Desaturate => 2,
-            Self::Posterize { .. } | Self::Threshold { .. } | Self::BrightnessContrast { .. } => 3,
-            Self::Vibrance { .. } | Self::Exposure { .. } => 4,
+            Self::Posterize { .. }
+            | Self::Threshold { .. }
+            | Self::BrightnessContrast { .. }
+            | Self::ShadowHighlight { .. } => 3,
+            Self::Vibrance { .. } | Self::Exposure { .. } | Self::PhotoFilter { .. } => 4,
         };
         let mut params = serializer.serialize_struct("Params", len)?;
         params.serialize_field("kind", self.kind())?;
@@ -205,6 +290,22 @@ impl Serialize for Adjustment {
                 params.serialize_field("exposure", &exposure)?;
                 params.serialize_field("offset", &offset)?;
                 params.serialize_field("gamma", &gamma)?;
+            }
+            Self::ShadowHighlight {
+                shadows,
+                highlights,
+            } => {
+                params.serialize_field("shadows", &shadows)?;
+                params.serialize_field("highlights", &highlights)?;
+            }
+            Self::PhotoFilter {
+                color,
+                density,
+                preserve_luminosity,
+            } => {
+                params.serialize_field("color", &format!("#{color:06x}"))?;
+                params.serialize_field("density", &density)?;
+                params.serialize_field("preserveLuminosity", &preserve_luminosity)?;
             }
         }
         params.end()
@@ -258,6 +359,11 @@ struct Slots {
     exposure: Option<f64>,
     offset: Option<f64>,
     gamma: Option<f64>,
+    shadows: Option<f64>,
+    highlights: Option<f64>,
+    color: Option<String>,
+    density: Option<f64>,
+    preserve_luminosity: Option<bool>,
 }
 
 impl Slots {
@@ -287,9 +393,20 @@ impl Slots {
                 offset: self.offset.take()?,
                 gamma: self.gamma.take()?,
             },
+            ("shadow-highlight", None) => Adjustment::ShadowHighlight {
+                shadows: self.shadows.take()?,
+                highlights: self.highlights.take()?,
+            },
+            ("photo-filter", None) => Adjustment::PhotoFilter {
+                color: hex_color(&self.color.take()?)?,
+                density: self.density.take()?,
+                preserve_luminosity: self.preserve_luminosity.take()?,
+            },
             _ => return None,
         };
         let leftover = self.levels.is_some()
+            || self.color.is_some()
+            || self.preserve_luminosity.is_some()
             || [
                 self.threshold_value,
                 self.vibrance_amount,
@@ -299,6 +416,9 @@ impl Slots {
                 self.exposure,
                 self.offset,
                 self.gamma,
+                self.shadows,
+                self.highlights,
+                self.density,
             ]
             .iter()
             .any(Option::is_some);
@@ -310,7 +430,7 @@ impl<'de> Visitor<'de> for ParamsVisitor {
     type Value = Adjustment;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("color-adjust, brightness-contrast or exposure effect params")
+        f.write_str("color adjustment effect params")
     }
 
     // Compact recovery drafts store params positionally, so the tags decide the arity.
@@ -326,6 +446,19 @@ impl<'de> Visitor<'de> for ParamsVisitor {
                 offset: element(&mut seq, 2)?,
                 gamma: element(&mut seq, 3)?,
             },
+            "shadow-highlight" => Adjustment::ShadowHighlight {
+                shadows: element(&mut seq, 1)?,
+                highlights: element(&mut seq, 2)?,
+            },
+            "photo-filter" => {
+                let color: String = element(&mut seq, 1)?;
+                Adjustment::PhotoFilter {
+                    color: hex_color(&color)
+                        .ok_or_else(|| <A::Error as de::Error>::custom(COLOR))?,
+                    density: element(&mut seq, 2)?,
+                    preserve_luminosity: element(&mut seq, 3)?,
+                }
+            }
             "color-adjust" => {
                 let adjust_type: String = element(&mut seq, 1)?;
                 match adjust_type.as_str() {
@@ -369,6 +502,13 @@ impl<'de> Visitor<'de> for ParamsVisitor {
                 "exposure" => once(&mut s.exposure, &mut map, "exposure")?,
                 "offset" => once(&mut s.offset, &mut map, "offset")?,
                 "gamma" => once(&mut s.gamma, &mut map, "gamma")?,
+                "shadows" => once(&mut s.shadows, &mut map, "shadows")?,
+                "highlights" => once(&mut s.highlights, &mut map, "highlights")?,
+                "color" => once(&mut s.color, &mut map, "color")?,
+                "density" => once(&mut s.density, &mut map, "density")?,
+                "preserveLuminosity" => {
+                    once(&mut s.preserve_luminosity, &mut map, "preserveLuminosity")?
+                }
                 other => return Err(de::Error::unknown_field(other, FIELDS)),
             }
         }
@@ -519,6 +659,21 @@ mod tests {
         }
     }
 
+    fn shadow_highlight(shadows: f64, highlights: f64) -> Adjustment {
+        Adjustment::ShadowHighlight {
+            shadows,
+            highlights,
+        }
+    }
+
+    fn photo_filter(color: u32, density: f64, preserve_luminosity: bool) -> Adjustment {
+        Adjustment::PhotoFilter {
+            color,
+            density,
+            preserve_luminosity,
+        }
+    }
+
     #[test]
     fn json_uses_the_web_effect_shape() {
         let effect = Effect::new(Adjustment::Posterize { levels: 4 }).unwrap();
@@ -548,6 +703,26 @@ mod tests {
                 "params": {"kind": "exposure", "exposure": 1.5, "offset": -0.25, "gamma": 2.2}})
         );
         assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
+
+        let effect = Effect::new(shadow_highlight(35., -12.5)).unwrap();
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(
+            value,
+            json!({"id": effect.id, "type": "shadow-highlight", "enabled": true, "opacity": 1,
+                "params": {"kind": "shadow-highlight", "shadows": 35.0, "highlights": -12.5}})
+        );
+        assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
+
+        // Leading zeros stay, so the web parses the same three channels back.
+        let effect = Effect::new(photo_filter(0x00a5f0, 25., true)).unwrap();
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(
+            value,
+            json!({"id": effect.id, "type": "photo-filter", "enabled": true, "opacity": 1,
+                "params": {"kind": "photo-filter", "color": "#00a5f0", "density": 25.0,
+                    "preserveLuminosity": true}})
+        );
+        assert!(serde_json::from_value::<Effect>(value).unwrap() == effect);
     }
 
     #[test]
@@ -566,6 +741,15 @@ mod tests {
             json!({"kind": "exposure", "exposure": 0, "offset": 0, "gamma": 1}),
             json!({"kind": "exposure", "exposure": -5, "offset": 0.5, "gamma": 0.01}),
             json!({"gamma": 10, "offset": -0.5, "exposure": 5, "kind": "exposure"}),
+            json!({"kind": "shadow-highlight", "shadows": 0, "highlights": 0}),
+            json!({"kind": "shadow-highlight", "shadows": -100, "highlights": 100}),
+            json!({"highlights": -100, "shadows": 100, "kind": "shadow-highlight"}),
+            json!({"kind": "photo-filter", "color": "#000000", "density": 0,
+                "preserveLuminosity": false}),
+            json!({"kind": "photo-filter", "color": "#ffffff", "density": 100,
+                "preserveLuminosity": true}),
+            json!({"preserveLuminosity": true, "density": 33.3, "color": "#ec8a00",
+                "kind": "photo-filter"}),
         ] {
             let web = json!({"id": ID, "type": params["kind"], "enabled": false, "opacity": 1,
                 "params": params});
@@ -702,6 +886,113 @@ mod tests {
     }
 
     #[test]
+    fn json_rejects_shadow_highlight_it_cannot_reproduce() {
+        let valid = json!({"id": ID, "type": "shadow-highlight", "enabled": true, "opacity": 1,
+            "params": {"kind": "shadow-highlight", "shadows": 25, "highlights": -25}});
+        assert!(serde_json::from_value::<Effect>(valid.clone()).is_ok());
+        let edits: &[fn(&mut Value)] = &[
+            |v| v["params"]["shadows"] = json!(100.01),
+            |v| v["params"]["shadows"] = json!(-101),
+            |v| v["params"]["highlights"] = json!(150),
+            |v| v["params"]["highlights"] = json!(-100.5),
+            |v| v["params"]["shadows"] = Value::Null,
+            |v| v["params"]["highlights"] = json!("0"),
+            |v| v["params"]["shadows"] = json!(true),
+            |v| {
+                v["params"].as_object_mut().unwrap().remove("shadows");
+            },
+            |v| {
+                v["params"].as_object_mut().unwrap().remove("highlights");
+            },
+            |v| v["params"]["adjustType"] = json!("shadow-highlight"),
+            |v| v["params"]["exposure"] = json!(0),
+            |v| v["params"]["density"] = json!(0),
+            |v| v["params"]["color"] = json!("#000000"),
+            |v| v["params"]["preserveLuminosity"] = json!(false),
+            |v| v["params"]["midtones"] = json!(0),
+            |v| v["params"]["kind"] = json!("photo-filter"),
+            |v| v["params"]["kind"] = json!("shadowHighlight"),
+            |v| v["type"] = json!("exposure"),
+            |v| v["opacity"] = json!(0.5),
+            |v| v["id"] = json!("shadow-highlight-1"),
+            |v| v["name"] = json!("Shadow/Highlight"),
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut value = valid.clone();
+            edit(&mut value);
+            assert!(serde_json::from_value::<Effect>(value).is_err(), "edit {i}");
+        }
+        let duplicate = format!(
+            r#"{{"id":"{}","type":"shadow-highlight","enabled":true,"opacity":1,"params":{{"kind":"shadow-highlight","shadows":1,"highlights":0,"shadows":1}}}}"#,
+            ID
+        );
+        assert!(serde_json::from_str::<Effect>(&duplicate).is_err());
+    }
+
+    #[test]
+    fn json_rejects_photo_filter_it_cannot_reproduce() {
+        let valid = json!({"id": ID, "type": "photo-filter", "enabled": true, "opacity": 1,
+            "params": {"kind": "photo-filter", "color": "#ec8a00", "density": 25,
+                "preserveLuminosity": true}});
+        assert!(serde_json::from_value::<Effect>(valid.clone()).is_ok());
+        let edits: &[fn(&mut Value)] = &[
+            // Each of these colors is read by parseInt but would be rewritten on save.
+            |v| v["params"]["color"] = json!("#EC8A00"),
+            |v| v["params"]["color"] = json!("ec8a00"),
+            |v| v["params"]["color"] = json!("#ec8a0"),
+            |v| v["params"]["color"] = json!("#ec8a000"),
+            |v| v["params"]["color"] = json!("#ec8a00ff"),
+            |v| v["params"]["color"] = json!("#fff"),
+            |v| v["params"]["color"] = json!("#ec8g00"),
+            |v| v["params"]["color"] = json!("#+c8a00"),
+            |v| v["params"]["color"] = json!(" #ec8a00"),
+            |v| v["params"]["color"] = json!("##ec8a0"),
+            |v| v["params"]["color"] = json!(""),
+            |v| v["params"]["color"] = json!(0xec8a00),
+            |v| v["params"]["color"] = Value::Null,
+            |v| v["params"]["density"] = json!(100.5),
+            |v| v["params"]["density"] = json!(-0.01),
+            |v| v["params"]["density"] = json!("25"),
+            |v| v["params"]["density"] = Value::Null,
+            |v| v["params"]["preserveLuminosity"] = json!(1),
+            |v| v["params"]["preserveLuminosity"] = json!("true"),
+            |v| v["params"]["preserveLuminosity"] = Value::Null,
+            |v| {
+                v["params"].as_object_mut().unwrap().remove("color");
+            },
+            |v| {
+                v["params"].as_object_mut().unwrap().remove("density");
+            },
+            |v| {
+                v["params"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("preserveLuminosity");
+            },
+            |v| v["params"]["adjustType"] = json!("photo-filter"),
+            |v| v["params"]["shadows"] = json!(0),
+            |v| v["params"]["gamma"] = json!(1),
+            |v| v["params"]["levels"] = json!(4),
+            |v| v["params"]["opacity"] = json!(1),
+            |v| v["params"]["kind"] = json!("shadow-highlight"),
+            |v| v["params"]["kind"] = json!("color-adjust"),
+            |v| v["type"] = json!("color-overlay"),
+            |v| v["opacity"] = json!(0.25),
+            |v| v["enabled"] = json!(1),
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut value = valid.clone();
+            edit(&mut value);
+            assert!(serde_json::from_value::<Effect>(value).is_err(), "edit {i}");
+        }
+        let duplicate = format!(
+            r##"{{"id":"{}","type":"photo-filter","enabled":true,"opacity":1,"params":{{"kind":"photo-filter","color":"#ec8a00","color":"#ec8a00","density":25,"preserveLuminosity":true}}}}"##,
+            ID
+        );
+        assert!(serde_json::from_str::<Effect>(&duplicate).is_err());
+    }
+
+    #[test]
     fn invalid_adjustments_fail_loudly() {
         for adjustment in [
             Adjustment::Posterize { levels: 1 },
@@ -729,6 +1020,18 @@ mod tests {
             exposure(0., 0., 10.001),
             exposure(5.001, 0., 1.),
             exposure(0., -0.501, 1.),
+            shadow_highlight(f64::NAN, 0.),
+            shadow_highlight(0., f64::NAN),
+            shadow_highlight(f64::INFINITY, 0.),
+            shadow_highlight(0., f64::NEG_INFINITY),
+            shadow_highlight(100.001, 0.),
+            shadow_highlight(0., -100.001),
+            photo_filter(0x100_0000, 50., false),
+            photo_filter(u32::MAX, 50., true),
+            photo_filter(0xffffff, f64::NAN, false),
+            photo_filter(0xffffff, f64::INFINITY, false),
+            photo_filter(0xffffff, -f64::MIN_POSITIVE, false),
+            photo_filter(0xffffff, 100.001, true),
         ] {
             assert!(Effect::new(adjustment).is_err(), "{adjustment:?}");
         }
@@ -737,6 +1040,11 @@ mod tests {
             vibrance(100., 100.),
             exposure(-5., -0.5, 0.01),
             exposure(5., 0.5, 10.),
+            shadow_highlight(-100., -100.),
+            shadow_highlight(100., 100.),
+            photo_filter(0, 0., false),
+            photo_filter(0xffffff, 100., true),
+            photo_filter(0x123456, -0., false),
         ] {
             assert!(Effect::new(adjustment).is_ok(), "{adjustment:?}");
         }
@@ -744,7 +1052,13 @@ mod tests {
         effect.adjustment = Adjustment::Posterize { levels: 1 };
         assert!(serde_json::to_value(&effect).is_err());
         assert!(rmp_serde::to_vec(&effect).is_err());
-        for bad in [vibrance(0., 200.), exposure(0., 0., 0.)] {
+        for bad in [
+            vibrance(0., 200.),
+            exposure(0., 0., 0.),
+            shadow_highlight(0., f64::NAN),
+            photo_filter(0x100_0000, 50., false),
+            photo_filter(0, 101., false),
+        ] {
             effect.adjustment = bad;
             assert!(serde_json::to_value(&effect).is_err());
             assert!(rmp_serde::to_vec(&effect).is_err());
@@ -764,6 +1078,8 @@ mod tests {
             },
             vibrance(-37.5, 12.25),
             exposure(-2.5, 0.125, 0.45),
+            shadow_highlight(-12.5, 87.5),
+            photo_filter(0x0a0b0c, 62.5, true),
         ]
         .into_iter()
         .map(|a| Effect::new(a).unwrap())
@@ -781,6 +1097,11 @@ mod tests {
             .ends_with(&rmp_serde::to_vec(&("color-adjust", "vibrance", -37.5, 12.25)).unwrap()));
         let exposed = rmp_serde::to_vec(&effects[6]).unwrap();
         assert!(exposed.ends_with(&rmp_serde::to_vec(&("exposure", -2.5, 0.125, 0.45)).unwrap()));
+        let lifted = rmp_serde::to_vec(&effects[7]).unwrap();
+        assert!(lifted.ends_with(&rmp_serde::to_vec(&("shadow-highlight", -12.5, 87.5)).unwrap()));
+        let filtered = rmp_serde::to_vec(&effects[8]).unwrap();
+        assert!(filtered
+            .ends_with(&rmp_serde::to_vec(&("photo-filter", "#0a0b0c", 62.5, true)).unwrap()));
 
         let id = effects[0].id.as_str();
         let decode = |bytes: Vec<u8>| rmp_serde::from_slice::<Effect>(&bytes);
@@ -814,6 +1135,47 @@ mod tests {
         let integral = (id, "exposure", true, 1, ("exposure", 1, 0, 2));
         let effect = decode(rmp_serde::to_vec(&integral).unwrap()).unwrap();
         assert!(effect.adjustment == exposure(1., 0., 2.));
+        let integral = (
+            id,
+            "shadow-highlight",
+            true,
+            1,
+            ("shadow-highlight", -10, 20),
+        );
+        let effect = decode(rmp_serde::to_vec(&integral).unwrap()).unwrap();
+        assert!(effect.adjustment == shadow_highlight(-10., 20.));
+        let integral = (
+            id,
+            "photo-filter",
+            false,
+            1,
+            ("photo-filter", "#ff8000", 50, false),
+        );
+        let effect = decode(rmp_serde::to_vec(&integral).unwrap()).unwrap();
+        assert!(!effect.enabled && effect.adjustment == photo_filter(0xff8000, 50., false));
+        fn wrap<P: serde::Serialize>(id: &str, kind: &str, params: P) -> Vec<u8> {
+            rmp_serde::to_vec(&(id, kind, true, 1, params)).unwrap()
+        }
+        let (sh, pf) = ("shadow-highlight", "photo-filter");
+        for bad in [
+            wrap(id, sh, (sh, 1)),
+            wrap(id, sh, (sh, 1, 0, 0)),
+            wrap(id, sh, (sh, 101, 0)),
+            wrap(id, sh, (sh, 0, -100.5)),
+            wrap(id, sh, (sh, "0", 0)),
+            wrap(id, sh, (pf, "#ff8000", 50, true)),
+            wrap(id, pf, (pf, "#ff8000", 50)),
+            wrap(id, pf, (pf, "#ff8000", 50, true, 1)),
+            wrap(id, pf, (pf, "#FF8000", 50, true)),
+            wrap(id, pf, (pf, "#ff800", 50, true)),
+            wrap(id, pf, (pf, 0xff8000, 50, true)),
+            wrap(id, pf, (pf, "#ff8000", 50, 1)),
+            wrap(id, pf, (pf, "#ff8000", 150, true)),
+            wrap(id, pf, (pf, "#ff8000", -1, true)),
+            wrap(id, pf, (sh, 0, 0)),
+        ] {
+            assert!(decode(bad.clone()).is_err(), "{bad:02x?}");
+        }
         for bad in [
             rmp_serde::to_vec(&(id, "color-adjust", true, 1, ("color-adjust", "invert", 4))),
             rmp_serde::to_vec(&(id, "color-adjust", true, 1, ("color-adjust", "posterize"))),
@@ -960,6 +1322,82 @@ mod tests {
     }
 
     #[test]
+    fn shadow_highlight_math_matches_color_adjust_ts() {
+        // Black has full shadow weight, so the lift is the whole 80.
+        assert_eq!(apply(shadow_highlight(100., 0.), 0x000000), 0x505050);
+        assert_eq!(apply(shadow_highlight(-100., 0.), 0x000000), 0x000000);
+        assert_eq!(apply(shadow_highlight(50., 50.), 0x000000), 0x282828);
+        // White has full highlight weight and no shadow weight.
+        assert_eq!(apply(shadow_highlight(0., 100.), 0xffffff), 0xafafaf);
+        assert_eq!(apply(shadow_highlight(0., -100.), 0xffffff), 0xffffff);
+        assert_eq!(apply(shadow_highlight(50., 50.), 0xffffff), 0xd7d7d7);
+        assert_eq!(apply(shadow_highlight(100., 100.), 0x404040), 0x5e5e5e);
+        assert_eq!(apply(shadow_highlight(-100., -100.), 0x404040), 0x222222);
+        assert_eq!(apply(shadow_highlight(100., 100.), 0xc0c0c0), 0xa1a1a1);
+        assert_eq!(apply(shadow_highlight(-100., -100.), 0xc0c0c0), 0xdfdfdf);
+        // One lift from BT.709 luminance moves every channel, clamping red at 255.
+        assert_eq!(apply(shadow_highlight(100., 0.), 0xff0000), 0xff2525);
+        for r in (0..=255u32).step_by(15) {
+            for g in (0..=255u32).step_by(15) {
+                for b in (0..=255u32).step_by(15) {
+                    let rgb = r << 16 | g << 8 | b;
+                    assert_eq!(apply(shadow_highlight(0., 0.), rgb), rgb);
+                }
+            }
+        }
+        // Luminance 0.4 to 0.6 is midtone, where neither weight applies.
+        for c in 102..=153u32 {
+            let grey = c * 0x010101;
+            assert_eq!(apply(shadow_highlight(100., -100.), grey), grey);
+            assert_eq!(apply(shadow_highlight(-100., 100.), grey), grey);
+        }
+    }
+
+    #[test]
+    fn photo_filter_math_matches_color_adjust_ts() {
+        let orange = 0xff8800;
+        assert_eq!(apply(photo_filter(orange, 50., false), 0x000000), 0x804400);
+        assert_eq!(apply(photo_filter(orange, 100., false), 0x123456), orange);
+        assert_eq!(
+            apply(photo_filter(0x3366cc, 25., false), 0xffffff),
+            0xccd9f2
+        );
+        // 127.5 rounds up, as Math.round does.
+        assert_eq!(
+            apply(photo_filter(0xff0000, 50., false), 0x000000),
+            0x800000
+        );
+        assert_eq!(apply(photo_filter(orange, 50., true), 0x808080), 0xaf793b);
+        assert_eq!(
+            apply(photo_filter(0x0000ff, 100., true), 0x101010),
+            0x0000de
+        );
+        assert_eq!(
+            apply(photo_filter(0xff0000, 100., true), 0x808080),
+            0xff0000
+        );
+        // Preserving the luminosity of black scales every mix to black.
+        assert_eq!(apply(photo_filter(orange, 50., true), 0x000000), 0x000000);
+        // A black mix has zero luminance and is left unscaled.
+        assert_eq!(
+            apply(photo_filter(0x000000, 100., true), 0xffffff),
+            0x000000
+        );
+        for r in (0..=255u32).step_by(15) {
+            for g in (0..=255u32).step_by(15) {
+                for b in (0..=255u32).step_by(15) {
+                    let rgb = r << 16 | g << 8 | b;
+                    for preserve in [false, true] {
+                        assert_eq!(apply(photo_filter(orange, 0., preserve), rgb), rgb);
+                        assert_eq!(apply(photo_filter(rgb, 50., preserve), rgb), rgb);
+                    }
+                    assert_eq!(apply(photo_filter(rgb, 100., false), 0x7f7f7f), rgb);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn layers_keep_alpha_and_round_trip_through_crow() {
         let mut d = crate::Drawing::new(3, 1).unwrap();
         let raster = vec![200, 100, 100, 180, 200, 100, 100, 255, 12, 34, 56, 0];
@@ -985,5 +1423,67 @@ mod tests {
         assert_eq!(d.layer_pixels(i), vibrant);
         d.clear_adjustments(i).unwrap();
         assert_eq!(d.layer_pixels(i), before);
+    }
+
+    #[test]
+    fn shadow_highlight_and_photo_filter_undo_redo_and_reopen_independently() {
+        let mut d = crate::Drawing::new(2, 1).unwrap();
+        let i = d
+            .add_raster("Photo".into(), vec![0x40, 0x40, 0x40, 200, 0xff, 0, 0, 255])
+            .unwrap();
+        let other = d
+            .add_raster("Other".into(), vec![1, 2, 3, 255, 4, 5, 6, 128])
+            .unwrap();
+        let before = d.layer_pixels(i);
+        let untouched = d.layer_pixels(other);
+
+        d.add_adjustment(i, shadow_highlight(100., 0.)).unwrap();
+        let lifted = d.layer_pixels(i);
+        assert_eq!(lifted, [94, 94, 94, 200, 255, 37, 37, 255]);
+        d.add_adjustment(i, photo_filter(0xff8800, 50., false))
+            .unwrap();
+        let filtered = d.layer_pixels(i);
+        // 174.5, 86.5 and 18.5 round up, as Math.round does.
+        assert_eq!(filtered, [175, 115, 47, 200, 255, 87, 19, 255]);
+        let stack = d.strokes[i].effects.clone();
+        assert!(stack[0].adjustment == shadow_highlight(100., 0.));
+        assert!(stack[1].adjustment == photo_filter(0xff8800, 50., false));
+        assert_eq!(d.adjustment_count(other), 0);
+        assert_eq!(d.layer_pixels(other), untouched);
+
+        let saved = crate::Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(saved.matches_project(&d));
+        assert!(saved.strokes[i].effects == stack);
+        assert_eq!(saved.layer_pixels(i), filtered);
+        assert_eq!(saved.layer_pixels(other), untouched);
+
+        // Each adjustment is its own history step, and redo restores the same effect IDs.
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), lifted);
+        assert!(d.strokes[i].effects[..] == stack[..1]);
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), before);
+        assert!(d.strokes[i].effects.is_empty());
+        assert!(d.redo());
+        assert_eq!(d.layer_pixels(i), lifted);
+        assert!(d.redo());
+        assert_eq!(d.layer_pixels(i), filtered);
+        assert!(d.strokes[i].effects == stack);
+        assert!(d.matches_project(&saved));
+
+        // A new edit after undo replaces the photo filter and drops its redo.
+        assert!(d.undo());
+        d.add_adjustment(i, photo_filter(0x0000ff, 50., true))
+            .unwrap();
+        assert!(!d.redo());
+        assert_eq!(d.layer_pixels(i), [79, 79, 255, 200, 209, 30, 239, 255]);
+        assert!(d.strokes[i].effects[..1] == stack[..1]);
+        assert!(d.strokes[i].effects[1].id != stack[1].id);
+        assert_eq!(d.layer_pixels(other), untouched);
+        let reopened = crate::Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(reopened.matches_project(&d));
+        assert!(!reopened.matches_project(&saved));
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(i), lifted);
     }
 }
