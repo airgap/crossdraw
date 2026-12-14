@@ -12,12 +12,18 @@ final class InkEngine implements AutoCloseable {
     static native byte[] editLettering(byte[] source, String board, String layer, String text) throws IOException;
 
     static native String[] maskLayers(byte[] source) throws IOException;
-    private static native void openMask(Mask owner, byte[] source, String board, String layer) throws IOException;
+    static native String[] visibilityLayers(byte[] source) throws IOException;
+    private static native void openLayer(LayerEdit owner, byte[] source, int index) throws IOException;
+    private static native void openMask(LayerEdit owner, byte[] source, String board, String layer) throws IOException;
 
-    static final class Mask implements AutoCloseable {
+    static final class LayerEdit implements AutoCloseable {
         private long handle;
 
-        Mask(byte[] source, String board, String layer) throws IOException {
+        LayerEdit(byte[] source, int index) throws IOException {
+            openLayer(this, source, index);
+        }
+
+        LayerEdit(byte[] source, String board, String layer) throws IOException {
             openMask(this, source, board, layer);
         }
 
@@ -25,9 +31,11 @@ final class InkEngine implements AutoCloseable {
         native boolean modified();
         native boolean canUndo();
         native boolean canRedo();
-        native void undo();
-        native void redo();
-        native void setEnabled(boolean enabled);
+        native void select(int row) throws IOException;
+        native int step(boolean redo);
+        native void setEnabled(boolean enabled) throws IOException;
+        native double opacity();
+        native void setOpacity(double opacity) throws IOException;
         native byte[] save() throws IOException;
         private native void release();
 

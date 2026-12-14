@@ -1,6 +1,7 @@
 use crossdraw_engine::{
-    list_mask_layers, list_text_layers, Adjustment, Blend, Drawing, FloodOptions, Lettering,
-    MaskCopy, PaintOptions, Recovery, SelectionTransform,
+    list_mask_layers, list_text_layers, list_visibility_layers, Adjustment, Blend, Drawing,
+    FloodOptions, LayerVisibility, Lettering, MaskCopy, PaintOptions, Recovery, SelectionTransform,
+    VisibilityLayerInfo,
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
 use jni::sys::{
@@ -1363,6 +1364,64 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_maskLayers(
     report(&env, mask_layers(&env, source))
 }
 
+enum LayerEdit {
+    Mask(MaskCopy),
+    Layer(LayerVisibility, Vec<VisibilityLayerInfo>, usize),
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_visibilityLayers(
+    env: JNIEnv,
+    _owner: JClass,
+    source: jbyteArray,
+) -> jobjectArray {
+    let collect = || -> Result<jobjectArray> {
+        let layers = list_visibility_layers(&env.convert_byte_array(source)?)?;
+        layer_fields(
+            &env,
+            layers.iter().map(|layer| {
+                [
+                    if layer.kind == "group" {
+                        "group"
+                    } else {
+                        "layer"
+                    },
+                    if layer.path.len() > 1 {
+                        "nested"
+                    } else {
+                        "top"
+                    },
+                    layer.board_name.as_str(),
+                    layer.name.as_str(),
+                    if layer.visible { "true" } else { "false" },
+                ]
+            }),
+        )
+    };
+    report(&env, collect())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openLayer(
+    env: JNIEnv,
+    _owner: JClass,
+    target: JObject,
+    source: jbyteArray,
+    index: jint,
+) {
+    let open = || -> Result<()> {
+        let doc = LayerVisibility::open(&env.convert_byte_array(source)?)?;
+        // Resolve the chooser position against the same immutable bytes. Names can repeat.
+        let layers = doc.layers();
+        let index = usize::try_from(index)?;
+        if index >= layers.len() {
+            return Err("No such layer".into());
+        }
+        Ok(env.set_rust_field(target, "handle", LayerEdit::Layer(doc, layers, index))?)
+    };
+    report(&env, open());
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openMask<'a>(
     env: JNIEnv<'a>,
@@ -1377,107 +1436,208 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openMask<'a>(
         let board = String::from(env.get_string(board)?);
         let layer = String::from(env.get_string(layer)?);
         let mask = MaskCopy::open(&source, &board, &layer)?;
-        Ok(env.set_rust_field(target, "handle", mask)?)
+        Ok(env.set_rust_field(target, "handle", LayerEdit::Mask(mask))?)
     };
     report(&env, open());
 }
 
-fn with_mask<T: Default>(
+fn with_layer_edit<T: Default>(
     env: &JNIEnv,
     owner: JObject,
-    operation: impl FnOnce(&mut MaskCopy) -> Result<T>,
+    operation: impl FnOnce(&mut LayerEdit) -> Result<T>,
 ) -> T {
-    let result = match env.get_rust_field::<_, _, MaskCopy>(owner, "handle") {
-        Ok(mut mask) => operation(&mut mask),
+    let result = match env.get_rust_field::<_, _, LayerEdit>(owner, "handle") {
+        Ok(mut edit) => operation(&mut edit),
         Err(error) => Err(error.into()),
     };
     report(env, result)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_enabled(
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_enabled(
     env: JNIEnv,
     owner: JObject,
 ) -> jboolean {
-    with_mask(&env, owner, |mask| Ok(mask.enabled().into()))
-}
-
-#[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_modified(
-    env: JNIEnv,
-    owner: JObject,
-) -> jboolean {
-    with_mask(&env, owner, |mask| Ok(mask.is_modified().into()))
-}
-
-#[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_canUndo(
-    env: JNIEnv,
-    owner: JObject,
-) -> jboolean {
-    with_mask(&env, owner, |mask| Ok(mask.can_undo().into()))
-}
-
-#[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_canRedo(
-    env: JNIEnv,
-    owner: JObject,
-) -> jboolean {
-    with_mask(&env, owner, |mask| Ok(mask.can_redo().into()))
-}
-
-#[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_undo(
-    env: JNIEnv,
-    owner: JObject,
-) {
-    with_mask(&env, owner, |mask| {
-        mask.undo();
-        Ok(())
-    });
-}
-
-#[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_redo(
-    env: JNIEnv,
-    owner: JObject,
-) {
-    with_mask(&env, owner, |mask| {
-        mask.redo();
-        Ok(())
-    });
-}
-
-#[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_setEnabled(
-    env: JNIEnv,
-    owner: JObject,
-    enabled: jboolean,
-) {
-    with_mask(&env, owner, |mask| {
-        mask.set_enabled(enabled != 0);
-        Ok(())
-    });
-}
-
-#[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_save(
-    env: JNIEnv,
-    owner: JObject,
-) -> jbyteArray {
-    with_mask(&env, owner, |mask| {
-        Ok(env.byte_array_from_slice(&mask.save()?)?)
+    with_layer_edit(&env, owner, |edit| {
+        Ok(match edit {
+            LayerEdit::Mask(mask) => mask.enabled(),
+            LayerEdit::Layer(doc, layers, index) => {
+                let target = &layers[*index];
+                doc.visible(&target.board_id, &target.path)?
+            }
+        }
+        .into())
     })
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024Mask_release(
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_modified(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_layer_edit(&env, owner, |edit| {
+        Ok(match edit {
+            LayerEdit::Mask(mask) => mask.is_modified(),
+            LayerEdit::Layer(doc, _, _) => doc.is_modified(),
+        }
+        .into())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_canUndo(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_layer_edit(&env, owner, |edit| {
+        Ok(match edit {
+            LayerEdit::Mask(mask) => mask.can_undo(),
+            LayerEdit::Layer(doc, _, _) => doc.can_undo(),
+        }
+        .into())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_canRedo(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_layer_edit(&env, owner, |edit| {
+        Ok(match edit {
+            LayerEdit::Mask(mask) => mask.can_redo(),
+            LayerEdit::Layer(doc, _, _) => doc.can_redo(),
+        }
+        .into())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_select(
+    env: JNIEnv,
+    owner: JObject,
+    row: jint,
+) {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(_, layers, index) = edit else {
+            return Err("Choose a layer first".into());
+        };
+        let row = usize::try_from(row)?;
+        if row >= layers.len() {
+            return Err("No such layer".into());
+        }
+        *index = row;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_step(
+    env: JNIEnv,
+    owner: JObject,
+    forward: jboolean,
+) -> jint {
+    with_layer_edit(&env, owner, |edit| {
+        let redo = forward != 0;
+        match edit {
+            LayerEdit::Mask(mask) => {
+                if redo {
+                    mask.redo();
+                } else {
+                    mask.undo();
+                }
+                Ok(-1)
+            }
+            LayerEdit::Layer(doc, layers, index) => {
+                if let Some(target) = doc.history_target(redo) {
+                    *index = layers
+                        .iter()
+                        .position(|layer| {
+                            layer.board_id == target.board_id && layer.path == target.path
+                        })
+                        .ok_or("Missing history target")?;
+                    if redo {
+                        doc.redo();
+                    } else {
+                        doc.undo();
+                    }
+                }
+                Ok(jint::try_from(*index)?)
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_setEnabled(
+    env: JNIEnv,
+    owner: JObject,
+    enabled: jboolean,
+) {
+    with_layer_edit(&env, owner, |edit| {
+        match edit {
+            LayerEdit::Mask(mask) => mask.set_enabled(enabled != 0),
+            LayerEdit::Layer(doc, layers, index) => {
+                let target = &layers[*index];
+                doc.set_visible(&target.board_id, &target.path, enabled != 0)?
+            }
+        };
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_opacity(
+    env: JNIEnv,
+    owner: JObject,
+) -> f64 {
+    with_layer_edit(&env, owner, |edit| match edit {
+        LayerEdit::Mask(_) => Err("Mask has no layer opacity".into()),
+        LayerEdit::Layer(doc, layers, index) => {
+            let target = &layers[*index];
+            Ok(doc.opacity(&target.board_id, &target.path)?.unwrap_or(-1.))
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_setOpacity(
+    env: JNIEnv,
+    owner: JObject,
+    opacity: f64,
+) {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(doc, layers, index) = edit else {
+            return Err("Mask has no layer opacity".into());
+        };
+        let target = &layers[*index];
+        doc.set_opacity(&target.board_id, &target.path, opacity)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_save(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_layer_edit(&env, owner, |edit| {
+        let bytes = match edit {
+            LayerEdit::Mask(mask) => mask.save()?,
+            LayerEdit::Layer(doc, _, _) => doc.save()?,
+        };
+        Ok(env.byte_array_from_slice(&bytes)?)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_release(
     env: JNIEnv,
     owner: JObject,
 ) {
     report(
         &env,
-        env.take_rust_field::<_, _, MaskCopy>(owner, "handle")
+        env.take_rust_field::<_, _, LayerEdit>(owner, "handle")
             .map(drop)
             .map_err(Into::into),
     );

@@ -319,8 +319,8 @@ public class MainActivity extends Activity {
 
     private void toolDialog() {
         if (surface.hasInput() || session.request != 0) return;
-        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
-            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
+        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
         ArrayList<String> options = new ArrayList<>(java.util.Arrays.asList(tools));
         int lassoChoice = engine.paintLayer >= 0 && engine.layerVisible(engine.paintLayer) ? options.size() : -1;
         if (lassoChoice >= 0) options.add(getString(R.string.lasso));
@@ -357,10 +357,16 @@ public class MainActivity extends Activity {
                 shapeDialog();
                 return;
             }
-            if (choice == tools.length - 6 || choice == tools.length - 5) {
+            if (choice >= tools.length - 7 && choice <= tools.length - 5) {
+                LetteringActivity.Kind kind = switch (tools.length - choice) {
+                    case 7 -> LetteringActivity.Kind.LETTERING;
+                    case 6 -> LetteringActivity.Kind.MASK;
+                    case 5 -> LetteringActivity.Kind.LAYER;
+                    default -> throw new IllegalArgumentException("Unknown copy editor");
+                };
                 startActivity(new Intent(this, LetteringActivity.class)
                     .putExtra(LetteringActivity.EXTRA_KEYS, historyKeys())
-                    .putExtra(LetteringActivity.EXTRA_MASK, choice == tools.length - 5));
+                    .putExtra(LetteringActivity.EXTRA_KIND, kind.name()));
                 return;
             }
             if ((choice == 1 || choice == tools.length - 4) && !engine.activeCel().isEmpty()) {

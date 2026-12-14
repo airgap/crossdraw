@@ -7,32 +7,32 @@ final class MaskProbe {
     static void run(byte[] original) throws IOException {
         String[] fields = {"cover", "panel", "Cover", "Panel", "true", "page", "ink", "Page", "Ink", "false"};
         check(Arrays.equals(fields, InkEngine.maskLayers(original)), "Wrong mask listing");
-        try (InkEngine.Mask group = new InkEngine.Mask(original, "cover", "panel")) {
+        try (InkEngine.LayerEdit group = new InkEngine.LayerEdit(original, "cover", "panel")) {
             check(group.enabled() && !group.modified() && !group.canUndo() && !group.canRedo(), "Wrong group state");
             group.setEnabled(true);
             check(!group.canUndo() && Arrays.equals(group.save(), original), "No-op created history");
             group.setEnabled(false);
             check(group.canUndo() && !group.enabled() && group.modified(), "Group edit missing");
             byte[] edited = group.save();
-            group.undo();
+            group.step(false);
             check(group.enabled() && group.canRedo() && !group.canUndo() && !group.modified(), "Group Undo failed");
-            group.redo();
+            group.step(true);
             check(!group.enabled() && Arrays.equals(group.save(), edited), "Group Redo failed");
-            group.undo();
+            group.step(false);
             group.setEnabled(false);
             check(!group.canRedo(), "New edit retained stale Redo");
-            try (InkEngine.Mask copy = new InkEngine.Mask(edited, "cover", "panel")) {
+            try (InkEngine.LayerEdit copy = new InkEngine.LayerEdit(edited, "cover", "panel")) {
                 check(!copy.enabled(), "Group did not reopen disabled");
                 copy.setEnabled(true);
                 check(Arrays.equals(copy.save(), original), "Group reverse changed bytes");
             }
         }
-        try (InkEngine.Mask ignored = new InkEngine.Mask(original, "cover", "ink")) {
+        try (InkEngine.LayerEdit ignored = new InkEngine.LayerEdit(original, "cover", "ink")) {
             throw new AssertionError("Cross-board selection accepted");
         } catch (IOException rejected) {
             check(Arrays.equals(fields, InkEngine.maskLayers(original)), "Bad selection mutated original");
         }
-        try (InkEngine.Mask vector = new InkEngine.Mask(original, "page", "ink")) {
+        try (InkEngine.LayerEdit vector = new InkEngine.LayerEdit(original, "page", "ink")) {
             check(!vector.enabled(), "Disabled mask opened enabled");
             vector.setEnabled(true);
             checkCopy(original, vector.save());
@@ -48,7 +48,7 @@ final class MaskProbe {
             changes++;
         }
         check(changes == 1, "Expected exactly one changed mask marker");
-        try (InkEngine.Mask vector = new InkEngine.Mask(edited, "page", "ink")) {
+        try (InkEngine.LayerEdit vector = new InkEngine.LayerEdit(edited, "page", "ink")) {
             check(vector.enabled() && !vector.modified(), "Vector mask state lost");
             vector.setEnabled(false);
             check(Arrays.equals(original, vector.save()), "Reverse changed other data");

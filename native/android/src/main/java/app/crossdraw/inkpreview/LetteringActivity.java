@@ -12,10 +12,12 @@ import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
@@ -28,7 +30,22 @@ import java.util.concurrent.CompletionException;
 
 public class LetteringActivity extends Activity {
     static final String EXTRA_KEYS = "app.crossdraw.inkpreview.extra.KEYS";
-    static final String EXTRA_MASK = "app.crossdraw.inkpreview.extra.MASK";
+    static final String EXTRA_KIND = "app.crossdraw.inkpreview.extra.KIND";
+
+    enum Kind {
+        LETTERING(R.string.edit_lettering, R.string.lettering_copy, R.string.lettering_choose, R.string.lettering_none),
+        MASK(R.string.edit_mask, R.string.mask_copy, R.string.mask_choose, R.string.mask_none),
+        LAYER(R.string.edit_layer_copy, R.string.layer_copy, R.string.layer_choose, R.string.layer_none);
+
+        final int title, copy, choose, none;
+        Kind(int title, int copy, int choose, int none) {
+            this.title = title;
+            this.copy = copy;
+            this.choose = choose;
+            this.none = none;
+        }
+    }
+
     private static final int OPEN = 1, SAVE = 2;
     private static final int MAX_BYTES = 64 * 1024;
     private record Project(byte[] bytes, String[] layers) {}
@@ -39,13 +56,13 @@ public class LetteringActivity extends Activity {
         Project project;
         int request;
         CompletableFuture<Project> transfer;
-        boolean selecting, confirmLeave;
+        boolean selecting, confirmLeave, switching;
         int offset = -1;
         String text, error;
         int start, end;
         final ArrayDeque<String> undo = new ArrayDeque<>();
         final ArrayDeque<String> redo = new ArrayDeque<>();
-        volatile InkEngine.Mask mask;
+        volatile InkEngine.LayerEdit attributes;
 
         // A background selection or save can outlive the window that started it.
         void release() {
@@ -55,7 +72,7 @@ public class LetteringActivity extends Activity {
         }
 
         private void close() {
-            if (mask != null) mask.close();
+            if (attributes != null) attributes.close();
         }
     }
 
@@ -64,15 +81,17 @@ public class LetteringActivity extends Activity {
     private EditText editor;
     private CheckBox enabled;
     private Button undo, redo, save;
-    private boolean restoring;
-    private boolean mask;
+    private boolean restoring, dragging;
+    private Kind kind;
+    private SeekBar opacity;
+    private TextView percent;
     private String keys = ToolSettings.DEFAULT_KEYS;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        mask = getIntent().getBooleanExtra(EXTRA_MASK, false);
+        kind = Kind.valueOf(getIntent().getStringExtra(EXTRA_KIND));
         if (getIntent().hasExtra(EXTRA_KEYS)) keys = getIntent().getStringExtra(EXTRA_KEYS);
-        if (mask) setTitle(R.string.edit_mask);
+        setTitle(kind.title);
         session = (Session) getLastNonConfigurationInstance();
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -91,6 +110,7 @@ public class LetteringActivity extends Activity {
         } else if (editing()) {
             edit();
             if (session.confirmLeave) leave();
+            else if (session.switching) choose();
         }
         else if (session.project != null) choose();
         else if (session.request == 0) error(getString(R.string.ended));
@@ -111,7 +131,7 @@ public class LetteringActivity extends Activity {
     }
 
     private boolean editing() {
-        return session.offset >= 0 && (!mask || session.mask != null);
+        return session.offset >= 0 && (kind == Kind.LETTERING || session.attributes != null);
     }
 
     private void pick(int request) {
@@ -119,7 +139,7 @@ public class LetteringActivity extends Activity {
         Intent intent = new Intent(request == OPEN ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType(request == OPEN ? "*/*" : "application/octet-stream");
         if (request == SAVE) {
-            intent.putExtra(Intent.EXTRA_TITLE, getString(mask ? R.string.mask_copy : R.string.lettering_copy));
+            intent.putExtra(Intent.EXTRA_TITLE, getString(kind.copy));
         }
         session.request = request;
         try {
@@ -149,15 +169,19 @@ public class LetteringActivity extends Activity {
         Project project = session.project;
         int chosen = session.offset;
         String text = session.text;
-        boolean masks = mask;
-        InkEngine.Mask edit = session.mask;
+        Kind mode = kind;
+        InkEngine.LayerEdit edit = session.attributes;
         session.transfer = CompletableFuture.supplyAsync(() -> {
             try {
                 if (request == OPEN) {
                     byte[] bytes = ProjectFiles.open(resolver, source);
-                    return new Project(bytes, masks ? InkEngine.maskLayers(bytes) : InkEngine.textLayers(bytes));
+                    return new Project(bytes, switch (mode) {
+                        case MASK -> InkEngine.maskLayers(bytes);
+                        case LAYER -> InkEngine.visibilityLayers(bytes);
+                        case LETTERING -> InkEngine.textLayers(bytes);
+                    });
                 }
-                byte[] bytes = masks
+                byte[] bytes = mode != Kind.LETTERING
                     ? edit.save()
                     : InkEngine.editLettering(project.bytes(), project.layers()[chosen], project.layers()[chosen + 1], text);
                 ProjectFiles.saveCopy(resolver, source, target, bytes);
@@ -172,12 +196,14 @@ public class LetteringActivity extends Activity {
     private void select(int offset) {
         Session state = session;
         Project project = session.project;
-        String board = project.layers()[offset], layer = project.layers()[offset + 1];
+        boolean layer = kind == Kind.LAYER;
         session.offset = offset;
         session.selecting = true;
         session.transfer = CompletableFuture.supplyAsync(() -> {
             try {
-                state.mask = new InkEngine.Mask(project.bytes(), board, layer);
+                state.attributes = layer
+                    ? new InkEngine.LayerEdit(project.bytes(), offset / 5)
+                    : new InkEngine.LayerEdit(project.bytes(), project.layers()[offset], project.layers()[offset + 1]);
                 return project;
             } catch (IOException failure) {
                 throw new CompletionException(failure);
@@ -216,7 +242,7 @@ public class LetteringActivity extends Activity {
         } else if (selected) edit();
         else if (project != null) {
             session.project = project;
-            if (project.layers().length == 0) error(getString(mask ? R.string.mask_none : R.string.lettering_none));
+            if (project.layers().length == 0) error(getString(kind.none));
             else choose();
         } else {
             Toast.makeText(this, R.string.copy_ready, Toast.LENGTH_LONG).show();
@@ -238,6 +264,14 @@ public class LetteringActivity extends Activity {
 
     private String label(int offset) {
         String[] fields = session.project.layers();
+        if (kind == Kind.LAYER) {
+            boolean group = fields[offset].equals("group");
+            boolean nested = fields[offset + 1].equals("nested");
+            int type = group ? (nested ? R.string.nested_group : R.string.group_copy)
+                : (nested ? R.string.nested_layer : R.string.single_layer);
+            return getString(R.string.layer_choice, offset / 5 + 1, fields[offset + 2],
+                getString(type), fields[offset + 3]);
+        }
         return getString(R.string.lettering_layer, offset / 5 + 1, fields[offset + 2], fields[offset + 3]);
     }
 
@@ -246,16 +280,29 @@ public class LetteringActivity extends Activity {
         String[] names = new String[fields.length / 5];
         for (int i = 0; i < names.length; i++) {
             int offset = i * 5;
-            names[i] = mask
+            names[i] = kind == Kind.MASK
                 ? getString(R.string.mask_layer, i + 1, fields[offset + 2], fields[offset + 3],
                     getString("true".equals(fields[offset + 4]) ? R.string.mask_on : R.string.mask_off))
                 : label(offset);
         }
-        dialog = new AlertDialog.Builder(this).setTitle(mask ? R.string.mask_choose : R.string.lettering_choose)
-            .setNegativeButton(R.string.cancel, (d, which) -> finish())
-            .setOnCancelListener(d -> finish())
+        session.switching = session.attributes != null;
+        dialog = new AlertDialog.Builder(this).setTitle(kind.choose)
+            .setNegativeButton(R.string.cancel, (d, which) -> cancelChoice())
+            .setOnCancelListener(d -> cancelChoice())
             .setItems(names, (d, which) -> {
-                if (mask) {
+                if (session.switching) {
+                    session.switching = false;
+                    try {
+                        session.attributes.select(which);
+                        session.offset = which * 5;
+                        restoreControls();
+                        enabled.requestFocus();
+                    } catch (IOException problem) {
+                        error(problem.getMessage());
+                    }
+                    return;
+                }
+                if (kind != Kind.LETTERING) {
                     select(which * 5);
                     return;
                 }
@@ -264,6 +311,11 @@ public class LetteringActivity extends Activity {
                 session.start = session.end = session.text.length();
                 edit();
             }).show();
+    }
+
+    private void cancelChoice() {
+        if (!session.switching) finish();
+        session.switching = false;
     }
 
     private void edit() {
@@ -277,18 +329,29 @@ public class LetteringActivity extends Activity {
         undo.setOnClickListener(v -> history(false));
         redo.setOnClickListener(v -> history(true));
         save.setOnClickListener(v -> pick(SAVE));
-        if (mask) {
+        if (kind != Kind.LETTERING) {
             findViewById(R.id.lettering).setVisibility(View.GONE);
             enabled = findViewById(R.id.mask_enabled);
-            enabled.setVisibility(View.VISIBLE);
+            findViewById(R.id.attributes).setVisibility(View.VISIBLE);
             title.setLabelFor(R.id.mask_enabled);
-            enabled.setChecked(session.mask.enabled());
+            if (kind == Kind.LAYER) {
+                Button change = findViewById(R.id.change_layer);
+                change.setVisibility(View.VISIBLE);
+                change.setOnClickListener(v -> choose());
+                findViewById(R.id.layer_note).setVisibility(View.VISIBLE);
+                setupOpacity();
+            }
             enabled.setOnCheckedChangeListener((v, checked) -> {
                 if (restoring) return;
-                session.mask.setEnabled(checked);
-                update();
+                try {
+                    session.attributes.setEnabled(checked);
+                    update();
+                } catch (IOException problem) {
+                    restoreControls();
+                    error(problem.getMessage());
+                }
             });
-            update();
+            restoreControls();
             enabled.requestFocus();
             return;
         }
@@ -318,39 +381,116 @@ public class LetteringActivity extends Activity {
         editor.requestFocus();
     }
 
+    // The listener only observes cancellation. SeekBar retains touch, click and accessibility handling.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private void setupOpacity() {
+        opacity = findViewById(R.id.copy_opacity);
+        percent = findViewById(R.id.copy_percent);
+        opacity.setKeyProgressIncrement(1);
+        // SeekBar reports a cancelled drag through onStopTrackingTouch too.
+        opacity.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) restoreControls();
+            return false;
+        });
+        opacity.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                dragging = true;
+                update();
+            }
+
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
+                showPercent(value);
+                if (user && !dragging) changeOpacity(value);
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                changeOpacity(bar.getProgress());
+            }
+        });
+    }
+
+    private void showPercent(int value) {
+        percent.setText(getString(R.string.percentage, getString(R.string.layer_opacity), value));
+    }
+
+    private void changeOpacity(int value) {
+        // Returning to the original tick must preserve any fractional opacity in the source.
+        if (Math.round(session.attributes.opacity() * 100) == value) {
+            restoreControls();
+            return;
+        }
+        try {
+            session.attributes.setOpacity(value / 100.0);
+            update();
+        } catch (IOException problem) {
+            restoreControls();
+            error(problem.getMessage());
+        }
+    }
+
+    private void restoreControls() {
+        restoring = true;
+        enabled.setChecked(session.attributes.enabled());
+        if (kind == Kind.LAYER) {
+            TextView title = findViewById(R.id.lettering_title);
+            title.setText(label(session.offset));
+            enabled.setText(session.project.layers()[session.offset].equals("group")
+                ? R.string.show_group : R.string.show_layer);
+            double value = session.attributes.opacity();
+            if (value < 0 && opacity.hasFocus()) enabled.requestFocus();
+            opacity.setVisibility(value < 0 ? View.GONE : View.VISIBLE);
+            percent.setVisibility(View.VISIBLE);
+            if (value < 0) percent.setText(R.string.no_opacity);
+            else {
+                opacity.setProgress((int) Math.round(value * 100));
+                java.text.NumberFormat format = java.text.NumberFormat.getPercentInstance();
+                format.setMaximumFractionDigits(3);
+                percent.setText(getString(R.string.copy_opacity_value, getString(R.string.layer_opacity), format.format(value)));
+            }
+        }
+        restoring = false;
+        update();
+    }
+
     private boolean modified() {
-        if (mask) return session.mask.modified();
+        if (kind != Kind.LETTERING) return session.attributes.modified();
         return !session.text.equals(session.project.layers()[session.offset + 4]);
     }
 
     private void update() {
         String text = session.text;
-        boolean valid = mask || (StandardCharsets.UTF_8.newEncoder().canEncode(text)
+        boolean valid = kind != Kind.LETTERING || (StandardCharsets.UTF_8.newEncoder().canEncode(text)
             && text.getBytes(StandardCharsets.UTF_8).length <= MAX_BYTES
             && text.chars().noneMatch(c -> Character.isISOControl(c) && c != '\t' && c != '\n'));
         if (editor != null) editor.setError(valid ? null : getString(R.string.lettering_invalid));
-        undo.setEnabled(mask ? session.mask.canUndo() : !session.undo.isEmpty());
-        redo.setEnabled(mask ? session.mask.canRedo() : !session.redo.isEmpty());
-        save.setEnabled(valid && modified());
+        if (kind == Kind.LAYER) {
+            enabled.setEnabled(!dragging);
+            findViewById(R.id.change_layer).setEnabled(!dragging);
+            findViewById(R.id.close_lettering).setEnabled(!dragging);
+        }
+        undo.setEnabled(!dragging && (kind != Kind.LETTERING ? session.attributes.canUndo() : !session.undo.isEmpty()));
+        redo.setEnabled(!dragging && (kind != Kind.LETTERING ? session.attributes.canRedo() : !session.redo.isEmpty()));
+        save.setEnabled(!dragging && valid && modified());
     }
 
     private void history(boolean forward) {
         Button action = forward ? redo : undo;
         if (!action.isEnabled()) return;
         boolean focused = action.hasFocus();
-        restoring = true;
-        if (mask) {
-            if (forward) session.mask.redo();
-            else session.mask.undo();
-            enabled.setChecked(session.mask.enabled());
+        if (kind != Kind.LETTERING) {
+            int row = session.attributes.step(forward);
+            if (kind == Kind.LAYER) session.offset = row * 5;
+            restoreControls();
         } else {
+            restoring = true;
             (forward ? session.undo : session.redo).addLast(session.text);
             session.text = (forward ? session.redo : session.undo).removeLast();
             editor.setText(session.text);
             editor.setSelection(session.text.length());
+            restoring = false;
+            update();
         }
-        restoring = false;
-        update();
         if (focused && !action.isEnabled()) (forward ? undo : redo).requestFocus();
     }
 
@@ -375,7 +515,7 @@ public class LetteringActivity extends Activity {
     }
 
     private void leave() {
-        if (session.transfer != null) return;
+        if (session.transfer != null || dragging) return;
         if (save == null || !modified()) {
             finish();
             return;

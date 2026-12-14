@@ -19,6 +19,7 @@ import android.view.MotionEvent.PointerCoords;
 import android.view.MotionEvent.PointerProperties;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -173,6 +174,7 @@ public final class InputProbe extends Instrumentation {
                 shortWindowLayers();
                 editLettering();
                 editMask();
+                editLayers();
             }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
@@ -1949,6 +1951,153 @@ public final class InputProbe extends Instrumentation {
             check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Draft changed while editing mask");
         }
         report.putString("masks", "PASS mask selection, rotation, Undo/Redo, cancelled and verified one-byte copy, original and draft unchanged");
+    }
+
+    private void chooseLayer(String name) throws Throwable {
+        boolean[] selected = {false};
+        for (int i = 0; i < 120 && !selected[0]; i++) {
+            SystemClock.sleep(50);
+            onUi(() -> {
+                for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    ListView menu = find(window, ListView.class);
+                    if (menu != null && menu.getCount() == 3) {
+                        choose(name);
+                        selected[0] = true;
+                        return;
+                    }
+                }
+            });
+        }
+        check(selected[0], "Missing layer chooser");
+        boolean[] ready = {false};
+        for (int i = 0; i < 120 && !ready[0]; i++) {
+            SystemClock.sleep(50);
+            onUi(() -> {
+                TextView title = letters.current.findViewById(R.id.lettering_title);
+                ready[0] = title != null && name.contentEquals(title.getText());
+            });
+        }
+        check(ready[0], "Layer did not open");
+        waitForIdleSync();
+    }
+
+    private void touchOpacity(Activity window, SeekBar bar, boolean cancel) {
+        int width = bar.getWidth() - bar.getPaddingLeft() - bar.getPaddingRight();
+        check(width > 0, "Opacity has no usable width");
+        long time = SystemClock.uptimeMillis();
+        int end = cancel ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP;
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, end}) {
+            float tick = cancel && action != MotionEvent.ACTION_DOWN ? .8f : .38f;
+            MotionEvent event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action,
+                bar.getPaddingLeft() + width * tick, bar.getHeight() / 2f, 0);
+            try { check(bar.dispatchTouchEvent(event), "Opacity touch not handled"); }
+            finally { event.recycle(); }
+            if (action == MotionEvent.ACTION_MOVE && cancel) {
+                check(bar.getProgress() == 80, "Drag did not move");
+                for (int id : new int[]{R.id.save, R.id.undo, R.id.change_layer, R.id.mask_enabled}) {
+                    check(!window.findViewById(id).isEnabled(), "Layer command available during drag");
+                }
+                ctrl(window, KeyEvent.KEYCODE_Z, 0);
+                ctrl(window, KeyEvent.KEYCODE_S, 0);
+                check(bar.getProgress() == 80 && letters.target.length() == 0, "Command interrupted drag");
+            }
+        }
+        check(bar.getProgress() == 38, "Touch or cancellation lost fractional opacity");
+    }
+
+    private void editLayers() throws Throwable {
+        byte[] source;
+        try (InputStream input = getContext().getAssets().open("masks.crow")) {
+            source = LayerEditProbe.run(ProjectFiles.read(input));
+        }
+        letters.original = new File(scratch, "layers.crow");
+        letters.target = new File(scratch, "layer-copy.crow");
+        Files.write(letters.original.toPath(), source);
+        Files.createFile(letters.target.toPath());
+        File draft = new File(scratch, "ink-drafts");
+        java.util.Map<File, byte[]> prior = new java.util.HashMap<>();
+        for (File file : draft.listFiles()) if (file.isFile()) prior.put(file, Files.readAllBytes(file.toPath()));
+        check(!prior.isEmpty(), "Missing draft before layer editing");
+        File project = new File(scratch, "preview.crow");
+        prior.put(project, Files.readAllBytes(project.toPath()));
+        String group = activity.getString(R.string.layer_choice, 1, "Cover", activity.getString(R.string.group_copy), "Panel");
+        String child = activity.getString(R.string.layer_choice, 2, "Cover", activity.getString(R.string.nested_layer), "Ink 2");
+        String page = activity.getString(R.string.layer_choice, 3, "Page", activity.getString(R.string.single_layer), "Ink");
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_layer_copy)));
+        chooseLayer(group);
+        Activity original = letters.current;
+        onUi(() -> {
+            CheckBox box = original.findViewById(R.id.mask_enabled);
+            SeekBar opacity = original.findViewById(R.id.copy_opacity);
+            check(box.isShown() && box.isChecked() && opacity.isShown() && opacity.getProgress() == 100
+                && !original.findViewById(R.id.save).isEnabled(), "Unexpected group state");
+            box.performClick();
+            Bundle value = new Bundle();
+            value.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 67);
+            check(opacity.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), value)
+                && opacity.getProgress() == 67 && original.findViewById(R.id.save).isEnabled(), "Group edit failed");
+            original.findViewById(R.id.change_layer).performClick();
+        });
+        chooseLayer(child);
+        onUi(() -> {
+            CheckBox box = original.findViewById(R.id.mask_enabled);
+            SeekBar opacity = original.findViewById(R.id.copy_opacity);
+            check(box.isChecked() && opacity.getProgress() == 38, "Group changed child");
+            touchOpacity(original, opacity, false);
+            touchOpacity(original, opacity, true);
+            check(original.findViewById(R.id.save).isEnabled() && original.findViewById(R.id.undo).isEnabled(),
+                "Cancel left actions unavailable");
+            ctrl(original, KeyEvent.KEYCODE_Z, 0);
+            check(!box.isChecked() && opacity.getProgress() == 100, "No-op or cancelled drag consumed Undo");
+            ctrl(original, KeyEvent.KEYCODE_Y, 0);
+            check(!box.isChecked() && opacity.getProgress() == 67, "Group Redo failed");
+            original.findViewById(R.id.change_layer).performClick();
+        });
+        chooseLayer(child);
+        onUi(() -> {
+            SeekBar opacity = original.findViewById(R.id.copy_opacity);
+            check(opacity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
+                && opacity.getProgress() == 37, "Keyboard layer opacity failed");
+            opacity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT));
+            original.findViewById(R.id.change_layer).performClick();
+        });
+        chooseLayer(page);
+        onUi(() -> {
+            original.findViewById(R.id.mask_enabled).performClick();
+            original.recreate();
+        });
+        for (int i = 0; i < 120 && letters.current == original; i++) SystemClock.sleep(50);
+        check(letters.current != original, "Layer window was not recreated");
+        waitForIdleSync();
+        Activity current = letters.current;
+        onUi(() -> {
+            TextView title = current.findViewById(R.id.lettering_title);
+            CheckBox box = current.findViewById(R.id.mask_enabled);
+            SeekBar opacity = current.findViewById(R.id.copy_opacity);
+            View save = current.findViewById(R.id.save);
+            check(page.contentEquals(title.getText()) && !box.isChecked() && save.isEnabled(), "Rotation lost edits");
+            for (String row : new String[]{page, child, group, group}) {
+                ctrl(current, KeyEvent.KEYCODE_Z, 0);
+                check(row.contentEquals(title.getText()), "Wrong Undo row");
+                if (row.equals(child)) check(opacity.getProgress() == 38, "Child Undo lost opacity");
+            }
+            check(!save.isEnabled() && !current.findViewById(R.id.undo).isEnabled(), "Undo left edits");
+            for (String row : new String[]{group, group, child, page}) {
+                ctrl(current, KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON);
+                check(row.contentEquals(title.getText()), "Wrong Redo row");
+            }
+            check(save.isEnabled() && !current.findViewById(R.id.redo).isEnabled(), "Redo lost edits");
+            ctrl(current, KeyEvent.KEYCODE_S, 0);
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Layer editor did not return to drawing");
+        LayerEditProbe.checkCopy(source, Files.readAllBytes(letters.target.toPath()));
+        check(Arrays.equals(source, Files.readAllBytes(letters.original.toPath())), "Original layers changed");
+        for (java.util.Map.Entry<File,byte[]> entry : prior.entrySet()) {
+            check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Private files changed");
+        }
+        report.putString("layerCopy", "PASS group, child, second board, fractional opacity, cancellation, keyboard, rotation, mixed Undo/Redo and exact copy");
     }
 
     private void shortWindowLayers() throws Throwable {
