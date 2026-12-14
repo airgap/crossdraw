@@ -212,6 +212,30 @@ impl Edit {
         }
     }
 
+    // Canvas area this edit or its inverse changes; None needs a full replay. Every
+    // Remove pairs with a Restore holding the same layers, so the Restore side suffices.
+    fn damage(&self, width: u32) -> Option<[usize; 4]> {
+        let none = [usize::MAX, usize::MAX, 0, 0];
+        match self {
+            Self::Rename(..) | Self::Remove(_) => Some(none),
+            Self::Pixels(_, start, span, patch) => {
+                let stride = width as usize * 4;
+                let (left, top) = (start % stride / 4, start / stride);
+                Some([
+                    left,
+                    top,
+                    left + span / 4,
+                    top + patch.len().checked_div(*span)?,
+                ])
+            }
+            Self::Restore(paths) => paths.iter().try_fold(none, |[l, t, r, b], (_, s)| {
+                let [sl, st, sr, sb] = s.raster.is_none().then(|| s.bounds())?;
+                Some([l.min(sl), t.min(st), r.max(sr), b.max(sb)])
+            }),
+            _ => None,
+        }
+    }
+
     fn raster_bytes(&self) -> usize {
         match self {
             Self::Pixels(_, _, _, patch) => patch.len(),
@@ -813,10 +837,8 @@ impl Drawing {
         let Some(edit) = self.undo.pop_back() else {
             return false;
         };
-        let inverse = edit.apply(self);
+        let inverse = self.step(edit);
         self.redo.push(inverse);
-        self.revision += 1;
-        self.replay();
         true
     }
 
@@ -827,11 +849,29 @@ impl Drawing {
         let Some(edit) = self.redo.pop() else {
             return false;
         };
-        let inverse = edit.apply(self);
+        let inverse = self.step(edit);
         self.undo.push_back(inverse);
-        self.revision += 1;
-        self.replay();
         true
+    }
+
+    // Compositing is per pixel and layer clips are fixed, so repainting the changed area
+    // yields the same canvas as a full replay.
+    fn step(&mut self, edit: Edit) -> Edit {
+        let before = edit.damage(self.width);
+        let inverse = edit.apply(self);
+        self.revision += 1;
+        match before.zip(inverse.damage(self.width)) {
+            Some(([l, t, r, b], [l2, t2, r2, b2])) => {
+                let right = r.max(r2).min(self.width as usize);
+                let bottom = b.max(b2).min(self.height as usize);
+                let (left, top) = (l.min(l2), t.min(t2));
+                if left < right && top < bottom {
+                    self.repaint(left, top, right, bottom);
+                }
+            }
+            None => self.replay(),
+        }
+        inverse
     }
 
     fn replay(&mut self) {
