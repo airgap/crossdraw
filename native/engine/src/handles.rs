@@ -305,6 +305,14 @@ impl CubicHandles {
         })
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some((handle, point)) = self.undo.pop_back() else {
             return false;
@@ -758,7 +766,9 @@ mod tests {
         cubic(&mut expected)["cp2y"] = json!(65536);
         assert_eq!(checked::read(&both[16..]).unwrap().document, expected);
 
+        assert!(h.can_undo() && !h.can_redo());
         assert!(h.undo());
+        assert!(h.can_redo());
         assert_eq!(h.point(Handle::Control2), [3., 4.25]);
         let anchor = h.save().unwrap();
         let mut expected = base();

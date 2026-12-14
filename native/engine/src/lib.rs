@@ -1,4 +1,6 @@
 //! The same document, input and preview pixels back each native host.
+mod boolean;
+pub use boolean::{BooleanOp, VectorBoolean};
 mod checked;
 #[cfg(feature = "color")]
 pub mod color;
