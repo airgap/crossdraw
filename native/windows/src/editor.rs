@@ -1,4 +1,4 @@
-use crossdraw_engine::{Drawing, Recovery};
+use crossdraw_engine::{Blend, Drawing, PaintOptions, Recovery};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 #[cfg(windows)]
@@ -41,7 +41,7 @@ impl Session {
     ) -> Result<(Self, Option<PathBuf>), String> {
         let path = paths.next();
         if paths.next().is_some() {
-            return Err("Open one .crow drawing at a time.".into());
+            return Err("Open one .crow or .psd drawing at a time.".into());
         }
         let recovery_error = |error: String| {
             format!(
@@ -112,7 +112,10 @@ impl Session {
         let mut next = Editor::read(path)?;
         let (rgb, size) = self.editor.drawing.brush();
         next.brush(rgb, size)?;
-        next.eraser = self.editor.eraser;
+        next.options = self.editor.options;
+        if self.editor.tool == Tool::StrokeEraser {
+            next.tool = Tool::StrokeEraser;
+        }
         self.discard()?;
         self.editor = next;
         Ok(())
@@ -124,6 +127,13 @@ pub enum Format {
     Project,
     Png,
     Svg,
+    TransparentPng,
+    Jpeg,
+    Gif,
+    Webp,
+    Tiff,
+    Pdf,
+    Psd,
 }
 
 #[derive(Clone, Copy)]
@@ -137,11 +147,22 @@ pub enum LayerAction {
     Delete,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Brush,
+    StrokeEraser,
+    Paint,
+    PixelEraser,
+    Fill,
+}
+
 pub struct Editor {
     pub drawing: Drawing,
     pub dirty: bool,
-    pub eraser: bool,
+    pub tool: Tool,
+    pub options: PaintOptions,
     selected_id: Option<String>,
+    pub(super) point: Option<(String, usize)>,
     active: Option<u32>,
     started: bool,
 }
@@ -156,8 +177,10 @@ impl Editor {
         Self {
             drawing,
             selected_id,
+            point: None,
             dirty: false,
-            eraser: false,
+            tool: Tool::Brush,
+            options: PaintOptions::default(),
             active: None,
             started: false,
         }
@@ -170,6 +193,47 @@ impl Editor {
             .rev()
             .find(|&i| self.drawing.layer_id(i) == self.selected_id.as_deref())
             .or_else(|| count.checked_sub(1))
+    }
+
+    pub fn paint_target(&self) -> Option<usize> {
+        self.selected_layer()
+            .filter(|&i| self.drawing.is_raster(i) && self.drawing.layer_visible(i) == Some(true))
+    }
+
+    pub fn new_raster(&mut self) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let i = self.drawing.new_raster()?;
+        self.point = None;
+        self.selected_id = self.drawing.layer_id(i).map(str::to_owned);
+        self.dirty = true;
+        self.tool = Tool::Paint;
+        Ok(())
+    }
+
+    pub fn style(&mut self, delta: i8, blend: Option<Blend>) -> Result<(), String> {
+        if self.in_contact() {
+            return Ok(());
+        }
+        let Some(i) = self.selected_layer() else {
+            return Ok(());
+        };
+        let before = self.drawing.revision();
+        let alpha = self.drawing.layer_opacity(i).unwrap();
+        // A blend-only edit must preserve the exact fraction from an imported PSD.
+        let alpha = if delta == 0 {
+            alpha
+        } else {
+            ((alpha * 100.).round() + f32::from(delta)).clamp(0., 100.) / 100.
+        };
+        self.drawing.set_layer_style(
+            i,
+            alpha,
+            blend.unwrap_or_else(|| self.drawing.layer_blend(i).unwrap()),
+        )?;
+        self.dirty |= self.drawing.revision() != before;
+        Ok(())
     }
 
     pub fn layer_enabled(&self, action: LayerAction) -> bool {
@@ -216,12 +280,19 @@ impl Editor {
             }
         };
         self.selected_id = self.drawing.layer_id(next).map(str::to_owned);
+        if self.selected_point().is_none() {
+            self.point = None;
+        }
         self.dirty |= self.drawing.revision() != revision;
         Ok(())
     }
 
     pub fn layer_label(&self, index: usize) -> String {
-        let rgb = self.drawing.layer_rgb(index).unwrap();
+        let kind = if self.drawing.is_raster(index) {
+            "Raster".to_owned()
+        } else {
+            format!("#{:06X}", self.drawing.layer_rgb(index).unwrap())
+        };
         // A project name must not reorder the state or hide it beyond the menu edge.
         let mut chars = self.drawing.layer_name(index).unwrap().chars();
         let mut name: String = chars.by_ref().take(48).map(|c| {
@@ -239,11 +310,17 @@ impl Editor {
         } else {
             "Hidden"
         };
-        format!(
-            "Layer {} of {} · {name} · #{rgb:06X} · {state}",
+        let mut label = format!(
+            "Layer {} of {} · {name} · {kind} · {state}",
             index + 1,
             self.drawing.layer_count()
-        )
+        );
+        let opacity = self.drawing.layer_opacity(index).unwrap();
+        let blend = self.drawing.layer_blend(index).unwrap();
+        if self.drawing.is_raster(index) || opacity != 1. || blend != Blend::Normal {
+            label.push_str(&format!(" · {blend:?} {:.0}%", opacity * 100.));
+        }
+        label
     }
 
     pub fn page(&self, w: i32, h: i32) -> Page {
@@ -279,6 +356,7 @@ impl Editor {
         newest_first: &[Sample],
     ) -> Result<(), String> {
         if self.active.is_none() && down {
+            self.point = None;
             self.active = Some(id);
         }
         if !self.owns(id) {
@@ -305,10 +383,34 @@ impl Editor {
             if self.started {
                 self.drawing.push(x, y, pressure);
             } else {
-                if self.eraser || p.pen_eraser {
-                    self.drawing.begin_erase(x, y);
-                } else {
-                    self.drawing.begin(x, y, pressure);
+                match self.tool {
+                    Tool::StrokeEraser => self.drawing.begin_erase(x, y),
+                    Tool::Brush if p.pen_eraser => self.drawing.begin_erase(x, y),
+                    Tool::Brush => self.drawing.begin(x, y, pressure),
+                    mode => {
+                        let Some(i) = self.paint_target() else {
+                            self.cancel();
+                            return Err(
+                                "Select a visible raster layer or add one with Ctrl+N.".into()
+                            );
+                        };
+                        let options = PaintOptions {
+                            erase: mode == Tool::PixelEraser || p.pen_eraser,
+                            ..self.options
+                        };
+                        if mode == Tool::Fill && !p.pen_eraser {
+                            // A fill is a single edit. Ignore all later samples until the next down.
+                            self.active = None;
+                            let before = self.drawing.revision();
+                            self.drawing.fill_raster(i, x as u32, y as u32, options)?;
+                            self.dirty |= self.drawing.revision() != before;
+                            return Ok(());
+                        }
+                        if let Err(error) = self.drawing.begin_raster(i, x, y, pressure, options) {
+                            self.cancel();
+                            return Err(error);
+                        }
+                    }
                 }
                 self.started = true;
             }
@@ -354,12 +456,20 @@ impl Editor {
         let mut data = Vec::new();
         File::open(path)
             .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut data))
-            .map_err(|e| e.to_string())?;
-        Ok(Self::new(Drawing::decode(&data)?))
+            .map_err(|e| format!("Cannot open {}. {e}", path.display()))?;
+        let drawing = if data.starts_with(b"8BPS") {
+            Drawing::decode_psd(&data)
+        } else {
+            Drawing::decode(&data)
+        }
+        .map_err(|e| format!("Cannot open {}. {e}", path.display()))?;
+        Ok(Self::new(drawing))
     }
     pub fn brush(&mut self, rgb: u32, size: f32) -> Result<(), String> {
         self.drawing.set_brush(rgb, size)?;
-        self.eraser = false;
+        if self.tool == Tool::StrokeEraser {
+            self.tool = Tool::Brush;
+        }
         Ok(())
     }
     fn verify_copy(&self, file: &mut File, data: &[u8], format: Format) -> io::Result<()> {
@@ -371,6 +481,27 @@ impl Editor {
                 io::ErrorKind::InvalidData,
                 "Copy differs from the written bytes",
             ));
+        }
+        if format == Format::Psd {
+            let copy = Drawing::decode_psd(&saved)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let original = &self.drawing;
+            if (original.width(), original.height(), original.layer_count())
+                != (copy.width(), copy.height(), copy.layer_count())
+                || (0..original.layer_count()).any(|i| {
+                    original.layer_name(i) != copy.layer_name(i)
+                        || original.layer_visible(i) != copy.layer_visible(i)
+                        || original.layer_blend(i) != copy.layer_blend(i)
+                        || original.layer_opacity(i).map(|a| (a * 255.).round() / 255.)
+                            != copy.layer_opacity(i)
+                        || original.layer_pixels(i) != copy.layer_pixels(i)
+                })
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Reopened PSD layers differ from the drawing",
+                ));
+            }
         }
         if format != Format::Project {
             return Ok(());
@@ -395,6 +526,13 @@ impl Editor {
             Format::Project => self.drawing.encode()?,
             Format::Png => self.drawing.png()?,
             Format::Svg => self.drawing.svg()?,
+            Format::TransparentPng => self.drawing.transparent_png()?,
+            Format::Jpeg => self.drawing.jpeg()?,
+            Format::Gif => self.drawing.gif()?,
+            Format::Webp => self.drawing.webp()?,
+            Format::Tiff => self.drawing.tiff()?,
+            Format::Pdf => self.drawing.pdf()?,
+            Format::Psd => self.drawing.encode_psd()?,
         };
         // A failed save must never truncate a previous drawing.
         let mut options = File::options();
@@ -548,7 +686,7 @@ mod tests {
         assert_eq!(e.selected_layer(), Some(2));
         e.layer(Below).unwrap();
         let selected = e.drawing.layer_id(1).unwrap().to_owned();
-        e.eraser = true;
+        e.tool = Tool::StrokeEraser;
         e.pointer(2, true, true, &page, &[sample(6, 1024)]).unwrap();
         assert_eq!(e.selected_layer(), Some(0));
         assert_eq!(e.drawing.layer_id(0), Some(selected.as_str()));
@@ -738,7 +876,7 @@ mod tests {
         assert!(e.drawing.pixels().iter().all(|v| *v == 255));
         e.history(false);
         assert_eq!(e.drawing.pixels(), ink);
-        e.eraser = true;
+        e.tool = Tool::StrokeEraser;
         e.pointer(5, true, true, &page, &[sample(60, 512)]).unwrap();
         assert!(e.drawing.can_redo());
         e.history(true);
@@ -1002,6 +1140,128 @@ mod tests {
         assert!(session.recovery.restore().unwrap().is_none());
         assert!(!session.editor.dirty);
         assert_eq!(Editor::read(&project).unwrap().drawing.pixels(), original);
+    }
+
+    #[test]
+    fn repeated_style_steps_preserve_endpoints_and_blend_edits_preserve_imported_alpha() {
+        let mut e = editor();
+        e.new_raster().unwrap();
+        for _ in 0..10 {
+            e.style(-10, None).unwrap();
+        }
+        assert_eq!(e.drawing.layer_opacity(0), Some(0.));
+        for _ in 0..10 {
+            e.style(10, None).unwrap();
+        }
+        assert_eq!(e.drawing.layer_opacity(0), Some(1.));
+        let alpha = 129. / 255.;
+        e.drawing.set_layer_style(0, alpha, Blend::Normal).unwrap();
+        e.style(0, Some(Blend::Screen)).unwrap();
+        assert_eq!(e.drawing.layer_opacity(0), Some(alpha));
+        assert!(e.layer_label(0).contains("Screen 51%"));
+    }
+
+    #[test]
+    fn raster_contact_cancellation_fill_styling_and_recovery() {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        s.edit(Editor::new_raster).unwrap();
+        let page = s.editor.page(64, 64);
+        assert_eq!(s.editor.paint_target(), Some(0));
+        assert_eq!(s.editor.tool, Tool::Paint);
+        let clear = s.editor.drawing.layer_pixels(0);
+        s.edit(|e| e.pointer(2, true, false, &page, &[sample(25, 1024)]))
+            .unwrap();
+        assert_ne!(s.editor.drawing.layer_pixels(0), clear);
+        s.editor.cancel();
+        assert_eq!(s.editor.drawing.layer_pixels(0), clear);
+        s.edit(|e| e.pointer(2, true, true, &page, &[sample(25, 1024)]))
+            .unwrap();
+        let ink = s.editor.drawing.layer_pixels(0);
+        s.edit(|e| {
+            e.pointer(
+                2,
+                true,
+                true,
+                &page,
+                &[Sample {
+                    pen_eraser: true,
+                    ..sample(25, 1024)
+                }],
+            )
+        })
+        .unwrap();
+        assert_ne!(s.editor.drawing.layer_pixels(0), ink);
+        assert_eq!(s.editor.tool, Tool::Paint);
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.layer_pixels(0), ink);
+        s.editor.tool = Tool::Fill;
+        s.editor.brush(0xff2244, 12.).unwrap();
+        s.edit(|e| e.pointer(4, true, false, &page, &[sample(3, 800)]))
+            .unwrap();
+        assert!(!s.editor.in_contact());
+        assert_eq!(&s.editor.drawing.layer_pixels(0)[..4], &[255, 34, 68, 255]);
+        s.edit(|e| e.style(-10, Some(Blend::Multiply))).unwrap();
+        assert_eq!(s.editor.drawing.layer_opacity(0), Some(0.9));
+        assert_eq!(s.editor.drawing.layer_blend(0), Some(Blend::Multiply));
+        assert!(s
+            .editor
+            .drawing
+            .matches_project(&s.recovery.restore().unwrap().unwrap()));
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.layer_blend(0), Some(Blend::Normal));
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.layer_pixels(0), ink);
+        s.editor.tool = Tool::PixelEraser;
+        s.editor.layer(LayerAction::Toggle).unwrap();
+        assert!(s
+            .editor
+            .pointer(5, true, false, &page, &[sample(25, 900)])
+            .is_err());
+        assert!(!s.editor.in_contact());
+        assert_eq!(s.editor.drawing.layer_pixels(0), ink);
+    }
+
+    #[test]
+    fn export_copies_leave_source_and_recovery_intact() {
+        let dir = Sandbox::new();
+        let mut session = dir.session();
+        session
+            .edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(20, 700)]))
+            .unwrap();
+        for (format, name, magic) in [
+            (Format::TransparentPng, "alpha.png", &b"\x89PNG"[..]),
+            (Format::Jpeg, "paper.jpg", b"\xff\xd8\xff"),
+            (Format::Webp, "alpha.webp", b"RIFF"),
+            (Format::Gif, "paper.gif", b"GIF8"),
+            (Format::Tiff, "alpha.tiff", b"II*\0"),
+            (Format::Pdf, "art.pdf", b"%PDF-"),
+            (Format::Psd, "art.psd", b"8BPS"),
+        ] {
+            let path = dir.0.join(name);
+            session.editor.write(&path, format).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(bytes.starts_with(magic), "{name}");
+            assert!(session.editor.write(&path, format).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let original = &session.editor.drawing;
+        assert!(session.editor.dirty);
+        assert!(!original.is_raster(0));
+        assert!(original.matches_project(&session.recovery.restore().unwrap().unwrap()));
+        let psd = dir.0.join("art.psd");
+        let before = std::fs::read(&psd).unwrap();
+        let expected = original.layer_pixels(0);
+        session.open(&psd).unwrap();
+        assert!(session.editor.drawing.is_raster(0));
+        assert_eq!(session.editor.drawing.layer_pixels(0), expected);
+        session.edit(|e| e.layer(LayerAction::Toggle)).unwrap();
+        let project = dir.0.join("converted.crow");
+        session.save_copy(&project).unwrap();
+        let cold = Editor::read(&project).unwrap();
+        assert_eq!(cold.drawing.layer_visible(0), Some(false));
+        assert_eq!(cold.drawing.layer_pixels(0), expected);
+        assert_eq!(std::fs::read(psd).unwrap(), before);
     }
 
     #[test]

@@ -1,5 +1,6 @@
-use crate::editor::{Editor, Format, LayerAction, Page, Sample, Session};
-use crossdraw_engine::Drawing;
+use crate::editor::{Editor, Format, LayerAction, Page, Sample, Session, Tool};
+use crate::transform::Transform;
+use crossdraw_engine::{Blend, Drawing};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::OsString,
@@ -16,7 +17,7 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::Dialogs::*,
+            Controls::{Dialogs::*, WM_MOUSELEAVE},
             HiDpi::*,
             Input::{KeyboardAndMouse::*, Pointer::*},
             WindowsAndMessaging::*,
@@ -42,7 +43,72 @@ const VISIBILITY: usize = 15;
 const RAISE: usize = 16;
 const LOWER: usize = 17;
 const DELETE_LAYER: usize = 18;
+const NEW_RASTER: usize = 30;
+const PAINT: usize = 31;
+const PIXEL_ERASE: usize = 32;
+const FILL: usize = 33;
+const LOCK_ALPHA: usize = 34;
+const SOFTEN: usize = 35;
+const HARDEN: usize = 36;
+const LIGHTER: usize = 37;
+const STRONGER: usize = 38;
+const OPACITY_DOWN: usize = 39;
+const OPACITY_UP: usize = 40;
+const BLENDS: [(usize, Blend); 5] = [
+    (41, Blend::Normal),
+    (42, Blend::Multiply),
+    (43, Blend::Screen),
+    (44, Blend::Darken),
+    (45, Blend::Lighten),
+];
 const PICK_LAYER: usize = 1000;
+const EXPORTS: [(usize, Format, &str, &str, &str); 9] = [
+    (
+        PNG,
+        Format::Png,
+        "Export &PNG (white)…\tCtrl+Shift+P",
+        "png",
+        "Export PNG",
+    ),
+    (
+        101,
+        Format::TransparentPng,
+        "Export transparent PN&G…",
+        "png",
+        "Export transparent PNG",
+    ),
+    (
+        102,
+        Format::Jpeg,
+        "Export &JPEG (white)…",
+        "jpg",
+        "Export JPEG",
+    ),
+    (
+        103,
+        Format::Gif,
+        "Export G&IF (white)…",
+        "gif",
+        "Export GIF",
+    ),
+    (104, Format::Webp, "Export &WebP…", "webp", "Export WebP"),
+    (105, Format::Tiff, "Export &TIFF…", "tiff", "Export TIFF"),
+    (
+        SVG,
+        Format::Svg,
+        "Export S&VG…\tCtrl+Shift+V",
+        "svg",
+        "Export SVG",
+    ),
+    (106, Format::Pdf, "Export PD&F…", "pdf", "Export PDF"),
+    (
+        107,
+        Format::Psd,
+        "Export &layered PSD…",
+        "psd",
+        "Export PSD",
+    ),
+];
 const LAYER_COMMANDS: [(usize, LayerAction, &str); 6] = [
     (ABOVE, LayerAction::Above, "Select layer &above\tPage Up"),
     (BELOW, LayerAction::Below, "Select layer &below\tPage Down"),
@@ -52,8 +118,32 @@ const LAYER_COMMANDS: [(usize, LayerAction, &str); 6] = [
     (DELETE_LAYER, LayerAction::Delete, "D&elete layer\tDelete"),
 ];
 const MOUSE: u32 = u32::MAX;
+const TRANSFORMS: [(usize, Transform, &str); 16] = [
+    (200, Transform::Nudge(-1, 0), "Move left 1 px\tLeft"),
+    (201, Transform::Nudge(1, 0), "Move right 1 px\tRight"),
+    (202, Transform::Nudge(0, -1), "Move up 1 px\tUp"),
+    (203, Transform::Nudge(0, 1), "Move down 1 px\tDown"),
+    (204, Transform::Rotate(-15), "Rotate 15° counterclockwise"),
+    (205, Transform::Rotate(15), "&Rotate 15° clockwise"),
+    (206, Transform::Scale(0.9), "Shrink to 90%"),
+    (207, Transform::Scale(1.1), "&Enlarge to 110%"),
+    (208, Transform::ApplyBrush, "Apply &brush to ink path"),
+    (209, Transform::Points, "Edit ink &points\tF2"),
+    (210, Transform::Previous, "Previous point\tCtrl+Left"),
+    (211, Transform::Next, "Next point\tCtrl+Right"),
+    (
+        212,
+        Transform::Insert,
+        "Insert midpoint after selection\tInsert",
+    ),
+    (213, Transform::Remove, "Delete selected point\tCtrl+Delete"),
+    (214, Transform::Pressure(-5), "Decrease pressure by 5%"),
+    (215, Transform::Pressure(5), "Increase pressure by 5%"),
+];
 
 thread_local! {
+    static COLORS: Cell<[u32;16]> = const {Cell::new([0xffffff;16])};
+    static HOVER: Cell<Option<(i32,i32)>> = const {Cell::new(None)};
     static PAINT_WARNED: Cell<bool> = const {Cell::new(false)};
     static APP: OnceCell<RefCell<Session>> = const {OnceCell::new()};
 }
@@ -93,8 +183,20 @@ pub fn run() -> Result<(), String> {
         .filter(|p| !p.is_empty())
         .ok_or("Windows did not provide a local application data folder.")?;
     let recovery = PathBuf::from(local).join(r"Crossdraw\InkPreview\Recovery");
-    let (session, requested) =
-        Session::launch(&recovery, std::env::args_os().skip(1).map(PathBuf::from))?;
+    // Let an invalid shell path surface in the window. Recovery and lock
+    // failures still abort startup before opening any other document.
+    let paths = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    let mut launch_error = None;
+    let (session, requested) = match Session::launch(&recovery, paths.iter().cloned()) {
+        Err(error) if !paths.is_empty() => {
+            launch_error = Some(error);
+            Session::launch(&recovery, std::iter::empty())?
+        }
+        result => result?,
+    };
     APP.with(|cell| assert!(cell.set(RefCell::new(session)).is_ok()));
     unsafe {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
@@ -135,11 +237,48 @@ pub fn run() -> Result<(), String> {
             || AppendMenuW(tools, MF_STRING, LARGER, w!("&Larger brush\t]")) == 0
             || AppendMenuW(file, MF_STRING, OPEN, w!("&Open…\tCtrl+O")) == 0
             || AppendMenuW(file, MF_STRING, SAVE, w!("&Save Copy…\tCtrl+S")) == 0
-            || AppendMenuW(file, MF_STRING, PNG, w!("Export &PNG…\tCtrl+Shift+P")) == 0
-            || AppendMenuW(file, MF_STRING, SVG, w!("Export S&VG…\tCtrl+Shift+V")) == 0
-            || AppendMenuW(file, MF_STRING, EXIT, w!("E&xit\tAlt+F4")) == 0
             || AppendMenuW(edit, MF_STRING, UNDO, w!("&Undo\tCtrl+Z")) == 0
             || AppendMenuW(edit, MF_STRING, REDO, w!("&Redo\tCtrl+Y")) == 0
+        {
+            return Err(last_error());
+        }
+        for (id, _, label, _, _) in EXPORTS {
+            menu_text(file, MF_STRING, id, label)?;
+        }
+        menu_text(file, MF_STRING, EXIT, "E&xit\tAlt+F4")?;
+        for (id, label) in [
+            (PAINT, "&Paint pixels\tP"),
+            (PIXEL_ERASE, "Erase pi&xels\tX"),
+            (FILL, "&Fill area\tF"),
+            (LOCK_ALPHA, "Lock &alpha\tA"),
+            (SOFTEN, "Increase softness by 10%"),
+            (HARDEN, "Decrease softness by 10%"),
+            (LIGHTER, "Decrease paint opacity by 10%"),
+            (STRONGER, "Increase paint opacity by 10%"),
+        ] {
+            menu_text(tools, MF_STRING, id, label)?;
+        }
+        let transforms = submenu(menu, "T&ransform")?;
+        for (id, _, label) in TRANSFORMS {
+            if id == 204 {
+                menu_text(transforms, MF_SEPARATOR, 0, "")?;
+                menu_text(
+                    transforms,
+                    MF_GRAYED,
+                    0,
+                    "Around canvas center · raster edges crop",
+                )?;
+            }
+            if id == 209 {
+                menu_text(transforms, MF_SEPARATOR, 0, "")?;
+            }
+            menu_text(transforms, MF_STRING, id, label)?;
+        }
+        let dpi = GetDpiForSystem() as i32;
+        let mut work = RECT::default();
+        if dpi == 0
+            || SystemParametersInfoW(SPI_GETWORKAREA, 0, std::ptr::from_mut(&mut work).cast(), 0)
+                == 0
         {
             return Err(last_error());
         }
@@ -150,8 +289,8 @@ pub fn run() -> Result<(), String> {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1100,
-            850,
+            (1100 * dpi / 96).min(work.right - work.left),
+            (850 * dpi / 96).min(work.bottom - work.top),
             null_mut(),
             menu,
             instance,
@@ -161,6 +300,9 @@ pub fn run() -> Result<(), String> {
             return Err(last_error());
         }
         refresh(hwnd);
+        if let Some(error) = launch_error {
+            report(hwnd, &error);
+        }
         if let Some(path) = requested {
             if let Err(e) = open_drawing(hwnd, &path) {
                 report(hwnd, &e);
@@ -184,35 +326,41 @@ pub fn run() -> Result<(), String> {
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
     let save = action != OPEN;
     let (filter, ext, title) = match action {
-        PNG => (
-            w!("PNG image (*.png)\0*.png\0"),
-            w!("png"),
-            w!("Export PNG"),
+        OPEN => (
+            "Drawings (*.crow, *.psd)\0*.crow;*.psd".to_owned(),
+            "crow",
+            "Open drawing",
         ),
-        SVG => (
-            w!("SVG image (*.svg)\0*.svg\0"),
-            w!("svg"),
-            w!("Export SVG"),
+        SAVE => (
+            "Crossdraw drawings (*.crow)\0*.crow".to_owned(),
+            "crow",
+            "Save a new copy",
         ),
-        _ => (
-            w!("Crossdraw drawings (*.crow)\0*.crow\0"),
-            w!("crow"),
-            if save {
-                w!("Save a new copy")
-            } else {
-                w!("Open drawing")
-            },
-        ),
+        _ => {
+            let (_, _, _, ext, title) = EXPORTS
+                .iter()
+                .copied()
+                .find(|entry| entry.0 == action)
+                .ok_or("Unknown file format")?;
+            (
+                format!("{} (*.{ext})\0*.{ext}", ext.to_ascii_uppercase()),
+                ext,
+                title,
+            )
+        }
     };
+    let filter: Vec<u16> = filter.encode_utf16().chain([0, 0]).collect();
+    let ext: Vec<u16> = ext.encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut path = vec![0u16; 32768];
     let mut options = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
-        lpstrFilter: filter,
+        lpstrFilter: filter.as_ptr(),
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as u32,
-        lpstrDefExt: ext,
-        lpstrTitle: title,
+        lpstrDefExt: ext.as_ptr(),
+        lpstrTitle: title.as_ptr(),
         Flags: OFN_EXPLORER
             | OFN_HIDEREADONLY
             | OFN_NOCHANGEDIR
@@ -281,7 +429,7 @@ unsafe fn open_drawing(hwnd: HWND, path: &std::path::Path) -> Result<(), String>
 unsafe fn choose_color(hwnd: HWND) -> Result<(), String> {
     // COLORREF stores red first in memory, while the engine takes 0xRRGGBB.
     let swap = |rgb: u32| rgb.swap_bytes() >> 8;
-    let mut colors = [0xffffff; 16];
+    let mut colors = COLORS.with(Cell::get);
     let mut options = CHOOSECOLORW {
         lStructSize: size_of::<CHOOSECOLORW>() as u32,
         hwndOwner: hwnd,
@@ -290,7 +438,9 @@ unsafe fn choose_color(hwnd: HWND) -> Result<(), String> {
         Flags: CC_FULLOPEN | CC_RGBINIT,
         ..Default::default()
     };
-    if ChooseColorW(&mut options) == 0 {
+    let chosen = ChooseColorW(&mut options);
+    COLORS.with(|v| v.set(colors));
+    if chosen == 0 {
         let code = CommDlgExtendedError();
         if code != 0 {
             return Err(format!("Color dialog failed ({code:#x})"));
@@ -369,6 +519,47 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
             }
         }
     }
+    let active = with_editor(|e| e.in_contact());
+    menu_text(
+        menu,
+        if active { MF_GRAYED } else { MF_STRING },
+        NEW_RASTER,
+        "&New raster layer\tCtrl+N",
+    )?;
+    let style = selected.filter(|_| !active);
+    let opacity = style.and_then(|i| with_editor(|e| e.drawing.layer_opacity(i)));
+    for (id, label, enabled) in [
+        (
+            OPACITY_DOWN,
+            "Decrease opacity by 10%",
+            opacity.is_some_and(|a| a > 0.),
+        ),
+        (
+            OPACITY_UP,
+            "Increase opacity by 10%",
+            opacity.is_some_and(|a| a < 1.),
+        ),
+    ] {
+        menu_text(menu, if enabled { MF_STRING } else { MF_GRAYED }, id, label)?;
+    }
+    if let Some(i) = style {
+        let blend = submenu(menu, "Blend &mode")?;
+        let current = with_editor(|e| e.drawing.layer_blend(i));
+        for (id, mode) in BLENDS {
+            menu_text(
+                blend,
+                if current == Some(mode) {
+                    MF_CHECKED
+                } else {
+                    MF_STRING
+                },
+                id,
+                &format!("{mode:?}"),
+            )?;
+        }
+    } else {
+        menu_text(menu, MF_GRAYED, 0, "Blend &mode")?;
+    }
     for (id, enabled, label) in commands {
         let mut flags = if enabled { MF_ENABLED } else { MF_GRAYED };
         if id == VISIBILITY && visible {
@@ -385,22 +576,55 @@ unsafe fn layers_menu(menu: HMENU) -> Result<(), String> {
 }
 
 unsafe fn refresh(hwnd: HWND) {
-    let (dirty, eraser, (rgb, size)) = with_editor(|e| (e.dirty, e.eraser, e.drawing.brush()));
-    let tool = if eraser {
-        "Stroke Eraser".to_owned()
+    let (dirty, mode, (rgb, size), options, raster) = with_editor(|e| {
+        (
+            e.dirty,
+            e.tool,
+            e.drawing.brush(),
+            e.options,
+            e.paint_target().is_some(),
+        )
+    });
+    let lock = if options.alpha_lock {
+        " · alpha locked"
     } else {
-        format!("Brush {size} px · #{rgb:06X}")
+        ""
+    };
+    let opacity = options.opacity * 100.;
+    let paint = format!(
+        "{size} px · opacity {opacity:.0}% · softness {:.0}%{lock}",
+        options.softness * 100.
+    );
+    let tool = match mode {
+        Tool::Brush => format!("Brush {size} px · #{rgb:06X}"),
+        Tool::StrokeEraser => "Stroke Eraser".to_owned(),
+        Tool::Paint => format!("Paint #{rgb:06X} · {paint}"),
+        Tool::PixelEraser => format!("Pixel Eraser · {paint}"),
+        Tool::Fill => format!("Fill #{rgb:06X} · opacity {opacity:.0}%{lock}"),
     };
     let recovered = if with_session(|s| s.recovered) {
         " (recovered)"
     } else {
         ""
     };
-    let layer = with_editor(|e| {
+    let mut layer = with_editor(|e| {
         e.selected_layer()
             .map(|i| e.layer_label(i))
             .unwrap_or_else(|| "No ink layers".to_string())
     });
+    if let Some(label) = with_editor(|e| {
+        let i = e.selected_layer()?;
+        let n = e.selected_point()?;
+        let (x, y, pressure) = e.drawing.layer_point(i, n)?;
+        Some(format!(
+            " · Point {}/{} ({x:.1}, {y:.1}) · {:.0}%",
+            n + 1,
+            e.drawing.layer_point_count(i),
+            pressure * 100.
+        ))
+    }) {
+        layer.push_str(&label);
+    }
     let title: Vec<u16> = format!(
         "{}Crossdraw{recovered} — {layer} — {tool}",
         if dirty { "* " } else { "" }
@@ -410,14 +634,31 @@ unsafe fn refresh(hwnd: HWND) {
     .collect();
     SetWindowTextW(hwnd, title.as_ptr());
     let tools = GetSubMenu(GetMenu(hwnd), 2);
-    for (item, checked) in [(BRUSH, !eraser), (ERASER, eraser)] {
+    for (item, checked) in [
+        (BRUSH, mode == Tool::Brush),
+        (ERASER, mode == Tool::StrokeEraser),
+        (PAINT, mode == Tool::Paint),
+        (PIXEL_ERASE, mode == Tool::PixelEraser),
+        (FILL, mode == Tool::Fill),
+        (LOCK_ALPHA, options.alpha_lock),
+    ] {
         CheckMenuItem(
             tools,
             item as u32,
             if checked { MF_CHECKED } else { MF_UNCHECKED },
         );
     }
-    for (item, enabled) in [(SMALLER, size > 1.), (LARGER, size < 64.)] {
+    for (item, enabled) in [
+        (SMALLER, size > 1.),
+        (LARGER, size < 64.),
+        (PAINT, raster),
+        (PIXEL_ERASE, raster),
+        (FILL, raster),
+        (SOFTEN, options.softness < 1.),
+        (HARDEN, options.softness > 0.),
+        (LIGHTER, options.opacity > 0.1),
+        (STRONGER, options.opacity < 1.),
+    ] {
         EnableMenuItem(
             tools,
             item as u32,
@@ -430,10 +671,14 @@ unsafe fn refresh(hwnd: HWND) {
 unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     // Opening a modal picker during contact would interrupt capture. The engine
     // snapshots other tool settings at the start of each stroke.
+    if matches!(id, BRUSH | ERASER | PAINT | PIXEL_ERASE | FILL) {
+        hover(hwnd, None);
+    }
     if id == COLOR && with_editor(|e| e.in_contact()) {
         return Ok(());
     }
-    if matches!(id, OPEN | SAVE | EXIT | PNG | SVG) {
+    let export = EXPORTS.iter().find(|entry| entry.0 == id);
+    if matches!(id, OPEN | SAVE | EXIT) || export.is_some() {
         let result = edit(Editor::finish);
         if GetCapture() == hwnd {
             ReleaseCapture();
@@ -459,9 +704,19 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 return Ok(());
             }
         }
-        PNG | SVG => {
+        _ if export.is_some() => {
+            let format = export.unwrap().1;
+            if format == Format::Psd
+                && with_editor(|e| (0..e.drawing.layer_count()).any(|i| !e.drawing.is_raster(i)))
+            {
+                match MessageBoxW(hwnd,w!("Each vector stroke will become a pixel layer in the PSD. Save a .crow copy to retain editable paths. Continue?"),w!("Export layered PSD"),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2) {
+                    IDYES=>{},
+                    IDNO=>return Ok(()),
+                    _=>return Err(last_error()),
+                }
+            }
             if let Some(path) = choose(hwnd, id)? {
-                with_editor(|e| e.write(&path, if id == PNG { Format::Png } else { Format::Svg }))?;
+                with_editor(|e| e.write(&path, format))?;
             }
         }
         COLOR => choose_color(hwnd)?,
@@ -470,11 +725,46 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             let step = if id == SMALLER { -1. } else { 1. };
             e.brush(rgb, (size + step).clamp(1., 64.))
         })?,
-        BRUSH | ERASER => with_editor(|e| e.eraser = id == ERASER),
+        BRUSH | ERASER | PAINT | PIXEL_ERASE | FILL => with_editor(|e| {
+            if e.in_contact() {
+                return Ok::<(), String>(());
+            }
+            if matches!(id, PAINT | PIXEL_ERASE | FILL) && e.paint_target().is_none() {
+                return Err("Select a visible raster layer or add one with Ctrl+N.".into());
+            }
+            e.point = None;
+            e.tool = match id {
+                BRUSH => Tool::Brush,
+                ERASER => Tool::StrokeEraser,
+                PAINT => Tool::Paint,
+                PIXEL_ERASE => Tool::PixelEraser,
+                _ => Tool::Fill,
+            };
+            Ok(())
+        })?,
+        NEW_RASTER => edit(Editor::new_raster)?,
+        OPACITY_DOWN => edit(|e| e.style(-10, None))?,
+        OPACITY_UP => edit(|e| e.style(10, None))?,
+        41..=45 => edit(|e| e.style(0, Some(BLENDS[id - 41].1)))?,
+        LOCK_ALPHA | SOFTEN | HARDEN | LIGHTER | STRONGER => with_editor(|e| {
+            let o = &mut e.options;
+            let step = |value: f32, by: f32| ((value * 10.).round() + by).clamp(0., 10.) / 10.;
+            match id {
+                LOCK_ALPHA => o.alpha_lock = !o.alpha_lock,
+                SOFTEN => o.softness = step(o.softness, 1.),
+                HARDEN => o.softness = step(o.softness, -1.),
+                LIGHTER => o.opacity = step(o.opacity, -1.).max(0.1),
+                _ => o.opacity = step(o.opacity, 1.),
+            }
+        }),
         UNDO | REDO => edit(|e| {
             e.history(id == REDO);
             Ok(())
         })?,
+        200..=215 => {
+            let (_, action, _) = TRANSFORMS[id - 200];
+            edit(|e| e.transform(action))?;
+        }
         PICK_LAYER.. => edit(|e| e.layer(LayerAction::Pick(id - PICK_LAYER)))?,
         _ => {
             if let Some((_, action, _)) = LAYER_COMMANDS.iter().find(|(cmd, _, _)| *cmd == id) {
@@ -489,12 +779,33 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     Ok(())
 }
 
+unsafe fn hover(hwnd: HWND, pos: Option<(i32, i32)>) {
+    if HOVER.with(|v| v.replace(pos)) != pos {
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
 unsafe fn pointer(hwnd: HWND, msg: u32, id: u32) -> Result<(), String> {
     let down = msg == WM_POINTERDOWN;
     let up = msg == WM_POINTERUP;
     if !down && !with_editor(|e| e.owns(id)) {
+        if !up && !with_editor(|e| e.in_contact()) {
+            let mut info = POINTER_INFO::default();
+            if GetPointerInfo(id, &mut info) != 0 && info.pointerType == PT_PEN {
+                let mut point = info.ptPixelLocation;
+                let flags = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CANCELED;
+                if info.pointerFlags & flags == POINTER_FLAG_INRANGE
+                    && ScreenToClient(hwnd, &mut point) != 0
+                {
+                    hover(hwnd, Some((point.x, point.y)));
+                } else {
+                    hover(hwnd, None);
+                }
+            }
+        }
         return Ok(());
     }
+    hover(hwnd, None);
     let mut info = POINTER_INFO::default();
     if GetPointerInfo(id, &mut info) == 0 {
         return Err(last_error());
@@ -578,6 +889,12 @@ unsafe fn blit(dc: HDC, page: Page, drawing: &Drawing) -> i32 {
         },
         masks: [0xff, 0xff00, 0xff0000],
     };
+    // The default monochrome stretch mode ANDs the colors of dropped samples.
+    if (page.width < drawing.width() as i32 || page.height < drawing.height() as i32)
+        && (SetStretchBltMode(dc, HALFTONE) == 0 || SetBrushOrgEx(dc, 0, 0, null_mut()) == 0)
+    {
+        return GDI_ERROR;
+    }
     StretchDIBits(
         dc,
         page.x,
@@ -617,12 +934,26 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
         (true, VK_V) if shift => Some(SVG),
         (true, VK_S) => Some(SAVE),
         (true, VK_O) => Some(OPEN),
+        (false, VK_LEFT) => Some(200),
+        (false, VK_RIGHT) => Some(201),
+        (false, VK_UP) => Some(202),
+        (false, VK_DOWN) => Some(203),
+        (false, VK_F2) => Some(209),
+        (true, VK_LEFT) => Some(210),
+        (true, VK_RIGHT) => Some(211),
+        (false, VK_INSERT) if !shift => Some(212),
+        (true, VK_DELETE) if !shift => Some(213),
         (false, VK_PRIOR) => Some(ABOVE),
         (false, VK_NEXT) => Some(BELOW),
         (true, VK_PRIOR) => Some(RAISE),
         (true, VK_NEXT) => Some(LOWER),
         (true, VK_H) => Some(VISIBILITY),
         (false, VK_DELETE) if !shift => Some(DELETE_LAYER),
+        (true, VK_N) => Some(NEW_RASTER),
+        (false, VK_P) => Some(PAINT),
+        (false, VK_X) => Some(PIXEL_ERASE),
+        (false, VK_F) => Some(FILL),
+        (false, VK_A) => Some(LOCK_ALPHA),
         (false, VK_B) => Some(BRUSH),
         (false, VK_C) => Some(COLOR),
         (false, VK_E) => Some(ERASER),
@@ -635,11 +966,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     match msg {
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             // Ignore compatibility messages synthesized from pen or touch input.
-            if GetMessageExtraInfo() as u32 & 0xffff_ff00 == 0xff51_5700
-                || (msg != WM_LBUTTONDOWN && !with_editor(|e| e.owns(MOUSE)))
-            {
+            if GetMessageExtraInfo() as u32 & 0xffff_ff00 == 0xff51_5700 {
                 return 0;
             }
+            if msg != WM_LBUTTONDOWN && !with_editor(|e| e.owns(MOUSE)) {
+                if msg == WM_MOUSEMOVE
+                    && with_editor(|e| {
+                        !e.in_contact() && matches!(e.tool, Tool::Paint | Tool::PixelEraser)
+                    })
+                {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    if TrackMouseEvent(&mut track) != 0 {
+                        hover(hwnd, Some((l as i16 as i32, (l >> 16) as i16 as i32)));
+                    }
+                } else {
+                    hover(hwnd, None);
+                }
+                return 0;
+            }
+            hover(hwnd, None);
             let mut rect = RECT::default();
             if GetClientRect(hwnd, &mut rect) == 0 {
                 report(hwnd, &last_error());
@@ -687,7 +1037,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 InvalidateRect(hwnd, null(), 0);
             }
         }
-        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+        WM_MOUSELEAVE | WM_POINTERLEAVE => hover(hwnd, None),
+        WM_POINTERENTER | WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
             if let Err(error) = pointer(hwnd, msg, id) {
                 with_editor(Editor::cancel);
                 refresh(hwnd);
@@ -701,6 +1052,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_CANCELMODE | WM_KILLFOCUS | WM_SIZE => {
+            hover(hwnd, None);
             with_editor(Editor::cancel);
             if GetCapture() == hwnd {
                 ReleaseCapture();
@@ -726,6 +1078,24 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
         }
         WM_INITMENU => {
+            let transforms = GetSubMenu(w as HMENU, 4);
+            for (id, action, _) in TRANSFORMS {
+                let enabled = with_editor(|e| e.transform_enabled(action));
+                EnableMenuItem(
+                    transforms,
+                    id as u32,
+                    if enabled { MF_ENABLED } else { MF_GRAYED },
+                );
+            }
+            CheckMenuItem(
+                transforms,
+                209,
+                if with_editor(|e| e.selected_point().is_some()) {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                },
+            );
             let (undo, redo) = with_editor(|e| (e.drawing.can_undo(), e.drawing.can_redo()));
             for (cmd, enabled) in [(UNDO, undo), (REDO, redo)] {
                 EnableMenuItem(
@@ -750,10 +1120,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 ) else {
                     return DefWindowProcW(hwnd, msg, w, l);
                 };
-                if l & (1 << 30) != 0 {
+                if l & (1 << 30) != 0
+                    && !matches!(cmd, 200..=203 | 210 | 211 | 214 | 215 | SMALLER | LARGER)
+                {
                     return 0;
                 }
-                cmd
+                if cmd == DELETE_LAYER && with_editor(|e| e.selected_point().is_some()) {
+                    213
+                } else {
+                    cmd
+                }
             };
             if let Err(e) = command(hwnd, action) {
                 refresh(hwnd);
@@ -778,7 +1154,53 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 if RectVisible(dc, &bounds) == 0 {
                     1
                 } else {
-                    blit(dc, page, &e.drawing)
+                    let indicator = e.selected_layer().zip(e.selected_point()).map(|(i, p)| {
+                        let (x, y, _) = e.drawing.layer_point(i, p).unwrap();
+                        (
+                            page.x
+                                + (x * page.width as f32 / e.drawing.width() as f32).round() as i32,
+                            page.y
+                                + (y * page.height as f32 / e.drawing.height() as f32).round()
+                                    as i32,
+                        )
+                    });
+                    let diameter =
+                        e.drawing.brush().1 * page.width as f32 / e.drawing.width() as f32;
+                    let rendered = blit(dc, page, &e.drawing);
+                    if let Some((x, y)) = HOVER.with(Cell::get).filter(|&(x, y)| {
+                        matches!(e.tool, Tool::Paint | Tool::PixelEraser)
+                            && x >= bounds.left
+                            && x < bounds.right
+                            && y >= bounds.top
+                            && y < bounds.bottom
+                    }) {
+                        let radius = (diameter * 0.5).round().max(2.) as i32;
+                        let brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+                        let pen = SelectObject(dc, GetStockObject(BLACK_PEN));
+                        Ellipse(
+                            dc,
+                            x - radius - 1,
+                            y - radius - 1,
+                            x + radius + 2,
+                            y + radius + 2,
+                        );
+                        SelectObject(dc, GetStockObject(WHITE_PEN));
+                        Ellipse(dc, x - radius, y - radius, x + radius + 1, y + radius + 1);
+                        SelectObject(dc, pen);
+                        SelectObject(dc, brush);
+                    }
+                    if let Some((x, y)) = indicator {
+                        for (size, brush) in [(5, BLACK_BRUSH), (4, WHITE_BRUSH)] {
+                            let marker = RECT {
+                                left: x - size,
+                                top: y - size,
+                                right: x + size + 1,
+                                bottom: y + size + 1,
+                            };
+                            FrameRect(dc, &marker, GetStockObject(brush));
+                        }
+                    }
+                    rendered
                 }
             });
             EndPaint(hwnd, &ps);
@@ -806,6 +1228,15 @@ mod tests {
             (VK_NEXT, true, LOWER),
             (VK_H, true, VISIBILITY),
             (VK_DELETE, false, DELETE_LAYER),
+            (VK_N, true, NEW_RASTER),
+            (VK_P, false, PAINT),
+            (VK_X, false, PIXEL_ERASE),
+            (VK_F, false, FILL),
+            (VK_A, false, LOCK_ALPHA),
+            (VK_F2, false, 209),
+            (VK_RIGHT, true, 211),
+            (VK_INSERT, false, 212),
+            (VK_DELETE, true, 213),
         ] {
             assert_eq!(
                 shortcut(WM_KEYDOWN, key, control, false, false),

@@ -2,6 +2,8 @@
 
 #[cfg(any(test, windows))]
 mod editor;
+#[cfg(any(test, windows))]
+mod transform;
 
 #[cfg(windows)]
 mod win32;
