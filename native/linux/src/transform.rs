@@ -21,6 +21,7 @@ pub(super) enum Mode {
     Rename,
     Adjustments,
     Mixer,
+    BrushTip,
     Frames(Option<Rc<super::frames::Preview>>),
     FrameSettings,
     RemoveFrames(Option<usize>),
@@ -141,6 +142,9 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
         }
         if mode == Mode::Lasso {
             return vec![super::lasso::controls(editor.clone())];
+        }
+        if mode == Mode::BrushTip {
+            return vec![super::brush_tip::controls(editor.clone())];
         }
         if mode == Mode::Hand {
             return vec![super::viewport::controls(editor.clone())];

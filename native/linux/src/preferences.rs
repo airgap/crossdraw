@@ -34,6 +34,8 @@ struct Preset {
     gap: u8,
     #[serde(default, skip_serializing_if = "is_zero")]
     expand: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dynamics: Option<crossdraw_engine::Dynamics>,
     eraser: bool,
 }
 
@@ -115,6 +117,9 @@ impl Settings {
                 || p.softness > 100
                 || !(1..=64).contains(&p.diameter)
                 || (p.fill || p.smudge) && !p.paint
+                || p.dynamics.is_some_and(|d| {
+                    !p.paint || p.smudge || p.fill || p.eraser || d.validate().is_err()
+                })
                 || p.fill && p.smudge
                 || p.visible_fill && !p.fill
                 || !matches!(p.tolerance, 0 | 24 | 64)
@@ -232,7 +237,12 @@ impl Editor {
                 .layers
                 .index(&drawing)
                 .is_some_and(|i| drawing.is_raster(i));
-        if !paint && matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge) {
+        if !paint
+            && (matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge)
+                || (tool == Tool::Brush
+                    && self.paint.dynamics.peek().is_some()
+                    && !self.eraser.peek()))
+        {
             return Err(tr!("Select a paint layer to save this tool").into());
         }
         let smudge = tool == Tool::Smudge;
@@ -254,6 +264,11 @@ impl Editor {
             gap: if fill { self.paint.gap.peek() } else { 0 },
             expand: if fill { self.paint.expand.peek() } else { 0 },
             smudge,
+            dynamics: if paint && tool == Tool::Brush && !self.eraser.peek() {
+                self.paint.dynamics.peek()
+            } else {
+                None
+            },
             eraser: self.eraser.peek(),
         };
         drop(drawing);
@@ -279,6 +294,7 @@ impl Editor {
         self.paint.softness.set(f64::from(p.softness));
         self.paint.opacity.set(f64::from(p.opacity));
         self.paint.alpha_lock.set(p.alpha_lock);
+        self.paint.dynamics.set(p.dynamics);
         if p.fill {
             self.paint.tolerance.set(p.tolerance);
             self.paint.gap.set(p.gap);
@@ -455,5 +471,44 @@ fn fill_presets_round_trip_gap_and_expand_and_reject_other_widths() {
         bad["presets"]["Ink"][key] = width.into();
         let bad: Settings = serde_json::from_value(bad).unwrap();
         assert!(bad.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_tip_presets_refuse_invalid_ranges_and_incompatible_tools() {
+    let json = serde_json::json!({"presets":{"Grain":{
+        "rgb":0x1b273d,"diameter":8,"softness":0,"opacity":100,"alpha_lock":false,
+        "paint":true,"fill":false,"eraser":false,
+        "dynamics":{"spacing":0.2,"smoothing":20,"calibration":"linear","tiltBoost":50,
+            "texture":"canvas","textureScale":100,"textureDepth":80}
+    }},"undo":"","redo":""});
+    let s: Settings = serde_json::from_value(json.clone()).unwrap();
+    s.validate().unwrap();
+    for (key, invalid) in [
+        ("spacing", 0),
+        ("smoothing", 91),
+        ("tiltBoost", 101),
+        ("textureScale", 9),
+        ("textureDepth", -1),
+    ] {
+        let mut bad = json.clone();
+        bad["presets"]["Grain"]["dynamics"][key] = invalid.into();
+        assert!(
+            serde_json::from_value::<Settings>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+    for option in ["paint", "fill", "eraser", "smudge"] {
+        let mut bad = json.clone();
+        bad["presets"]["Grain"][option] = (option != "paint").into();
+        assert!(
+            serde_json::from_value::<Settings>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
     }
 }

@@ -3,6 +3,7 @@ mod locale;
 
 mod accessible;
 mod adjustments;
+mod brush_tip;
 mod clipboard;
 mod formats;
 mod frames;
@@ -234,6 +235,10 @@ impl Editor {
     }
 
     fn sample(&self, source: Input, p: Point, pressure: f32, start: bool) {
+        self.sample_tilt(source, p, pressure, Point::default(), start);
+    }
+
+    fn sample_tilt(&self, source: Input, p: Point, pressure: f32, tilt: Point, start: bool) {
         if self.busy.peek() || self.editing_copy() || pressure <= 0.0 {
             return;
         }
@@ -273,10 +278,15 @@ impl Editor {
             }
             self.paint.hover.set(None);
             let tool = self.paint.tool.peek();
-            if !erase && matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge) {
+            let custom = tool == Tool::Brush && self.paint.dynamics.peek().is_some();
+            if !erase && (custom || matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge)) {
                 let d = self.drawing.borrow();
                 if !self.layers.index(&d).is_some_and(|i| d.is_raster(i)) {
-                    self.notice(tr!("Select a visible paint layer or press B for the brush"));
+                    self.notice(if custom {
+                        tr!("Select a paint layer or press V for vector ink")
+                    } else {
+                        tr!("Select a visible paint layer or press B for the brush")
+                    });
                     return;
                 }
             }
@@ -350,6 +360,11 @@ impl Editor {
                 }
                 let result = if tool == Tool::Smudge && !erase {
                     d.begin_smudge(i, x, y, pressure, opts)
+                } else if tool == Tool::Brush
+                    && !erase
+                    && let Some(dynamics) = self.paint.dynamics.peek()
+                {
+                    d.begin_preset(i, [x, y, pressure, tilt.x, tilt.y], opts, dynamics)
                 } else {
                     d.begin_raster(i, x, y, pressure, opts)
                 };
@@ -364,7 +379,7 @@ impl Editor {
                 d.begin(x, y, pressure);
             }
         } else {
-            d.push(x, y, pressure);
+            d.push_pen(x, y, pressure, tilt.x, tilt.y);
         }
         drop(d);
         self.refresh();
@@ -621,6 +636,7 @@ impl Editor {
                     self.diameter.set(f64::from(diameter));
                     self.tools.set(None);
                     self.paint.tool.set(Tool::Brush);
+                    self.paint.dynamics.set(None);
                     self.drawing.replace(drawing);
                     self.layers.sync(&self.drawing.borrow(), None);
                     self.requested.set(None);
@@ -957,6 +973,7 @@ impl Widget for Shortcuts {
                     Some(
                         transform::Mode::Frames(Some(_))
                             | transform::Mode::Workspace
+                            | transform::Mode::BrushTip
                             | transform::Mode::Hand
                     )
                 )
@@ -1230,6 +1247,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                         | transform::Mode::Lasso
                         | transform::Mode::Hand
                         | transform::Mode::Mixer
+                        | transform::Mode::BrushTip
                 )
             )
         });

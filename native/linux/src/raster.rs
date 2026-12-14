@@ -27,6 +27,7 @@ pub(super) struct Hover {
 
 pub(super) struct Paint {
     pub tool: Signal<Tool>,
+    pub dynamics: Signal<Option<crossdraw_engine::Dynamics>>,
     pub hover: Signal<Option<Hover>>,
     pub(super) softness: Signal<f64>,
     pub(super) opacity: Signal<f64>,
@@ -40,6 +41,7 @@ impl Paint {
     pub fn new() -> Self {
         Self {
             tool: signal(Tool::Brush),
+            dynamics: signal(None),
             hover: signal(None),
             softness: signal(0.),
             opacity: signal(100.),
@@ -214,9 +216,13 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
         vec![
             row((
                 select(tr!("Vector ink"), Tool::Vector).into_element().tooltip(tr!("Draw new vector strokes (V)")),
-                select(tr!("Brush"), Tool::Brush)
-                    .into_element()
-                    .tooltip(tr!("Paint in the selected ink color (B)")),
+                if current==Tool::Brush && !editor.eraser.get() {
+                    super::brush_tip::button_for(&editor)
+                }else{
+                    select(tr!("Brush"), Tool::Brush)
+                        .into_element()
+                        .tooltip(tr!("Paint in the selected ink color (B)"))
+                },
                 select(tr!("Flood fill"), Tool::Fill)
                     .into_element()
                     .tooltip(tr!("Fill a connected region (G)")),

@@ -3226,3 +3226,130 @@ fn channel_mixer_hue_bounds_cancel_and_draft_recovery() {
     assert_eq!(e.drawing.borrow().adjustment(1, 0), Some(bw));
     assert!(e.drawing.borrow().pixels() == changed);
 }
+
+#[test]
+fn custom_tip_options_validate_cancel_and_recover_a_saved_preset() {
+    use crossdraw_engine::{Calibration, Dynamics, Texture};
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "+ Paint");
+    let revision = e.drawing.borrow().revision();
+    let original = e.drawing.borrow().pixels().to_vec();
+    assert!(e.paint.dynamics.peek().is_none());
+    click(&mut h, "Brush tip…");
+    replace_field(&mut h, "Stroke smoothing", "91");
+    click(&mut h, "Apply tip");
+    assert!(e.message.peek().contains("0–90%"));
+    assert!(e.paint.dynamics.peek().is_none());
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    click(&mut h, "Brush tip…");
+    for (field, value) in [
+        ("Spacing in brush diameters", "0,6"),
+        ("Stroke smoothing", "37"),
+        ("Tilt boost", "78"),
+        ("Texture scale", "155"),
+        ("Texture depth", "85"),
+    ] {
+        replace_field(&mut h, field, value);
+    }
+    for (button, n) in [("Texture · Canvas", 6), ("Pressure · Linear", 1)] {
+        click(&mut h, button);
+        for _ in 0..n {
+            h.key(Key::Named(NamedKey::Down), Modifiers::default());
+        }
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        assert_eq!(h.popup_count(), 0);
+    }
+    click(&mut h, "Apply tip");
+    let expected = Dynamics {
+        spacing: 0.6,
+        smoothing: 37.,
+        calibration: Calibration::Light,
+        tilt_boost: 78.,
+        texture: Some(Texture::Crosshatch),
+        texture_scale: 155.,
+        texture_depth: 85.,
+    };
+    assert_eq!(e.paint.dynamics.peek(), Some(expected));
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Paper");
+    click(&mut h, "Save new");
+    assert!(e.message.peek().contains("Preset saved"));
+    click(&mut h, "Done");
+    click(&mut h, "Custom tip…");
+    click(&mut h, "Classic brush");
+    assert!(e.paint.dynamics.peek().is_none());
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.drawing.borrow().pixels() == original);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    let mut h = mount(&e);
+    assert!(e.paint.dynamics.peek().is_none());
+    tool(&mut h, 1);
+    click(&mut h, "Paper");
+    assert_eq!(e.paint.dynamics.peek(), Some(expected));
+    assert!(e.drawing.borrow().pixels() == original);
+    let point = Point {
+        x: e.paper.get().x + 50.,
+        y: e.paper.get().y + 45.,
+    };
+    h.pointer_move(point);
+    h.pointer_button(MouseButton::Left, true);
+    h.pointer_move(Point {
+        x: point.x + 40.,
+        y: point.y + 10.,
+    });
+    h.pointer_button(MouseButton::Left, false);
+    h.frame();
+    let painted = e.drawing.borrow().pixels().to_vec();
+    assert!(painted != original);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().pixels() == original);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().pixels() == painted);
+    let path = dir.path().join("Grain.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    assert!(!e.dirty.get());
+    assert!(crate::open(&path).unwrap().pixels() == painted);
+}
+
+#[test]
+fn custom_tip_requires_a_paint_layer_after_delete_and_resets_on_open() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "+ Paint");
+    click(&mut h, "Brush tip…");
+    click(&mut h, "Apply tip");
+    click(&mut h, "Delete");
+    let revision = e.drawing.borrow().revision();
+    let point = Point {
+        x: e.paper.get().x + 8.,
+        y: e.paper.get().y + 8.,
+    };
+    h.pointer_move(point);
+    h.pointer_button(MouseButton::Left, true);
+    h.pointer_button(MouseButton::Left, false);
+    h.frame();
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert_eq!(e.drawing.borrow().layer_count(), 2);
+    assert!(e.message.peek().contains("paint layer"));
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Missing");
+    click(&mut h, "Save new");
+    assert!(e.message.peek().contains("paint layer"));
+    assert!(!dir.path().join("brushes.json").exists());
+    click(&mut h, "Done");
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().layer_count(), 3);
+    assert!(e.paint.dynamics.peek().is_some());
+    let path = dir.path().join("Fresh.crow");
+    std::fs::write(&path, overlap().encode().unwrap()).unwrap();
+    e.chosen(FileAction::Open, Ok(Some(path)));
+    h.frame();
+    assert!(e.paint.dynamics.peek().is_none());
+    assert!(!e.dirty.get());
+}

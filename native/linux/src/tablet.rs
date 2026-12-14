@@ -172,13 +172,14 @@ impl Pen {
                     && let Some(p) = self.position
                 {
                     let origin = editor.origin.get();
-                    editor.sample(
+                    editor.sample_tilt(
                         owner,
                         Point {
                             x: p.x - origin.x,
                             y: p.y - origin.y,
                         },
                         force,
+                        self.tilt,
                         self.starting,
                     );
                     self.starting = false;
@@ -676,4 +677,97 @@ mod tests {
         assert!(editor.owner.get().is_none());
         assert_eq!(editor.drawing.borrow().pixels(), blank);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_tip_uses_frame_tilt_for_pressure_and_never_replaces_classic_strokes() {
+    use crossdraw_engine::{Calibration, Drawing, Dynamics, Texture};
+    use gravitas_ui::geometry::Rect;
+    use tool::Event::*;
+    let dynamics = Dynamics {
+        spacing: 0.2,
+        smoothing: 20.,
+        calibration: Calibration::Linear,
+        tilt_boost: 80.,
+        texture: Some(Texture::Canvas),
+        texture_scale: 100.,
+        texture_depth: 80.,
+    };
+    let make = || {
+        let mut d = Drawing::new(160, 80).unwrap();
+        d.new_raster().unwrap();
+        d.set_brush(0x1b273d, 32.).unwrap();
+        d
+    };
+    let mut outcomes = Vec::new();
+    for (tip, x, y) in [
+        (None, 61., -17.),
+        (Some(dynamics), 0., 0.),
+        (Some(dynamics), 61., -17.),
+    ] {
+        let (_dir, e) = super::test_editor(make());
+        e.paper.set(Rect {
+            x: 0.,
+            y: 0.,
+            w: 160.,
+            h: 80.,
+        });
+        e.paint.dynamics.set(tip);
+        let mut pen = Pen::default();
+        let original = e.drawing.borrow().pixels().to_vec();
+        for cancel in [true, false] {
+            for event in [
+                Motion { x: 19., y: 37. },
+                Down { serial: 1 },
+                Pressure { pressure: 17000 },
+                Tilt {
+                    tilt_x: x,
+                    tilt_y: y,
+                },
+                Frame { time: 1 },
+                Tilt {
+                    tilt_x: -x / 2.,
+                    tilt_y: -y,
+                },
+                Pressure { pressure: 26000 },
+                Motion { x: 118., y: 47. },
+                Frame { time: 2 },
+                if cancel { ProximityOut } else { Up },
+            ] {
+                pen.route(&e, 4, event, false);
+            }
+            if cancel {
+                assert!(!e.dirty.get());
+                assert!(e.drawing.borrow().pixels() == original);
+            }
+        }
+        let mut oracle = make();
+        let opts = e.paint.options(false);
+        if let Some(tip) = tip {
+            oracle
+                .begin_preset(
+                    0,
+                    [19., 37., 17000. / 65535., x as f32, y as f32],
+                    opts,
+                    tip,
+                )
+                .unwrap();
+        } else {
+            oracle
+                .begin_raster(0, 19., 37., 17000. / 65535., opts)
+                .unwrap();
+        }
+        for _ in 0..2 {
+            oracle.push_pen(118., 47., 26000. / 65535., -x as f32 / 2., -y as f32);
+        }
+        assert!(oracle.end());
+        assert!(e.drawing.borrow().pixels() == oracle.pixels());
+        outcomes.push(oracle.pixels().to_vec());
+        e.history(false);
+        assert!(e.drawing.borrow().pixels() == original);
+        e.history(true);
+        assert!(e.drawing.borrow().pixels() == oracle.pixels());
+    }
+    assert!(outcomes[0] != outcomes[1] && outcomes[1] != outcomes[2] && outcomes[0] != outcomes[2]);
 }

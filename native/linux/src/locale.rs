@@ -99,6 +99,34 @@ macro_rules! translated {
 }
 
 macro_rules! es {
+    ("Select a paint layer or press V for vector ink") => {"Selecciona una capa de pintura o pulsa V para tinta vectorial"};
+    ("Adjust pressure, texture and spacing") => {"Ajustar presión, textura y espacio"};
+    ("Custom tip…") => {"Punta especial…"};
+    ("Brush tip…") => {"Punta de pincel…"};
+    ("Custom brush tip active") => {"Punta especial activada"};
+    ("Classic brush active") => {"Pincel clásico activado"};
+    ("No texture") => {"Sin textura"};
+    ("Noise") => {"Ruido"};
+    ("Canvas") => {"Lienzo"};
+    ("Brick") => {"Ladrillo"};
+    ("Burlap") => {"Arpillera"};
+    ("Crosshatch") => {"Trama cruzada"};
+    ("Light") => {"Suave"};
+    ("Linear") => {"Lineal"};
+    ("Heavy") => {"Firme"};
+    ("Texture") => {"Textura"};
+    ("Spacing ×") => {"Espacio ×"};
+    ("Spacing in brush diameters") => {"Espacio en diámetros del pincel"};
+    ("Smooth %") => {"Suavizar %"};
+    ("Stroke smoothing") => {"Suavizado del trazo"};
+    ("Tilt %") => {"Inclinación %"};
+    ("Tilt boost") => {"Aumento por inclinación"};
+    ("Texture scale") => {"Escala de textura"};
+    ("Depth %") => {"Intensidad %"};
+    ("Texture depth") => {"Intensidad de textura"};
+    ("Apply tip") => {"Aplicar punta"};
+    ("Classic brush") => {"Pincel clásico"};
+    ("Spacing above 0 through 2, smoothing 0–90%, tilt and depth 0–100%, scale 10–1000%") => {"Espacio mayor que 0 hasta 2, suavizado 0–90 %, inclinación e intensidad 0–100 %, escala 10–1000 %"};
     ("New RGB mixer") => {"Nueva mezcla RGB"};
     ("New gray mixer") => {"Nueva mezcla gris"};
     ("New black and white") => {"Nuevo blanco y negro"};
@@ -584,6 +612,54 @@ mod tests {
             [None, None, Some("es".into())],
             Some("en:es".into())
         ));
+    }
+
+    #[test]
+    fn spanish_brush_tip_leaves_room_for_a_stroke_in_the_smallest_window() {
+        use crate::{Drawing, MIN_WINDOW, Point, test_editor, view};
+        use gravitas_ui::testing::Harness;
+        use std::rc::Rc;
+        SPANISH.set(true);
+        let mut d = Drawing::new(512, 384).unwrap();
+        d.new_raster().unwrap();
+        let (_dir, e) = test_editor(d);
+        let mounted = e.clone();
+        let mut h = Harness::new(MIN_WINDOW, 2., move || {
+            view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
+                panic!("unexpected close")
+            })
+        });
+        h.frame();
+        for label in ["Punta de pincel…", "Punta especial…"] {
+            let area = h.find("Dibujo");
+            let paper = e.paper.get();
+            // The controls must leave a usable target across the middle of the canvas.
+            for x in [0.47, 0.53] {
+                assert!(
+                    paper.contains(Point {
+                        x: area.w * x,
+                        y: area.h * 0.5
+                    }),
+                    "{area:?} {paper:?}"
+                );
+            }
+            let b = h.find(label);
+            h.click(Point {
+                x: b.x + b.w / 2.,
+                y: b.y + b.h / 2.,
+            });
+            h.frame();
+            let button = h.find("Aplicar punta");
+            assert!(button.y + button.h <= MIN_WINDOW.h);
+            h.click(Point {
+                x: button.x + button.w / 2.,
+                y: button.y + button.h / 2.,
+            });
+            h.frame();
+            assert_eq!(h.focused_name().as_deref(), Some("Dibujo"));
+        }
+        assert!(!e.dirty.get());
+        SPANISH.set(false);
     }
 
     #[test]
