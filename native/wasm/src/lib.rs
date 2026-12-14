@@ -1842,3 +1842,109 @@ impl CubicHandles {
         self.0.save()
     }
 }
+
+// as_string would turn a lone surrogate into U+FFFD, which could name a different layer.
+fn text(value: &JsValue) -> Option<String> {
+    value
+        .dyn_ref::<js_sys::JsString>()
+        .filter(|s| s.is_valid_utf16())
+        .and_then(|s| s.as_string())
+}
+
+// The web `BooleanOp` strings; a misspelled op must not fall back to union as opToClipType does.
+fn boolean_op(value: &JsValue) -> Result<crossdraw_engine::BooleanOp, String> {
+    use crossdraw_engine::BooleanOp as Op;
+    match value.as_string().as_deref() {
+        Some("union") => Ok(Op::Union),
+        Some("subtract") => Ok(Op::Subtract),
+        Some("intersect") => Ok(Op::Intersect),
+        Some("xor") => Ok(Op::Xor),
+        Some("divide") => Ok(Op::Divide),
+        Some("trim") => Ok(Op::Trim),
+        Some("merge") => Ok(Op::Merge),
+        _ => Err("Expected op to be union, subtract, intersect, xor, divide, trim or merge".into()),
+    }
+}
+
+// Mirrors MAX_RECTS in the engine's boolean.rs, which refuses more operands with this message.
+const MAX_OPERANDS: u32 = 128;
+
+// A Vec<String> parameter would let the glue copy a list of any length and throw in JS on a
+// non-string, as with lasso points. Counts the engine refuses anyway are left to it.
+fn operand_ids(values: &JsValue) -> Result<Vec<String>, String> {
+    let invalid = || "Expected layer_ids to be an array of layer IDs".to_owned();
+    let len = is_array(values)
+        .unwrap_or(false)
+        .then(|| list_length(values))
+        .flatten()
+        .ok_or_else(invalid)?;
+    if len > MAX_OPERANDS {
+        return Err("Choose two distinct vector layers, or two or more to merge".into());
+    }
+    (0..len)
+        .map(|i| text(&Reflect::get_u32(values, i).map_err(|_| invalid())?).ok_or_else(invalid))
+        .collect()
+}
+
+// Boolean operations on one static board's top-level rectangle layers, as the web editor's
+// `performBooleanOp` runs them on its selection. Every argument is checked before the file
+// is copied or the engine runs, so a refused call leaves the copy and its history alone.
+#[wasm_bindgen]
+pub struct VectorBoolean(crossdraw_engine::VectorBoolean);
+
+#[wasm_bindgen]
+impl VectorBoolean {
+    #[wasm_bindgen(constructor)]
+    pub fn open(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] board_id: &JsValue,
+    ) -> Result<VectorBoolean, String> {
+        let file = file_view(file, "file")?;
+        let board_id = text(board_id).ok_or("Expected board_id to be a string")?;
+        let file = file_bytes(file);
+        crossdraw_engine::VectorBoolean::open(&file, &board_id).map(VectorBoolean)
+    }
+
+    // The board's current top-level layer IDs, bottom to top.
+    #[wasm_bindgen(getter)]
+    pub fn layer_ids(&self) -> Vec<String> {
+        self.0.layer_ids().into_iter().map(str::to_owned).collect()
+    }
+
+    // The first ID is the subject and the second the clip; merge unions every listed layer.
+    // Adds the result on top of the board, removes the operands when asked, and returns the
+    // new layer's ID.
+    pub fn apply(
+        &mut self,
+        #[wasm_bindgen(
+            unchecked_param_type = "'union' | 'subtract' | 'intersect' | 'xor' | 'divide' | 'trim' | 'merge'"
+        )]
+        op: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string[]")] layer_ids: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] delete_originals: &JsValue,
+    ) -> Result<String, String> {
+        let op = boolean_op(op)?;
+        let ids = operand_ids(layer_ids)?;
+        let delete_originals = flag(delete_originals, "delete_originals")?;
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.0.apply(op, &ids, delete_originals)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn modified(&self) -> bool {
+        self.0.is_modified()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.0.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.0.redo()
+    }
+
+    // The source bytes exactly when the board holds its original layers.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        self.0.save()
+    }
+}
