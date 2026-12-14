@@ -23,8 +23,23 @@ fn supported(bytes: &[u8]) -> bool {
 pub struct Recovery {
     dir: PathBuf,
     _lock: File,
+    #[cfg(target_os = "linux")]
+    owner: u32,
     current: usize,
     generation: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Recovery {
+    fn drop(&mut self) {
+        // Forked descriptors share this flock until exec. Release it explicitly in
+        // the owner only, so a child can neither delay reopen nor unlock its parent.
+        if self.owner == std::process::id() {
+            if let Err(error) = self._lock.unlock() {
+                eprintln!("Could not release recovery lock: {error}");
+            }
+        }
+    }
 }
 
 fn slot(dir: &Path, index: usize) -> PathBuf {
@@ -112,8 +127,14 @@ impl Recovery {
         lock.try_lock().map_err(|e| {
             format!("Cannot lock recovery folder. Close other preview windows. {e}")
         })?;
-        let mut current = 0;
-        let mut newest = 0;
+        let mut journal = Self {
+            dir: dir.to_owned(),
+            _lock: lock,
+            #[cfg(target_os = "linux")]
+            owner: std::process::id(),
+            current: 0,
+            generation: 0,
+        };
         let mut found = false;
         let mut unreadable = None;
         for index in 0..2 {
@@ -125,10 +146,10 @@ impl Recovery {
                     );
                 }
                 if let Some(seq) = generation(&bytes) {
-                    if seq > newest {
+                    if seq > journal.generation {
                         if decode(&bytes).is_ok() {
-                            newest = seq;
-                            current = index;
+                            journal.generation = seq;
+                            journal.current = index;
                         } else {
                             unreadable = Some((index, seq));
                         }
@@ -136,18 +157,12 @@ impl Recovery {
                 }
             }
         }
-        if found && newest == 0 {
+        if found && journal.generation == 0 {
             return Err(CORRUPT.into());
         }
-        let journal = Self {
-            dir: dir.to_owned(),
-            _lock: lock,
-            current,
-            generation: newest,
-        };
         // A valid checksum with an unreadable payload may indicate an incompatible
         // writer. Keep that newer file before the next edit reuses its slot.
-        if let Some((index, seq)) = unreadable.filter(|(_, seq)| *seq > newest) {
+        if let Some((index, seq)) = unreadable.filter(|(_, seq)| *seq > journal.generation) {
             let name = format!("unreadable-{seq}-{}", uuid::Uuid::new_v4());
             fs::rename(slot(dir, index), dir.join(name)).map_err(|e| e.to_string())?;
             journal.sync_dir()?;
@@ -155,7 +170,16 @@ impl Recovery {
         Ok(journal)
     }
 
+    fn check_owner(&self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if self.owner != std::process::id() {
+            return Err("Cannot use another process's recovery session".into());
+        }
+        Ok(())
+    }
+
     pub fn restore(&self) -> Result<Option<Drawing>, String> {
+        self.check_owner()?;
         if self.generation == 0 {
             return Ok(None);
         }
@@ -170,6 +194,7 @@ impl Recovery {
     }
 
     pub fn checkpoint(&mut self, drawing: &Drawing) -> Result<(), String> {
+        self.check_owner()?;
         if drawing.pending.is_some() {
             return Err("Finish the stroke before checkpointing".into());
         }
@@ -206,6 +231,7 @@ impl Recovery {
     }
 
     pub fn clear(&mut self) -> Result<(), String> {
+        self.check_owner()?;
         remove(&self.dir.join("writing"))?;
         remove(&slot(&self.dir, 1 - self.current))?;
         remove(&slot(&self.dir, self.current))?;
@@ -551,4 +577,23 @@ mod tests {
             assert!(decode(&draft(&d, 1).unwrap()).is_err());
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_descriptor_inherited_during_spawn_does_not_delay_reopening() {
+    let path = std::env::temp_dir().join(format!("crossdraw-lock-{}", uuid::Uuid::new_v4()));
+    let mut session = Recovery::open(&path).unwrap();
+    let drawing = Drawing::new(160, 80).unwrap();
+    session.checkpoint(&drawing).unwrap();
+    // fork and dup both share the original open file description.
+    let inherited = session._lock.try_clone().unwrap();
+    assert!(Recovery::open(&path).is_err());
+    drop(session);
+    let next = Recovery::open(&path).unwrap();
+    assert_eq!(next.restore().unwrap().unwrap().pixels(), drawing.pixels());
+    drop(inherited);
+    assert!(Recovery::open(&path).is_err());
+    drop(next);
+    fs::remove_dir_all(path).unwrap();
 }
