@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p engine/target
 python3 verify-inputs.py > engine/target/dependencies.json
-for crate in engine color text gpu linux windows android wasm; do
+for crate in engine color text gpu linux windows android android/gpu-probe wasm; do
     cargo fmt --manifest-path "$crate/Cargo.toml" --check
 done
 for crate in engine color text gpu windows android; do
@@ -13,13 +13,14 @@ for crate in engine color text gpu windows android; do
         cargo test --frozen
     )
 done
-cargo test --manifest-path engine/Cargo.toml --frozen --example import_copies
+cargo test --manifest-path engine/Cargo.toml --frozen --example import_copies --example import_settings
 cargo clippy --manifest-path engine/Cargo.toml --frozen --all-targets --features illustration -- -D warnings
-cargo test --manifest-path engine/Cargo.toml --frozen --features illustration --test color --test illustration
+cargo test --manifest-path engine/Cargo.toml --frozen --features illustration --test color --test illustration --test typography --test clipping --test comic_pdf
 ./linux/linux-cargo clippy --frozen --all-targets -- -D warnings
 ./linux/linux-cargo test --frozen
 cargo clippy --manifest-path windows/Cargo.toml --target x86_64-pc-windows-msvc --all-targets --frozen -- -D warnings
 for target in aarch64-linux-android x86_64-linux-android; do
+    cargo clippy --manifest-path android/gpu-probe/Cargo.toml --target "$target" --frozen -- -D warnings
     cargo clippy --manifest-path android/Cargo.toml --target "$target" --frozen -- -D warnings
 done
 (
@@ -40,6 +41,11 @@ done
     bun check-lasso.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-photo.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-mixer.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-snap.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-smart.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-comic-export.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-symbol.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-upgrade.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-visibility.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-region.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-sync-edges.mjs "$output/pkg/crossdraw_wasm.js"

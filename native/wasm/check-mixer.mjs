@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
-import { applyChannelMixer } from '../../src/filters/color-adjust.ts'
+import { applyBlackWhiteMixer, applyChannelMixer } from '../../src/filters/color-adjust.ts'
 import { parseDocument, encodeDocument } from '../../src/io/file-format.ts'
 
 const url = pathToFileURL(process.argv[2])
@@ -234,3 +234,40 @@ for (const [form, wrap] of Object.entries(forms)) {
   assert.equal(mismatch(ink.layer_pixels(layer), kept), '')
   assert.equal(new Ink(ink.save()).adjustment_count(layer), 1)
 }
+
+{
+  const { ink, layer, base } = canvas()
+  ink.add_channel_gray(layer, GREY)
+  assert.deepEqual([...ink.channel_matrix(layer, 0)], gray(GREY))
+  assert.equal(ink.channel_matrix(layer, 1), undefined)
+  const mono = ink.layer_pixels(layer)
+  ink.set_channel_matrix(layer, 0, MIX)
+  const mixed = webMix(ink, base, MIX)
+  assert.equal(mismatch(ink.layer_pixels(layer), mixed), '')
+  assert.equal(ink.adjustment_count(layer), 1)
+  assert.equal(ink.undo(), true)
+  assert.equal(mismatch(ink.layer_pixels(layer), mono), '')
+  assert.equal(ink.redo(), true)
+  assert.equal(mismatch(ink.layer_pixels(layer), mixed), '')
+  const reopened = new Ink(ink.save())
+  assert.deepEqual([...reopened.channel_matrix(layer, 0)], MIX)
+  for (const slot of [1, -1, 0.5, null, '0']) assert.throws(() => reopened.set_channel_matrix(layer, slot, MIX))
+  assert.equal(mismatch(reopened.layer_pixels(layer), mixed), '')
+}
+
+for (const values of [[-200, 300, 100, 0, -5, 25], [1.5, -2.25, 35, 76.25, -112, 40], [0, 0, 0, 0, 0, 0]]) {
+  const { ink, layer, base } = canvas()
+  const [reds, yellows, greens, cyans, blues, magentas] = values
+  const image = { data: new Uint8ClampedArray(base), width, height }
+  const expected = applyBlackWhiteMixer(image, {reds, yellows, greens, cyans, blues, magentas}).data
+  ink.add_black_white(layer, values)
+  assert.equal(mismatch(ink.layer_pixels(layer), expected), '')
+  assert.throws(() => ink.set_channel_matrix(layer, 0, MIX))
+  assert.equal(ink.channel_matrix(layer, 0), undefined)
+  assert.equal(ink.undo(), true)
+  assert.equal(mismatch(ink.layer_pixels(layer), base), '')
+  assert.equal(ink.redo(), true)
+  assert.equal(mismatch(new Ink(ink.save()).layer_pixels(layer), expected), '')
+  for (const bad of [[], [301, 0, 0, 0, 0, 0], [0, 0, 0, NaN, 0, 0]]) assert.throws(() => ink.add_black_white(layer, bad))
+}
+console.log('Edited mixer and six-channel black and white matched web pixels, history and reopen')

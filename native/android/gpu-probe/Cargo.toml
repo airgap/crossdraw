@@ -1,0 +1,20 @@
+[package]
+name = "gpu-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crossdraw-engine = { path = "../../engine" }
+crossdraw-gpu = { path = "../../gpu" }
+jni = "=0.19.0"
+ndk-sys = "=0.6.0"
+wgpu = { version = "=29.0.4", default-features = false, features = ["gles"] }
+
+[profile.dev]
+debug = 0
+incremental = false

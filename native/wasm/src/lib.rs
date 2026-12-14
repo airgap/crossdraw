@@ -1,7 +1,8 @@
 use crossdraw_engine::{
     Adjustment, Blend, Drawing, FloodOptions, Handle, Pages, PaintOptions, SelectionTransform,
+    SnapOptions,
 };
-use js_sys::{Array, ArrayBuffer, Float32Array, Float64Array, Reflect, Uint8Array};
+use js_sys::{Array, ArrayBuffer, Float32Array, Float64Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 // Passing a JS number directly to a Wasm integer parameter silently turns
@@ -195,6 +196,14 @@ fn mixer_weights<const N: usize>(values: &JsValue, name: &str) -> Result<[f64; N
 
 const ADJUSTMENT_KINDS: &str =
     "Expected kind to be invert, desaturate, posterize, threshold, vibrance, exposure or brightness-contrast";
+
+fn channel_matrix(weights: &JsValue) -> Result<Adjustment, String> {
+    let [rr, rg, rb, gr, gg, gb, br, bg, bb] =
+        mixer_weights::<9>(weights, "channel matrix weights")?;
+    Ok(Adjustment::ChannelMatrix {
+        rows: [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]],
+    })
+}
 
 fn adjustment(
     kind: &JsValue,
@@ -823,11 +832,55 @@ impl Ink {
         #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array")] weights: &JsValue,
     ) -> Result<(), String> {
         let index = layer_index(index)?;
-        let [rr, rg, rb, gr, gg, gb, br, bg, bb] =
-            mixer_weights::<9>(weights, "channel matrix weights")?;
-        let rows = [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]];
-        self.0
-            .add_adjustment(index, Adjustment::ChannelMatrix { rows })
+        self.0.add_adjustment(index, channel_matrix(weights)?)
+    }
+
+    pub fn set_channel_matrix(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] slot: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array")] weights: &JsValue,
+    ) -> Result<(), String> {
+        self.0.set_channel_mixer(
+            layer_index(index)?,
+            layer_index(slot).map_err(|_| "Expected a non-negative integer adjustment index")?,
+            channel_matrix(weights)?,
+        )
+    }
+
+    pub fn channel_matrix(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] slot: &JsValue,
+    ) -> Option<Vec<f64>> {
+        match self
+            .0
+            .adjustment(layer_index(index).ok()?, layer_index(slot).ok()?)?
+        {
+            Adjustment::ChannelMatrix { rows } => Some(rows.into_iter().flatten().collect()),
+            Adjustment::ChannelGray { weights } => Some(weights.repeat(3)),
+            _ => None,
+        }
+    }
+
+    pub fn add_black_white(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[] | Float64Array")] weights: &JsValue,
+    ) -> Result<(), String> {
+        let [reds, yellows, greens, cyans, blues, magentas] =
+            mixer_weights::<6>(weights, "black and white weights")?;
+        self.0.add_adjustment(
+            layer_index(index)?,
+            Adjustment::BlackWhite {
+                reds,
+                yellows,
+                greens,
+                cyans,
+                blues,
+                magentas,
+            },
+        )
     }
 
     // Red, green and blue weights shared by every output channel.
@@ -1178,6 +1231,67 @@ pub fn proof_artboard(
     crossdraw_engine::illustration::render(file, layer_index(index)?, regular, bold)
 }
 
+// A &[u8] parameter would let the glue copy a plain array or an oversized file before any
+// check. The engine reads a copy, so the caller's bytes stay as they were either way.
+#[wasm_bindgen]
+pub fn upgrade_project(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+) -> Result<Vec<u8>, String> {
+    crossdraw_engine::upgrade_project(&file_bytes(file_view(file, "file")?))
+}
+
+// The engine error for a bad index would name a layer.
+fn board_index(value: &JsValue) -> Result<usize, String> {
+    layer_index(value).map_err(|_| "Expected a non-negative integer artboard index".to_owned())
+}
+
+// Mirrors MAX_PAGES in the engine's illustration/pdf.rs, which reports the same message.
+const MAX_PAGES: u32 = 256;
+
+// A &[u32] parameter would let the glue turn '1' and null into indices and copy a list of
+// any length before the count is seen, as with lasso points.
+fn board_indices(values: &JsValue) -> Result<Vec<usize>, String> {
+    let invalid = || "Expected boards to be an array of artboard indices".to_owned();
+    let len = is_array(values)
+        .unwrap_or(false)
+        .then(|| list_length(values))
+        .flatten()
+        .ok_or_else(invalid)?;
+    if !(1..=MAX_PAGES).contains(&len) {
+        return Err(format!("Choose 1 to {MAX_PAGES} artboards"));
+    }
+    (0..len)
+        .map(|i| board_index(&Reflect::get_u32(values, i).map_err(|_| invalid())?))
+        .collect()
+}
+
+// One page per listed artboard, in list order. Every input is checked before any is copied,
+// as in Ink::reconcile; the fonts share the file limit, which is also the engine's font limit.
+#[wasm_bindgen]
+pub fn comic_pdf(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number[]")] boards: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] regular: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bold: &JsValue,
+) -> Result<Vec<u8>, String> {
+    let boards = board_indices(boards)?;
+    let file = file_view(file, "file")?;
+    let (regular, bold) = (file_view(regular, "regular")?, file_view(bold, "bold")?);
+    let (file, regular, bold) = (file_bytes(file), file_bytes(regular), file_bytes(bold));
+    crossdraw_engine::illustration::pdf::comic_pdf(&file, &boards, &regular, &bold)
+}
+
+// The engine writes UTF-8 text, so it crosses as a string the caller need not decode.
+#[wasm_bindgen]
+pub fn export_svg(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+) -> Result<String, String> {
+    let index = board_index(index)?;
+    let file = file_bytes(file_view(file, "file")?);
+    crossdraw_engine::illustration::export_svg(&file, index)
+}
+
 #[wasm_bindgen]
 pub struct LetteringCopy(crossdraw_engine::Lettering);
 
@@ -1408,6 +1522,151 @@ impl VisibilityCopy {
     }
 }
 
+#[wasm_bindgen]
+pub struct SymbolFillCopy(crossdraw_engine::SymbolFill);
+
+#[wasm_bindgen]
+impl SymbolFillCopy {
+    // Same order as the indices a SymbolFillCopy of the same file accepts. Fills the engine
+    // refuses, such as overridden, slot, gradient or non-#rrggbb ones, are not listed.
+    pub fn layers(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    ) -> Result<Vec<JsValue>, String> {
+        let file = file_bytes(file_view(file, "file")?);
+        Ok(crossdraw_engine::list_symbol_fills(&file)?
+            .into_iter()
+            .map(|fill| JsValue::from_str(&format!("{} · {}", fill.name, fill.symbol_name)))
+            .collect())
+    }
+
+    #[wasm_bindgen(constructor)]
+    pub fn open(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<SymbolFillCopy, String> {
+        let file = file_bytes(file_view(file, "file")?);
+        let index = layer_index(index)?;
+        let fills = crossdraw_engine::list_symbol_fills(&file)?;
+        let target = fills.get(index).ok_or("Choose a listed symbol fill")?;
+        crossdraw_engine::SymbolFill::open(&file, &target.symbol_id, &target.layer_id)
+            .map(SymbolFillCopy)
+    }
+
+    // Lowercase #rrggbb, whatever letter case the file stores.
+    #[wasm_bindgen(getter)]
+    pub fn color(&self) -> String {
+        format!("#{:06x}", self.0.rgb())
+    }
+
+    // Linked instances in the source file; every one shows the shared fill.
+    #[wasm_bindgen(getter)]
+    pub fn instances(&self) -> usize {
+        self.0.instances()
+    }
+
+    // True when the color changed; an unchanged color leaves history alone.
+    pub fn set_color(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "string")] color: &JsValue,
+    ) -> Result<bool, String> {
+        self.0.set_rgb(hex_color(color)?)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn modified(&self) -> bool {
+        self.0.is_modified()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.0.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.0.redo()
+    }
+
+    // The source bytes exactly, letter case included, when the color matches the file.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        self.0.save()
+    }
+}
+
+#[wasm_bindgen]
+pub struct SmartPngCopy(crossdraw_engine::SmartPng);
+
+#[wasm_bindgen]
+impl SmartPngCopy {
+    // Same order as the indices a SmartPngCopy of the same file accepts. Sources the engine
+    // refuses, such as linked, locked, non-PNG, nested-project or mis-sized ones, are not listed.
+    pub fn layers(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    ) -> Result<Vec<JsValue>, String> {
+        let file = file_bytes(file_view(file, "file")?);
+        Ok(crossdraw_engine::list_smart_objects(&file)?
+            .into_iter()
+            .map(|s| JsValue::from_str(&format!("{} · {}", s.name, s.board_name)))
+            .collect())
+    }
+
+    // Both inputs are checked before the file is copied, as in Ink::reconcile.
+    #[wasm_bindgen(constructor)]
+    pub fn open(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<SmartPngCopy, String> {
+        let file = file_view(file, "file")?;
+        let index = layer_index(index)?;
+        let file = file_bytes(file);
+        let objects = crossdraw_engine::list_smart_objects(&file)?;
+        let target = objects.get(index).ok_or("Choose a listed smart object")?;
+        crossdraw_engine::SmartPng::open(&file, &target.layer_id).map(SmartPngCopy)
+    }
+
+    // A replacement PNG must have exactly this size.
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.0.size().0
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.0.size().1
+    }
+
+    // Unpremultiplied RGBA, top left origin, no row padding, as the web stores it.
+    pub fn rgba(&self) -> Result<Vec<u8>, String> {
+        self.0.rgba()
+    }
+
+    // True when the pixels changed. Identical pixels or a refused PNG leave the copy and
+    // its history alone; the PNG is copied only after its type and size are checked.
+    pub fn replace_png(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] png: &JsValue,
+    ) -> Result<bool, String> {
+        let png = file_bytes(file_view(png, "png")?);
+        self.0.replace_png(&png)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn modified(&self) -> bool {
+        self.0.is_modified()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.0.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.0.redo()
+    }
+
+    // A file of the same length; the source bytes exactly when the pixels match the file.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        self.0.export()
+    }
+}
+
 // A misspelled or non-string name must be refused, not mapped to some point.
 fn handle(value: &JsValue) -> Result<Handle, String> {
     match value.as_string().as_deref() {
@@ -1426,8 +1685,57 @@ fn coordinate(value: &JsValue, name: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("Expected {name} to be a number"))
 }
 
+// Reflect.get is imported with catch, so a throwing getter or revoked proxy becomes an
+// error instead of unwinding past the borrowed editor.
+fn property(target: &JsValue, key: &str, name: &str) -> Result<JsValue, String> {
+    Reflect::get(target, &JsValue::from_str(key))
+        .map_err(|_| format!("Expected {name} to be readable"))
+}
+
+// The web editor store's snap fields under their own names, so its state can be passed
+// as is. Value checks such as a positive zoom stay with the engine, which skips them
+// while snapping is off.
+fn snap_options(options: &JsValue) -> Result<SnapOptions, String> {
+    if !options.is_object() {
+        return Err("Expected snap options to be an object".into());
+    }
+    let get = |key: &str| property(options, key, key);
+    let boolean = |key: &str| flag(&get(key)?, key);
+    let float = |key: &str| number(&get(key)?, key);
+    let enabled = boolean("snapEnabled")?;
+    // Layer edges come from bounds only the browser computes; ignoring them would
+    // preview a different point than the web editor.
+    let layers = get("snapToLayers")?;
+    if !layers.is_undefined() && flag(&layers, "snapToLayers")? && enabled {
+        return Err("Layer-edge snapping (snapToLayers) is not supported".into());
+    }
+    let viewport = get("viewport")?;
+    if !viewport.is_object() {
+        return Err("Expected viewport to be an object".into());
+    }
+    Ok(SnapOptions {
+        enabled,
+        guides: boolean("snapToGuides")?,
+        grid: boolean("snapToGrid")?,
+        show_grid: boolean("showGrid")?,
+        artboard: boolean("snapToArtboard")?,
+        pixel: boolean("snapToPixel")?,
+        grid_size: float("gridSize")?,
+        threshold: float("snapThreshold")?,
+        zoom: number(
+            &property(&viewport, "zoom", "viewport.zoom")?,
+            "viewport.zoom",
+        )?,
+    })
+}
+
+// The second editor only ever runs previews: `snap` records history, so it cannot run
+// on the first. Edits never move the layer, guides or artboard, so both snap alike.
 #[wasm_bindgen]
-pub struct CubicHandles(crossdraw_engine::CubicHandles);
+pub struct CubicHandles(
+    crossdraw_engine::CubicHandles,
+    crossdraw_engine::CubicHandles,
+);
 
 #[wasm_bindgen]
 impl CubicHandles {
@@ -1453,14 +1761,16 @@ impl CubicHandles {
         let target = segments
             .get(layer_index(index)?)
             .ok_or("Choose an editable cubic segment")?;
-        crossdraw_engine::CubicHandles::open(
-            file,
-            &target.board_id,
-            &target.layer_id,
-            &target.path_id,
-            target.segment,
-        )
-        .map(CubicHandles)
+        let open = || {
+            crossdraw_engine::CubicHandles::open(
+                file,
+                &target.board_id,
+                &target.layer_id,
+                &target.path_id,
+                target.segment,
+            )
+        };
+        Ok(CubicHandles(open()?, open()?))
     }
 
     pub fn point(
@@ -1483,6 +1793,41 @@ impl CubicHandles {
     ) -> Result<bool, String> {
         let which = handle(which)?;
         self.0.set(which, coordinate(x, "x")?, coordinate(y, "y")?)
+    }
+
+    // Where the engine's `snap` would put the point, leaving the point and history alone:
+    // the layer-space point, which `set` then commits, and the document-space lines as
+    // the web `SnapResult` names them. Refused as `snap` refuses.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ point: Float64Array; snapLinesH: number[]; snapLinesV: number[] }"
+    )]
+    pub fn snap_preview(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "string")] which: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(
+            unchecked_param_type = "{ snapEnabled: boolean; snapToGuides: boolean; snapToGrid: boolean; showGrid: boolean; snapToArtboard: boolean; snapToPixel: boolean; snapToLayers?: boolean; gridSize: number; snapThreshold: number; viewport: { zoom: number } }"
+        )]
+        options: &JsValue,
+    ) -> Result<JsValue, String> {
+        let which = handle(which)?;
+        let (x, y) = (coordinate(x, "x")?, coordinate(y, "y")?);
+        let snapped = self.1.snap(which, x, y, &snap_options(options)?)?;
+        let lines = |line: Option<f64>| line.into_iter().map(JsValue::from).collect::<Array>();
+        let result = Object::new();
+        for (key, value) in [
+            (
+                "point",
+                JsValue::from(Float64Array::from(&self.1.point(which)[..])),
+            ),
+            ("snapLinesH", lines(snapped.horizontal).into()),
+            ("snapLinesV", lines(snapped.vertical).into()),
+        ] {
+            Reflect::set(&result, &JsValue::from_str(key), &value)
+                .map_err(|_| "Could not build the snap preview")?;
+        }
+        Ok(result.into())
     }
 
     pub fn undo(&mut self) -> bool {

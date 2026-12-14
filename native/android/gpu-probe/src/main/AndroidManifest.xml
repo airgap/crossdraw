@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation android:name=".SurfaceProbe" android:targetPackage="app.crossdraw.gpuprobe" />
+    <application android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".Paper" android:exported="false" />
+    </application>
+</manifest>

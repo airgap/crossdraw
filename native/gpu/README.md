@@ -13,3 +13,15 @@ Run `cargo run --frozen --release --example latency -- 120` for deterministic 12
 Run `cargo run --frozen --example wayland_surface` on a Wayland desktop or `cargo run --frozen --example windows_surface` on Windows. These separate test windows show color quadrants, pressure strokes, a resized drawing and a resumed drawing. Compare each captured client area with the corresponding CPU frame. Captures on a color-managed display may include a display transform.
 
 Pass a fresh surface to `Presenter::new`. Keep the native window alive while it is in use. Suspend at zero size and resume before drawing again. Ordinary suspension keeps the device that configured the surface. On surface or device loss drop the presenter and create a new surface and presenter. The editor previews still use their existing presentation paths.
+
+### Android GLES check
+
+The separate `native/android/gpu-probe` APK exercises the same renderer with GLES. It posts the resulting RGBA bytes through the public Android native window API and checks the displayed result with PixelCopy. This tests repeated edits and readback without requiring a particular EGL window visual. Run on an isolated emulator or test tablet with a landscape content area at least 1301 × 1031 pixels, Android SDK 36, NDK 27.1.12297006 and cargo-ndk. From that directory, with the test device selected in adb, run
+
+```sh
+../../../android/gradlew assembleDebug lintDebug
+adb install -r build/outputs/apk/debug/gpu-probe-debug.apk
+adb shell am instrument -w -r app.crossdraw.gpuprobe/.SurfaceProbe
+```
+
+The expected instrument result is `PASS 8 frames`. The test package has its own application ID and no access to the editor's private drafts.

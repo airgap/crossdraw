@@ -18,6 +18,7 @@ targets = {
     "gpu": ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-linux-android", "x86_64-linux-android"),
     "wasm": ("wasm32-unknown-unknown",),
     "android": ("aarch64-linux-android", "x86_64-linux-android"),
+    "android/gpu-probe": ("aarch64-linux-android", "x86_64-linux-android"),
     "linux": ("x86_64-unknown-linux-gnu",),
     "windows": ("x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"),
 }
@@ -78,6 +79,8 @@ for host, triples in targets.items():
     pins = {f"crossdraw-{host}": root}
     if host in ("gpu", "linux", "windows", "android", "wasm"):
         pins["crossdraw-engine"] = native / "engine"
+    if host == "android/gpu-probe":
+        pins = {"gpu-probe": root, "crossdraw-gpu": native / "gpu", "crossdraw-engine": native / "engine"}
     if "crossdraw-engine" in pins:
         pins["crossdraw-text"] = native / "text"
     if host in ("engine", "wasm"):
@@ -110,7 +113,7 @@ for host, triples in targets.items():
                         raise SystemExit(f"Unexpected license path for {name}")
                     item.update(source=revision, license="Gravitas LICENSE, restricted")
                 else:
-                    item.update(source=f"native/{directory.name}", license="local project")
+                    item.update(source=f"native/{directory.relative_to(native)}", license="local project")
             else:
                 if not package["source"] or package["source"] != entry.get("source") or not package["license"]:
                     raise SystemExit(f"Check source or license metadata for {name} {version}")
