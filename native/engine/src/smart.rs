@@ -735,7 +735,25 @@ mod tests {
     }
 
     #[test]
-    fn rich_sources_beyond_the_checked_string_cap_are_replaced_in_place() {
+    fn checked_reader_bounds_pixel_strings_separately_from_other_fields() {
+        let mut doc = base();
+        doc["future"]["data"] = "x".repeat(129).into();
+        let bytes = file(doc);
+        assert!(checked::read(&bytes[16..]).is_err());
+
+        let mut doc = base();
+        so(&mut doc)["embeddedData"]["data"] = "A".repeat(MAX_BYTES + 1).into();
+        let mut bytes = crate::crow::HEADER.to_vec();
+        bytes.extend([0; 4]);
+        rmp_serde::encode::write_named(&mut bytes, &doc).unwrap();
+        let size = (bytes.len() - 16) as u32;
+        bytes[12..16].copy_from_slice(&size.to_le_bytes());
+        assert!(checked::read(&bytes[16..]).is_err());
+        assert!(SmartPng::open(&bytes, "so").is_err());
+    }
+
+    #[test]
+    fn large_embedded_sources_are_checked_and_replaced_in_place() {
         let (side, len) = (64u32, 64 * 64 * 4);
         let old: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
         let new: Vec<u8> = (0..len).map(|i| (i / 3) as u8).collect();
@@ -744,8 +762,8 @@ mod tests {
             "originalWidth":side,"originalHeight":side});
         so(&mut doc)["cachedWidth"] = side.into();
         so(&mut doc)["cachedHeight"] = side.into();
-        let bytes = file(doc);
-        assert!(checked::read(&bytes[16..]).is_err());
+        let bytes = file(doc.clone());
+        assert_eq!(checked::read(&bytes[16..]).unwrap().document, doc);
         assert_eq!(list_smart_objects(&bytes).unwrap()[0].width, side);
 
         let mut s = SmartPng::open(&bytes, "so").unwrap();
