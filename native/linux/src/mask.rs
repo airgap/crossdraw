@@ -33,9 +33,9 @@ impl Session {
     fn changed(&self, refocus: bool) {
         self.confirm.set(false);
         self.message.set(if self.modified() {
-            "Unsaved mask change".into()
+            tr!("Unsaved mask change").into()
         } else {
-            "Mask matches the original".into()
+            tr!("Mask matches the original").into()
         });
         self.revision.update(|r| r + 1);
         // Prev, Next or a history button can disable itself after activation.
@@ -61,8 +61,14 @@ impl Session {
             return Ok(());
         };
         let layer = &self.layers[next];
-        let copy = MaskCopy::open(&self.source, &layer.board_id, &layer.layer_id)
-            .map_err(|e| format!("Could not open {} · {}: {e}", layer.board_name, layer.name))?;
+        let copy = MaskCopy::open(&self.source, &layer.board_id, &layer.layer_id).map_err(|e| {
+            translated!(
+                "Could not open {} · {}: {e}",
+                "No se pudo abrir {} · {}: {e}",
+                layer.board_name,
+                layer.name
+            )
+        })?;
         self.copy.replace(copy);
         self.index.set(next);
         self.changed(self.neighbor(next, forward).is_none());
@@ -93,7 +99,7 @@ impl Session {
     fn export(&self) -> Result<Vec<u8>, String> {
         let copy = self.copy.borrow();
         if !copy.is_modified() {
-            return Err("Turn the mask on or off before saving a copy".into());
+            return Err(tr!("Turn the mask on or off before saving a copy").into());
         }
         copy.save()
     }
@@ -105,7 +111,7 @@ impl Editor {
         let layers = list_mask_layers(&source)?;
         let first = layers
             .first()
-            .ok_or("No editable vector masks on static boards.")?;
+            .ok_or(tr!("No editable vector masks on static boards."))?;
         let copy = MaskCopy::open(&source, &first.board_id, &first.layer_id)?;
         // A resize here invalidates the ink bounds until the canvas repaints.
         self.paper.set(Rect::default());
@@ -124,37 +130,37 @@ impl Editor {
             message: self.message.clone(),
             focus_toggle: signal(false),
         })));
-        Ok("The original file and your open drawing stay unchanged.".into())
+        Ok(tr!("The original file and your open drawing stay unchanged.").into())
     }
 
     pub(super) fn leave_mask(&self, confirm: bool) {
         if self.busy.peek() {
-            self.message.set("Finish the file dialog first".into());
+            self.message.set(tr!("Finish the file dialog first").into());
             return;
         }
         let session = self.mask.peek().expect("mask view");
         if session.modified() && !(confirm && session.confirm.peek()) {
             session.confirm.set(true);
             self.message
-                .set("Save a copy or choose Discard & Return to lose this change.".into());
+                .set(tr!("Save a copy or choose Discard & Return to lose this change.").into());
             return;
         }
         self.mask.set(None);
         self.focus_paper.set(true);
-        self.notice("Returned to drawing");
+        self.notice(tr!("Returned to drawing"));
     }
 
     pub(super) fn save_mask(&self, path: &Path) -> Result<String, String> {
-        let session = self.mask.peek().ok_or("Open a mask source first")?;
+        let session = self.mask.peek().ok_or(tr!("Open a mask source first"))?;
         save_project_copy(path, || session.export())?;
         self.mask.set(None);
         self.focus_paper.set(true);
-        Ok("Mask copy saved and verified".into())
+        Ok(tr!("Mask copy saved and verified").into())
     }
 }
 
 fn on_off(enabled: bool) -> &'static str {
-    if enabled { "on" } else { "off" }
+    if enabled { tr!("on") } else { tr!("off") }
 }
 
 pub(super) fn panel(
@@ -170,9 +176,9 @@ pub(super) fn panel(
         let act = session.clone();
         let message = editor.message.clone();
         button(if forward {
-            "Next mask"
+            tr!("Next mask")
         } else {
-            "Previous mask"
+            tr!("Previous mask")
         })
         .disabled(Prop::compute(move || {
             let i = inspect.index.get();
@@ -191,12 +197,16 @@ pub(super) fn panel(
         let busy = editor.busy.clone();
         let inspect = session.clone();
         let act = session.clone();
-        button(if redo { "Redo mask" } else { "Undo mask" })
-            .disabled(Prop::compute(move || {
-                busy.get() || !inspect.read(|c| if redo { c.can_redo() } else { c.can_undo() })
-            }))
-            .on_click(move || act.history(redo))
-            .into_element()
+        button(if redo {
+            tr!("Redo mask")
+        } else {
+            tr!("Undo mask")
+        })
+        .disabled(Prop::compute(move || {
+            busy.get() || !inspect.read(|c| if redo { c.can_redo() } else { c.can_undo() })
+        }))
+        .on_click(move || act.history(redo))
+        .into_element()
     };
     let flip_busy = editor.busy.clone();
     let flip = session.clone();
@@ -207,9 +217,9 @@ pub(super) fn panel(
         let action = flip.clone();
         let control = button(Prop::compute(move || {
             if caption.read(MaskCopy::enabled) {
-                "Disable mask"
+                tr!("Disable mask")
             } else {
-                "Enable mask"
+                tr!("Enable mask")
             }
             .to_string()
         }))
@@ -230,25 +240,25 @@ pub(super) fn panel(
     let back = editor.clone();
     let message = editor.message.clone();
     column((
-        Spoken(label(format!("Edit mask in copy · {}", session.file)).single_line(true)),
-        Spoken(label("Mask edits have no crash recovery. The source file is never changed.").small()),
+        Spoken(label(translated!("Edit mask in copy · {}", "Editar máscara en copia · {}", session.file)).single_line(true)),
+        Spoken(label(tr!("Mask edits have no crash recovery. The source file is never changed.")).small()),
         Spoken(label(Prop::compute(move || {
             let i = info.index.get();
             let l = &info.layers[i];
-            format!(
-                "{} of {} · {} · {}",
+            translated!(
+                "{} of {} · {} · {}", "{} de {} · {} · {}",
                 i + 1,
                 info.layers.len(),
                 l.board_name,
-                if l.name.trim().is_empty() { "Unnamed layer" } else { &l.name }
+                if l.name.trim().is_empty() { tr!("Unnamed layer") } else { &l.name }
             )
         }))
         .single_line(true)
         .live(accesskit::Live::Polite)),
         Spoken(label(Prop::compute(move || {
             let original = state.layers[state.index.get()].enabled;
-            format!(
-                "Mask {} in this copy · {} in source",
+            translated!(
+                "Mask {} in this copy · {} in source", "Máscara en esta copia: {} · En el origen: {}",
                 on_off(state.read(MaskCopy::enabled)),
                 on_off(original)
             )
@@ -264,18 +274,18 @@ pub(super) fn panel(
         ))
         .style(toolbar_style)
         .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap),
-        Spoken(label("One vector mask per copy. Undo changes to switch layers. Preview in the web editor.").small()),
+        Spoken(label(tr!("One vector mask per copy. Undo changes to switch layers. Preview in the web editor.")).small()),
         row((
-            button("Save Copy…")
+            button(tr!("Save Copy…"))
                 .disabled(Prop::compute(move || {
                     save_busy.get() || !save_modified.read(MaskCopy::is_modified)
                 }))
                 .on_click(move || save.choose(FileAction::SaveMask, true, &*choose)),
             button(Prop::compute(move || {
                 if caption.confirm.get() {
-                    "Discard & Return"
+                    tr!("Discard & Return")
                 } else {
-                    "Back to drawing"
+                    tr!("Back to drawing")
                 }
                 .to_string()
             }))

@@ -41,7 +41,7 @@ impl Editor {
             .index(&d)
             .is_some_and(|i| d.is_raster(i) && d.layer_visible(i) == Some(true))
         {
-            self.notice("Select a visible paint layer first");
+            self.notice(tr!("Select a visible paint layer first"));
             return;
         }
         drop(d);
@@ -84,7 +84,7 @@ impl Editor {
             .zip(limits)
             .any(|(v, limit)| v.fract() != 0. || !(0.0..=limit).contains(&v))
         {
-            self.notice("Use whole pixel coordinates within the canvas");
+            self.notice(tr!("Use whole pixel coordinates within the canvas"));
             return;
         }
         let mut points = self.lasso.points.peek();
@@ -92,7 +92,7 @@ impl Editor {
             return;
         }
         if points.len() >= MAX_POINTS {
-            self.notice("A lasso can have at most 2048 points");
+            self.notice(tr!("A lasso can have at most 2048 points"));
             return;
         }
         points.push([x, y]);
@@ -157,7 +157,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
             (Ok(x), Ok(y)) => e.add_vertex(x, y),
             _ => {
                 e.focus_paper.set(true);
-                e.notice("Enter whole pixel vertex coordinates");
+                e.notice(tr!("Enter whole pixel vertex coordinates"));
             }
         }
     };
@@ -171,7 +171,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                 y.peek().trim().parse::<i32>(),
             ) {
                 (Ok(x), Ok(y)) => e.apply_lasso(Some([x, y])),
-                _ => e.notice("Enter a whole pixel lasso offset"),
+                _ => e.notice(tr!("Enter a whole pixel lasso offset")),
             }
         }
     };
@@ -185,55 +185,60 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
             super::history_button(&editor, false),
             super::history_button(&editor, true),
             label("X"),
-            field("Vertex X", vx),
+            field(tr!("Vertex X"), vx),
             label("Y"),
-            field("Vertex Y", vy),
-            button("Add point")
+            field(tr!("Vertex Y"), vy),
+            button(tr!("Add point"))
                 .on_click(add)
                 .into_element()
-                .tooltip("Add a vertex at these coordinates, or click the canvas"),
-            button("Back")
+                .tooltip(tr!(
+                    "Add a vertex at these coordinates, or click the canvas"
+                )),
+            button(tr!("Back"))
                 .on_click(move || back.undo_vertex())
                 .into_element()
-                .tooltip("Remove the last vertex (Backspace)"),
-            button("Clear").on_click(move || clear.clear_lasso()),
+                .tooltip(tr!("Remove the last vertex (Backspace)")),
+            button(tr!("Clear")).on_click(move || clear.clear_lasso()),
             super::Spoken(label(Prop::compute(move || match count.get().len() {
-                1 => "1 point".to_owned(),
-                n => format!("{n} points"),
+                1 => tr!("1 point").to_owned(),
+                n => translated!("{n} points", "{n} puntos"),
             }))),
             row((
-                label("Lock alpha"),
-                toggle("Protect painted alpha", editor.paint.alpha_lock.clone()),
+                label(tr!("Lock alpha")),
+                toggle(
+                    tr!("Protect painted alpha"),
+                    editor.paint.alpha_lock.clone(),
+                ),
             ))
             .style(|s| s.gap = taffy::Size::length(4.)),
         ))
         .style(wrap),
         row((
-            button("Copy lasso")
+            button(tr!("Copy lasso"))
                 .disabled(disabled(false))
                 .on_click(move || {
                     copy.focus_paper.set(true);
                     copy.copy_png();
                 })
                 .into_element()
-                .tooltip("Copy the enclosed pixels (Ctrl+C)"),
-            button("Cut lasso")
+                .tooltip(tr!("Copy the enclosed pixels (Ctrl+C)")),
+            button(tr!("Cut lasso"))
                 .disabled(disabled(true))
                 .on_click(move || {
                     cut.focus_paper.set(true);
                     cut.cut_lasso();
                 })
                 .into_element()
-                .tooltip("Copy and clear the enclosed pixels (Ctrl+X)"),
+                .tooltip(tr!("Copy and clear the enclosed pixels (Ctrl+X)")),
             label("ΔX"),
-            field("Lasso offset X", dx),
+            field(tr!("Lasso offset X"), dx),
             label("ΔY"),
-            field("Lasso offset Y", dy),
-            button("Move lasso")
+            field(tr!("Lasso offset Y"), dy),
+            button(tr!("Move lasso"))
                 .disabled(disabled(false))
                 .on_click(shift)
                 .into_element()
-                .tooltip("Move the enclosed pixels by whole pixels"),
+                .tooltip(tr!("Move the enclosed pixels by whole pixels")),
         ))
         .style(wrap),
     ))

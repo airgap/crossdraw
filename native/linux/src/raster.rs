@@ -60,7 +60,7 @@ impl Editor {
         }
         if tool != Tool::Vector && !self.layers.select_paint(&self.drawing.borrow()) {
             self.message
-                .set("Show a paint layer or create one with + Paint".into());
+                .set(tr!("Show a paint layer or create one with + Paint").into());
             return;
         }
         self.paint.tool.set(tool);
@@ -174,8 +174,9 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
             let paint = editor.clone();
             return vec![
                 row((
-                    label("Vector ink"),
-                    button("Use paint layer").on_click(move || paint.set_paint_tool(Tool::Brush)),
+                    label(tr!("Vector ink")),
+                    button(tr!("Use paint layer"))
+                        .on_click(move || paint.set_paint_tool(Tool::Brush)),
                 ))
                 .style(toolbar_style),
             ];
@@ -194,77 +195,77 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
         let fill = matches!(current, Tool::Fill | Tool::FillVisible) && !editor.eraser.get();
         vec![
             row((
-                select("Vector ink", Tool::Vector).into_element().tooltip("Draw new vector strokes (V)"),
-                select("Brush", Tool::Brush)
+                select(tr!("Vector ink"), Tool::Vector).into_element().tooltip(tr!("Draw new vector strokes (V)")),
+                select(tr!("Brush"), Tool::Brush)
                     .into_element()
-                    .tooltip("Paint in the selected ink color (B)"),
-                select("Flood fill", Tool::Fill)
+                    .tooltip(tr!("Paint in the selected ink color (B)")),
+                select(tr!("Flood fill"), Tool::Fill)
                     .into_element()
-                    .tooltip("Fill a connected region (G)"),
-                select("Fill visible", Tool::FillVisible)
+                    .tooltip(tr!("Fill a connected region (G)")),
+                select(tr!("Fill visible"), Tool::FillVisible)
                     .into_element()
-                    .tooltip("Use boundaries from all visible layers and fill only the selected paint layer"),
-                select("Smudge", Tool::Smudge)
+                    .tooltip(tr!("Use boundaries from all visible layers and fill only the selected paint layer")),
+                select(tr!("Smudge"), Tool::Smudge)
                     .into_element()
-                    .tooltip("Drag existing paint along the stroke (M)"),
+                    .tooltip(tr!("Drag existing paint along the stroke (M)")),
                 if fill {
                     let visible = current == Tool::FillVisible;
                     row((
                         choice(
                             &editor,
-                            "Tolerance",
+                            tr!("Tolerance"),
                             &editor.paint.tolerance,
                             &[0, 24, 64],
                             if visible {
-                                "With Gap and Expand 0, Tolerance 0 matches on white paper. Other settings compare visible layers on a transparent background."
+                                tr!("With Gap and Expand 0, Tolerance 0 matches on white paper. Other settings compare visible layers on a transparent background.")
                             } else {
-                                "Allow connected colors within this difference from the starting pixel."
+                                tr!("Allow connected colors within this difference from the starting pixel.")
                             },
                         ),
                         choice(
                             &editor,
-                            "Gap",
+                            tr!("Gap"),
                             &editor.paint.gap,
                             &[0, 1, 2, 4],
                             if visible {
-                                "Bridge horizontal or vertical gaps up to this many pixels. Above 0 compares visible layers on a transparent background."
+                                tr!("Bridge horizontal or vertical gaps up to this many pixels. Above 0 compares visible layers on a transparent background.")
                             } else {
-                                "Bridge horizontal or vertical gaps up to this many pixels."
+                                tr!("Bridge horizontal or vertical gaps up to this many pixels.")
                             },
                         ),
                         choice(
                             &editor,
-                            "Expand",
+                            tr!("Expand"),
                             &editor.paint.expand,
                             &[0, 1, 2, 4],
                             if visible {
-                                "Grow the fill this many pixels under boundary lines. Above 0 compares visible layers on a transparent background."
+                                tr!("Grow the fill this many pixels under boundary lines. Above 0 compares visible layers on a transparent background.")
                             } else {
-                                "Grow the fill this many pixels under boundary lines."
+                                tr!("Grow the fill this many pixels under boundary lines.")
                             },
                         ),
                     ))
                     .style(|s| {s.flex_wrap = taffy::FlexWrap::Wrap; s.gap = taffy::Size::length(5.);})
                 } else {
                     row((
-                        label("Softness"),
-                        percent("Brush softness", &editor.paint.softness),
+                        label(tr!("Softness")),
+                        percent(tr!("Brush softness"), &editor.paint.softness),
                     ))
                 },
                 row((
-                    label(if smudge { "Strength" } else { "Opacity" }),
+                    label(if smudge { tr!("Strength") } else { tr!("Opacity") }),
                     percent(
                         if smudge {
-                            "Smudge strength"
+                            tr!("Smudge strength")
                         } else {
-                            "Paint opacity"
+                            tr!("Paint opacity")
                         },
                         &editor.paint.opacity,
                     ),
                 )),
                 row((
-                    label("Lock alpha"),
-                    toggle("Protect painted alpha", editor.paint.alpha_lock.clone()),
+                    label(tr!("Lock alpha")),
+                    toggle(tr!("Protect painted alpha"), editor.paint.alpha_lock.clone()),
                 )),
             ))
             .style(toolbar_style)
@@ -287,6 +288,13 @@ pub(super) fn style_controls(
     let open = signal(false);
     let trigger = open.clone();
     let active = blend.clone();
+    let mode_name = |mode| match mode {
+        Blend::Normal => "Normal",
+        Blend::Multiply => tr!("Multiply"),
+        Blend::Screen => tr!("Screen"),
+        Blend::Darken => tr!("Darken"),
+        Blend::Lighten => tr!("Lighten"),
+    };
     let entries = [
         Blend::Normal,
         Blend::Multiply,
@@ -297,20 +305,20 @@ pub(super) fn style_controls(
     .into_iter()
     .map(|m| {
         let selected = blend.clone();
-        MenuItem::new(format!("{m:?}"), move || selected.set(m))
+        MenuItem::new(mode_name(m), move || selected.set(m))
     })
     .collect();
     row((
         name,
-        label("Opacity"),
-        percent("Layer opacity", &value),
-        label("Blend"),
+        label(tr!("Opacity")),
+        percent(tr!("Layer opacity"), &value),
+        label(tr!("Blend")),
         column((
-            button(Prop::compute(move || format!("{:?}", active.get())))
+            button(Prop::compute(move || mode_name(active.get()).to_owned()))
                 .on_click(move || trigger.set(true)),
             menu(open, entries),
         )),
-        button("Apply style").on_click(move || {
+        button(tr!("Apply style")).on_click(move || {
             editor
                 .transform(|d, i| d.set_layer_style(i, (value.peek() / 100.) as f32, blend.peek()))
         }),

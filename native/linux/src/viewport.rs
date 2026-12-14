@@ -95,7 +95,7 @@ impl Viewport {
         };
         let meta = file.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > 4096 {
-            return Err("Invalid saved view".into());
+            return Err(tr!("Invalid saved view").into());
         }
         let saved: Saved = serde_json::from_reader(file.take(4097)).map_err(|e| e.to_string())?;
         if saved.id != d.document_id() || saved.width != d.width() || saved.height != d.height() {
@@ -106,7 +106,7 @@ impl Viewport {
             || !(0.0..=1.).contains(&v.x)
             || !(0.0..=1.).contains(&v.y)
         {
-            return Err("Invalid saved zoom or pan".into());
+            return Err(tr!("Invalid saved zoom or pan").into());
         }
         self.current.set(v);
         Ok(Some(saved.layers))
@@ -152,7 +152,10 @@ impl Editor {
             Ok(())
         };
         if let Err(e) = write() {
-            self.notice(&format!("View could not be saved · {e}"));
+            self.notice(&translated!(
+                "View could not be saved · {e}",
+                "No se pudo guardar la vista · {e}"
+            ));
         }
     }
 

@@ -192,8 +192,8 @@ impl Widget for LayerRow {
 
 fn layer_row(position: usize, name: &str, visible: bool, rgb: Option<u32>) -> Element {
     let title = match rgb {
-        Some(rgb) => format!("Stroke #{rgb:06x}"),
-        None => "Paint layer".into(),
+        Some(rgb) => translated!("Stroke #{rgb:06x}", "Trazo #{rgb:06x}"),
+        None => tr!("Paint layer").into(),
     };
     let swatch = canvas(&title, move |cx| {
         if let Some(rgb) = rgb {
@@ -229,7 +229,7 @@ fn layer_row(position: usize, name: &str, visible: bool, rgb: Option<u32>) -> El
             .single_line(true)
             .into_element()
             .style(|s| s.flex_grow = 1.),
-        label(if visible { "Visible" } else { "Hidden" }).small(),
+        label(if visible { "Visible" } else { tr!("Hidden") }).small(),
     ))
     .style(|s| {
         s.padding = taffy::Rect::length(6.);
@@ -264,7 +264,7 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
         let keys = editor.clone();
         const ROW_HEIGHT: f32 = 34.;
         let stack = list(
-            "Ink layers",
+            tr!("Ink layers"),
             items,
             ROW_HEIGHT,
             |(position, name, visible, rgb), _| layer_row(*position, name, *visible, *rgb),
@@ -294,9 +294,9 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
             visibility.layers.changed.get();
             let d = visibility.drawing.borrow();
             if visibility.layers.index(&d).and_then(|i| d.layer_visible(i)) == Some(false) {
-                "Show".to_owned()
+                tr!("Show").to_owned()
             } else {
-                "Hide".to_owned()
+                tr!("Hide").to_owned()
             }
         });
         let title = editor.clone();
@@ -304,8 +304,13 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
             title.layers.changed.get();
             let d = title.drawing.borrow();
             match title.layers.index(&d) {
-                Some(i) => format!("Layers   {} of {}", i + 1, d.layer_count()),
-                None => "No layers yet".to_owned(),
+                Some(i) => translated!(
+                    "Layers   {} of {}",
+                    "Capas   {} de {}",
+                    i + 1,
+                    d.layer_count()
+                ),
+                None => tr!("No layers yet").to_owned(),
             }
         }))
         .live(accesskit::Live::Polite);
@@ -317,26 +322,34 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
                     .single_line(true)
                     .into_element()
                     .style(|s| s.flex_grow = 1.),
-                button("Style")
+                button(tr!("Style"))
                     .disabled(Prop::compute(move || !inspect.can_edit(Action::Visibility)))
                     .on_click(move || style.tools.set(Some(super::transform::Mode::Style))),
             )),
             stack,
             row((
-                control(Action::Up, "Move up".into(), "Move layer up (Ctrl+Up)"),
+                control(
+                    Action::Up,
+                    tr!("Move up").into(),
+                    tr!("Move layer up (Ctrl+Up)"),
+                ),
                 control(
                     Action::Down,
-                    "Move down".into(),
-                    "Move layer down (Ctrl+Down)",
+                    tr!("Move down").into(),
+                    tr!("Move layer down (Ctrl+Down)"),
                 ),
             ))
             .style(|s| s.gap = taffy::Size::length(8.)),
             row((
-                control(Action::Visibility, visibility, "Toggle visibility (Space)"),
+                control(
+                    Action::Visibility,
+                    visibility,
+                    tr!("Toggle visibility (Space)"),
+                ),
                 control(
                     Action::Delete,
-                    "Delete".into(),
-                    "Delete selected layer (Delete)",
+                    tr!("Delete").into(),
+                    tr!("Delete selected layer (Delete)"),
                 ),
             ))
             .style(|s| s.gap = taffy::Size::length(8.)),
@@ -349,7 +362,7 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
             s.gap = taffy::Size::length(2.);
         });
         vec![
-            scroll_view("Layer controls", panel)
+            scroll_view(tr!("Layer controls"), panel)
                 .into_element()
                 .style(|s| {
                     s.flex_grow = 1.;

@@ -34,11 +34,11 @@ impl Editor {
             self.tools.peek(),
             Some(super::transform::Mode::Frames(Some(_)))
         ) {
-            self.notice("Return to artwork before copying");
+            self.notice(tr!("Return to artwork before copying"));
             return;
         }
         let Some(handle) = self.clipboard.handle.get() else {
-            self.notice("Clipboard unavailable");
+            self.notice(tr!("Clipboard unavailable"));
             return;
         };
         self.discard.set(None);
@@ -50,7 +50,7 @@ impl Editor {
             self.lasso_png()
         } else if area {
             self.geometry.selection(&drawing).and_then(|rect| {
-                let i = self.layers.index(&drawing).ok_or("Select a layer")?;
+                let i = self.layers.index(&drawing).ok_or(tr!("Select a layer"))?;
                 drawing.copy_selection_png(i, rect)
             })
         } else {
@@ -65,16 +65,19 @@ impl Editor {
                     .any(|mime| mime == PNG)
                 {
                     self.notice(if area || lasso {
-                        "Selected area copied as PNG"
+                        tr!("Selected area copied as PNG")
                     } else {
-                        "Visible artwork copied as PNG"
+                        tr!("Visible artwork copied as PNG")
                     });
                 } else {
-                    self.notice("Clipboard unavailable");
+                    self.notice(tr!("Clipboard unavailable"));
                 }
             }
-            Ok(_) => self.notice("PNG exceeds the 16 MiB clipboard limit"),
-            Err(error) => self.notice(&format!("Copy failed — {error}")),
+            Ok(_) => self.notice(tr!("PNG exceeds the 16 MiB clipboard limit")),
+            Err(error) => self.notice(&translated!(
+                "Copy failed — {error}",
+                "Error al copiar — {error}"
+            )),
         }
     }
 
@@ -84,7 +87,7 @@ impl Editor {
             .layers
             .index(&drawing)
             .filter(|&i| drawing.is_raster(i) && drawing.layer_visible(i) == Some(true))
-            .ok_or("Select a visible paint layer")?;
+            .ok_or(tr!("Select a visible paint layer"))?;
         drawing.copy_lasso_png(i, &self.lasso.points.peek())
     }
 
@@ -94,13 +97,16 @@ impl Editor {
         }
         self.focus_paper.set(true);
         if self.paint.alpha_lock.peek() {
-            self.notice("Turn off Lock alpha before cutting");
+            self.notice(tr!("Turn off Lock alpha before cutting"));
             return;
         }
         match self.lasso_png() {
             Ok(bytes) if bytes.len() <= 16 << 20 => self.read_png(Some(Rc::from(bytes))),
-            Ok(_) => self.notice("PNG exceeds the 16 MiB clipboard limit"),
-            Err(error) => self.notice(&format!("Cut failed — {error}")),
+            Ok(_) => self.notice(tr!("PNG exceeds the 16 MiB clipboard limit")),
+            Err(error) => self.notice(&translated!(
+                "Cut failed — {error}",
+                "Error al cortar — {error}"
+            )),
         }
     }
 
@@ -113,7 +119,7 @@ impl Editor {
             return;
         }
         let Some(handle) = self.clipboard.handle.get() else {
-            self.notice("Clipboard unavailable");
+            self.notice(tr!("Clipboard unavailable"));
             return;
         };
         self.discard.set(None);
@@ -130,9 +136,9 @@ impl Editor {
             )
         });
         self.notice(if source.is_some() {
-            "Verifying cut · Escape cancels"
+            tr!("Verifying cut · Escape cancels")
         } else {
-            "Reading PNG · Escape cancels"
+            tr!("Reading PNG · Escape cancels")
         });
         // A sender can keep its pipe open indefinitely. A late reply after Escape or a
         // subsequent paste must never land on the document now in the window.
@@ -151,9 +157,9 @@ impl Editor {
             editor.clipboard.pending.take();
             editor.busy.set(false);
             match (data, source) {
-                (None, _) => editor.notice("No readable PNG on the clipboard"),
+                (None, _) => editor.notice(tr!("No readable PNG on the clipboard")),
                 (Some(image), _) if image.truncated => {
-                    editor.notice("PNG exceeds the 16 MiB clipboard limit");
+                    editor.notice(tr!("PNG exceeds the 16 MiB clipboard limit"));
                 }
                 (Some(image), Some((png, layer, revision, points))) => {
                     if image.bytes.as_slice() == png.as_ref()
@@ -164,7 +170,9 @@ impl Editor {
                     {
                         editor.apply_lasso(None);
                     } else {
-                        editor.notice("Clipboard or selection changed. No pixels were cut.");
+                        editor.notice(tr!(
+                            "The clipboard, selection or lock changed. No pixels were cut."
+                        ));
                     }
                 }
                 (Some(image), None) => {
@@ -181,8 +189,8 @@ impl Editor {
         };
         self.busy.set(false);
         self.notice(match *transfer {
-            Transfer::Paste => "Paste cancelled",
-            Transfer::Cut => "Cut cancelled. Pixels kept. The clipboard may contain a copy.",
+            Transfer::Paste => tr!("Paste cancelled"),
+            Transfer::Cut => tr!("Cut cancelled. Pixels kept. The clipboard may contain a copy."),
         });
         true
     }

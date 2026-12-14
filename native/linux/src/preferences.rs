@@ -70,17 +70,17 @@ fn shortcut(text: &str) -> Result<String, String> {
         match part {
             "CTRL" if !ctrl => ctrl = true,
             "SHIFT" if !shift => shift = true,
-            _ => return Err("Use Ctrl with an optional Shift and one letter".into()),
+            _ => return Err(tr!("Use Ctrl with an optional Shift and one letter").into()),
         }
     }
     if letter.len() != 1 || !letter.as_bytes()[0].is_ascii_uppercase() {
-        return Err("Use a letter such as K or Shift+K, or leave blank".into());
+        return Err(tr!("Use a letter such as K or Shift+K, or leave blank").into());
     }
     if matches!(
         letter,
         "Z" | "Y" | "C" | "V" | "S" | "O" | "P" | "N" | "Q" | "W" | "A" | "X"
     ) {
-        return Err("That letter is reserved for editing or file shortcuts".into());
+        return Err(tr!("That letter is reserved for editing or file shortcuts").into());
     }
     Ok(if shift {
         format!("SHIFT+{letter}")
@@ -92,13 +92,15 @@ fn shortcut(text: &str) -> Result<String, String> {
 impl Settings {
     fn validate(&self) -> Result<(), String> {
         if self.undo != shortcut(&self.undo)? || self.redo != shortcut(&self.redo)? {
-            return Err("History shortcuts must use uppercase letters and optional SHIFT+".into());
+            return Err(
+                tr!("History shortcuts must use uppercase letters and optional SHIFT+").into(),
+            );
         }
         if !self.undo.is_empty() && self.undo == self.redo {
-            return Err("Use two different history shortcuts".into());
+            return Err(tr!("Use two different history shortcuts").into());
         }
         if self.presets.len() > 12 {
-            return Err("A maximum of 12 presets can be stored".into());
+            return Err(tr!("A maximum of 12 presets can be stored").into());
         }
         for (name, p) in &self.presets {
             if name.is_empty()
@@ -106,7 +108,7 @@ impl Settings {
                 || name.chars().count() > 32
                 || name.contains(char::is_control)
             {
-                return Err("Use a preset name of 1 to 32 characters".into());
+                return Err(tr!("Use a preset name of 1 to 32 characters").into());
             }
             if p.rgb > 0xffffff
                 || p.opacity > 100
@@ -121,7 +123,7 @@ impl Settings {
                 || !matches!(p.expand, 0 | 1 | 2 | 4)
                 || (p.gap != 0 || p.expand != 0) && !p.fill
             {
-                return Err("Invalid brush settings".into());
+                return Err(tr!("Invalid brush settings").into());
             }
         }
         Ok(())
@@ -139,7 +141,7 @@ impl Settings {
         };
         let meta = file.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > 32768 {
-            return Err("Invalid settings file".into());
+            return Err(tr!("Invalid settings file").into());
         }
         let data: Self = serde_json::from_reader(file.take(32769)).map_err(|e| e.to_string())?;
         data.validate()?;
@@ -217,9 +219,9 @@ impl Editor {
         let name = self.preferences.name.peek().trim().to_owned();
         if replace != settings.presets.contains_key(&name) {
             return Err(if replace {
-                "Enter the name of an existing preset"
+                tr!("Enter the name of an existing preset")
             } else {
-                "That name already exists. Choose Replace to update it"
+                tr!("That name already exists. Choose Replace to update it")
             }
             .into());
         }
@@ -231,7 +233,7 @@ impl Editor {
                 .index(&drawing)
                 .is_some_and(|i| drawing.is_raster(i));
         if !paint && matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge) {
-            return Err("Select a paint layer to save this tool".into());
+            return Err(tr!("Select a paint layer to save this tool").into());
         }
         let smudge = tool == Tool::Smudge;
         let fill = matches!(tool, Tool::Fill | Tool::FillVisible);
@@ -239,7 +241,7 @@ impl Editor {
             rgb: if smudge {
                 drawing.brush().0
             } else {
-                parse_color(&self.color.peek()).ok_or("Enter a six-digit ink color")?
+                parse_color(&self.color.peek()).ok_or(tr!("Enter a six-digit ink color"))?
             },
             diameter: self.diameter.peek().round() as u8,
             softness: self.paint.softness.peek().round() as u8,
@@ -257,14 +259,17 @@ impl Editor {
         drop(drawing);
         settings.presets.insert(name, preset);
         self.preferences.save(settings)?;
-        Ok("Preset saved".into())
+        Ok(tr!("Preset saved").into())
     }
 
     fn apply_preset(&self, name: &str) -> Result<String, String> {
         let settings = self.preferences.data.peek()?;
-        let p = settings.presets.get(name).ok_or("Choose a saved preset")?;
+        let p = settings
+            .presets
+            .get(name)
+            .ok_or(tr!("Choose a saved preset"))?;
         if p.paint && !self.layers.select_paint(&self.drawing.borrow()) {
-            return Err("Show a paint layer or create one with + Paint".into());
+            return Err(tr!("Show a paint layer or create one with + Paint").into());
         }
         self.preferences.name.set(name.to_owned());
         if !p.smudge {
@@ -292,7 +297,7 @@ impl Editor {
         });
         self.eraser.set(p.eraser);
         self.tools.set(None);
-        Ok("Preset applied".into())
+        Ok(tr!("Preset applied").into())
     }
 }
 
@@ -307,7 +312,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                     .single_line(true)
                     .into_element()
                     .style(|s| s.size.width = taffy::Dimension::length(320.)),
-                button("Back up and reset").on_click(move || {
+                button(tr!("Back up and reset")).on_click(move || {
                     e.preferences_action(|| {
                         let path = &e.preferences.path;
                         for i in 0..=999 {
@@ -321,11 +326,14 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                                 Err(e) => return Err(e.to_string()),
                                 Ok(()) => {
                                     e.preferences.save(Settings::default())?;
-                                    return Ok(format!("Original settings retained in {name}"));
+                                    return Ok(translated!(
+                                        "Original settings retained in {name}",
+                                        "Ajustes originales conservados en {name}"
+                                    ));
                                 }
                             }
                         }
-                        Err("Remove old settings backups to continue".into())
+                        Err(tr!("Remove old settings backups to continue").into())
                     })
                 }),
             ))
@@ -353,43 +361,44 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
     };
     column((
         row((
-            label("Preset"),
+            label(tr!("Preset")),
             text_field(p.name.clone())
-                .label("Preset name")
+                .label(tr!("Preset name"))
                 .into_element()
                 .style(|s| s.size.width = taffy::Dimension::length(170.)),
-            button("Save new").on_click(move || add.preferences_action(|| add.save_preset(false))),
-            button("Replace")
+            button(tr!("Save new"))
+                .on_click(move || add.preferences_action(|| add.save_preset(false))),
+            button(tr!("Replace"))
                 .on_click(move || update.preferences_action(|| update.save_preset(true))),
-            button("Remove").on_click(move || {
+            button(tr!("Remove")).on_click(move || {
                 remove.preferences_action(|| {
                     let mut data = remove.preferences.data.peek()?;
                     data.presets
                         .remove(remove.preferences.name.peek().trim())
-                        .ok_or("Enter the name of a saved preset")?;
+                        .ok_or(tr!("Enter the name of a saved preset"))?;
                     remove.preferences.save(data)?;
                     remove.preferences.name.set(String::new());
-                    Ok("Preset removed".into())
+                    Ok(tr!("Preset removed").into())
                 })
             }),
         ))
         .style(wrap),
         row(presets).style(wrap),
         row((
-            label("Extra undo · Ctrl+"),
-            super::transform::field("Extra undo shortcut", &undo),
-            label("Redo · Ctrl+"),
-            super::transform::field("Extra redo shortcut", &redo),
-            button("Apply keys").on_click(move || {
+            label(tr!("Extra undo · Ctrl+")),
+            super::transform::field(tr!("Extra undo shortcut"), &undo),
+            label(tr!("Redo · Ctrl+")),
+            super::transform::field(tr!("Extra redo shortcut"), &redo),
+            button(tr!("Apply keys")).on_click(move || {
                 apply.preferences_action(|| {
                     let mut settings = apply.preferences.data.peek()?;
                     settings.undo = shortcut(&undo.peek())?;
                     settings.redo = shortcut(&redo.peek())?;
                     apply.preferences.save(settings)?;
-                    Ok("History shortcuts saved".into())
+                    Ok(tr!("History shortcuts saved").into())
                 })
             }),
-            label("Try K and Shift+K · blank removes"),
+            label(tr!("Try K and Shift+K · blank removes")),
         ))
         .style(wrap),
     ))

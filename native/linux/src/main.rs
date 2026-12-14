@@ -1,3 +1,6 @@
+#[macro_use]
+mod locale;
+
 mod accessible;
 mod adjustments;
 mod clipboard;
@@ -83,7 +86,9 @@ fn state_dir() -> Result<PathBuf, String> {
                 .filter(|p| p.is_absolute())
                 .map(|home| home.join(".local/state"))
         })
-        .ok_or("Set XDG_STATE_HOME or HOME to an absolute path for recovery")?;
+        .ok_or(tr!(
+            "Set XDG_STATE_HOME or HOME to an absolute path for recovery"
+        ))?;
     Ok(root.join(APP_ID))
 }
 
@@ -128,24 +133,33 @@ struct Editor {
 
 impl Editor {
     fn launch(dir: &Path, requested: Option<&Path>) -> Result<Rc<Self>, String> {
-        let location = |error: String| format!("{error} Recovery folder is {}", dir.display());
+        let location = |error: String| {
+            translated!(
+                "{error} Recovery folder is {}",
+                "{error} La carpeta de recuperación es {}",
+                dir.display()
+            )
+        };
         let recovery = Recovery::open(dir).map_err(&location)?;
         if let Some(drawing) = recovery.restore().map_err(location)? {
             let editor = Self::new(drawing, recovery, dir);
             editor.dirty.set(true);
             editor.requested.set(requested.map(Path::to_path_buf));
             editor.message.set(if requested.is_some() {
-                "Recovered unsaved work. Save or discard it before opening the requested drawing."
+                tr!("Recovered unsaved work. Save or discard it before opening the requested drawing.")
                     .into()
             } else {
-                "Recovered unsaved work. Save a copy to keep it.".into()
+                tr!("Recovered unsaved work. Save a copy to keep it.").into()
             });
             match editor.viewport.restore(&editor.drawing.borrow()) {
                 Ok(Some(layers)) => editor.layers.open.set(layers),
                 Ok(None) => {}
-                Err(error) => editor
-                    .message
-                    .update(|s| format!("{s} · View reset · {error}")),
+                Err(error) => editor.message.update(|s| {
+                    translated!(
+                        "{s} · View reset · {error}",
+                        "{s} · Vista restablecida · {error}"
+                    )
+                }),
             }
             return Ok(editor);
         }
@@ -192,7 +206,7 @@ impl Editor {
 
     fn notice(&self, text: &str) {
         self.message.set(if self.dirty.get() {
-            format!("Unsaved edits · {text}")
+            translated!("Unsaved edits · {text}", "Cambios sin guardar · {text}")
         } else {
             text.into()
         });
@@ -242,7 +256,7 @@ impl Editor {
             if !erase && matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge) {
                 let d = self.drawing.borrow();
                 if !self.layers.index(&d).is_some_and(|i| d.is_raster(i)) {
-                    self.notice("Select a visible paint layer or press B for the brush");
+                    self.notice(tr!("Select a visible paint layer or press B for the brush"));
                     return;
                 }
             }
@@ -252,7 +266,7 @@ impl Editor {
                 rgb
             } else {
                 self.message
-                    .set("Enter a six-digit ink color such as #1b273d".into());
+                    .set(tr!("Enter a six-digit ink color such as #1b273d").into());
                 return;
             };
             if let Err(error) = self
@@ -264,7 +278,7 @@ impl Editor {
                 return;
             }
             if self.discard.peek().is_some() {
-                self.message.set("Unsaved edits".into());
+                self.message.set(tr!("Unsaved edits").into());
             }
             self.owner.set(Some(source));
             if source != Input::Pointer {
@@ -308,7 +322,7 @@ impl Editor {
                             drawing.fill_raster(index, x, y, opts)?;
                         }
                         if drawing.revision() == revision {
-                            return Err("Fill left the pixels unchanged".into());
+                            return Err(tr!("Fill left the pixels unchanged").into());
                         }
                         Ok(())
                     });
@@ -366,7 +380,7 @@ impl Editor {
             let selected = self.layers.selected_id(&drawing);
             if !drawing.end() {
                 self.message
-                    .set("Drawing limit reached. Stroke discarded.".into());
+                    .set(tr!("Drawing limit reached. Stroke discarded.").into());
             } else if drawing.revision() != before {
                 let keep = if drawing.layer_count() > count {
                     None
@@ -451,11 +465,14 @@ impl Editor {
         self.dirty.set(true);
         let status = match self.recovery.borrow_mut().checkpoint(&drawing) {
             Ok(()) => {
-                self.message.set("Unsaved edits".into());
+                self.message.set(tr!("Unsaved edits").into());
                 self.remember_view();
                 return;
             }
-            Err(e) => format!("Recovery failed. Save a copy now — {e}"),
+            Err(e) => translated!(
+                "Recovery failed. Save a copy now — {e}",
+                "Falló la recuperación. Guarda una copia ahora — {e}"
+            ),
         };
         self.message.set(status);
     }
@@ -475,8 +492,10 @@ impl Editor {
         if self.dirty.get()
             && let Err(error) = self.recovery.borrow_mut().clear()
         {
-            self.message
-                .set(format!("Could not discard recovery — {error}"));
+            self.message.set(translated!(
+                "Could not discard recovery — {error}",
+                "No se pudo descartar la recuperación — {error}"
+            ));
             return false;
         }
         true
@@ -486,9 +505,9 @@ impl Editor {
         if self.busy.peek() {
             self.message.set(
                 if self.clipboard.reading() {
-                    "Wait for the clipboard or press Escape to cancel"
+                    tr!("Wait for the clipboard or press Escape to cancel")
                 } else {
-                    "Finish the file dialog first"
+                    tr!("Finish the file dialog first")
                 }
                 .into(),
             );
@@ -496,19 +515,21 @@ impl Editor {
         }
         if self.owner.get().is_some() {
             self.message
-                .set("Finish the stroke or press Escape first".into());
+                .set(tr!("Finish the stroke or press Escape first").into());
             return false;
         }
         if !self.dirty.get() || (button && self.discard.peek() == Some(intent)) {
             return true;
         }
         let confirm = match intent {
-            Discard::Close => "Discard & Close",
-            Discard::Open => "Discard & Open…",
-            Discard::Requested => "Discard & Load",
+            Discard::Close => tr!("Discard & Close"),
+            Discard::Open => tr!("Discard & Open…"),
+            Discard::Requested => tr!("Discard & Load"),
         };
-        self.message
-            .set(format!("Choose Save Copy or {confirm}. Esc cancels."));
+        self.message.set(translated!(
+            "Choose Save Copy or {confirm}. Esc cancels.",
+            "Elige Guardar copia o {confirm}. Esc cancela."
+        ));
         self.discard.set(Some(intent));
         false
     }
@@ -533,17 +554,17 @@ impl Editor {
     fn chosen(&self, action: FileAction, result: Result<Option<PathBuf>, PortalError>) {
         self.busy.set(false);
         let verb = match action {
-            FileAction::Open => "Open",
-            FileAction::OpenLettering => "Open lettering",
-            FileAction::SaveLettering => "Save lettering",
-            FileAction::OpenMask => "Open masks",
-            FileAction::SaveMask => "Save mask",
-            FileAction::Write(Format::Crow) => "Save",
-            FileAction::Write(_) => "Export",
+            FileAction::Open => tr!("Open"),
+            FileAction::OpenLettering => tr!("Open lettering"),
+            FileAction::SaveLettering => tr!("Save lettering"),
+            FileAction::OpenMask => tr!("Open masks"),
+            FileAction::SaveMask => tr!("Save mask"),
+            FileAction::Write(Format::Crow) => tr!("Save"),
+            FileAction::Write(_) => tr!("Export"),
         };
         let result = result.map_err(|e| e.to_string()).and_then(|path| {
             let Some(path) = path else {
-                return Ok(format!("{verb} cancelled"));
+                return Ok(translated!("{verb} cancelled", "{verb}: cancelado"));
             };
             let message = match action {
                 FileAction::OpenLettering => return self.start_lettering(&path),
@@ -552,7 +573,12 @@ impl Editor {
                 FileAction::SaveMask => return self.save_mask(&path),
                 FileAction::Open => {
                     let drawing = open(&path)?;
-                    let message = format!("Opened {} × {}", drawing.width(), drawing.height());
+                    let message = translated!(
+                        "Opened {} × {}",
+                        "Abierto {} × {}",
+                        drawing.width(),
+                        drawing.height()
+                    );
                     if self.dirty.get() {
                         self.recovery.borrow_mut().clear()?;
                     }
@@ -578,22 +604,25 @@ impl Editor {
                     };
                     write_copy(&path, &self.drawing.borrow(), format)?;
                     if format != Format::Crow {
-                        return Ok(format!("{} exported", format.label()));
+                        return Ok(translated!("{} exported", "{} exportado", format.label()));
                     }
-                    self.recovery
-                        .borrow_mut()
-                        .clear()
-                        .map_err(|e| format!("Copy verified, but recovery cleanup failed — {e}"))?;
-                    "Copy saved and verified".into()
+                    self.recovery.borrow_mut().clear().map_err(|e| {
+                        translated!(
+                            "Copy verified, but recovery cleanup failed — {e}",
+                            "Copia verificada, pero falló la limpieza de recuperación — {e}"
+                        )
+                    })?;
+                    tr!("Copy saved and verified").into()
                 }
             };
             self.dirty.set(false);
             Ok(message)
         });
-        let status = result.unwrap_or_else(|e| format!("{verb} failed — {e}"));
+        let status =
+            result.unwrap_or_else(|e| translated!("{verb} failed — {e}", "{verb} falló — {e}"));
         self.message
             .set(if self.dirty.get() && !self.editing_copy() {
-                format!("Unsaved edits · {status}")
+                translated!("Unsaved edits · {status}", "Cambios sin guardar · {status}")
             } else {
                 status
             });
@@ -610,7 +639,7 @@ impl Widget for Paper {
         true
     }
     fn access(&self, node: &mut accesskit::Node) {
-        node.set_label("Drawing")
+        node.set_label(tr!("Drawing"))
     }
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         self.0.revision.get();
@@ -812,7 +841,7 @@ impl Widget for Shortcuts {
             self.editor.cancel();
             if self.editor.discard.peek().is_some() {
                 self.editor.discard.set(None);
-                self.editor.message.set("Unsaved edits".into());
+                self.editor.message.set(tr!("Unsaved edits").into());
                 return true;
             }
             if !cancelled
@@ -961,7 +990,7 @@ fn toolbar_style(s: &mut taffy::Style) {
 fn history_button(editor: &Rc<Editor>, redo: bool) -> Element {
     let inspect = editor.clone();
     let action = editor.clone();
-    button(if redo { "Redo" } else { "Undo" })
+    button(if redo { tr!("Redo") } else { tr!("Undo") })
         .disabled(Prop::compute(move || {
             inspect.revision.get();
             let d = inspect.drawing.borrow();
@@ -975,12 +1004,12 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
     let color = editor.color.clone();
     let diameter = editor.diameter.clone();
     row((
-        label("Ink"),
+        label(tr!("Ink")),
         text_field(editor.color.clone())
-            .label("Ink hex color")
+            .label(tr!("Ink hex color"))
             .into_element()
             .style(|s| s.size.width = taffy::Dimension::length(104.)),
-        swatch("Ink color preview", move |cx| {
+        swatch(tr!("Ink color preview"), move |cx| {
             let Some(rgb) = parse_color(&color.get()) else {
                 return;
             };
@@ -995,8 +1024,8 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
             s.size = taffy::Size::length(24.);
             s.flex_shrink = 0.;
         }),
-        label("Size"),
-        slider("Brush diameter", editor.diameter.clone(), 1.0..=64.0)
+        label(tr!("Size")),
+        slider(tr!("Brush diameter"), editor.diameter.clone(), 1.0..=64.0)
             .step(1.)
             .reset_to(12.)
             .value_text(|v| format!("{} px", v.round() as u32))
@@ -1010,10 +1039,12 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
         }))
         .into_element()
         .style(|s| s.size.width = taffy::Dimension::length(45.)),
-        label("Eraser"),
-        toggle("Erase whole strokes", editor.eraser.clone())
+        label(tr!("Eraser")),
+        toggle(tr!("Erase whole strokes"), editor.eraser.clone())
             .into_element()
-            .tooltip("Erase pixels on a paint layer or whole strokes in vector mode (E)"),
+            .tooltip(tr!(
+                "Erase pixels on a paint layer or whole strokes in vector mode (E)"
+            )),
         history_button(editor, false),
         history_button(editor, true),
     ))
@@ -1097,27 +1128,27 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
     let toolbar = row((
         button(Prop::compute(move || {
             if opening.get() == Some(Discard::Open) {
-                "Discard & Open…"
+                tr!("Discard & Open…")
             } else {
-                "Open…"
+                tr!("Open…")
             }
             .to_owned()
         }))
         .disabled(disabled())
         .on_click(file_button(FileAction::Open)),
-        button("Save Copy…")
+        button(tr!("Save Copy…"))
             .disabled(disabled())
             .on_click(file_button(FileAction::Write(Format::Crow))),
         formats::exports(editor.clone(), choose.clone(), disabled()),
         transform::trigger(editor.clone()),
-        button("+ Paint")
+        button(tr!("+ Paint"))
             .disabled(disabled())
             .on_click(move || add.add_paint()),
         button(Prop::compute(move || {
             if discard.get() == Some(Discard::Close) {
-                "Discard & Close".to_owned()
+                tr!("Discard & Close").to_owned()
             } else {
-                "Close".to_owned()
+                tr!("Close").to_owned()
             }
         }))
         .disabled(disabled())
@@ -1128,26 +1159,26 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
         }),
         button(Prop::compute(move || {
             if expanded.get() {
-                "Hide Layers"
+                tr!("Hide Layers")
             } else {
-                "Layers"
+                tr!("Layers")
             }
             .to_owned()
         }))
         .disabled(disabled())
         .on_click(move || layers.toggle_layers())
         .into_element()
-        .tooltip("Show or hide layers (L)"),
-        button("Copy PNG")
+        .tooltip(tr!("Show or hide layers (L)")),
+        button(tr!("Copy PNG"))
             .disabled(disabled())
             .on_click(move || copy.copy_png())
             .into_element()
-            .tooltip("Copy visible artwork with transparency (Ctrl+C)"),
-        button("Paste")
+            .tooltip(tr!("Copy visible artwork with transparency (Ctrl+C)")),
+        button(tr!("Paste"))
             .disabled(disabled())
             .on_click(move || paste.paste_png())
             .into_element()
-            .tooltip("Paste a PNG as a new paint layer (Ctrl+V)"),
+            .tooltip(tr!("Paste a PNG as a new paint layer (Ctrl+V)")),
         row((
             button("FX")
                 .disabled({
@@ -1161,47 +1192,49 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                 })
                 .on_click(move || effects.set(Some(transform::Mode::Adjustments)))
                 .into_element()
-                .tooltip("Adjust colors on the selected layer"),
-            button("Frames")
+                .tooltip(tr!("Adjust colors on the selected layer")),
+            button(tr!("Frames"))
                 .disabled(disabled())
                 .on_click(move || frames.set(Some(transform::Mode::Frames(None)))),
         ))
         .style(|s| s.gap = taffy::Size::length(8.)),
         column((
-            button("Tools")
+            button(tr!("Tools"))
                 .disabled(disabled())
                 .on_click(move || trigger.set(true)),
             menu(
                 open,
                 vec![
-                    MenuItem::new("Presets & shortcuts", move || {
+                    MenuItem::new(tr!("Presets & shortcuts"), move || {
                         presets.set(Some(transform::Mode::Preferences))
                     }),
-                    MenuItem::new("Shapes", move || {
+                    MenuItem::new(tr!("Shapes"), move || {
                         shapes.geometry_mode(transform::Mode::Shape)
                     }),
-                    MenuItem::new("Select area", move || {
+                    MenuItem::new(tr!("Select area"), move || {
                         if area.drawing.borrow().layer_count() == 0 {
-                            area.notice("Select a layer first");
+                            area.notice(tr!("Select a layer first"));
                             return;
                         }
                         area.geometry_mode(transform::Mode::Area);
                     }),
-                    MenuItem::new("Rename layer", move || {
+                    MenuItem::new(tr!("Rename layer"), move || {
                         if rename.drawing.borrow().layer_count() == 0 {
-                            rename.notice("Select a layer first");
+                            rename.notice(tr!("Select a layer first"));
                             return;
                         }
                         rename.tools.set(Some(transform::Mode::Rename));
                     }),
-                    MenuItem::new("Duplicate layer", move || {
+                    MenuItem::new(tr!("Duplicate layer"), move || {
                         duplicate.insert_layer(|d| {
-                            d.duplicate_layer(duplicate.layers.index(d).ok_or("Select a layer")?)
+                            d.duplicate_layer(
+                                duplicate.layers.index(d).ok_or(tr!("Select a layer"))?,
+                            )
                         })
                     }),
-                    MenuItem::new("Edit lettering in copy…", lettering),
-                    MenuItem::new("Edit mask in copy…", file_button(FileAction::OpenMask)),
-                    MenuItem::new("Polygon lasso", move || lasso.start_lasso()),
+                    MenuItem::new(tr!("Edit lettering in copy…"), lettering),
+                    MenuItem::new(tr!("Edit mask in copy…"), file_button(FileAction::OpenMask)),
+                    MenuItem::new(tr!("Polygon lasso"), move || lasso.start_lasso()),
                 ],
             ),
         )),
@@ -1215,9 +1248,9 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
             vec![
                 button(Prop::compute(move || {
                     if discard.get() == Some(Discard::Requested) {
-                        "Discard & Load".to_owned()
+                        tr!("Discard & Load").to_owned()
                     } else {
-                        "Open requested".to_owned()
+                        tr!("Open requested").to_owned()
                     }
                 }))
                 .disabled(requested.busy.clone())
@@ -1245,26 +1278,26 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
         let mut message = status_message.get();
         let mode = tools.get();
         if matches!(mode, Some(transform::Mode::Frames(Some(_)))) {
-            message = format!("{message} · Frame preview · Esc returns to active artwork · Still exports use active artwork");
+            message = translated!("{message} · Frame preview · Esc returns to active artwork · Still exports use active artwork", "{message} · Vista previa de cuadro · Esc vuelve a la obra activa · Las exportaciones fijas usan la obra activa");
         } else {
             message = format!("{}{}", active_frame.frame_status(), message);
         }
         let zoom = viewport.get().zoom;
         if zoom > 1. {
-            message = format!("{zoom:.2}× · Middle drag pans · Ctrl+0 fits · {message}");
+            message = translated!("{zoom:.2}× · Middle drag pans · Ctrl+0 fits · {message}", "{zoom:.2}× · Arrastrar con botón central desplaza · Ctrl+0 ajusta · {message}");
         }
         if matches!(mode, Some(transform::Mode::Frames(Some(_)) | transform::Mode::RemoveFrames(_))) {
             message
         } else if mode == Some(transform::Mode::Frames(None)) {
-            format!("{message} · Preview uses captured visibility and opacity · Editing uses the original layers")
+            translated!("{message} · Preview uses captured visibility and opacity · Editing uses the original layers", "{message} · La vista previa usa la visibilidad y opacidad capturadas · La edición usa las capas originales")
         } else if mode == Some(transform::Mode::Lasso) {
-            format!("{message} · Click corners · Backspace removes the last · Ctrl+C copies · Ctrl+X cuts · Esc exits")
+            translated!("{message} · Click corners · Backspace removes the last · Ctrl+C copies · Ctrl+X cuts · Esc exits", "{message} · Haz clic en las esquinas · Retroceso quita la última · Ctrl+C copia · Ctrl+X corta · Esc sale")
         } else if mode == Some(transform::Mode::Area) {
-            format!("{message} · Drag a box on visible paint · Move keeps the box fixed · Rotate keeps its top-left corner")
+            translated!("{message} · Drag a box on visible paint · Move keeps the box fixed · Rotate keeps its top-left corner", "{message} · Arrastra un recuadro sobre la pintura visible · Mover mantiene fijo el recuadro · Girar mantiene su esquina superior izquierda")
         } else if mode == Some(transform::Mode::Shape) {
-            format!("{message} · Drag a box then choose a shape to add an ink layer")
+            translated!("{message} · Drag a box then choose a shape to add an ink layer", "{message} · Arrastra un recuadro y elige una forma para añadir una capa de tinta")
         } else if mode.is_some() {
-            format!("{message} · Choose Done to resume drawing")
+            translated!("{message} · Choose Done to resume drawing", "{message} · Elige Listo para seguir dibujando")
         } else {
             message
         }
@@ -1319,7 +1352,7 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
         if format == Format::Crow {
             let saved = open(staged)?;
             if !saved.matches_project(d) {
-                return Err("Reopened copy did not match the drawing".into());
+                return Err(tr!("Reopened copy did not match the drawing").into());
             }
         }
         if format == Format::Psd {
@@ -1336,7 +1369,7 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
                         || saved.layer_pixels(i) != d.layer_pixels(i)
                 })
             {
-                return Err("Reopened PSD did not match the exported layers".into());
+                return Err(tr!("Reopened PSD did not match the exported layers").into());
             }
         }
         Ok(())
@@ -1351,12 +1384,12 @@ fn save_project_copy(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("crow"))
     {
-        return Err("Choose a new filename ending in .crow".into());
+        return Err(tr!("Choose a new filename ending in .crow").into());
     }
     let bytes = export()?;
     publish_copy(path, &bytes, |temp| {
         if read_project(temp)? != bytes {
-            return Err("Project copy failed verification".into());
+            return Err(tr!("Project copy failed verification").into());
         }
         Ok(())
     })
@@ -1367,7 +1400,7 @@ fn publish_copy(
     bytes: &[u8],
     verify: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let parent = path.parent().ok_or("Missing destination folder")?;
+    let parent = path.parent().ok_or(tr!("Missing destination folder"))?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     file.write_all(bytes)
         .and_then(|()| file.as_file().sync_all())
@@ -1375,7 +1408,7 @@ fn publish_copy(
     verify(file.path())?;
     file.persist_noclobber(path).map_err(|e| {
         if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-            "File already exists. Choose a new filename.".to_owned()
+            tr!("File already exists. Choose a new filename.").to_owned()
         } else {
             e.error.to_string()
         }
@@ -1387,11 +1420,11 @@ fn publish_copy(
             .read_exact(&mut block[..part.len()])
             .map_err(|e| e.to_string())?;
         if &block[..part.len()] != part {
-            return Err("Saved copy differs from the encoded project".into());
+            return Err(tr!("Saved copy differs from the encoded project").into());
         }
     }
     if saved.read(&mut block).map_err(|e| e.to_string())? != 0 {
-        return Err("Saved copy differs from the encoded project".into());
+        return Err(tr!("Saved copy differs from the encoded project").into());
     }
     // A successful project save can retire the only recovery copy.
     File::open(parent)
@@ -1408,7 +1441,7 @@ fn regular_file(path: &Path) -> Result<File, String> {
         .map_err(|e| e.to_string())?;
     let metadata = source.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
-        return Err("Select a regular file".into());
+        return Err(tr!("Select a regular file").into());
     }
     Ok(source)
 }
@@ -1418,7 +1451,7 @@ fn read_project(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = source.metadata().map_err(|e| e.to_string())?;
     const LIMIT: u64 = 16 * 1024 * 1024;
     if metadata.len() > LIMIT {
-        return Err("Drawing exceeds the 16 MiB file limit".into());
+        return Err(tr!("Drawing exceeds the 16 MiB file limit").into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     source
@@ -1426,7 +1459,7 @@ fn read_project(path: &Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
-        return Err("Drawing exceeds the 16 MiB file limit".into());
+        return Err(tr!("Drawing exceeds the 16 MiB file limit").into());
     }
     Ok(bytes)
 }
@@ -1441,10 +1474,11 @@ fn open(path: &Path) -> Result<Drawing, String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    locale::init();
     let mut args = std::env::args_os().skip(1);
     let requested = args.next();
     if args.next().is_some() {
-        return Err("Usage: crossdraw-linux [drawing.crow | drawing.psd]".into());
+        return Err(tr!("Usage: crossdraw-linux [drawing.crow | drawing.psd]").into());
     }
     let conn = Connection::connect_to_env()?;
     let mut app = App::with_connection(conn.clone())?;
@@ -1454,7 +1488,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         Ok(editor) => editor,
         Err(error) => {
-            let message = format!("Could not start {APP_NAME}. {error}");
+            let message = translated!(
+                "Could not start {APP_NAME}. {error}",
+                "No se pudo iniciar {APP_NAME}. {error}"
+            );
             let quit = ui.clone();
             ui.open_window(
                 WindowOptions {
@@ -1469,7 +1506,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 move || {
                     column((
                         label(message),
-                        button("Close").on_click(move || quit.quit()),
+                        button(tr!("Close")).on_click(move || quit.quit()),
                     ))
                     .style(|s| {
                         s.padding = taffy::Rect::length(18.);
@@ -1490,7 +1527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = state.clone();
             let (title, filter) = match action {
                 FileAction::Open => (
-                    "Open a Crossdraw drawing or PSD",
+                    tr!("Open a Crossdraw drawing or PSD"),
                     FileFilter {
                         name: "Crossdraw & Photoshop".into(),
                         globs: vec![Format::Crow.glob(), Format::Psd.glob()],
@@ -1502,9 +1539,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 | FileAction::SaveLettering
                 | FileAction::SaveMask => (
                     match action {
-                        FileAction::SaveLettering => "Save lettering in a new Crossdraw copy",
-                        FileAction::SaveMask => "Save a mask in a new Crossdraw copy",
-                        _ => "Choose an uncompressed Crossdraw v3 file",
+                        FileAction::SaveLettering => tr!("Save lettering in a new Crossdraw copy"),
+                        FileAction::SaveMask => tr!("Save a mask in a new Crossdraw copy"),
+                        _ => tr!("Choose an uncompressed Crossdraw v3 file"),
                     },
                     FileFilter {
                         name: "Crossdraw".into(),

@@ -50,7 +50,7 @@ impl Session {
         let mut edit = Lettering::open(&self.source, &layer.board_id, &layer.layer_id)?;
         edit.select(0..edit.text().len())?;
         if !edit.replace_selection(&self.doc.text(0..self.doc.len()))? {
-            return Err("Change the lettering before saving a copy".into());
+            return Err(tr!("Change the lettering before saving a copy").into());
         }
         edit.export()
     }
@@ -60,7 +60,7 @@ impl Editor {
     pub(super) fn start_lettering(&self, path: &Path) -> Result<String, String> {
         let source = read_project(path)?;
         let layers = list_text_layers(&source)?;
-        let first = layers.first().ok_or("No editable text layers. Check layer locks, character styles, length or animation in the web editor.")?;
+        let first = layers.first().ok_or(tr!("No editable text layers. Check layer locks, character styles, length or animation in the web editor."))?;
         let doc = TextDoc::new(&first.text);
         self.lettering.set(Some(Rc::new(Session {
             source,
@@ -75,7 +75,7 @@ impl Editor {
             confirm: signal(None),
             focus_back: signal(false),
         })));
-        Ok("The original file and your open drawing stay unchanged.".into())
+        Ok(tr!("The original file and your open drawing stay unchanged.").into())
     }
 
     pub(super) fn leave_lettering(&self, confirm: bool) {
@@ -86,23 +86,23 @@ impl Editor {
         if session.doc.modified().peek() && !(confirm && session.confirming()) {
             session.confirm.set(Some(session.doc.revision().peek()));
             self.message
-                .set("Save a copy or choose Discard text to return to your drawing.".into());
+                .set(tr!("Save a copy or choose Discard text to return to your drawing.").into());
             return;
         }
         self.lettering.set(None);
         self.focus_paper.set(true);
-        self.notice("Returned to drawing");
+        self.notice(tr!("Returned to drawing"));
     }
 
     pub(super) fn save_lettering(&self, path: &Path) -> Result<String, String> {
         let session = self
             .lettering
             .peek()
-            .ok_or("Open a lettering source first")?;
+            .ok_or(tr!("Open a lettering source first"))?;
         save_project_copy(path, || session.export())?;
         self.lettering.set(None);
         self.focus_paper.set(true);
-        Ok("Lettering copy saved and verified".into())
+        Ok(tr!("Lettering copy saved and verified").into())
     }
 }
 
@@ -117,7 +117,7 @@ pub(super) fn panel(
         let busy = editor.busy.clone();
         let modified = session.doc.modified();
         let act = session.clone();
-        button(if forward { "Next" } else { "Prev" })
+        button(if forward { tr!("Next") } else { tr!("Prev") })
             .disabled(Prop::compute(move || {
                 let i = inspect.index.get();
                 busy.get() || modified.get() || inspect.neighbor(i, forward).is_none()
@@ -133,16 +133,20 @@ pub(super) fn panel(
             session.doc.can_undo()
         };
         let doc = session.doc.clone();
-        button(if redo { "Redo text" } else { "Undo text" })
-            .disabled(Prop::compute(move || busy.get() || !able.get()))
-            .on_click(move || {
-                if redo {
-                    doc.redo();
-                } else {
-                    doc.undo();
-                }
-            })
-            .into_element()
+        button(if redo {
+            tr!("Redo text")
+        } else {
+            tr!("Undo text")
+        })
+        .disabled(Prop::compute(move || busy.get() || !able.get()))
+        .on_click(move || {
+            if redo {
+                doc.redo();
+            } else {
+                doc.undo();
+            }
+        })
+        .into_element()
     };
     let save_busy = editor.busy.clone();
     let save_modified = session.doc.modified();
@@ -154,20 +158,20 @@ pub(super) fn panel(
     let message = editor.message.clone();
     let truncated = editor.message.clone();
     column((
-        label(format!("Edit lettering in copy · {}", session.file)).single_line(true),
-        label("Text edits have no crash recovery. Esc moves focus to the controls.").small(),
+        label(translated!("Edit lettering in copy · {}", "Editar rotulación en copia · {}", session.file)).single_line(true),
+        label(tr!("Text edits have no crash recovery. Esc moves focus to the controls.")).small(),
         label(Prop::compute(move || {
             let i = info.index.get();
             let l = &info.layers[i];
-            format!("{} of {} · {} · {}", i + 1, info.layers.len(), l.board_name, l.name)
+            translated!("{} of {} · {} · {}", "{} de {} · {} · {}", i + 1, info.layers.len(), l.board_name, l.name)
         }))
         .single_line(true),
         row((step(false), step(true), history(false), history(true))).style(toolbar_style),
         text_area(session.doc.clone())
-            .label("Layer text")
+            .label(tr!("Layer text"))
             .read_only(editor.busy.clone())
             .wrap(true)
-            .on_input_truncated(move || truncated.set("Pasted text was truncated. Undo and use shorter text.".into()))
+            .on_input_truncated(move || truncated.set(tr!("Pasted text was truncated. Undo and use shorter text.").into()))
             .into_element()
             .autofocus()
             .style(|s| {
@@ -175,13 +179,13 @@ pub(super) fn panel(
                 s.min_size.height = taffy::LengthPercentageAuto::length(84.);
                 s.flex_basis = taffy::Dimension::length(0.);
             }),
-        label("One layer per copy. Undo changes to switch layers. Preview typography in the web editor.").small(),
+        label(tr!("One layer per copy. Undo changes to switch layers. Preview typography in the web editor.")).small(),
         row((
-            button("Save Copy…")
+            button(tr!("Save Copy…"))
                 .disabled(Prop::compute(move || save_busy.get() || !save_modified.get()))
                 .on_click(move || save.choose(FileAction::SaveLettering, true, &*choose)),
             button(Prop::compute(move || {
-                if caption.confirming() { "Discard text" } else { "Back to drawing" }.to_string()
+                if caption.confirming() { tr!("Discard text") } else { tr!("Back to drawing") }.to_string()
             }))
             .disabled(Prop::compute(move || back_busy.get()))
             .on_click(move || back.leave_lettering(true))

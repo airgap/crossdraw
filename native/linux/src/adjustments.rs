@@ -33,23 +33,25 @@ pub(super) struct Settings {
     preserve: Signal<bool>,
 }
 
-const CHOICES: [(&str, Kind); 10] = [
-    ("Invert", Kind::Invert),
-    ("Desaturate", Kind::Desaturate),
-    ("Threshold", Kind::Threshold),
-    ("Posterize", Kind::Posterize),
-    ("Brightness / contrast", Kind::Tone),
-    ("Vibrance +50%", Kind::Vibrance),
-    ("Exposure +1 EV", Kind::Exposure(1)),
-    ("Exposure −1 EV", Kind::Exposure(-1)),
-    ("Shadows / highlights", Kind::ShadowHighlight),
-    ("Photo filter", Kind::PhotoFilter),
-];
+fn choices() -> [(&'static str, Kind); 10] {
+    [
+        (tr!("Invert"), Kind::Invert),
+        (tr!("Desaturate"), Kind::Desaturate),
+        (tr!("Threshold"), Kind::Threshold),
+        (tr!("Posterize"), Kind::Posterize),
+        (tr!("Brightness / contrast"), Kind::Tone),
+        (tr!("Vibrance +50%"), Kind::Vibrance),
+        (tr!("Exposure +1 EV"), Kind::Exposure(1)),
+        (tr!("Exposure −1 EV"), Kind::Exposure(-1)),
+        (tr!("Shadows / highlights"), Kind::ShadowHighlight),
+        (tr!("Photo filter"), Kind::PhotoFilter),
+    ]
+}
 
 impl Settings {
     pub fn new() -> Self {
         Self {
-            selected: signal(CHOICES[0]),
+            selected: signal(choices()[0]),
             threshold: signal("128".into()),
             levels: signal("4".into()),
             brightness: signal("0".into()),
@@ -72,7 +74,7 @@ impl Settings {
                     .peek()
                     .trim()
                     .parse()
-                    .map_err(|_| "Enter a threshold from 0 to 255")?,
+                    .map_err(|_| tr!("Enter a threshold from 0 to 255"))?,
             },
             Kind::Posterize => Adjustment::Posterize {
                 levels: self
@@ -80,7 +82,7 @@ impl Settings {
                     .peek()
                     .trim()
                     .parse()
-                    .map_err(|_| "Enter 2 to 256 levels")?,
+                    .map_err(|_| tr!("Enter 2 to 256 levels"))?,
             },
             Kind::Vibrance => Adjustment::Vibrance {
                 amount: 50.,
@@ -97,13 +99,13 @@ impl Settings {
                     .peek()
                     .trim()
                     .parse()
-                    .map_err(|_| "Enter brightness from -100 to 100")?,
+                    .map_err(|_| tr!("Enter brightness from -100 to 100"))?,
                 contrast: self
                     .contrast
                     .peek()
                     .trim()
                     .parse()
-                    .map_err(|_| "Enter contrast from -100 to 100")?,
+                    .map_err(|_| tr!("Enter contrast from -100 to 100"))?,
             },
             Kind::ShadowHighlight => Adjustment::ShadowHighlight {
                 shadows: self
@@ -111,23 +113,24 @@ impl Settings {
                     .peek()
                     .trim()
                     .parse()
-                    .map_err(|_| "Enter shadows from -100 to 100%")?,
+                    .map_err(|_| tr!("Enter shadows from -100 to 100%"))?,
                 highlights: self
                     .highlights
                     .peek()
                     .trim()
                     .parse()
-                    .map_err(|_| "Enter highlights from -100 to 100%")?,
+                    .map_err(|_| tr!("Enter highlights from -100 to 100%"))?,
             },
             Kind::PhotoFilter => Adjustment::PhotoFilter {
-                color: crate::parse_color(&self.filter_color.peek())
-                    .ok_or("Enter the filter color as six hex digits, like #ec8a28")?,
+                color: crate::parse_color(&self.filter_color.peek()).ok_or(tr!(
+                    "Enter the filter color as six hex digits, like #ec8a28"
+                ))?,
                 density: self
                     .density
                     .peek()
                     .trim()
                     .parse()
-                    .map_err(|_| "Enter filter density from 0 to 100%")?,
+                    .map_err(|_| tr!("Enter filter density from 0 to 100%"))?,
                 preserve_luminosity: self.preserve.peek(),
             },
         })
@@ -137,7 +140,7 @@ impl Settings {
 pub(super) fn controls(editor: Rc<Editor>, name: Element, count: usize) -> Element {
     let show = signal(false);
     let trigger = show.clone();
-    let entries = CHOICES
+    let entries = choices()
         .into_iter()
         .map(|choice| {
             let selected = editor.adjustments.selected.clone();
@@ -151,38 +154,41 @@ pub(super) fn controls(editor: Rc<Editor>, name: Element, count: usize) -> Eleme
         match s.selected.get().1 {
             Kind::Threshold => vec![row((
                 label("0–255"),
-                field("Threshold value", &s.threshold),
+                field(tr!("Threshold value"), &s.threshold),
             ))],
             Kind::Posterize => vec![row((
-                label("Levels 2–256"),
-                field("Posterize levels", &s.levels),
+                label(tr!("Levels 2–256")),
+                field(tr!("Posterize levels"), &s.levels),
             ))],
             Kind::Tone => vec![row((
-                label("Brightness"),
-                field("Brightness value", &s.brightness),
-                label("Contrast"),
-                field("Contrast value", &s.contrast),
+                label(tr!("Brightness")),
+                field(tr!("Brightness value"), &s.brightness),
+                label(tr!("Contrast")),
+                field(tr!("Contrast value"), &s.contrast),
             ))],
             Kind::ShadowHighlight => vec![
                 row((
-                    label("Shadows %"),
-                    field("Shadows value", &s.shadows),
-                    label("Highlights %"),
-                    field("Highlights value", &s.highlights),
+                    label(tr!("Shadows %")),
+                    field(tr!("Shadows value"), &s.shadows),
+                    label(tr!("Highlights %")),
+                    field(tr!("Highlights value"), &s.highlights),
                 ))
                 .style(|s| s.gap = taffy::Size::length(4.)),
             ],
             Kind::PhotoFilter => vec![
                 row((
                     label("Color"),
-                    field("Filter color", &s.filter_color),
-                    label("Density %"),
-                    field("Filter density", &s.density),
+                    field(tr!("Filter color"), &s.filter_color),
+                    label(tr!("Density %")),
+                    field(tr!("Filter density"), &s.density),
                 ))
                 .style(|s| s.gap = taffy::Size::length(4.)),
                 row((
-                    label("Preserve luminosity"),
-                    toggle("Preserve luminosity in photo filter", s.preserve.clone()),
+                    label(tr!("Preserve luminosity")),
+                    toggle(
+                        tr!("Preserve luminosity in photo filter"),
+                        s.preserve.clone(),
+                    ),
                 )),
             ],
             Kind::Invert | Kind::Desaturate | Kind::Vibrance | Kind::Exposure(_) => vec![],
@@ -191,17 +197,20 @@ pub(super) fn controls(editor: Rc<Editor>, name: Element, count: usize) -> Eleme
     let apply = editor.clone();
     row((
         name,
-        super::Spoken(label(format!("Effects  {count}")).live(accesskit::Live::Polite)),
+        super::Spoken(
+            label(translated!("Effects  {count}", "Efectos  {count}"))
+                .live(accesskit::Live::Polite),
+        ),
         column((
             button(Prop::compute(move || active.get().0.to_owned()))
                 .on_click(move || trigger.set(true)),
             menu(show, entries),
         )),
         params,
-        button("Add effect").on_click(move || {
+        button(tr!("Add effect")).on_click(move || {
             apply.transform(|d, i| d.add_adjustment(i, apply.adjustments.adjustment()?))
         }),
-        button("Clear effects")
+        button(tr!("Clear effects"))
             .disabled(count == 0)
             .on_click(move || editor.transform(|d, i| d.clear_adjustments(i))),
     ))

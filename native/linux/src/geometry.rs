@@ -61,7 +61,7 @@ impl Geometry {
             .zip([d.width(), d.height(), d.width(), d.height()])
             .any(|(v, limit)| v.fract() != 0. || !(0.0..=limit as f32).contains(&v))
         {
-            return Err("Use whole pixel coordinates within the canvas".into());
+            return Err(tr!("Use whole pixel coordinates within the canvas").into());
         }
         let [x, y, u, v] = corners.map(|v| v as u32);
         Ok([x.min(u), y.min(v), x.abs_diff(u), y.abs_diff(v)])
@@ -252,7 +252,7 @@ impl Editor {
         let revision = d.revision();
         let result = (|| {
             let before = Area {
-                layer: self.layers.index(&d).ok_or("Select a layer")?,
+                layer: self.layers.index(&d).ok_or(tr!("Select a layer"))?,
                 rect: self.geometry.selection(&d)?,
             };
             let after = apply(&mut d, before)?;
@@ -286,7 +286,7 @@ impl Editor {
         let mut d = self.drawing.borrow_mut();
         let Some(layer) = self.layers.index(&d) else {
             drop(d);
-            self.notice("Select a paint layer");
+            self.notice(tr!("Select a paint layer"));
             return;
         };
         let revision = d.revision();
@@ -299,7 +299,7 @@ impl Editor {
                 *y += dy as f32;
                 if !(0.0..=d.width() as f32).contains(x) || !(0.0..=d.height() as f32).contains(y) {
                     drop(d);
-                    self.notice("Keep all lasso corners within the canvas");
+                    self.notice(tr!("Keep all lasso corners within the canvas"));
                     return;
                 }
             }
@@ -327,7 +327,7 @@ impl Editor {
             self.refresh();
         } else {
             drop(d);
-            self.notice("No pixels changed");
+            self.notice(tr!("No pixels changed"));
         }
     }
 
@@ -373,16 +373,16 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
             ))
             .style(|s| s.gap = taffy::Size::length(8.))
         } else {
-            label("Drag or enter corners").into_element()
+            label(tr!("Drag or enter corners")).into_element()
         },
         label("X"),
-        field("Start X", x),
+        field(tr!("Start X"), x),
         label("Y"),
-        field("Start Y", y),
-        label("to X"),
-        field("End X", u),
+        field(tr!("Start Y"), y),
+        label(tr!("to X")),
+        field(tr!("End X"), u),
         label("Y"),
-        field("End Y", v),
+        field(tr!("End Y"), v),
     ))
     .style(wrap);
     if selection {
@@ -422,52 +422,56 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
             s.peek()
                 .trim()
                 .parse::<i32>()
-                .map_err(|_| "Enter a whole pixel offset")
+                .map_err(|_| tr!("Enter a whole pixel offset"))
         };
         return column((
             corners,
             row((
-                button("Copy area").on_click(move || copy.copy_png()),
-                button("Clear area").disabled(disabled()).on_click(move || {
-                    clear.edit_area(|d, area| {
-                        d.cut_selection(area.layer, area.rect)?;
-                        Ok(area)
-                    })
-                }),
+                button(tr!("Copy area")).on_click(move || copy.copy_png()),
+                button(tr!("Clear area"))
+                    .disabled(disabled())
+                    .on_click(move || {
+                        clear.edit_area(|d, area| {
+                            d.cut_selection(area.layer, area.rect)?;
+                            Ok(area)
+                        })
+                    }),
                 label("ΔX"),
-                field("Area offset X", &dx),
+                field(tr!("Area offset X"), &dx),
                 label("ΔY"),
-                field("Area offset Y", &dy),
-                button("Move area").disabled(disabled()).on_click(move || {
-                    shift.edit_area(|d, area| {
-                        d.move_selection(area.layer, area.rect, offset(&dx)?, offset(&dy)?)?;
-                        Ok(area)
-                    })
-                }),
+                field(tr!("Area offset Y"), &dy),
+                button(tr!("Move area"))
+                    .disabled(disabled())
+                    .on_click(move || {
+                        shift.edit_area(|d, area| {
+                            d.move_selection(area.layer, area.rect, offset(&dx)?, offset(&dy)?)?;
+                            Ok(area)
+                        })
+                    }),
             ))
             .style(wrap),
             row((
                 transform(
-                    "Flip horizontal",
+                    tr!("Flip horizontal"),
                     SelectionTransform::FlipHorizontal,
-                    "Mirror the selected pixels left to right",
+                    tr!("Mirror the selected pixels left to right"),
                 ),
                 transform(
-                    "Flip vertical",
+                    tr!("Flip vertical"),
                     SelectionTransform::FlipVertical,
-                    "Mirror the selected pixels top to bottom",
+                    tr!("Mirror the selected pixels top to bottom"),
                 ),
                 transform(
-                    "90° left",
+                    tr!("90° left"),
                     SelectionTransform::RotateCounterclockwise,
-                    "Rotate counterclockwise, keeping the top-left corner fixed",
+                    tr!("Rotate counterclockwise, keeping the top-left corner fixed"),
                 ),
                 transform(
-                    "90° right",
+                    tr!("90° right"),
                     SelectionTransform::RotateClockwise,
-                    "Rotate clockwise, keeping the top-left corner fixed",
+                    tr!("Rotate clockwise, keeping the top-left corner fixed"),
                 ),
-                button("Copy to layer")
+                button(tr!("Copy to layer"))
                     .disabled(disabled())
                     .on_click(move || {
                         duplicate.edit_area(|d, area| {
@@ -476,7 +480,9 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
                         })
                     })
                     .into_element()
-                    .tooltip("Copy the selected pixels in place to a new paint layer"),
+                    .tooltip(tr!(
+                        "Copy the selected pixels in place to a new paint layer"
+                    )),
             ))
             .style(wrap),
         ));
@@ -484,7 +490,7 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
     let handles = editor.geometry.handles.clone();
     let [a, b, c, f] = &handles;
     use Shape::*;
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy)]
     enum Shape {
         Line,
         Rectangle,
@@ -494,12 +500,18 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
     let shape = |kind: Shape| {
         let e = editor.clone();
         let handles = handles.clone();
-        button(format!("{kind:?}")).on_click(move || {
+        button(match kind {
+            Line => tr!("Line"),
+            Ellipse => tr!("Ellipse"),
+            Curve => tr!("Curve"),
+            Rectangle => tr!("Rectangle"),
+        })
+        .on_click(move || {
             e.insert_layer(|d| {
                 let [x, y, u, v] = e.geometry.coords()?;
                 let old = d.brush();
                 d.set_brush(
-                    parse_color(&e.color.peek()).ok_or("Enter a six-digit ink color")?,
+                    parse_color(&e.color.peek()).ok_or(tr!("Enter a six-digit ink color"))?,
                     e.diameter.peek().round() as f32,
                 )?;
                 let result = (|| match kind {
@@ -535,11 +547,11 @@ pub(super) fn controls(editor: Rc<Editor>, selection: bool) -> Element {
             shape(Rectangle),
             shape(Ellipse),
             label("C1"),
-            field("First handle X", a),
-            field("First handle Y", b),
+            field(tr!("First handle X"), a),
+            field(tr!("First handle Y"), b),
             label("C2"),
-            field("Second handle X", c),
-            field("Second handle Y", f),
+            field(tr!("Second handle X"), c),
+            field(tr!("Second handle Y"), f),
             shape(Curve),
         ))
         .style(wrap),

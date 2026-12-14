@@ -9,6 +9,10 @@ export GRAVITAS_ROOT=/path/to/lykos-d
 ./linux-cargo run --locked -- /absolute/path/to/Drawing.crow
 ```
 
+Crossdraw shows its Linux controls, keyboard hints and accessibility labels in English or Spanish. It checks `LC_ALL`, `LC_MESSAGES` and `LANG` in that order. A colon-separated `LANGUAGE` list can select a supported language unless the locale is `C` or `POSIX`. To try Spanish for one launch, run `LC_ALL=es_MX.UTF-8 LANGUAGE=es ./linux-cargo run --locked`. Some engine and operating system errors keep their original wording. Artwork text, layer names and shortcuts stay as entered.
+
+Gravitas supplies the interface colors and motion settings. Changing the desktop skin updates the controls and the area around the page. The paper and artwork colors stay the same. Escape dismisses an open menu and returns focus to its button. Tab and Shift+Tab continue from there.
+
 The app starts with a white 1024 × 768 page. Draw with a pointer or a pressure-sensitive pen on a compositor offering Wayland tablet v2. The canvas shows a brush ring on hover. On systems that suppress mouse emulation when an application handles tablet events, use a mouse or keyboard for the controls.
 
 Enter a six-digit RGB color in Ink, with or without the leading #. The swatch previews it. Set the brush diameter from 1 to 64 px with the slider or [ and ]. E or the eraser tip erases whole strokes in vector mode and pixels on a paint layer. Press B to return to the brush. Escape cancels a stroke. Ctrl+Z undoes an edit. Ctrl+Y or Ctrl+Shift+Z redoes it.

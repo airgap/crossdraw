@@ -21,7 +21,7 @@ impl Editor {
         apply: impl FnOnce(&mut crossdraw_engine::Timeline, &super::Drawing) -> Result<(), String>,
     ) {
         self.edit(|d| {
-            let mut t = d.animation().ok_or("Capture a frame first")?.clone();
+            let mut t = d.animation().ok_or(tr!("Capture a frame first"))?.clone();
             apply(&mut t, d)?;
             d.set_animation(Some(t))
         })
@@ -54,13 +54,21 @@ impl Editor {
         let cel = t.cel_id(index);
         let count = (0..t.frame_count()).filter(|i| t.cel_id(*i) == cel).count();
         let link = if count > 1 {
-            format!("Art shared by {count} frames")
+            translated!(
+                "Art shared by {count} frames",
+                "Obra compartida por {count} cuadros"
+            )
         } else if cel.is_some() {
-            "Independent ink".into()
+            tr!("Independent ink").into()
         } else {
-            "Shared artwork".into()
+            tr!("Shared artwork").into()
         };
-        format!("Frame {} of {} · {link} · ", index + 1, t.frame_count())
+        translated!(
+            "Frame {} of {} · {link} · ",
+            "Cuadro {} de {} · {link} · ",
+            index + 1,
+            t.frame_count()
+        )
     }
 
     fn preview(&self, index: usize) {
@@ -93,7 +101,7 @@ pub(super) fn controls(
         .as_ref()
         .map(|f| f.index)
         .or_else(|| d.animation().map(|t| t.current()));
-    let duplicate = button("Copy ink")
+    let duplicate = button(tr!("Copy ink"))
         .disabled(disabled(copy_index.is_none() || has_paint))
         .on_click(move || {
             if let Some(i) = copy_index {
@@ -101,17 +109,21 @@ pub(super) fn controls(
             }
         })
         .into_element()
-        .tooltip("Edit a new, independent copy of this frame. Requires vector layers only.");
+        .tooltip(tr!(
+            "Edit a new, independent copy of this frame. Requires vector layers only."
+        ));
     let pages = editor.clone();
     let save_pages = choose.clone();
-    let export_pdf = button("Timeline PDF…")
+    let export_pdf = button(tr!("Timeline PDF…"))
         .disabled(disabled(count == 0))
         .on_click(move || pages.choose(FileAction::Write(Format::TimelinePdf), true, &*save_pages))
         .into_element()
-        .tooltip("Export one page per frame with its captured visibility and opacity");
+        .tooltip(tr!(
+            "Export one page per frame with its captured visibility and opacity"
+        ));
     let apng = editor.clone();
     let save_apng = choose.clone();
-    let export_apng = button("Export APNG…")
+    let export_apng = button(tr!("Export APNG…"))
         .disabled(disabled(count == 0))
         .on_click(move || {
             let result = apng.drawing.borrow().check_animated_png();
@@ -121,9 +133,9 @@ pub(super) fn controls(
             }
         })
         .into_element()
-        .tooltip("Export all frames on white paper as an animated PNG");
+        .tooltip(tr!("Export all frames on white paper as an animated PNG"));
     let export = editor.clone();
-    let export_gif = button("Export GIF…")
+    let export_gif = button(tr!("Export GIF…"))
         .disabled(disabled(count == 0))
         .on_click(move || {
             let result = export.drawing.borrow().check_animated_gif();
@@ -133,7 +145,7 @@ pub(super) fn controls(
             }
         })
         .into_element()
-        .tooltip("Export all frames on white paper");
+        .tooltip(tr!("Export all frames on white paper"));
     let bar = if let Some(frame) = preview {
         let i = frame.index;
         let duration = d
@@ -145,20 +157,26 @@ pub(super) fn controls(
         let live = editor.tools.clone();
         let edit = editor.clone();
         row((
-            label(format!("Frame {} / {count}   {duration:.0} ms", i + 1)),
-            button("Previous frame")
+            label(translated!(
+                "Frame {} / {count}   {duration:.0} ms",
+                "Cuadro {} / {count}   {duration:.0} ms",
+                i + 1
+            )),
+            button(tr!("Previous frame"))
                 .disabled(disabled(i == 0))
                 .on_click(move || earlier.preview(i - 1)),
-            button("Next frame")
+            button(tr!("Next frame"))
                 .disabled(disabled(i + 1 >= count))
                 .on_click(move || later.preview(i + 1)),
-            button("Edit frame")
+            button(tr!("Edit frame"))
                 .disabled(disabled(false))
                 .on_click(move || edit.edit_frame(i, false))
                 .into_element()
-                .tooltip("Edit the source artwork. Frames sharing this drawing also change."),
+                .tooltip(tr!(
+                    "Edit the source artwork. Frames sharing this drawing also change."
+                )),
             duplicate,
-            button("Back to artwork")
+            button(tr!("Back to artwork"))
                 .disabled(disabled(false))
                 .on_click(move || live.set(Some(Mode::Frames(None)))),
             export_gif,
@@ -174,12 +192,12 @@ pub(super) fn controls(
             .is_some_and(|t| (0..count).any(|i| t.cel_id(i) != t.cel_id(t.current())));
         let preview = editor.clone();
         row((
-            label(format!("Frames  {count}")),
+            label(translated!("Frames  {count}", "Cuadros  {count}")),
             row((
-                label("Duration (ms)"),
-                field("Frame duration", &editor.frame_duration),
+                label(tr!("Duration (ms)")),
+                field(tr!("Frame duration"), &editor.frame_duration),
             )),
-            button("Capture")
+            button(tr!("Capture"))
                 .disabled(disabled(false))
                 .on_click(move || {
                     capture.edit(|d| {
@@ -188,17 +206,19 @@ pub(super) fn controls(
                             .peek()
                             .trim()
                             .parse::<u32>()
-                            .map_err(|_| "Enter 20 to 600000 milliseconds")?;
+                            .map_err(|_| tr!("Enter 20 to 600000 milliseconds"))?;
                         d.capture_frame(ms).map(|_| ())
                     })
                 })
                 .into_element()
-                .tooltip("Append this visibility and opacity setting for each layer"),
-            button("Preview")
+                .tooltip(tr!(
+                    "Append this visibility and opacity setting for each layer"
+                )),
+            button(tr!("Preview"))
                 .disabled(disabled(count == 0))
                 .on_click(move || preview.preview(0)),
             duplicate,
-            button("Clear frames")
+            button(tr!("Clear frames"))
                 .disabled(disabled(count == 0))
                 .on_click(move || {
                     if other_art {
@@ -208,12 +228,12 @@ pub(super) fn controls(
                     }
                 })
                 .into_element()
-                .tooltip(
-                    "Keep the active artwork and remove the animation. Undo restores all frames.",
-                ),
+                .tooltip(tr!(
+                    "Keep the active artwork and remove the animation. Undo restores all frames."
+                )),
             export_gif,
             export_apng,
-            button("Manage")
+            button(tr!("Manage"))
                 .disabled(disabled(count == 0))
                 .on_click(move || manage.set(Some(Mode::FrameSettings))),
             export_pdf,
@@ -236,10 +256,14 @@ pub(super) fn settings(editor: Rc<Editor>) -> Element {
     let delete = editor.clone();
     let back = editor.tools.clone();
     row((
-        label(format!("Frame {} / {count}", index + 1)),
+        label(translated!(
+            "Frame {} / {count}",
+            "Cuadro {} / {count}",
+            index + 1
+        )),
         label("ms"),
-        field("Active duration", &duration),
-        button("Set time")
+        field(tr!("Active duration"), &duration),
+        button(tr!("Set time"))
             .disabled(editor.busy.clone())
             .on_click(move || {
                 apply.update_timeline(|t, _| {
@@ -247,36 +271,38 @@ pub(super) fn settings(editor: Rc<Editor>) -> Element {
                         .peek()
                         .trim()
                         .parse::<f64>()
-                        .map_err(|_| "Enter milliseconds or 0 for the default")?;
+                        .map_err(|_| tr!("Enter milliseconds or 0 for the default"))?;
                     t.set_duration(index, ms)
                 })
             })
             .into_element()
-            .tooltip("Use 0 for the timeline's frame rate"),
-        button("Recapture")
+            .tooltip(tr!("Use 0 for the timeline's frame rate")),
+        button(tr!("Recapture"))
             .disabled(editor.busy.clone())
             .on_click(move || recapture.update_timeline(|t, d| t.capture(index, d)))
             .into_element()
-            .tooltip("Replace this frame’s visibility and opacity from the current layers"),
-        button("Earlier")
+            .tooltip(tr!(
+                "Replace this frame’s visibility and opacity from the current layers"
+            )),
+        button(tr!("Earlier"))
             .disabled({
                 let busy = editor.busy.clone();
                 Prop::compute(move || index == 0 || busy.get())
             })
             .on_click(move || earlier.update_timeline(|t, _| t.reorder(index, index - 1))),
-        button("Later")
+        button(tr!("Later"))
             .disabled({
                 let busy = editor.busy.clone();
                 Prop::compute(move || index + 1 == count || busy.get())
             })
             .on_click(move || later.update_timeline(|t, _| t.reorder(index, index + 1))),
-        button("Delete frame")
+        button(tr!("Delete frame"))
             .disabled({
                 let busy = editor.busy.clone();
                 Prop::compute(move || count < 2 || busy.get())
             })
             .on_click(move || delete.tools.set(Some(Mode::RemoveFrames(Some(index))))),
-        button("Back").on_click(move || back.set(Some(Mode::Frames(None)))),
+        button(tr!("Back")).on_click(move || back.set(Some(Mode::Frames(None)))),
     ))
     .style(toolbar_style)
     .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap)
@@ -286,17 +312,21 @@ pub(super) fn confirm(editor: Rc<Editor>, index: Option<usize>) -> Element {
     let back = editor.tools.clone();
     let (warning, action) = match index {
         Some(i) => (
-            format!("Delete frame {} and any ink used only by it?", i + 1),
-            "Confirm delete",
+            translated!(
+                "Delete frame {} and any ink used only by it?",
+                "¿Eliminar el cuadro {} y la tinta que solo usa este?",
+                i + 1
+            ),
+            tr!("Confirm delete"),
         ),
         None => (
-            "Clear animation and keep only the active artwork?".to_owned(),
-            "Confirm clear",
+            tr!("Clear animation and keep only the active artwork?").to_owned(),
+            tr!("Confirm clear"),
         ),
     };
     row((
         label(warning),
-        button("Cancel").on_click(move || back.set(Some(Mode::Frames(None)))),
+        button(tr!("Cancel")).on_click(move || back.set(Some(Mode::Frames(None)))),
         button(action)
             .disabled(editor.busy.clone())
             .on_click(move || match index {

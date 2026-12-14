@@ -50,33 +50,33 @@ impl Format {
             Self::Crow => "Crossdraw",
             Self::Png => "PNG",
             Self::Svg => "SVG",
-            Self::TransparentPng => "Transparent PNG",
+            Self::TransparentPng => tr!("Transparent PNG"),
             Self::Psd => "PSD",
             Self::Pdf => "PDF",
-            Self::TimelinePdf => "Timeline PDF",
+            Self::TimelinePdf => tr!("Timeline PDF"),
             Self::Jpeg => "JPEG",
             Self::Gif => "GIF",
-            Self::AnimatedGif => "Animated GIF",
-            Self::AnimatedPng => "Animated PNG",
+            Self::AnimatedGif => tr!("Animated GIF"),
+            Self::AnimatedPng => tr!("Animated PNG"),
             Self::WebP => "WebP",
             Self::Tiff => "TIFF",
         }
     }
     pub(super) fn title(self) -> &'static str {
         match self {
-            Self::Crow => "Save a new Crossdraw copy",
-            Self::Png => "Export PNG",
-            Self::Svg => "Export SVG",
-            Self::TransparentPng => "Transparent PNG",
-            Self::Psd => "PSD · Converts vector strokes to pixels and bakes effects",
+            Self::Crow => tr!("Save a new Crossdraw copy"),
+            Self::Png => tr!("Export PNG"),
+            Self::Svg => tr!("Export SVG"),
+            Self::TransparentPng => tr!("Transparent PNG"),
+            Self::Psd => tr!("PSD · Converts vector strokes to pixels and bakes effects"),
             Self::Pdf => "PDF",
-            Self::TimelinePdf => "Timeline PDF · One page per frame",
-            Self::Jpeg => "JPEG · White background",
-            Self::Gif => "GIF · White background",
-            Self::AnimatedGif => "Animated GIF · White background",
-            Self::AnimatedPng => "Animated PNG · White background",
-            Self::WebP => "WebP · Transparent",
-            Self::Tiff => "TIFF · Transparent",
+            Self::TimelinePdf => tr!("Timeline PDF · One page per frame"),
+            Self::Jpeg => tr!("JPEG · White background"),
+            Self::Gif => tr!("GIF · White background"),
+            Self::AnimatedGif => tr!("Animated GIF · White background"),
+            Self::AnimatedPng => tr!("Animated PNG · White background"),
+            Self::WebP => tr!("WebP · Transparent"),
+            Self::Tiff => tr!("TIFF · Transparent"),
         }
     }
 }
@@ -109,7 +109,7 @@ pub(super) fn exports(
     })
     .collect();
     column((
-        button("Export…")
+        button(tr!("Export…"))
             .disabled(disabled)
             .on_click(move || trigger.set(true)),
         menu(open, entries),

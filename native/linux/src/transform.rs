@@ -27,7 +27,7 @@ pub(super) enum Mode {
 impl Editor {
     pub(super) fn transform(&self, apply: impl FnOnce(&mut Drawing, usize) -> Result<(), String>) {
         self.edit(|d| {
-            let i = self.layers.index(d).ok_or("Select a layer")?;
+            let i = self.layers.index(d).ok_or(tr!("Select a layer"))?;
             apply(d, i)
         });
     }
@@ -46,7 +46,7 @@ impl Editor {
         // undo should act on the project even if the edit was refused.
         self.focus_paper.set(true);
         match result {
-            Err(error) => self.notice(&error),
+            Err(error) => self.notice(crate::locale::edit_error(&error)),
             Ok(()) if changed => {
                 self.checkpoint(id);
                 self.refresh();
@@ -82,7 +82,7 @@ pub(super) fn number(value: &Signal<String>) -> Result<f32, String> {
         .parse::<f32>()
         .ok()
         .filter(|v| v.is_finite())
-        .ok_or_else(|| "Enter finite numbers in the selected layer fields".to_owned())
+        .ok_or_else(|| tr!("Enter finite numbers in the selected layer fields").to_owned())
 }
 
 pub(super) fn field(name: &str, value: &Signal<String>) -> Element {
@@ -97,9 +97,9 @@ pub(super) fn trigger(state: Rc<Editor>) -> Element {
     let e = state.clone();
     button(Prop::compute(move || {
         if tools.get().is_some() {
-            "Done"
+            tr!("Done")
         } else {
-            "Transform"
+            tr!("Transform")
         }
         .to_owned()
     }))
@@ -122,7 +122,7 @@ pub(super) fn trigger(state: Rc<Editor>) -> Element {
         }
     })
     .into_element()
-    .tooltip("Edit the selected layer or its vector points")
+    .tooltip(tr!("Edit the selected layer or its vector points"))
 }
 
 pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>) -> Element {
@@ -165,12 +165,12 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
             let e = editor.clone();
             return vec![
                 row((
-                    label("Layer"),
+                    label(tr!("Layer")),
                     text_field(text.clone())
-                        .label("New layer name")
+                        .label(tr!("New layer name"))
                         .into_element()
                         .style(|s| s.size.width = taffy::Dimension::length(255.)),
-                    button("Apply name").on_click(move || {
+                    button(tr!("Apply name")).on_click(move || {
                         e.transform(|d, i| d.rename_layer(i, text.peek()));
                     }),
                 ))
@@ -220,7 +220,7 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
                     e.transform(|d, i| {
                         let (x, y, p) = (number(&x)?, number(&y)?, number(&p)?);
                         if !(0.0..=1.0).contains(&p) {
-                            return Err("Enter a pressure from 0 to 1".into());
+                            return Err(tr!("Enter a pressure from 0 to 1").into());
                         }
                         if insert {
                             d.insert_point(i, n + 1, x, y, p)
@@ -236,24 +236,29 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
             let back = prev.clone();
             row((
                 name,
-                button("Layer").on_click(move || back.set(Some(Mode::Layer))),
-                button("Prev")
+                button(tr!("Layer")).on_click(move || back.set(Some(Mode::Layer))),
+                button(tr!("Prev"))
                     .disabled(n == 0)
                     .on_click(move || prev.set(Some(Mode::Point(n - 1)))),
                 label(format!("{} / {count}", n + 1)),
-                button("Next")
+                button(tr!("Next"))
                     .disabled(n + 1 == count)
                     .on_click(move || next.set(Some(Mode::Point(n + 1)))),
-                row((label("X"), field("Point X", &x))).style(|s| s.gap = taffy::Size::length(4.)),
-                row((label("Y"), field("Point Y", &y))).style(|s| s.gap = taffy::Size::length(4.)),
-                row((label("Pressure"), field("Point pressure", &pressure)))
+                row((label("X"), field(tr!("Point X"), &x)))
                     .style(|s| s.gap = taffy::Size::length(4.)),
-                button("Move").on_click(update(false)),
-                button("Insert")
+                row((label("Y"), field(tr!("Point Y"), &y)))
+                    .style(|s| s.gap = taffy::Size::length(4.)),
+                row((
+                    label(tr!("Pressure")),
+                    field(tr!("Point pressure"), &pressure),
+                ))
+                .style(|s| s.gap = taffy::Size::length(4.)),
+                button(tr!("Move")).on_click(update(false)),
+                button(tr!("Insert"))
                     .on_click(update(true))
                     .into_element()
-                    .tooltip("Insert after this point"),
-                button("Remove")
+                    .tooltip(tr!("Insert after this point")),
+                button(tr!("Remove"))
                     .disabled(count == 1)
                     .on_click(move || remove.transform(|d, i| d.delete_point(i, n))),
             ))
@@ -271,44 +276,46 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
             row((
                 name,
                 label("X"),
-                field("Horizontal offset", &dx),
+                field(tr!("Horizontal offset"), &dx),
                 label("Y"),
-                field("Vertical offset", &dy),
-                button("Shift")
+                field(tr!("Vertical offset"), &dy),
+                button(tr!("Shift"))
                     .on_click(move || {
                         translate.transform(|d, i| d.translate_layer(i, number(&dx)?, number(&dy)?))
                     })
                     .into_element()
-                    .tooltip("Move in pixels. Off-page raster pixels are cropped."),
-                field("Clockwise degrees", &angle),
-                button("Rotate °")
+                    .tooltip(tr!("Move in pixels. Off-page raster pixels are cropped.")),
+                field(tr!("Clockwise degrees"), &angle),
+                button(tr!("Rotate °"))
                     .on_click(move || {
                         rotate.transform(|d, i| {
                             d.rotate_layer(i, number(&angle)?.to_radians(), center.0, center.1)
                         })
                     })
                     .into_element()
-                    .tooltip("Clockwise around the page center"),
-                field("Scale percent", &scale),
-                button("Scale %")
+                    .tooltip(tr!("Clockwise around the page center")),
+                field(tr!("Scale percent"), &scale),
+                button(tr!("Scale %"))
                     .on_click(move || {
                         resize.transform(|d, i| {
                             d.scale_layer(i, number(&scale)? / 100., center.0, center.1)
                         })
                     })
                     .into_element()
-                    .tooltip("Resize about the page center"),
-                button("Apply ink").disabled(count == 0).on_click(move || {
-                    style.transform(|d, i| {
-                        d.set_layer_brush(
-                            i,
-                            parse_color(&style.color.peek())
-                                .ok_or("Enter a six-digit ink color")?,
-                            style.diameter.peek().round() as f32,
-                        )
-                    })
-                }),
-                button("Points")
+                    .tooltip(tr!("Resize about the page center")),
+                button(tr!("Apply ink"))
+                    .disabled(count == 0)
+                    .on_click(move || {
+                        style.transform(|d, i| {
+                            d.set_layer_brush(
+                                i,
+                                parse_color(&style.color.peek())
+                                    .ok_or(tr!("Enter a six-digit ink color"))?,
+                                style.diameter.peek().round() as f32,
+                            )
+                        })
+                    }),
+                button(tr!("Points"))
                     .disabled(count == 0)
                     .on_click(move || points.set(Some(Mode::Point(0)))),
             ))
