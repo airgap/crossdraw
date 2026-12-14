@@ -100,8 +100,16 @@ impl MaskCopy {
         true
     }
 
+    pub fn can_undo(&self) -> bool {
+        self.undo != 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.redo != 0
+    }
+
     pub fn undo(&mut self) -> bool {
-        if self.undo == 0 {
+        if !self.can_undo() {
             return false;
         }
         self.undo -= 1;
@@ -111,7 +119,7 @@ impl MaskCopy {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.redo == 0 {
+        if !self.can_redo() {
             return false;
         }
         self.redo -= 1;
@@ -325,6 +333,7 @@ mod tests {
         let mut m = MaskCopy::open(&bytes, "board", "v").unwrap();
         assert!(!m.enabled());
         assert_eq!(m.save().unwrap(), bytes);
+        assert!(!m.can_undo() && !m.can_redo());
         assert!(!m.set_enabled(false) && !m.undo() && !m.redo());
         assert!(m.set_enabled(true) && m.enabled());
         assert!(m.is_modified());
@@ -345,10 +354,13 @@ mod tests {
         assert_eq!(reopened.save().unwrap(), out);
         assert!(list_mask_layers(&out).unwrap()[1].enabled);
 
+        assert!(m.can_undo() && !m.can_redo());
         assert!(m.undo() && !m.enabled() && !m.undo());
+        assert!(!m.can_undo() && m.can_redo());
         assert!(!m.is_modified());
         assert_eq!(m.save().unwrap(), bytes);
         assert!(m.redo() && m.enabled() && !m.redo());
+        assert!(m.can_undo() && !m.can_redo());
         assert_eq!(m.save().unwrap(), out);
         // A new edit after undo drops the redo branch.
         assert!(m.undo() && m.set_enabled(true) && !m.redo());
