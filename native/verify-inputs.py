@@ -78,6 +78,8 @@ for host, triples in targets.items():
     pins = {f"crossdraw-{host}": root}
     if host in ("gpu", "linux", "windows", "android", "wasm"):
         pins["crossdraw-engine"] = native / "engine"
+    if "crossdraw-engine" in pins:
+        pins["crossdraw-text"] = native / "text"
     if host == "linux":
         pins["gravitas-ui"] = gravity / "shell/ui"
         pins["gravitas-xdg"] = gravity / "shell/xdg"
