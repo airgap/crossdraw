@@ -67,6 +67,21 @@ pub(super) fn dab(
     }
 }
 
+/// Bucket settings of the web fill tool, whose defaults are 24, 1 and 1. `Default`
+/// is the exact fill: only identical pixels, with every transparent pixel alike.
+/// Gap and expand are bytes, and cost one pass over the canvas whatever their value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FloodOptions {
+    /// Largest difference from the seed in alpha, and in alpha-weighted color / 255.
+    pub tolerance: u8,
+    /// Runs of at most this many pixels between two boundary pixels in one row or
+    /// column are closed, so a fill does not leak through small breaks in line art.
+    pub gap: u8,
+    /// Rings of boundary pixels added around the region, never crossing into
+    /// matching pixels the fill did not reach.
+    pub expand: u8,
+}
+
 // The source stays fixed even when the edited layer is visible in the reference.
 pub(super) fn fill(
     pixels: &mut [u8],
@@ -77,64 +92,146 @@ pub(super) fn fill(
     options: PaintOptions,
     reference: Option<&[u8]>,
 ) {
+    fill_within(
+        pixels,
+        width,
+        x,
+        y,
+        rgb,
+        options,
+        (reference, FloodOptions::default()),
+    )
+}
+
+// The region is chosen from the unpainted source before any pixel changes, so a
+// refill with the same color terminates and painted pixels never extend it.
+pub(super) fn fill_within(
+    pixels: &mut [u8],
+    width: u32,
+    x: u32,
+    y: u32,
+    rgb: u32,
+    options: PaintOptions,
+    (reference, flood): (Option<&[u8]>, FloodOptions),
+) {
     let width = width as usize;
-    let height = pixels.len() / 4 / width;
     let [_, red, green, blue] = rgb.to_be_bytes();
-    let seed = texel(reference.unwrap_or(pixels), y as usize * width + x as usize);
-    // Painted pixels may still match the seed, so membership cannot be read back from color.
-    let mut filled = vec![false; width * height];
-    let open = |pixels: &[u8], filled: &[bool], index: usize| {
-        !filled[index] && texel(reference.unwrap_or(pixels), index) == seed
-    };
-    // Whole spans per pop keep the stack proportional to region edges, not area.
-    let mut stack = vec![(x as usize, y as usize)];
-    while let Some((x, y)) = stack.pop() {
-        let row = y * width;
-        if !open(pixels, &filled, row + x) {
-            continue;
-        }
-        let mut left = x;
-        while left > 0 && open(pixels, &filled, row + left - 1) {
-            left -= 1;
-        }
-        let mut right = x + 1;
-        while right < width && open(pixels, &filled, row + right) {
-            right += 1;
-        }
-        for neighbor in [y.checked_sub(1), Some(y + 1)]
-            .into_iter()
-            .flatten()
-            .filter(|&r| r < height)
-        {
-            let mut inside = false;
-            for col in left..right {
-                let next = open(pixels, &filled, neighbor * width + col);
-                if next && !inside {
-                    stack.push((col, neighbor));
-                }
-                inside = next;
-            }
-        }
-        for index in row + left..row + right {
-            filled[index] = true;
-            deposit(
-                &mut pixels[4 * index..4 * index + 4],
-                [red, green, blue],
-                options.opacity,
-                options,
-            );
+    let seed = y as usize * width + x as usize;
+    let region = flood_region(reference.unwrap_or(pixels), width, seed, flood);
+    for (pixel, mark) in pixels.chunks_exact_mut(4).zip(region) {
+        if mark == REGION {
+            deposit(pixel, [red, green, blue], options.opacity, options);
         }
     }
 }
 
-// Fully transparent pixels are indistinguishable on screen whatever RGB they carry.
-fn texel(pixels: &[u8], index: usize) -> [u8; 4] {
-    let p = &pixels[4 * index..4 * index + 4];
-    if p[3] == 0 {
-        [0; 4]
-    } else {
-        [p[0], p[1], p[2], p[3]]
+const BOUNDARY: u8 = 0;
+const OPEN: u8 = 1;
+const BRIDGE: u8 = 2;
+const REGION: u8 = 255;
+
+/// Pixels are compared with the seed after weighting color by alpha, so the RGB of
+/// transparent or faint pixels, which the screen does not show, never forms a wall.
+/// Comparing against the seed keeps the fill from leaking across a gradient.
+/// At zero tolerance this is exact equality, with all transparent pixels equal.
+fn flood_region(image: &[u8], width: usize, seed: usize, flood: FloodOptions) -> Vec<u8> {
+    let n = image.len() / 4;
+    let height = n / width;
+    let tolerance = u32::from(flood.tolerance);
+    let weighted = |i: usize| {
+        let a = u32::from(image[4 * i + 3]);
+        [0, 1, 2].map(|c| u32::from(image[4 * i + c]) * a)
+    };
+    let (a, key) = (image[4 * seed + 3], weighted(seed));
+    let mut pixels: Vec<u8> = (0..n)
+        .map(|i| {
+            let close = image[4 * i + 3].abs_diff(a) <= flood.tolerance
+                && weighted(i)
+                    .into_iter()
+                    .zip(key)
+                    .all(|(v, k)| v.abs_diff(k) <= tolerance * 255);
+            if close {
+                OPEN
+            } else {
+                BOUNDARY
+            }
+        })
+        .collect();
+    let gap = usize::from(flood.gap);
+    if gap > 0 {
+        // Only original boundary pixels end a run, so a bridge never grows another bridge.
+        for (stride, span, lines) in [(1, width, height), (width, height, width)] {
+            for line in 0..lines {
+                let start = if stride == 1 { line * width } else { line };
+                let mut previous = None;
+                for j in 0..span {
+                    let i = start + j * stride;
+                    if pixels[i] != BOUNDARY {
+                        continue;
+                    }
+                    if let Some(p) = previous.filter(|&p| j - p - 1 <= gap) {
+                        for k in 1..j - p {
+                            pixels[i - k * stride] = BRIDGE;
+                        }
+                    }
+                    previous = Some(j);
+                }
+            }
+        }
     }
+    // Canvases hold at most 16 Mi pixels, so indices fit in u32.
+    let mut queue: Vec<u32> = Vec::new();
+    let add = |pixels: &mut [u8], queue: &mut Vec<u32>, i: usize, edge: bool| {
+        let skip = if edge {
+            pixels[i] == REGION || pixels[i] == OPEN
+        } else {
+            pixels[i] != OPEN
+        };
+        if !skip {
+            pixels[i] = REGION;
+            queue.push(i as u32);
+        }
+    };
+    // Four-connected: up, down, left, right, as on the web.
+    let adjacent = |i: usize| {
+        [
+            (i >= width).then(|| i - width),
+            (i + width < n).then(|| i + width),
+            (!i.is_multiple_of(width)).then(|| i - 1),
+            (i % width < width - 1).then(|| i + 1),
+        ]
+        .into_iter()
+        .flatten()
+    };
+    add(&mut pixels, &mut queue, seed, false);
+    let mut next = 0;
+    while next < queue.len() {
+        for j in adjacent(queue[next] as usize) {
+            add(&mut pixels, &mut queue, j, false);
+        }
+        next += 1;
+    }
+    // Grow into the boundary only, never into an unvisited region on its far side.
+    // A round that adds nothing ends growth, so expand costs at most one canvas pass.
+    let mut start = 0;
+    for _ in 0..flood.expand {
+        let limit = queue.len();
+        if start == limit {
+            break;
+        }
+        while start < limit {
+            for j in adjacent(queue[start] as usize) {
+                add(&mut pixels, &mut queue, j, true);
+            }
+            start += 1;
+        }
+    }
+    for p in &mut pixels {
+        if *p != REGION {
+            *p = 0;
+        }
+    }
+    pixels
 }
 
 fn deposit(pixel: &mut [u8], ink: [u8; 3], strength: f32, options: PaintOptions) {
@@ -508,5 +605,93 @@ mod tests {
         assert_eq!(px, [0, 0, 255, 128, 0, 0, 255, 128, 0, 0, 0, 0]);
         fill(&mut px, 3, 2, 0, 0x0000ff, locked, None);
         assert_eq!(px[8..], [0; 4]);
+    }
+
+    fn within(tolerance: u8) -> FloodOptions {
+        FloodOptions {
+            tolerance,
+            ..FloodOptions::default()
+        }
+    }
+
+    // Expected masks are fixed, not produced by another call of the same code.
+    // tests/flood_oracle.mjs runs the web `floodRegion` on the same grids.
+    #[test]
+    fn zero_tolerance_region_is_exact_and_four_connected() {
+        let p = [10, 20, 30, 128];
+        // One unit away in blue, then in alpha: distinct at zero tolerance.
+        let (blue, alpha) = ([10, 20, 31, 128], [10, 20, 30, 129]);
+        let junk = [9, 9, 9, 0];
+        let source = [
+            [p, p, blue, junk],
+            [alpha, p, [0; 4], junk],
+            [p, alpha, junk, p],
+        ]
+        .concat()
+        .concat();
+        for ((x, y), expected) in [
+            ((0, 0), ["xx..", ".x..", "...."]),
+            ((3, 0), ["...x", "..xx", "..x."]),
+            ((3, 2), ["....", "....", "...x"]),
+        ] {
+            let region = flood_region(&source, 4, y * 4 + x, FloodOptions::default());
+            let mask: Vec<u8> = expected
+                .concat()
+                .bytes()
+                .map(|c| if c == b'x' { REGION } else { 0 })
+                .collect();
+            assert_eq!(region, mask, "seed ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn tolerance_is_measured_per_channel_from_the_seed() {
+        let gray = |v: u8| [v, v, v, 255];
+        let mut px = [gray(100), gray(108), gray(116), gray(108), [9, 9, 9, 0]].concat();
+        fill_within(&mut px, 5, 0, 0, 0xff0000, opacity(1.), (None, within(8)));
+        // The third pixel is within 8 of its neighbour but 16 from the seed.
+        let red = [255, 0, 0, 255];
+        assert_eq!(px, [red, red, gray(116), gray(108), [9, 9, 9, 0]].concat());
+
+        let mut px = [[1, 2, 3, 0], [0, 0, 0, 4], [0, 0, 0, 5]].concat();
+        fill_within(&mut px, 3, 0, 0, 0xff0000, opacity(1.), (None, within(4)));
+        assert_eq!(px, [red, red, [0, 0, 0, 5]].concat());
+    }
+
+    #[test]
+    fn tolerance_samples_the_fixed_reference() {
+        let reference = [[0; 4], [0, 0, 0, 20], [0, 0, 0, 255], [0; 4]].concat();
+        let mut px = vec![0; 16];
+        fill_within(
+            &mut px,
+            4,
+            0,
+            0,
+            0x0000ff,
+            opacity(1.),
+            (Some(&reference), within(20)),
+        );
+        let blue = [0, 0, 255, 255];
+        assert_eq!(px, [blue, blue, [0; 4], [0; 4]].concat());
+    }
+
+    #[test]
+    fn tolerance_weights_color_by_alpha_like_the_web() {
+        let region = |pixels: &[[u8; 4]], tolerance| {
+            flood_region(&pixels.concat(), pixels.len(), 0, within(tolerance))
+        };
+        let x = REGION;
+        // Review case: a faint edge is crossed whatever its stored color.
+        for edge in [[0, 0, 0, 12], [255, 0, 0, 12], [255, 255, 255, 12]] {
+            assert_eq!(region(&[[0; 4], edge, [0; 4]], 24), [x, x, x], "{edge:?}");
+        }
+        // 255 * 12 is exactly 12 * 255, and the bound is inclusive.
+        let (red, blue) = ([255, 0, 0, 12], [0, 0, 255, 12]);
+        assert_eq!(region(&[red, blue], 11), [x, 0]);
+        assert_eq!(region(&[red, blue], 12), [x, x]);
+        // Straight channels differ by 24, but weighted red differs by 255² - 231².
+        let (dim, full) = ([231, 0, 0, 231], [255, 0, 0, 255]);
+        assert_eq!(region(&[dim, full], 45), [x, 0]);
+        assert_eq!(region(&[dim, full], 46), [x, x]);
     }
 }

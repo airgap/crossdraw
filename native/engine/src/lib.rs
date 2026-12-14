@@ -20,7 +20,7 @@ mod pages;
 pub use pages::Pages;
 mod paint;
 mod psd;
-pub use paint::PaintOptions;
+pub use paint::{FloodOptions, PaintOptions};
 mod recovery;
 mod selection;
 mod timeline;
@@ -623,6 +623,69 @@ impl Drawing {
             self.brush.rgb,
             options,
             visible.then_some(self.pixels.as_slice()),
+        );
+        self.replace_layer(index, updated)
+    }
+
+    /// Also fills neighbours whose alpha, and alpha-weighted color / 255, each lie
+    /// within `tolerance` of the seed pixel. Zero matches `fill_raster`.
+    pub fn fill_raster_within(
+        &mut self,
+        index: usize,
+        x: u32,
+        y: u32,
+        tolerance: u8,
+        options: PaintOptions,
+    ) -> Result<(), String> {
+        let flood = FloodOptions {
+            tolerance,
+            ..FloodOptions::default()
+        };
+        self.fill_region(index, x, y, false, flood, options)
+    }
+
+    /// Samples visible layers over a transparent board, as the web bucket does, so
+    /// unpainted areas and white ink stay distinct.
+    pub fn fill_visible_within(
+        &mut self,
+        index: usize,
+        x: u32,
+        y: u32,
+        tolerance: u8,
+        options: PaintOptions,
+    ) -> Result<(), String> {
+        let flood = FloodOptions {
+            tolerance,
+            ..FloodOptions::default()
+        };
+        self.fill_region(index, x, y, true, flood, options)
+    }
+
+    /// The web bucket's region rule, with gap closing and expansion. `visible` samples
+    /// the visible layers over a transparent board; otherwise the layer samples itself.
+    pub fn fill_region(
+        &mut self,
+        index: usize,
+        x: u32,
+        y: u32,
+        visible: bool,
+        flood: FloodOptions,
+        options: PaintOptions,
+    ) -> Result<(), String> {
+        self.check_paint(index, options)?;
+        if x >= self.width || y >= self.height {
+            return Err("Fill must start inside the canvas".into());
+        }
+        let reference = visible.then(|| self.transparent_pixels());
+        let mut updated = self.strokes[index].clone();
+        paint::fill_within(
+            updated.raster.as_mut().unwrap(),
+            self.width,
+            x,
+            y,
+            self.brush.rgb,
+            options,
+            (reference.as_deref(), flood),
         );
         self.replace_layer(index, updated)
     }
