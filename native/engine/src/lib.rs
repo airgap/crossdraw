@@ -258,6 +258,11 @@ impl Edit {
 const SIDE: usize = 64;
 type PreviewTile = Box<[[u8; 4]]>;
 
+enum RasterTip {
+    Paint(Vec<u8>),
+    Smudge(paint::Smudge),
+}
+
 enum Gesture {
     Ink {
         backdrop: Vec<Option<PreviewTile>>,
@@ -272,7 +277,7 @@ enum Gesture {
     Raster {
         index: usize,
         original: Box<Stroke>,
-        coverage: Vec<u8>,
+        tip: RasterTip,
         last: Option<Point>,
         options: PaintOptions,
         brush: Brush,
@@ -498,6 +503,30 @@ impl Drawing {
         pressure: f32,
         options: PaintOptions,
     ) -> Result<(), String> {
+        self.start_raster(index, [x, y, pressure], options, false)
+    }
+
+    pub fn begin_smudge(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        options: PaintOptions,
+    ) -> Result<(), String> {
+        if options.erase {
+            return Err("Smudge cannot erase".into());
+        }
+        self.start_raster(index, [x, y, pressure], options, true)
+    }
+
+    fn start_raster(
+        &mut self,
+        index: usize,
+        [x, y, pressure]: [f32; 3],
+        options: PaintOptions,
+        smudge: bool,
+    ) -> Result<(), String> {
         self.check_paint(index, options)?;
         if !x.is_finite() || !y.is_finite() || !pressure.is_finite() {
             return Err("Invalid paint sample".into());
@@ -505,7 +534,11 @@ impl Drawing {
         self.pending = Some(Gesture::Raster {
             index,
             original: Box::new(self.strokes[index].clone()),
-            coverage: vec![0; self.pixels.len() / 4],
+            tip: if smudge {
+                RasterTip::Smudge(paint::Smudge::new())
+            } else {
+                RasterTip::Paint(vec![0; self.pixels.len() / 4])
+            },
             last: None,
             options,
             brush: self.brush,
@@ -521,6 +554,27 @@ impl Drawing {
         y: u32,
         options: PaintOptions,
     ) -> Result<(), String> {
+        self.flood(index, x, y, options, false)
+    }
+
+    pub fn fill_visible(
+        &mut self,
+        index: usize,
+        x: u32,
+        y: u32,
+        options: PaintOptions,
+    ) -> Result<(), String> {
+        self.flood(index, x, y, options, true)
+    }
+
+    fn flood(
+        &mut self,
+        index: usize,
+        x: u32,
+        y: u32,
+        options: PaintOptions,
+        visible: bool,
+    ) -> Result<(), String> {
         self.check_paint(index, options)?;
         if x >= self.width || y >= self.height {
             return Err("Fill must start inside the canvas".into());
@@ -533,6 +587,7 @@ impl Drawing {
             y,
             self.brush.rgb,
             options,
+            visible.then_some(self.pixels.as_slice()),
         );
         self.replace_layer(index, updated)
     }
@@ -600,21 +655,27 @@ impl Drawing {
                 options,
                 brush,
                 original,
-                coverage,
+                tip,
             }) => {
                 let from = last.unwrap_or(point);
                 if *last == Some(point) {
                     return;
                 }
-                paint::dab(
-                    self.strokes[*index].raster.as_mut().unwrap(),
-                    self.width,
-                    from,
-                    point,
-                    *brush,
-                    *options,
-                    (original.raster.as_ref().unwrap(), coverage),
-                );
+                let pixels = self.strokes[*index].raster.as_mut().unwrap();
+                match tip {
+                    RasterTip::Paint(coverage) => paint::dab(
+                        pixels,
+                        self.width,
+                        from,
+                        point,
+                        *brush,
+                        *options,
+                        (original.raster.as_ref().unwrap(), coverage),
+                    ),
+                    RasterTip::Smudge(pigment) => {
+                        pigment.drag(pixels, self.width, from, point, *brush, *options)
+                    }
+                }
                 *last = Some(point);
                 let pad = brush.padding();
                 self.repaint(

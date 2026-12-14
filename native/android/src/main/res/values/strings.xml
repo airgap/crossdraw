@@ -199,4 +199,10 @@
     <string name="frame_duration">Previewed frame duration (ms)</string>
     <string name="format_pages">PDF · One page per frame</string>
     <string name="export_pages">Frames.pdf</string>
+    <string name="smudge">Smudge</string>
+    <string name="smudge_selected">Smudge selected raster</string>
+    <string name="smudge_strength">Strength %1$d%%</string>
+    <string name="fill_visible">Fill visible</string>
+    <string name="fill_visible_selected">Fill selected raster using boundaries from visible layers</string>
+    <string name="smudge_power">Smudge strength</string>
 </resources>

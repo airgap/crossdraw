@@ -14,7 +14,7 @@ final class InkEngine implements AutoCloseable {
     // Owned by JNI and retained across Activity configuration changes.
     private long handle;
     private long recovery;
-    enum Tool { INK, PAINT, FILL }
+    enum Tool { INK, PAINT, FILL, FILL_VISIBLE, SMUDGE }
     enum Shape { LINE, RECTANGLE, ELLIPSE }
     Shape shape;
     Tool tool = Tool.INK;
@@ -22,6 +22,9 @@ final class InkEngine implements AutoCloseable {
     float softness;
     float paintOpacity = 1;
     boolean alphaLock;
+    float smudgeStrength = 1;
+    float smudgeSoftness;
+    boolean smudgeAlphaLock;
     boolean eraser;
     boolean modified;
     boolean loadFailed;
@@ -89,7 +92,10 @@ final class InkEngine implements AutoCloseable {
     native void setLayerStyle(int index, float opacity, int blend) throws IOException;
     native void beginRaster(int index, float x, float y, float pressure, boolean erase, float softness,
                             float opacity, boolean alphaLock) throws IOException;
+    native void beginSmudge(int index, float x, float y, float pressure, float softness,
+                            float strength, boolean alphaLock) throws IOException;
     native void fillRaster(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;
+    native void fillVisible(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;
     native String layerId(int index);
     native int layerIndex(String id);
     native String layerName(int index);

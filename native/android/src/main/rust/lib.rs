@@ -522,6 +522,35 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginRaster(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginSmudge(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+    softness: jfloat,
+    strength: jfloat,
+    alpha_lock: jboolean,
+) {
+    with_drawing(&env, owner, |d| {
+        d.begin_smudge(
+            index.try_into()?,
+            x,
+            y,
+            pressure,
+            PaintOptions {
+                erase: false,
+                softness,
+                opacity: strength,
+                alpha_lock: alpha_lock != 0,
+            },
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_fillRaster(
     env: JNIEnv,
     owner: JObject,
@@ -533,6 +562,31 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_fillRaster(
 ) {
     with_drawing(&env, owner, |d| {
         d.fill_raster(
+            index as usize,
+            x as u32,
+            y as u32,
+            PaintOptions {
+                opacity,
+                alpha_lock: alpha_lock != 0,
+                ..PaintOptions::default()
+            },
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_fillVisible(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jint,
+    y: jint,
+    opacity: jfloat,
+    alpha_lock: jboolean,
+) {
+    with_drawing(&env, owner, |d| {
+        d.fill_visible(
             index as usize,
             x as u32,
             y as u32,

@@ -168,13 +168,16 @@ final class InkView extends View {
         }
         if (hovering) {
             float unit = cursor.getStrokeWidth();
-            if (engine.tool == InkEngine.Tool.FILL && !erasing) {
+            if ((engine.tool == InkEngine.Tool.FILL || engine.tool == InkEngine.Tool.FILL_VISIBLE) && !erasing) {
                 canvas.drawLine(hoverX - 8 * unit, hoverY, hoverX + 8 * unit, hoverY, cursor);
                 canvas.drawLine(hoverX, hoverY - 8 * unit, hoverX, hoverY + 8 * unit, cursor);
             } else {
                 float diameter = engine.tool == InkEngine.Tool.INK && erasing ? 12 : engine.brushSize();
                 float radius = Math.max(4 * unit, diameter * paper.width() / (2 * bitmap.getWidth()));
                 canvas.drawCircle(hoverX, hoverY, radius, cursor);
+                if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
+                    canvas.drawCircle(hoverX, hoverY, radius / 2, cursor);
+                }
             }
         }
     }
@@ -290,7 +293,7 @@ final class InkView extends View {
             engine.push(x, y, pressure);
         } else {
             strokeRevision = engine.revision();
-            if (engine.tool == InkEngine.Tool.FILL && !erasing) {
+            if ((engine.tool == InkEngine.Tool.FILL || engine.tool == InkEngine.Tool.FILL_VISIBLE) && !erasing) {
                 // A palm cancellation must never leave a flood fill behind.
                 pendingFill = true;
                 seedX = (int) x;
@@ -299,8 +302,13 @@ final class InkView extends View {
             }
             if (engine.tool != InkEngine.Tool.INK) {
                 try {
-                    engine.beginRaster(engine.paintLayer, x, y, pressure, erasing, engine.softness,
-                        engine.paintOpacity, engine.alphaLock);
+                    if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
+                        engine.beginSmudge(engine.paintLayer, x, y, pressure, engine.smudgeSoftness,
+                            engine.smudgeStrength, engine.smudgeAlphaLock);
+                    } else {
+                        engine.beginRaster(engine.paintLayer, x, y, pressure, erasing, engine.softness,
+                            engine.paintOpacity, engine.alphaLock);
+                    }
                 } catch (IOException error) {
                     leftPaper = true;
                     Toast.makeText(getContext(), error.getMessage(), Toast.LENGTH_LONG).show();
@@ -365,7 +373,11 @@ final class InkView extends View {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             if (pendingFill && paper.contains(event.getX(index), event.getY(index))) {
                 try {
-                    engine.fillRaster(engine.paintLayer, seedX, seedY, engine.paintOpacity, engine.alphaLock);
+                    if (engine.tool == InkEngine.Tool.FILL_VISIBLE) {
+                        engine.fillVisible(engine.paintLayer, seedX, seedY, engine.paintOpacity, engine.alphaLock);
+                    } else {
+                        engine.fillRaster(engine.paintLayer, seedX, seedY, engine.paintOpacity, engine.alphaLock);
+                    }
                     if (engine.revision() != strokeRevision) historyChanged.accept(false);
                 } catch (IOException error) {
                     Toast.makeText(getContext(), error.getMessage(), Toast.LENGTH_LONG).show();

@@ -227,3 +227,213 @@ fn thin_full_height_lines_keep_prior_vector_edits_and_reopen() {
     assert_eq!(check.layer_count(), 0);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn visible_fill_stops_at_ink_and_only_changes_the_paint_layer() {
+    let mut d = Drawing::new(64, 48).unwrap();
+    let layer = d.new_raster().unwrap();
+    d.set_brush(0x111111, 4.).unwrap();
+    let ink = d.add_line(32., 0., 32., 48.).unwrap();
+    let line = d.layer_pixels(ink);
+    let before = d.pixels().to_vec();
+    d.set_brush(0x4050e0, 12.).unwrap();
+    d.fill_visible(layer, 5, 5, PaintOptions::default())
+        .unwrap();
+    let result = d.layer_pixels(layer);
+    assert_eq!(&result[0..4], &[64, 80, 224, 255]);
+    for row in result.chunks_exact(64 * 4) {
+        assert!(row[32 * 4..].iter().all(|&v| v == 0));
+    }
+    assert_eq!(d.layer_pixels(ink), line);
+    let saved = Drawing::decode(&d.encode().unwrap()).unwrap();
+    assert_eq!(saved.layer_pixels(layer), result);
+    assert_eq!(saved.layer_pixels(ink), line);
+    assert!(d.undo());
+    assert_eq!(d.pixels(), before);
+    assert!(d.redo());
+    assert_eq!(d.layer_pixels(layer), result);
+    assert!(d.undo());
+    d.fill_raster(layer, 5, 5, PaintOptions::default()).unwrap();
+    assert!(d
+        .layer_pixels(layer)
+        .chunks_exact(4)
+        .all(|p| p == [64, 80, 224, 255]));
+    assert!(d.undo());
+    d.toggle_layer(ink).unwrap();
+    d.fill_visible(layer, 5, 5, PaintOptions::default())
+        .unwrap();
+    assert!(d
+        .layer_pixels(layer)
+        .chunks_exact(4)
+        .all(|p| p == [64, 80, 224, 255]));
+    assert_eq!(d.layer_pixels(ink), line);
+}
+
+#[test]
+fn smudging_carries_layer_pigment_and_replays_one_edit() {
+    let mut d = Drawing::new(96, 48).unwrap();
+    let mut rgba = vec![0; 96 * 48 * 4];
+    for pixel in rgba
+        .chunks_exact_mut(4)
+        .enumerate()
+        .filter(|(i, _)| i % 96 < 32)
+        .map(|(_, pixel)| pixel)
+    {
+        pixel.copy_from_slice(&[195, 41, 29, 255]);
+    }
+    let layer = d.add_raster("Red".into(), rgba.clone()).unwrap();
+    d.set_brush(0x00ff00, 18.).unwrap();
+    d.add_line(0., 4., 90., 4.).unwrap();
+    let foreground = d.layer_pixels(1);
+    let before = d.pixels().to_vec();
+    let opts = PaintOptions {
+        softness: 0.3,
+        opacity: 0.85,
+        ..Default::default()
+    };
+    let revision = d.revision();
+    assert!(d.begin_smudge(1, 12., 24., 1., opts).is_err());
+    assert!(d
+        .begin_smudge(
+            layer,
+            12.,
+            24.,
+            1.,
+            PaintOptions {
+                erase: true,
+                ..opts
+            }
+        )
+        .is_err());
+    assert!(d.begin_smudge(layer, f32::NAN, 24., 1., opts).is_err());
+    assert!(d
+        .begin_smudge(
+            layer,
+            12.,
+            24.,
+            1.,
+            PaintOptions {
+                opacity: f32::INFINITY,
+                ..opts
+            }
+        )
+        .is_err());
+    for commit in [false, true] {
+        d.begin_smudge(layer, 22., 24., 1., opts).unwrap();
+        assert_eq!(d.pixels(), before);
+        d.push(34., 24., 1.);
+        d.push(40., 24., 0.85);
+        assert!(d.encode().is_err());
+        assert_ne!(d.pixels(), before);
+        assert_eq!(d.layer_pixels(1), foreground);
+        assert!(!d.can_undo());
+        if commit {
+            assert!(d.end());
+        } else {
+            d.cancel();
+            assert_eq!(d.revision(), revision);
+            assert_eq!(d.layer_pixels(layer), rgba);
+        }
+    }
+    assert_eq!(d.revision(), revision + 1);
+    let smeared = d.layer_pixels(layer);
+    let index = 4 * (24 * 96 + 34);
+    assert!(smeared[index + 3] > 0);
+    assert_eq!(&smeared[index..index + 3], &[195, 41, 29]);
+    assert_eq!(&smeared[0..96 * 4], &rgba[0..96 * 4]);
+    let committed = d.pixels().to_vec();
+    let reopened = Drawing::decode(&d.encode().unwrap()).unwrap();
+    assert_eq!(reopened.pixels(), committed);
+    assert_eq!(reopened.layer_pixels(layer), smeared);
+    assert!(d.undo());
+    assert_eq!(d.pixels(), before);
+    assert_eq!(d.layer_pixels(layer), rgba);
+    d.begin_smudge(layer, 22., 24., 1., opts).unwrap();
+    assert!(d.end());
+    assert!(d.can_redo());
+    let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    Recovery::open(&path).unwrap().checkpoint(&d).unwrap();
+    let mut restored = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
+    assert!(restored.redo());
+    assert_eq!(restored.pixels(), committed);
+    assert_eq!(restored.layer_pixels(layer), smeared);
+    assert!(restored.undo());
+    assert_eq!(restored.layer_pixels(layer), rgba);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn smudge_mixes_opaque_colors_without_changing_locked_alpha() {
+    let mut d = Drawing::new(72, 48).unwrap();
+    let original: Vec<u8> = (0..72 * 48)
+        .flat_map(|i| match i % 72 {
+            0..=29 => [255, 0, 0, 255],
+            30..=41 => [0, 0, 255, 128],
+            _ => [0, 0, 0, 0],
+        })
+        .collect();
+    let layer = d.add_raster("Paint".into(), original.clone()).unwrap();
+    d.set_brush(0x00ff00, 14.).unwrap();
+    d.begin_smudge(
+        layer,
+        22.,
+        24.,
+        1.,
+        PaintOptions {
+            alpha_lock: true,
+            opacity: 0.6,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    d.push(50., 24., 1.);
+    assert!(d.end());
+    let mixed = d.layer_pixels(layer);
+    assert!(mixed.chunks_exact(4).any(|p| p[0] > 0 && p[2] > 0));
+    for (was, now) in original.chunks_exact(4).zip(mixed.chunks_exact(4)) {
+        assert_eq!(was[3], now[3]);
+        assert_eq!(now[1], 0);
+        if was[3] == 0 {
+            assert_eq!(was, now);
+        }
+    }
+}
+
+#[test]
+fn growing_smudge_cannot_pick_up_ink_outside_initial_contact() {
+    let mut d = Drawing::new(144, 96).unwrap();
+    let mut rgba = vec![0; 144 * 96 * 4];
+    for x in 8..24 {
+        for y in 63..71 {
+            let i = (y * 144 + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&[192, 12, 54, 255]);
+        }
+    }
+    let layer = d.add_raster("Spot".into(), rgba.clone()).unwrap();
+    d.set_brush(0, 64.).unwrap();
+    d.begin_smudge(layer, 16., 44., 0., PaintOptions::default())
+        .unwrap();
+    d.push(85., 44., 0.);
+    d.push(111., 44., 1.);
+    assert!(d.end());
+    assert!(
+        d.layer_pixels(layer) == rgba,
+        "Paint outside the starting footprint travelled with the pen"
+    );
+}
+
+#[test]
+fn starting_off_the_page_does_not_pull_transparency_into_uniform_ink() {
+    let mut d = Drawing::new(48, 48).unwrap();
+    let rgba = [30, 70, 120, 202].repeat(48 * 48);
+    let layer = d.add_raster("Blue".into(), rgba.clone()).unwrap();
+    d.set_brush(0, 20.).unwrap();
+    d.begin_smudge(layer, 0., 14., 1., PaintOptions::default())
+        .unwrap();
+    d.push(36., 14., 1.);
+    assert!(d.end());
+    assert!(
+        d.layer_pixels(layer) == rgba,
+        "An edge should not contribute transparent black"
+    );
+}

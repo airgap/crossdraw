@@ -1,5 +1,5 @@
 use super::*;
-use crate::{FileAction, Format, test_editor, view};
+use crate::{FileAction, Format, Tool, test_editor, view};
 use gravitas_ui::{
     event::{Modifiers, MouseButton},
     geometry::{Point, Size},
@@ -465,7 +465,7 @@ fn raster_shortcuts_pick_visible_paint_and_menu_escape_preserves_art() {
     assert_eq!(e.drawing.borrow().layer_pixels(2)[3], 255);
     h.key(Key::Char('p'), Modifiers::default());
     h.frame();
-    assert!(!e.paint.fill.peek());
+    assert_eq!(e.paint.tool.peek(), Tool::Brush);
     e.color.set("ab".into());
     e.diameter.set(31.);
     h.key(Key::Char('e'), Modifiers::default());
@@ -818,7 +818,8 @@ fn presets_and_extra_keys_survive_restart_respect_focus_and_never_edit_art() {
     assert_eq!(e.diameter.peek(), 37.);
     assert_eq!(e.paint.opacity.peek(), 61.);
     assert_eq!(e.paint.softness.peek(), 45.);
-    assert!(e.paint.alpha_lock.peek() && e.eraser.peek() && e.paint.enabled.peek());
+    assert!(e.paint.alpha_lock.peek() && e.eraser.peek());
+    assert_eq!(e.paint.tool.peek(), Tool::Brush);
     ctrl(&mut h, Key::Char('k'));
     assert_eq!(e.drawing.borrow().layer_count(), 2);
     h.key(
@@ -1321,4 +1322,183 @@ fn timeline_pdf_uses_every_frame_and_keeps_draft_history_and_clean_state() {
     assert!(std::fs::read(dir.path().join("Saved.pdf")).unwrap() == bytes);
     assert!(!e.dirty.get());
     assert!(e.recovery.borrow_mut().restore().unwrap().is_none());
+}
+
+#[test]
+fn smudge_transports_existing_paint_and_recovers_a_single_edit_and_preset() {
+    let mut d = Drawing::new(128, 96).unwrap();
+    let mut pixels = Vec::new();
+    for _ in 0..96 {
+        pixels.extend([255, 0, 0, 255].repeat(64));
+        pixels.extend([0, 0, 255, 128].repeat(64));
+    }
+    let index = d.add_raster("Two colors".into(), pixels.clone()).unwrap();
+    let (dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    let revision = e.drawing.borrow().revision();
+    let button = h.find("Smudge");
+    let resting = h.frame().data().to_vec();
+    h.pointer_move(Point {
+        x: button.x + button.w * 0.5,
+        y: button.y + button.h * 0.5,
+    });
+    assert!(h.frame().data() != resting);
+    click(&mut h, "Smudge");
+    assert_eq!(e.paint.tool.peek(), Tool::Smudge);
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert!(disabled(&mut h, "Smudge"));
+    click(&mut h, "Smudge strength");
+    click(&mut h, "Brush softness");
+    click(&mut h, "Protect painted alpha");
+    e.diameter.set(24.);
+    e.color.set("incomplete".into());
+    let strength = e.paint.opacity.peek();
+    let softness = e.paint.softness.peek();
+    assert!(strength > 0. && strength < 100. && softness > 0. && softness < 100.);
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Pull");
+    click(&mut h, "Save new");
+    assert!(e.message.peek().contains("Preset saved"));
+    click(&mut h, "Done");
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    let paper = e.paper.get();
+    let point = |x: f32| Point {
+        x: paper.x + paper.w * x / 128.,
+        y: paper.y + paper.h * 0.5,
+    };
+    for cancel in [true, false] {
+        h.pointer_move(point(57.));
+        h.pointer_button(MouseButton::Left, true);
+        h.pointer_move(point(67.));
+        h.key(Key::Char('b'), Modifiers::default());
+        assert_eq!(e.paint.tool.peek(), Tool::Smudge);
+        h.pointer_move(point(75.));
+        h.frame();
+        let moved = e.drawing.borrow().layer_pixels(index);
+        assert!(moved != pixels);
+        if cancel {
+            h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        }
+        h.pointer_button(MouseButton::Left, false);
+        h.frame();
+        if cancel {
+            assert_eq!(e.drawing.borrow().revision(), revision);
+            assert!(e.drawing.borrow().layer_pixels(index) == pixels);
+        }
+    }
+    let smeared = e.drawing.borrow().layer_pixels(index);
+    assert!(
+        smeared
+            .chunks_exact(4)
+            .zip(pixels.chunks_exact(4))
+            .all(|(after, before)| after[3] == before[3] && after[1] == 0)
+    );
+    assert!(
+        smeared
+            .chunks_exact(4)
+            .enumerate()
+            .any(|(i, p)| i % 128 >= 64 && p[0] > 0)
+    );
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().layer_pixels(index) == pixels);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().layer_pixels(index) == smeared);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    let mut h = mount(&e);
+    assert!(e.drawing.borrow().layer_pixels(index) == smeared);
+    e.color.set("#00ff00".into());
+    tool(&mut h, 1);
+    click(&mut h, "Pull");
+    assert_eq!(e.paint.tool.peek(), Tool::Smudge);
+    assert!(e.paint.alpha_lock.peek());
+    assert_eq!(e.color.peek(), "#00ff00");
+    assert_eq!(e.diameter.peek(), 24.);
+    assert_eq!(e.paint.opacity.peek(), strength.round());
+    assert_eq!(e.paint.softness.peek(), softness.round());
+    let file = dir.path().join("Smudge.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(file.clone())));
+    assert!(crate::open(&file).unwrap().layer_pixels(index) == smeared);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().layer_pixels(index) == pixels);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().layer_pixels(index) == smeared);
+    for (key, expected) in [
+        ('g', Tool::Fill),
+        ('m', Tool::Smudge),
+        ('b', Tool::Brush),
+        ('v', Tool::Vector),
+        ('M', Tool::Smudge),
+    ] {
+        h.key(Key::Char(key), Modifiers::default());
+        h.frame();
+        assert_eq!(e.paint.tool.peek(), expected);
+        assert!(!e.eraser.peek());
+    }
+}
+
+#[test]
+fn visible_fill_obeys_ink_boundaries_while_editing_only_selected_paint() {
+    let mut d = Drawing::new(128, 96).unwrap();
+    d.set_brush(0x111111, 12.).unwrap();
+    let line = d.add_line(64., 0., 64., 96.).unwrap();
+    let ink = d.layer_pixels(line);
+    let (dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    click(&mut h, "+ Paint");
+    let layer = e.layers.index(&e.drawing.borrow()).unwrap();
+    e.color.set("#1168ca".into());
+    click(&mut h, "Fill visible");
+    assert_eq!(e.paint.tool.peek(), Tool::FillVisible);
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    let paper = e.paper.get();
+    let at = Point {
+        x: paper.x + paper.w * 0.2,
+        y: paper.y + paper.h * 0.5,
+    };
+    h.click(at);
+    h.frame();
+    let filled = e.drawing.borrow().layer_pixels(layer);
+    assert_eq!(&filled[..4], &[17, 104, 202, 255]);
+    assert_eq!(&filled[384..388], &[0, 0, 0, 0]);
+    assert!(e.drawing.borrow().layer_pixels(line) == ink);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(
+        e.drawing
+            .borrow()
+            .layer_pixels(layer)
+            .iter()
+            .all(|&v| v == 0)
+    );
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().layer_pixels(layer) == filled);
+    let path = dir.path().join("Boundaries.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    let opened = crate::open(&path).unwrap();
+    assert!(opened.layer_pixels(line) == ink);
+    assert!(opened.layer_pixels(layer) == filled);
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Boundaries");
+    click(&mut h, "Save new");
+    click(&mut h, "Done");
+    ctrl(&mut h, Key::Char('z'));
+    click(&mut h, "Flood fill");
+    h.click(at);
+    h.frame();
+    assert_eq!(
+        &e.drawing.borrow().layer_pixels(layer)[384..388],
+        &[17, 104, 202, 255]
+    );
+    tool(&mut h, 1);
+    click(&mut h, "Boundaries");
+    assert_eq!(e.paint.tool.peek(), Tool::FillVisible);
+    ctrl(&mut h, Key::Char('z'));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().layer_count(), 1);
+    let revision = e.drawing.borrow().revision();
+    h.click(at);
+    h.frame();
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.message.peek().contains("paint layer"));
 }

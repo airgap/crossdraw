@@ -46,4 +46,7 @@
     <item name="set_duration" type="id" />
     <item name="recapture_frame" type="id" />
     <item name="preview_duration" type="id" />
+    <item name="smudge_strength" type="id" />
+    <item name="smudge_softness" type="id" />
+    <item name="smudge_alpha" type="id" />
 </resources>

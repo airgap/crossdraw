@@ -14,6 +14,10 @@ The private draft records completed edits, including erased strokes, the current
 
 Add a paint layer for pressure brushes, soft edges, pixel erasing and connected fill. Paint under ink by moving the paint layer lower in the stack. Layer opacity and Normal, Multiply, Screen, Darken and Lighten apply to the entire layer. Transforming a paint layer resamples it and clips pixels outside the page. Undo restores the previous pixels. Vector layers retain editable pressure points.
 
+Use Smudge on a visible paint layer to drag its existing colors. Brush pressure changes the contact area. Opacity controls mixing strength and Lock alpha preserves each pixel’s transparency. The selected ink color has no effect on Smudge. A tap leaves the image unchanged.
+
+Fill follows matching pixels on the selected paint layer. Fill Visible follows matching pixels in the composite on white paper, so a closed ink outline can bound a fill on a separate layer. Both tools use four connected neighbors and exact color matching. Gaps in a visible outline can let the fill through.
+
 Insert a static 8-bit PNG to place a paint layer at the upper left. The editor rejects clipping and embedded profiles or orientation metadata. Android uses its document picker. On Linux use Ctrl+C for the composite and Ctrl+V to paste PNG. On Windows paste PNG with Ctrl+V or place a file with Ctrl+Shift+O.
 
 Stack up to four adjustments per layer. Invert, Desaturate, Threshold, Posterize and Brightness/Contrast leave the source intact in the project. Clear the stack to see the original. Undo and Redo restore the stack. Image copies include the adjusted colors.

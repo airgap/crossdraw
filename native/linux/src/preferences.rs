@@ -1,4 +1,4 @@
-use super::{Editor, parse_color, toolbar_style};
+use super::{Editor, Tool, parse_color, toolbar_style};
 use gravitas_ui::{
     element::{Element, IntoElement},
     reactive::{Signal, signal},
@@ -24,6 +24,10 @@ struct Preset {
     alpha_lock: bool,
     paint: bool,
     fill: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    smudge: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    visible_fill: bool,
     eraser: bool,
 }
 
@@ -98,7 +102,9 @@ impl Settings {
                 || p.opacity > 100
                 || p.softness > 100
                 || !(1..=64).contains(&p.diameter)
-                || p.fill && !p.paint
+                || (p.fill || p.smudge) && !p.paint
+                || p.fill && p.smudge
+                || p.visible_fill && !p.fill
             {
                 return Err("Invalid brush settings".into());
             }
@@ -203,19 +209,30 @@ impl Editor {
             .into());
         }
         let drawing = self.drawing.borrow();
-        let paint = self.paint.enabled.peek()
+        let tool = self.paint.tool.peek();
+        let paint = tool != Tool::Vector
             && self
                 .layers
                 .index(&drawing)
                 .is_some_and(|i| drawing.is_raster(i));
+        if !paint && matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge) {
+            return Err("Select a paint layer to save this tool".into());
+        }
+        let smudge = tool == Tool::Smudge;
         let preset = Preset {
-            rgb: parse_color(&self.color.peek()).ok_or("Enter a six-digit ink color")?,
+            rgb: if smudge {
+                drawing.brush().0
+            } else {
+                parse_color(&self.color.peek()).ok_or("Enter a six-digit ink color")?
+            },
             diameter: self.diameter.peek().round() as u8,
             softness: self.paint.softness.peek().round() as u8,
             opacity: self.paint.opacity.peek().round() as u8,
             alpha_lock: self.paint.alpha_lock.peek(),
             paint,
-            fill: paint && self.paint.fill.peek(),
+            fill: matches!(tool, Tool::Fill | Tool::FillVisible),
+            visible_fill: tool == Tool::FillVisible,
+            smudge,
             eraser: self.eraser.peek(),
         };
         drop(drawing);
@@ -231,13 +248,24 @@ impl Editor {
             return Err("Show a paint layer or create one with + Paint".into());
         }
         self.preferences.name.set(name.to_owned());
-        self.color.set(format!("#{:06x}", p.rgb));
+        if !p.smudge {
+            self.color.set(format!("#{:06x}", p.rgb));
+        }
         self.diameter.set(f64::from(p.diameter));
         self.paint.softness.set(f64::from(p.softness));
         self.paint.opacity.set(f64::from(p.opacity));
         self.paint.alpha_lock.set(p.alpha_lock);
-        self.paint.enabled.set(p.paint);
-        self.paint.fill.set(p.fill);
+        self.paint.tool.set(if p.smudge {
+            Tool::Smudge
+        } else if p.visible_fill {
+            Tool::FillVisible
+        } else if p.fill {
+            Tool::Fill
+        } else if p.paint {
+            Tool::Brush
+        } else {
+            Tool::Vector
+        });
         self.eraser.set(p.eraser);
         self.tools.set(None);
         Ok("Preset applied".into())

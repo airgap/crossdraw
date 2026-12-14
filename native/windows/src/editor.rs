@@ -204,6 +204,8 @@ pub enum Tool {
     Paint,
     PixelEraser,
     Fill,
+    Smudge,
+    FillVisible,
 }
 
 #[derive(Clone, Copy)]
@@ -633,15 +635,24 @@ impl Editor {
                             erase: mode == Tool::PixelEraser || p.pen_eraser,
                             ..self.options
                         };
-                        if mode == Tool::Fill && !p.pen_eraser {
+                        if matches!(mode, Tool::Fill | Tool::FillVisible) && !p.pen_eraser {
                             // A fill is a single edit. Ignore all later samples until the next down.
                             self.active = None;
                             let before = self.drawing.revision();
-                            self.drawing.fill_raster(i, x as u32, y as u32, options)?;
+                            if mode == Tool::FillVisible {
+                                self.drawing.fill_visible(i, x as u32, y as u32, options)?;
+                            } else {
+                                self.drawing.fill_raster(i, x as u32, y as u32, options)?;
+                            }
                             self.dirty |= self.drawing.revision() != before;
                             return Ok(());
                         }
-                        if let Err(error) = self.drawing.begin_raster(i, x, y, pressure, options) {
+                        let result = if mode == Tool::Smudge && !p.pen_eraser {
+                            self.drawing.begin_smudge(i, x, y, pressure, options)
+                        } else {
+                            self.drawing.begin_raster(i, x, y, pressure, options)
+                        };
+                        if let Err(error) = result {
                             self.cancel();
                             return Err(error);
                         }
@@ -1282,6 +1293,8 @@ mod tests {
             Tool::Fill,
             Tool::PixelEraser,
             Tool::StrokeEraser,
+            Tool::Smudge,
+            Tool::FillVisible,
         ] {
             e.tool = tool;
             prefs
@@ -1296,8 +1309,13 @@ mod tests {
             target.new_raster()?;
             target.save_copy(&dir.0.join(format!("{:?}.crow", preset.tool)))?;
             let before = target.drawing.revision();
+            let color = target.drawing.brush().0;
             preset.apply(&mut target)?;
-            assert_eq!(Preset::capture(preset.name.clone(), &target), *preset);
+            let mut expected = preset.clone();
+            if preset.tool == Tool::Smudge {
+                expected.rgb = color;
+            }
+            assert_eq!(Preset::capture(preset.name.clone(), &target), expected);
             assert_eq!(target.drawing.revision(), before);
             assert!(!target.dirty);
         }
@@ -2234,6 +2252,158 @@ mod tests {
         e.style(0, Some(Blend::Screen)).unwrap();
         assert_eq!(e.drawing.layer_opacity(0), Some(alpha));
         assert!(e.layer_label(0).contains("Screen 51%"));
+    }
+
+    #[test]
+    fn visible_fill_respects_another_layers_boundary_and_only_edits_the_paint_layer(
+    ) -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let page = s.editor.page(64, 64);
+        s.editor.drawing.add_line(32., 0., 32., 32.)?;
+        let separator = s.editor.drawing.layer_pixels(0);
+        s.edit(Editor::new_raster)?;
+        let blank = s.editor.drawing.layer_pixels(1);
+        s.editor.tool = Tool::FillVisible;
+        s.editor.brush(0xfc2266, 12.)?;
+        s.edit(|e| e.pointer(1, true, false, &page, &[sample(46, 1024), sample(14, 1024)]))?;
+        assert!(!s.editor.in_contact());
+        let result = s.editor.drawing.layer_pixels(1);
+        assert_eq!(&result[..4], &[252, 34, 102, 255]);
+        assert_eq!(&result[result.len() - 4..], &[0, 0, 0, 0]);
+        assert_eq!(s.editor.drawing.layer_pixels(0), separator);
+        assert!(s
+            .recovery
+            .restore()?
+            .unwrap()
+            .matches_project(&s.editor.drawing));
+        for (redo, expected) in [(false, &blank), (true, &result)] {
+            s.edit(|e| {
+                e.history(redo);
+                Ok(())
+            })?;
+            assert_eq!(&s.editor.drawing.layer_pixels(1), expected);
+            assert_eq!(s.editor.drawing.layer_pixels(0), separator);
+        }
+        let path = dir.0.join("filled.crow");
+        s.save_copy(&path)?;
+        let copy = Editor::read(&path)?;
+        assert_eq!(copy.drawing.layer_pixels(0), separator);
+        assert_eq!(copy.drawing.layer_pixels(1), result);
+        s.editor.history(false);
+        s.editor.tool = Tool::Fill;
+        s.editor
+            .pointer(2, true, true, &page, &[sample(14, 1024)])?;
+        let all = s.editor.drawing.layer_pixels(1);
+        assert_eq!(&all[all.len() - 4..], &[252, 34, 102, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn smudge_preserves_locked_alpha_and_recovers_as_one_gesture() -> Result<(), String> {
+        use crate::preferences::Preset;
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let page = s.editor.page(64, 64);
+        let original: Vec<_> = (0..64 * 32)
+            .flat_map(|i| {
+                if i % 64 < 30 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 160]
+                }
+            })
+            .collect();
+        s.editor.tool = Tool::Smudge;
+        s.editor.brush(0x00ff00, 14.)?;
+        s.editor.options = PaintOptions {
+            alpha_lock: true,
+            opacity: 0.65,
+            softness: 0.25,
+            erase: false,
+        };
+        let preset = Preset::capture("Blend".into(), &s.editor);
+        assert!(!preset.available(&s.editor));
+        s.editor
+            .drawing
+            .add_raster("Bands".into(), original.clone())?;
+        assert!(preset.available(&s.editor));
+        s.editor.layer(LayerAction::Toggle)?;
+        assert!(!preset.available(&s.editor));
+        assert!(s
+            .editor
+            .pointer(3, true, true, &page, &[sample(24, 1024)])
+            .is_err());
+        assert!(!s.editor.in_contact());
+        s.editor.layer(LayerAction::Toggle)?;
+        s.save_copy(&dir.0.join("original.crow"))?;
+        let input = [
+            sample(42, 780),
+            sample(35, 1024),
+            sample(30, 900),
+            sample(24, 960),
+        ];
+        s.edit(|e| e.pointer(3, true, false, &page, &input))?;
+        assert_ne!(s.editor.drawing.layer_pixels(0), original);
+        s.edit(|e| {
+            e.pointer(
+                3,
+                false,
+                true,
+                &page,
+                &[Sample {
+                    canceled: true,
+                    ..sample(44, 900)
+                }],
+            )
+        })?;
+        assert_eq!(s.editor.drawing.layer_pixels(0), original);
+        assert!(!s.editor.dirty);
+        assert!(s.recovery.restore()?.is_none());
+        s.edit(|e| e.pointer(4, true, true, &page, &input))?;
+        let mixed = s.editor.drawing.layer_pixels(0);
+        assert_ne!(mixed, original);
+        assert!(mixed.chunks_exact(4).any(|p| p[0] > 0 && p[2] > 0));
+        for (a, b) in mixed.chunks_exact(4).zip(original.chunks_exact(4)) {
+            assert_eq!(a[3], b[3]);
+            assert_eq!(a[1], 0);
+        }
+        assert!(s.editor.dirty);
+        drop(s);
+        let (mut s, _) = Session::launch(&dir.0, std::iter::empty())?;
+        assert_eq!(s.editor.drawing.layer_pixels(0), mixed);
+        for (redo, pixels) in [(false, &original), (true, &mixed)] {
+            s.edit(|e| {
+                e.history(redo);
+                Ok(())
+            })?;
+            assert_eq!(&s.editor.drawing.layer_pixels(0), pixels);
+        }
+        let path = dir.0.join("mixed.crow");
+        s.save_copy(&path)?;
+        let mut reopened = Editor::read(&path)?;
+        assert_eq!(reopened.drawing.layer_pixels(0), mixed);
+        preset.apply(&mut reopened)?;
+        reopened.options.alpha_lock = false;
+        reopened.pointer(
+            5,
+            true,
+            true,
+            &page,
+            &[Sample {
+                pen_eraser: true,
+                ..sample(24, 1024)
+            }],
+        )?;
+        assert_eq!(reopened.tool, Tool::Smudge);
+        let erased = reopened.drawing.layer_pixels(0);
+        assert!(erased
+            .chunks_exact(4)
+            .zip(mixed.chunks_exact(4))
+            .any(|(a, b)| a[3] < b[3]));
+        reopened.history(false);
+        assert_eq!(reopened.drawing.layer_pixels(0), mixed);
+        Ok(())
     }
 
     #[test]

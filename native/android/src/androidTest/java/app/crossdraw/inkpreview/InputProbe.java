@@ -84,6 +84,7 @@ public final class InputProbe extends Instrumentation {
                     .equals("Opacidad de la capa 35%"), "Spanish resource selection failed");
             check(MainActivity.documentIntent(es, MainActivity.PNG + MainActivity.Output.PAGES.ordinal())
                 .getStringExtra(Intent.EXTRA_TITLE).equals("Cuadros.pdf"), "Wrong Spanish timeline PDF filename");
+            check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -134,6 +135,7 @@ public final class InputProbe extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 celTools();
                 rasterTools();
+                smudgeTools();
                 animationTools();
                 brushPresets();
                 keyBindings();
@@ -759,6 +761,115 @@ public final class InputProbe extends Instrumentation {
             check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Raster reopen lost edits");
             report.putString("rasterTools", "PASS real layer tools, hover, pressured paint, pixel erase, style, fill, cancellation, Undo/Redo, Save and Reopen");
         });
+    }
+
+    private void smudgeTools() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        Button mode = control(root, R.id.drawing_tool);
+        onUi(() -> {
+            check(mode.requestFocusFromTouch(), "Cannot focus tool menu");
+            mode.performClick();
+        });
+        onUi(() -> choose(activity.getString(R.string.smudge_selected)));
+        onUi(() -> {
+            check(mode.hasFocus() && activity.getString(R.string.smudge).contentEquals(mode.getText()),
+                "Smudge activation lost focus or label");
+            blank = draw();
+            send(pen(MotionEvent.ACTION_HOVER_MOVE, 140, -170, 0, 0));
+            check(changed() > 0, "Smudge hover invisible");
+            send(pen(MotionEvent.ACTION_HOVER_EXIT, 140, -170, 0, 0));
+            check(changed() == 0, "Smudge hover left marks");
+            send(tool(MotionEvent.ACTION_DOWN, 140, -170, 1, 0, MotionEvent.TOOL_TYPE_ERASER, 0));
+            send(tool(MotionEvent.ACTION_UP, 140, -170, 0, 0, MotionEvent.TOOL_TYPE_ERASER, 0));
+            check(changed() > 0, "Eraser tip ignored by Smudge");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Smudge eraser Undo lost paint");
+            send(pen(MotionEvent.ACTION_DOWN, 140, -170, 1, 0));
+            for (int y = -169; y <= -146; y++) send(pen(MotionEvent.ACTION_MOVE, 140, y, 1, 0));
+            check(changed() > 0, "No live smudge");
+            send(pen(MotionEvent.ACTION_CANCEL, 0, 0, 0, 0));
+            check(changed() == 0, "Cancelled smudge left changes");
+            send(pen(MotionEvent.ACTION_DOWN, 140, -170, 1, 0));
+            MotionEvent move = pen(MotionEvent.ACTION_MOVE, 140, -169, 1, 0);
+            for (int y = -168; y <= -146; y++) {
+                move.addBatch(SystemClock.uptimeMillis() + y + 169, new PointerCoords[]{point(140, y, 1)}, 0);
+            }
+            send(move);
+            send(pen(MotionEvent.ACTION_UP, 140, -146, 0, 0));
+            int[] moved = draw();
+            check(changed() > 0, "Smudge did not transfer paint");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Smudge Undo left altered paint");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(moved, draw()), "Smudge Redo changed pixels");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(Arrays.equals(moved, draw()) && !control(root, R.id.save).isEnabled(),
+                "Smudge Save and Reopen lost paint");
+        });
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.fill_visible_selected)));
+        onUi(() -> {
+            check(activity.getString(R.string.fill_visible).contentEquals(mode.getText()), "Fill visible not selected");
+            blank = draw();
+            send(pen(MotionEvent.ACTION_DOWN, 180, 120, 1, 0));
+            send(pen(MotionEvent.ACTION_CANCEL, 180, 120, 0, 0));
+            check(changed() == 0, "Cancelled Fill visible changed the page");
+            send(pen(MotionEvent.ACTION_DOWN, 180, 120, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, 180, 120, 0, 0));
+            check(changed() > 1000, "Fill visible missed blank area");
+            int[] bounded = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Fill visible Undo changed artwork");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(bounded, draw()), "Fill visible Redo changed pixels");
+            ctrl(KeyEvent.KEYCODE_Z);
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Fill visible rollback lost paint");
+            report.putString("fillVisible", "PASS vector barrier, selected layer isolation, cancellation, Undo/Redo and reopen");
+        });
+        onUi(() -> control(root, R.id.brush).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            ((EditText) dialog.findViewById(R.id.preset_name)).setText("Mezclar");
+            ((EditText) dialog.findViewById(R.id.preset_color)).setText("!");
+            ((Spinner) dialog.findViewById(R.id.preset_tool)).setSelection(InkEngine.Tool.SMUDGE.ordinal());
+            ((SeekBar) dialog.findViewById(R.id.smudge_strength)).setProgress(63);
+            ((android.widget.CheckBox) dialog.findViewById(R.id.smudge_alpha)).setChecked(true);
+            control(dialog, android.R.id.button3).performClick();
+        });
+        ToolSettings.Preset saved = new ToolSettings(scratch).preset(0);
+        check(saved.tool == InkEngine.Tool.SMUDGE && saved.opacity == 63, "Smudge preset did not persist");
+        selectBrush(root, "Mezclar");
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> {
+            check(activity.getString(R.string.smudge).contentEquals(mode.getText()), "Preset did not select smudge");
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(!control(root, R.id.brush).getContentDescription().toString().contains("#")
+                && dialog.findViewById(R.id.preset_color).getVisibility() == View.GONE
+                && ((SeekBar) dialog.findViewById(R.id.smudge_strength)).getProgress() == 63,
+                "Smudge brush showed color or lost strength");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        selectBrush(root, "Mezclar");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button2).performClick());
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        check(new ToolSettings(scratch).size() == 0, "Smudge preset was not deleted");
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.paint_selected)));
+        onUi(() -> control(root, R.id.brush).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(((SeekBar) dialog.findViewById(R.id.preset_opacity)).getProgress() == 100
+                && !((android.widget.CheckBox) dialog.findViewById(R.id.preset_alpha)).isChecked(),
+                "Smudge strength or alpha lock leaked into Paint");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        report.putString("smudge", "PASS raster mode, focus, hover, live transfer, cancel, coalesced pen, Undo, Redo, reopen and preset");
     }
 
     private static View frameWindow() {

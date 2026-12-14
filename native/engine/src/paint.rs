@@ -67,16 +67,24 @@ pub(super) fn dab(
     }
 }
 
-/// Fills the 4-connected region whose pixels exactly match the seed pixel.
-pub(super) fn fill(pixels: &mut [u8], width: u32, x: u32, y: u32, rgb: u32, options: PaintOptions) {
+// The source stays fixed even when the edited layer is visible in the reference.
+pub(super) fn fill(
+    pixels: &mut [u8],
+    width: u32,
+    x: u32,
+    y: u32,
+    rgb: u32,
+    options: PaintOptions,
+    reference: Option<&[u8]>,
+) {
     let width = width as usize;
     let height = pixels.len() / 4 / width;
     let [_, red, green, blue] = rgb.to_be_bytes();
-    let seed = texel(pixels, y as usize * width + x as usize);
+    let seed = texel(reference.unwrap_or(pixels), y as usize * width + x as usize);
     // Painted pixels may still match the seed, so membership cannot be read back from color.
     let mut filled = vec![false; width * height];
     let open = |pixels: &[u8], filled: &[bool], index: usize| {
-        !filled[index] && texel(pixels, index) == seed
+        !filled[index] && texel(reference.unwrap_or(pixels), index) == seed
     };
     // Whole spans per pop keep the stack proportional to region edges, not area.
     let mut stack = vec![(x as usize, y as usize)];
@@ -157,6 +165,96 @@ fn deposit(pixel: &mut [u8], ink: [u8; 3], strength: f32, options: PaintOptions)
     // One canonical transparent value keeps fills contiguous and stored rasters compressible.
     if pixel[3] == 0 {
         pixel[..3].fill(0);
+    }
+}
+
+// The widest brush is 64 px. The extra cell on each edge holds partially
+// covered samples when the centre falls between pixel centres.
+const SIDE: usize = 67;
+pub(super) struct Smudge {
+    pigment: Vec<Option<[f32; 4]>>,
+    centre: Option<(i32, i32)>,
+}
+
+impl Smudge {
+    pub(super) fn new() -> Self {
+        Self {
+            pigment: vec![None; SIDE * SIDE],
+            centre: None,
+        }
+    }
+
+    pub(super) fn drag(
+        &mut self,
+        pixels: &mut [u8],
+        width: u32,
+        a: Point,
+        b: Point,
+        brush: Brush,
+        options: PaintOptions,
+    ) {
+        let w = width as i32;
+        let h = (pixels.len() / 4) as i32 / w;
+        for (x, y, r) in dabs(a, b, brush.diameter) {
+            let centre = (x.floor() as i32, y.floor() as i32);
+            let step = match self.centre.replace(centre) {
+                Some(previous) if previous == centre => continue,
+                Some(previous) => {
+                    ((centre.0 - previous.0) as f32).hypot((centre.1 - previous.1) as f32)
+                }
+                None => 0.,
+            };
+            let pickup = 1. - (-step / (0.75 * r).max(1.)).exp();
+            let span = (r + 0.5).ceil() as i32;
+            for row in (centre.1 - span).max(0)..=(centre.1 + span).min(h - 1) {
+                for col in (centre.0 - span).max(0)..=(centre.0 + span).min(w - 1) {
+                    let distance = (col as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y);
+                    let coverage =
+                        ((r + 0.5 - distance) / (r * options.softness).max(1.)).clamp(0., 1.);
+                    if coverage == 0. {
+                        continue;
+                    }
+                    let bristle =
+                        (row - centre.1 + 33) as usize * SIDE + (col - centre.0 + 33) as usize;
+                    let at = ((row * w + col) * 4) as usize;
+                    let alpha = pixels[at + 3] as f32 / 255.;
+                    // New contact from increased pressure or crossing the page edge
+                    // picks up its first sample here. Untouched bristles carry no paint.
+                    let Some(carry) = self.pigment[bristle].as_mut() else {
+                        self.pigment[bristle] = Some([
+                            pixels[at] as f32 * alpha,
+                            pixels[at + 1] as f32 * alpha,
+                            pixels[at + 2] as f32 * alpha,
+                            alpha,
+                        ]);
+                        continue;
+                    };
+                    let amount = options.opacity * coverage;
+                    let out = alpha + (carry[3] - alpha) * amount;
+                    for j in 0..3 {
+                        let old = pixels[at + j] as f32;
+                        let wet = old * alpha;
+                        if options.alpha_lock {
+                            if alpha > 0. {
+                                pixels[at + j] =
+                                    (old + amount * (carry[j] - old * carry[3])).round() as u8;
+                            }
+                        } else if out > 0. {
+                            pixels[at + j] =
+                                ((wet + amount * (carry[j] - wet)) / out).round() as u8;
+                        }
+                        carry[j] += pickup * (wet - carry[j]);
+                    }
+                    carry[3] += pickup * (alpha - carry[3]);
+                    if !options.alpha_lock && (alpha > 0. || out > 0.) {
+                        pixels[at + 3] = (out * 255.).round() as u8;
+                        if pixels[at + 3] == 0 {
+                            pixels[at..at + 3].fill(0);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -360,9 +458,9 @@ mod tests {
         let rows = [".#.#.", ".#.#.", ".....", "#####", "....."];
         let (mut px, width) = grid(&rows);
         let red = PaintOptions::default();
-        fill(&mut px, width, 0, 0, 0xff0000, red);
+        fill(&mut px, width, 0, 0, 0xff0000, red, None);
         // Refilling a region with its own color must terminate.
-        fill(&mut px, width, 0, 0, 0xff0000, red);
+        fill(&mut px, width, 0, 0, 0xff0000, red, None);
         for (y, row) in rows.iter().enumerate() {
             for (x, c) in row.bytes().enumerate() {
                 let expected = match (c, y) {
@@ -378,14 +476,14 @@ mod tests {
     #[test]
     fn fill_treats_all_transparent_pixels_as_one_color() {
         let mut px = vec![9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 255];
-        fill(&mut px, 3, 1, 0, 0xff0000, opacity(0.6));
+        fill(&mut px, 3, 1, 0, 0xff0000, opacity(0.6), None);
         assert_eq!(px, [255, 0, 0, 153, 255, 0, 0, 153, 0, 0, 0, 255]);
     }
 
     #[test]
     fn fill_composites_over_semi_transparent_regions() {
         let mut px = vec![255, 0, 0, 153, 255, 0, 0, 153, 0, 0, 0, 0];
-        fill(&mut px, 3, 0, 0, 0x0000ff, opacity(0.5));
+        fill(&mut px, 3, 0, 0, 0x0000ff, opacity(0.5), None);
         assert_eq!(px, [96, 0, 159, 204, 96, 0, 159, 204, 0, 0, 0, 0]);
     }
 
@@ -398,7 +496,7 @@ mod tests {
             erase: true,
             ..PaintOptions::default()
         };
-        fill(&mut px, 4, 1, 0, 0, erase);
+        fill(&mut px, 4, 1, 0, 0, erase, None);
         assert_eq!(px, [[0; 4], [0; 4], blue, red].concat());
 
         let mut px = vec![255, 0, 0, 128, 255, 0, 0, 128, 0, 0, 0, 0];
@@ -406,9 +504,9 @@ mod tests {
             alpha_lock: true,
             ..PaintOptions::default()
         };
-        fill(&mut px, 3, 0, 0, 0x0000ff, locked);
+        fill(&mut px, 3, 0, 0, 0x0000ff, locked, None);
         assert_eq!(px, [0, 0, 255, 128, 0, 0, 255, 128, 0, 0, 0, 0]);
-        fill(&mut px, 3, 2, 0, 0x0000ff, locked);
+        fill(&mut px, 3, 2, 0, 0x0000ff, locked, None);
         assert_eq!(px[8..], [0; 4]);
     }
 }

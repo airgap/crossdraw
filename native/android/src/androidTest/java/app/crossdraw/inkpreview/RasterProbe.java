@@ -24,7 +24,93 @@ final class RasterProbe {
         return data.array();
     }
 
+    private static void smudge(Path scratch) throws IOException {
+        Path draft = Files.createTempDirectory(scratch, "smudge-");
+        byte[] painted, moved;
+        try (InkEngine editor = new InkEngine()) {
+            editor.decode(flatPsd());
+            check(!editor.openRecovery(draft.toString()), "Unexpected smudge draft");
+            editor.setBrush(0x0000ff, 12);
+            editor.fillRaster(0, 5, 5, 1, false);
+            editor.setBrush(0xff0000, 12);
+            editor.beginRaster(0, 7, 15, 1, false, 0, 1, false);
+            editor.push(56, 15, 1);
+            check(editor.end(), "Cannot paint smudge source");
+            painted = editor.png();
+            editor.setBrush(0x00ff00, 12);
+            editor.beginSmudge(0, 32, 15, 1, .2f, .9f, true);
+            editor.push(32, 26, 1);
+            editor.cancel();
+            check(Arrays.equals(painted, editor.png()), "Smudge cancellation left pixels");
+            long before = editor.revision();
+            editor.beginSmudge(0, 32, 15, 1, .2f, .9f, true);
+            for (int y = 16; y <= 31; y++) editor.push(32, y, .95f);
+            check(editor.end() && editor.revision() == before + 1, "Smudge was not one edit");
+            moved = editor.png();
+            ByteBuffer rgba = ByteBuffer.allocateDirect(editor.width() * editor.height() * 4);
+            editor.render(rgba);
+            int transferred = 0;
+            for (int y = 22; y < editor.height(); y++) {
+                for (int x = 0; x < editor.width(); x++) {
+                    int pixel = rgba.getInt(4 * (y * editor.width() + x));
+                    check((pixel & 0x00ff00ff) == 0xff, "Smudge used brush color or lost opacity");
+                    if ((pixel >>> 24) != 0) transferred++;
+                }
+            }
+            check(transferred > 0 && !Arrays.equals(painted, moved), "Red pigment did not reach blue");
+            editor.undo();
+            check(Arrays.equals(painted, editor.png()), "Smudge Undo lost original pixels");
+            editor.checkpoint();
+        }
+        try (InkEngine restored = new InkEngine(); InkEngine reopened = new InkEngine()) {
+            check(restored.openRecovery(draft.toString()) && restored.canRedo()
+                && Arrays.equals(painted, restored.png()), "Smudge checkpoint lost history");
+            restored.redo();
+            check(Arrays.equals(moved, restored.png()), "Smudge Redo changed transferred pigment");
+            reopened.decode(restored.encode());
+            check(Arrays.equals(moved, reopened.png()) && reopened.layerCount() == 1 && reopened.isRaster(0),
+                "Smudged raster did not reopen");
+            restored.clearRecovery();
+        }
+    }
+
+    private static void fillVisible() throws IOException {
+        try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
+            editor.decode(flatPsd());
+            editor.setBrush(0x000000, 4);
+            editor.addShape(InkEngine.Shape.LINE.ordinal(), 32, 0, 32, 48);
+            int layer = editor.newRaster();
+            editor.setBrush(0xff0000, 12);
+            byte[] original = editor.png();
+            editor.fillVisible(layer, 4, 10, 1, true);
+            check(Arrays.equals(editor.png(), original), "Fill visible ignored alpha lock");
+            editor.fillVisible(layer, 4, 10, 1, false);
+            byte[] bounded = editor.png();
+            ByteBuffer pixels = ByteBuffer.allocateDirect(64 * 48 * 4);
+            editor.render(pixels);
+            check(pixels.getInt(4 * (64 * 24 + 8)) == 0xff0000ff
+                && pixels.getInt(4 * (64 * 24 + 32)) == 0x000000ff
+                && pixels.getInt(4 * (64 * 24 + 56)) == 0x25c45aff,
+                "Fill visible crossed vector boundary or missed seed region");
+            editor.undo();
+            check(Arrays.equals(editor.png(), original), "Fill visible Undo changed source");
+            editor.redo();
+            check(Arrays.equals(editor.png(), bounded), "Fill visible Redo changed result");
+            reopened.decode(editor.encode());
+            check(Arrays.equals(reopened.png(), bounded), "Fill visible lost on reopen");
+            reopened.toggleLayer(layer);
+            check(Arrays.equals(reopened.png(), original), "Fill visible altered the underlying layers");
+            editor.undo();
+            editor.fillRaster(layer, 4, 10, 1, false);
+            editor.render(pixels);
+            check(pixels.getInt(4 * (64 * 24 + 56)) == 0xff0000ff,
+                "Selected-layer Fill used a boundary from another layer");
+        }
+    }
+
     static void run(Path scratch) throws IOException {
+        fillVisible();
+        smudge(scratch);
         Path dir = Files.createTempDirectory(scratch, "raster-");
         byte[] styled, original, painted;
         try (InkEngine editor = new InkEngine()) {

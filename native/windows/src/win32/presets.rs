@@ -90,21 +90,26 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
             format!("{}  ", i + 1)
         };
         let sub = submenu(menu, &format!("{number}{name}"))?;
+        let (label, amount) = if preset.tool == Tool::Smudge {
+            (format!("Smudge · {} px", preset.diameter), "Strength")
+        } else if preset.tool == Tool::FillVisible {
+            (format!("Fill visible · #{:06X}", preset.rgb), "Opacity")
+        } else {
+            (
+                format!(
+                    "{:?} · #{:06X} · {} px",
+                    preset.tool, preset.rgb, preset.diameter
+                ),
+                "Opacity",
+            )
+        };
+        menu_text(sub, MF_GRAYED, 0, &label)?;
         menu_text(
             sub,
             MF_GRAYED,
             0,
             &format!(
-                "{:?} · #{:06X} · {} px",
-                preset.tool, preset.rgb, preset.diameter
-            ),
-        )?;
-        menu_text(
-            sub,
-            MF_GRAYED,
-            0,
-            &format!(
-                "Opacity {:.0}% · softness {:.0}%{}",
+                "{amount} {:.0}% · softness {:.0}%{}",
                 preset.opacity * 100.,
                 preset.softness * 100.,
                 if preset.alpha_lock {

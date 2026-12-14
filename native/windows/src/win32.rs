@@ -73,6 +73,8 @@ const BLENDS: [(usize, Blend); 5] = [
 ];
 const PLACE: usize = 46;
 const PASTE: usize = 47;
+const SMUDGE: usize = 48;
+const FILL_VISIBLE: usize = 49;
 const ANIMATED_GIF: usize = 108;
 const TIMELINE_PDF: usize = 109;
 const PLAY: usize = 310;
@@ -404,12 +406,14 @@ pub fn run() -> Result<(), String> {
         for (id, label) in [
             (PAINT, "&Paint pixels\tP"),
             (PIXEL_ERASE, "Erase pi&xels\tX"),
-            (FILL, "&Fill area\tF"),
+            (SMUDGE, "S&mudge pixels\tM"),
+            (FILL, "&Fill selected layer\tF"),
+            (FILL_VISIBLE, "Fill using &visible layers\tShift+F"),
             (LOCK_ALPHA, "Lock &alpha\tA"),
             (SOFTEN, "Increase softness by 10%"),
             (HARDEN, "Decrease softness by 10%"),
-            (LIGHTER, "Decrease paint opacity by 10%"),
-            (STRONGER, "Increase paint opacity by 10%"),
+            (LIGHTER, "Decrease paint opacity or smudge strength by 10%"),
+            (STRONGER, "Increase paint opacity or smudge strength by 10%"),
         ] {
             menu_text(tools, MF_STRING, id, label)?;
         }
@@ -855,7 +859,12 @@ unsafe fn refresh(hwnd: HWND) {
         Tool::StrokeEraser => "Stroke Eraser".to_owned(),
         Tool::Paint => format!("Paint #{rgb:06X} · {paint}"),
         Tool::PixelEraser => format!("Pixel Eraser · {paint}"),
+        Tool::Smudge => format!(
+            "Smudge {size} px · strength {opacity:.0}% · softness {:.0}%{lock}",
+            options.softness * 100.
+        ),
         Tool::Fill => format!("Fill #{rgb:06X} · opacity {opacity:.0}%{lock}"),
+        Tool::FillVisible => format!("Fill visible #{rgb:06X} · opacity {opacity:.0}%{lock}"),
     };
     let recovered = if with_session(|s| s.recovered) {
         " (recovered)"
@@ -906,7 +915,9 @@ unsafe fn refresh(hwnd: HWND) {
         (ERASER, mode == Tool::StrokeEraser),
         (PAINT, mode == Tool::Paint),
         (PIXEL_ERASE, mode == Tool::PixelEraser),
+        (SMUDGE, mode == Tool::Smudge),
         (FILL, mode == Tool::Fill),
+        (FILL_VISIBLE, mode == Tool::FillVisible),
         (LOCK_ALPHA, options.alpha_lock),
     ] {
         CheckMenuItem(
@@ -920,7 +931,9 @@ unsafe fn refresh(hwnd: HWND) {
         (LARGER, size < 64.),
         (PAINT, raster),
         (PIXEL_ERASE, raster),
+        (SMUDGE, raster),
         (FILL, raster),
+        (FILL_VISIBLE, raster),
         (SOFTEN, options.softness < 1.),
         (HARDEN, options.softness > 0.),
         (LIGHTER, options.opacity > 0.1),
@@ -1186,7 +1199,10 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     }
     // Opening a modal picker during contact would interrupt capture. The engine
     // snapshots other tool settings at the start of each stroke.
-    if matches!(id, BRUSH | ERASER | PAINT | PIXEL_ERASE | FILL) {
+    if matches!(
+        id,
+        BRUSH | ERASER | PAINT | PIXEL_ERASE | SMUDGE | FILL | FILL_VISIBLE
+    ) {
         hover(hwnd, None);
     }
     if id == COLOR && with_editor(|e| e.in_contact()) {
@@ -1281,11 +1297,13 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             let step = if id == SMALLER { -1. } else { 1. };
             e.brush(rgb, (size + step).clamp(1., 64.))
         })?,
-        BRUSH | ERASER | PAINT | PIXEL_ERASE | FILL => with_editor(|e| {
+        BRUSH | ERASER | PAINT | PIXEL_ERASE | SMUDGE | FILL | FILL_VISIBLE => with_editor(|e| {
             if e.in_contact() {
                 return Ok::<(), String>(());
             }
-            if matches!(id, PAINT | PIXEL_ERASE | FILL) && e.paint_target().is_none() {
+            if matches!(id, PAINT | PIXEL_ERASE | SMUDGE | FILL | FILL_VISIBLE)
+                && e.paint_target().is_none()
+            {
                 return Err("Select a visible raster layer or add one with Ctrl+N.".into());
             }
             e.point = None;
@@ -1294,6 +1312,8 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 ERASER => Tool::StrokeEraser,
                 PAINT => Tool::Paint,
                 PIXEL_ERASE => Tool::PixelEraser,
+                SMUDGE => Tool::Smudge,
+                FILL_VISIBLE => Tool::FillVisible,
                 _ => Tool::Fill,
             };
             Ok(())
@@ -1586,6 +1606,8 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
         (true, VK_N) => Some(NEW_RASTER),
         (false, VK_P) => Some(PAINT),
         (false, VK_X) => Some(PIXEL_ERASE),
+        (false, VK_M) => Some(SMUDGE),
+        (false, VK_F) if shift => Some(FILL_VISIBLE),
         (false, VK_F) => Some(FILL),
         (false, VK_A) => Some(LOCK_ALPHA),
         (false, VK_B) => Some(BRUSH),
@@ -1674,7 +1696,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             if msg != WM_LBUTTONDOWN && !with_editor(|e| e.owns(MOUSE)) {
                 if msg == WM_MOUSEMOVE
                     && with_editor(|e| {
-                        !e.in_contact() && matches!(e.tool, Tool::Paint | Tool::PixelEraser)
+                        !e.in_contact()
+                            && matches!(e.tool, Tool::Paint | Tool::PixelEraser | Tool::Smudge)
                     })
                 {
                     let mut track = TRACKMOUSEEVENT {
@@ -1954,7 +1977,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         e.drawing.brush().1 * page.width as f32 / e.drawing.width() as f32;
                     let rendered = blit(dc, page, &e.drawing, e.drawing.pixels());
                     if let Some((x, y)) = HOVER.with(Cell::get).filter(|&(x, y)| {
-                        matches!(e.tool, Tool::Paint | Tool::PixelEraser)
+                        matches!(e.tool, Tool::Paint | Tool::PixelEraser | Tool::Smudge)
+                            && e.paint_target().is_some()
                             && x >= bounds.left
                             && x < bounds.right
                             && y >= bounds.top
@@ -2029,6 +2053,7 @@ mod tests {
             (VK_V, true, PASTE),
             (VK_P, false, PAINT),
             (VK_X, false, PIXEL_ERASE),
+            (VK_M, false, SMUDGE),
             (VK_F, false, FILL),
             (VK_A, false, LOCK_ALPHA),
             (VK_F2, false, 209),
@@ -2042,6 +2067,10 @@ mod tests {
             );
             assert_eq!(shortcut(WM_KEYDOWN, key, control, false, true), None);
         }
+        assert_eq!(
+            shortcut(WM_KEYDOWN, VK_F, false, true, false),
+            Some(FILL_VISIBLE)
+        );
         assert_eq!(shortcut(WM_KEYDOWN, VK_DELETE, false, true, false), None);
         assert_eq!(shortcut(WM_KEYDOWN, VK_O, true, true, false), Some(PLACE));
         assert_eq!(shortcut(WM_KEYDOWN, VK_V, true, true, false), Some(SVG));

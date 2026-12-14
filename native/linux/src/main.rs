@@ -56,6 +56,7 @@ enum FileAction {
 }
 
 use formats::Format;
+use raster::Tool;
 
 const APP_ID: &str = "app.crossdraw.inkpreview";
 const APP_NAME: &str = "Crossdraw Ink Preview";
@@ -209,7 +210,15 @@ impl Editor {
                 return;
             }
             self.paint.hover.set(None);
-            let rgb = if erase {
+            let tool = self.paint.tool.peek();
+            if !erase && matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge) {
+                let d = self.drawing.borrow();
+                if !self.layers.index(&d).is_some_and(|i| d.is_raster(i)) {
+                    self.notice("Select a visible paint layer or press B for the brush");
+                    return;
+                }
+            }
+            let rgb = if erase || tool == Tool::Smudge {
                 self.drawing.borrow().brush().0
             } else if let Some(rgb) = parse_color(&self.color.peek()) {
                 rgb
@@ -244,20 +253,30 @@ impl Editor {
         let x = ((p.x - rect.x) * d.width() as f32 / rect.w).clamp(0., (d.width() - 1) as f32);
         let y = ((p.y - rect.y) * d.height() as f32 / rect.h).clamp(0., (d.height() - 1) as f32);
         if start {
-            if self.paint.enabled.peek()
+            let tool = self.paint.tool.peek();
+            if tool != Tool::Vector
                 && let Some(i) = self.layers.index(&d)
                 && d.is_raster(i)
             {
                 let opts = self.paint.options(erase);
-                if self.paint.fill.peek() && !erase {
+                if matches!(tool, Tool::Fill | Tool::FillVisible) && !erase {
                     self.owner.set(None);
                     drop(d);
                     self.transform(|drawing, index| {
-                        drawing.fill_raster(index, x as u32, y as u32, opts)
+                        if tool == Tool::FillVisible {
+                            drawing.fill_visible(index, x as u32, y as u32, opts)
+                        } else {
+                            drawing.fill_raster(index, x as u32, y as u32, opts)
+                        }
                     });
                     return;
                 }
-                if let Err(error) = d.begin_raster(i, x, y, pressure, opts) {
+                let result = if tool == Tool::Smudge && !erase {
+                    d.begin_smudge(i, x, y, pressure, opts)
+                } else {
+                    d.begin_raster(i, x, y, pressure, opts)
+                };
+                if let Err(error) = result {
                     self.owner.set(None);
                     self.message.set(error);
                     return;
@@ -462,8 +481,7 @@ impl Editor {
                     self.color.set(format!("#{rgb:06x}"));
                     self.diameter.set(f64::from(diameter));
                     self.tools.set(None);
-                    self.paint.fill.set(false);
-                    self.paint.enabled.set(true);
+                    self.paint.tool.set(Tool::Brush);
                     self.drawing.replace(drawing);
                     self.layers.sync(&self.drawing.borrow(), None);
                     self.requested.set(None);
@@ -691,16 +709,16 @@ impl Widget for Shortcuts {
         if !m.ctrl {
             match e.key {
                 Key::Char('l' | 'L') if !e.repeat => self.editor.toggle_layers(),
-                Key::Char('p' | 'P' | 'g' | 'G' | 'v' | 'V') if !e.repeat => {
-                    self.editor.set_paint_tool(
-                        matches!(e.key, Key::Char('p' | 'P' | 'g' | 'G')),
-                        matches!(e.key, Key::Char('g' | 'G')),
-                    );
-                }
+                Key::Char('p' | 'P') if !e.repeat => self.editor.set_paint_tool(Tool::Brush),
+                Key::Char('g' | 'G') if !e.repeat => self.editor.set_paint_tool(Tool::Fill),
+                Key::Char('m' | 'M') if !e.repeat => self.editor.set_paint_tool(Tool::Smudge),
+                Key::Char('v' | 'V') if !e.repeat => self.editor.set_paint_tool(Tool::Vector),
                 Key::Char('e' | 'E') => self.editor.eraser.set(true),
-                Key::Char('b' | 'B') => {
+                Key::Char('b' | 'B') if self.editor.owner.get().is_none() => {
                     self.editor.eraser.set(false);
-                    self.editor.paint.fill.set(false);
+                    if self.editor.paint.tool.peek() != Tool::Vector {
+                        self.editor.paint.tool.set(Tool::Brush);
+                    }
                 }
                 Key::Char('[' | ']') => {
                     let step = if e.key == Key::Char('[') { -1. } else { 1. };

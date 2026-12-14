@@ -65,6 +65,11 @@ final class SettingsProbe {
         check(reopened.size() == 1 && reopened.keys().equals("zZy")
             && reopened.preset(0).name.equals("Fill") && reopened.preset(0).tool == InkEngine.Tool.FILL,
             "Edit, delete or reset failed");
+        reopened.put(-1, new ToolSettings.Preset("Mezclar", InkEngine.Tool.SMUDGE, 0x005c3a, 33, 30, 78, true));
+        ToolSettings.Preset smudge = new ToolSettings(dir).preset(1);
+        check(smudge.tool == InkEngine.Tool.SMUDGE && smudge.diameter == 33
+            && smudge.softness == 30 && smudge.opacity == 78 && smudge.alphaLock,
+            "Smudge preset lost strength, size or alpha lock");
         byte[] corrupt = Files.readAllBytes(file);
         corrupt[corrupt.length - 1] ^= 1;
         Files.write(file, corrupt);

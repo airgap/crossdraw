@@ -9,9 +9,17 @@ use gravitas_ui::{
 };
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Tool {
+    Vector,
+    Brush,
+    Fill,
+    FillVisible,
+    Smudge,
+}
+
 pub(super) struct Paint {
-    pub enabled: Signal<bool>,
-    pub fill: Signal<bool>,
+    pub tool: Signal<Tool>,
     pub hover: Signal<Option<Point>>,
     pub(super) softness: Signal<f64>,
     pub(super) opacity: Signal<f64>,
@@ -21,8 +29,7 @@ pub(super) struct Paint {
 impl Paint {
     pub fn new() -> Self {
         Self {
-            enabled: signal(true),
-            fill: signal(false),
+            tool: signal(Tool::Brush),
             hover: signal(None),
             softness: signal(0.),
             opacity: signal(100.),
@@ -41,17 +48,16 @@ impl Paint {
 }
 
 impl Editor {
-    pub(super) fn set_paint_tool(&self, paint: bool, fill: bool) {
+    pub(super) fn set_paint_tool(&self, tool: Tool) {
         if self.owner.get().is_some() || self.busy.peek() {
             return;
         }
-        if paint && !self.layers.select_paint(&self.drawing.borrow()) {
+        if tool != Tool::Vector && !self.layers.select_paint(&self.drawing.borrow()) {
             self.message
                 .set("Show a paint layer or create one with + Paint".into());
             return;
         }
-        self.paint.enabled.set(paint);
-        self.paint.fill.set(fill);
+        self.paint.tool.set(tool);
         self.eraser.set(false);
         self.tools.set(None);
         self.focus_paper.set(true);
@@ -68,8 +74,7 @@ impl Editor {
     pub(super) fn finish_paint_layer(&self, result: Result<usize, String>) {
         match result {
             Ok(_) => {
-                self.paint.enabled.set(true);
-                self.paint.fill.set(false);
+                self.paint.tool.set(Tool::Brush);
                 self.eraser.set(false);
                 self.tools.set(None);
                 self.checkpoint(None);
@@ -123,38 +128,68 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
         if !d.is_raster(i) || editor.tools.get().is_some() {
             return vec![];
         }
-        let mode = editor.paint.enabled.clone();
-        let enabled = mode.clone();
-        let action = editor.clone();
-        let switch = button(Prop::compute(move || {
-            if mode.get() {
-                "Use vector ink"
-            } else {
-                "Use paint layer"
-            }
-            .to_owned()
-        }))
-        .on_click(move || {
-            action.set_paint_tool(!action.paint.enabled.peek(), false);
-        });
-        if !enabled.get() {
-            return vec![row((label("Vector ink"), switch)).style(toolbar_style)];
+        let current = editor.paint.tool.get();
+        if current == Tool::Vector {
+            let paint = editor.clone();
+            return vec![
+                row((
+                    label("Vector ink"),
+                    button("Use paint layer").on_click(move || paint.set_paint_tool(Tool::Brush)),
+                ))
+                .style(toolbar_style),
+            ];
         }
+        let select = |name, tool| {
+            let action = editor.clone();
+            let erase = editor.eraser.clone();
+            let busy = editor.busy.clone();
+            button(name)
+                .disabled(Prop::compute(move || {
+                    busy.get() || (current == tool && !erase.get())
+                }))
+                .on_click(move || action.set_paint_tool(tool))
+        };
+        let smudge = current == Tool::Smudge && !editor.eraser.get();
         vec![
             row((
-                label("Paint"),
-                switch,
-                label("Fill"),
-                toggle("Flood fill", editor.paint.fill.clone()),
-                label("Softness"),
-                percent("Brush softness", &editor.paint.softness),
-                label("Opacity"),
-                percent("Paint opacity", &editor.paint.opacity),
-                label("Lock alpha"),
-                toggle("Protect painted alpha", editor.paint.alpha_lock.clone()),
+                select("Vector ink", Tool::Vector).into_element().tooltip("Draw new vector strokes (V)"),
+                select("Brush", Tool::Brush)
+                    .into_element()
+                    .tooltip("Paint in the selected ink color (B)"),
+                select("Flood fill", Tool::Fill)
+                    .into_element()
+                    .tooltip("Fill a connected region (G)"),
+                select("Fill visible", Tool::FillVisible)
+                    .into_element()
+                    .tooltip("Use boundaries from all visible layers and fill only the selected paint layer"),
+                select("Smudge", Tool::Smudge)
+                    .into_element()
+                    .tooltip("Drag existing paint along the stroke (M)"),
+                row((
+                    label("Softness"),
+                    percent("Brush softness", &editor.paint.softness),
+                )),
+                row((
+                    label(if smudge { "Strength" } else { "Opacity" }),
+                    percent(
+                        if smudge {
+                            "Smudge strength"
+                        } else {
+                            "Paint opacity"
+                        },
+                        &editor.paint.opacity,
+                    ),
+                )),
+                row((
+                    label("Lock alpha"),
+                    toggle("Protect painted alpha", editor.paint.alpha_lock.clone()),
+                )),
             ))
             .style(toolbar_style)
-            .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap),
+            .style(|s| {
+                s.flex_wrap = taffy::FlexWrap::Wrap;
+                s.gap = taffy::Size::length(5.);
+            }),
         ]
     })
 }

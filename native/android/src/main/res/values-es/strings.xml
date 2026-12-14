@@ -199,4 +199,10 @@
     <string name="frame_duration">Duración del cuadro en vista previa (ms)</string>
     <string name="format_pages">PDF · Una página por cuadro</string>
     <string name="export_pages">Cuadros.pdf</string>
+    <string name="smudge">Difuminar</string>
+    <string name="smudge_selected">Difuminar en la capa de píxeles seleccionada</string>
+    <string name="smudge_strength">Intensidad %1$d%%</string>
+    <string name="fill_visible">Rellenar visible</string>
+    <string name="fill_visible_selected">Rellenar la capa seleccionada con los límites de las capas visibles</string>
+    <string name="smudge_power">Intensidad del difuminado</string>
 </resources>

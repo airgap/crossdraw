@@ -337,6 +337,22 @@ impl Ink {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn begin_smudge(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+    ) -> Result<(), String> {
+        let options = paint_options(&JsValue::FALSE, softness, opacity, alpha_lock)?;
+        self.0
+            .begin_smudge(layer_index(index)?, x, y, pressure, options)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn fill_raster(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
@@ -351,6 +367,22 @@ impl Ink {
         let (x, y) = (pixel_coordinate(x)?, pixel_coordinate(y)?);
         let options = paint_options(erase, softness, opacity, alpha_lock)?;
         self.0.fill_raster(index, x, y, options)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_visible(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] erase: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let (x, y) = (pixel_coordinate(x)?, pixel_coordinate(y)?);
+        let options = paint_options(erase, softness, opacity, alpha_lock)?;
+        self.0.fill_visible(index, x, y, options)
     }
     pub fn svg(&self) -> Result<Vec<u8>, String> {
         self.0.svg()

@@ -49,8 +49,10 @@ impl Preset {
     }
 
     pub fn available(&self, editor: &Editor) -> bool {
-        !matches!(self.tool, Tool::Paint | Tool::PixelEraser | Tool::Fill)
-            || editor.paint_target().is_some()
+        !matches!(
+            self.tool,
+            Tool::Paint | Tool::PixelEraser | Tool::Smudge | Tool::Fill | Tool::FillVisible
+        ) || editor.paint_target().is_some()
     }
 
     pub fn apply(&self, editor: &mut Editor) -> Result<(), String> {
@@ -64,7 +66,13 @@ impl Preset {
                     .into(),
             );
         }
-        editor.brush(self.rgb, self.diameter)?;
+        // Smudge picks up the layer's pixels. Keep the artist's current ink color.
+        let rgb = if self.tool == Tool::Smudge {
+            editor.drawing.brush().0
+        } else {
+            self.rgb
+        };
+        editor.brush(rgb, self.diameter)?;
         editor.point = None;
         editor.tool = self.tool;
         editor.options.opacity = self.opacity;
