@@ -3,10 +3,10 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p engine/target
 python3 verify-inputs.py > engine/target/dependencies.json
-for crate in engine gpu linux windows android wasm; do
+for crate in engine color text gpu linux windows android wasm; do
     cargo fmt --manifest-path "$crate/Cargo.toml" --check
 done
-for crate in engine gpu windows android; do
+for crate in engine color text gpu windows android; do
     (
         cd "$crate"
         cargo clippy --frozen --all-targets -- -D warnings

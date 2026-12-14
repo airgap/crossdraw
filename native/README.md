@@ -8,11 +8,19 @@ Choose a six-digit RGB color and a diameter from 1 to 64 pixels. Settings apply 
 
 Open Layers to inspect strokes from top to bottom. Every vector stroke gets its own layer above the others. Selection targets visibility, reordering and deletion. A hidden layer stays editable in the project and the eraser leaves it alone. PNG and SVG omit hidden strokes. A project save preserves layer IDs, order, names, visibility, geometry and style. Reopening reconstructs Undo from the saved strokes, including hidden ones. Older previews may refuse a colored file. Keep the newer build and an independent project copy. Antialiased edges can look darker than in the first preview.
 
-Both previous draft formats open here. The first version had only visible strokes. The second also restores hidden strokes. Save a project copy before switching to an older build. Earlier previews cannot recover the new draft format or edit projects with hidden ink.
+This build writes CROWDR04 drafts. It reads the three previous formats, including paint layers from CROWDR03. Save a project copy before switching to an older build. Earlier previews cannot recover the new draft format or edit projects with hidden ink.
 
 The private draft records completed edits, including erased strokes, the current brush and both history stacks. On restart the newest valid checkpoint opens as unsaved work. The app can recover the prior checkpoint if the newest is damaged. Work in progress or edits since the last successful checkpoint can be lost. Each recovery directory supports one writer. Keep any unreadable drafts for inspection. An explicit discard or verified project save can retire the draft. Image export does not clear it.
 
 Add a paint layer for pressure brushes, soft edges, pixel erasing and connected fill. Paint under ink by moving the paint layer lower in the stack. Layer opacity and Normal, Multiply, Screen, Darken and Lighten apply to the entire layer. Transforming a paint layer resamples it and clips pixels outside the page. Undo restores the previous pixels. Vector layers retain editable pressure points.
+
+Insert a static 8-bit PNG to place a paint layer at the upper left. The editor rejects clipping and embedded profiles or orientation metadata. Android uses its document picker. On Linux use Ctrl+C for the composite and Ctrl+V to paste PNG. On Windows paste PNG with Ctrl+V or place a file with Ctrl+Shift+O.
+
+Stack up to four adjustments per layer. Invert, Desaturate, Threshold, Posterize and Brightness/Contrast leave the source intact in the project. Clear the stack to see the original. Undo and Redo restore the stack. Image copies include the adjusted colors.
+
+Try the [animation fixture](fixtures/animation.crow). The first frame holds for 120 ms and the second for 230 ms. Prepare all layers, capture a frame, change layer visibility or opacity, then capture again. Frames share the artwork, stacking order and effects. New layers appear in earlier frames according to their current settings. Removing a layer removes its artwork from every frame. Web timelines with independent cels are unsupported in this build.
+
+Capture accepts 20 to 600,000 ms. GIF export rounds to 10 ms and uses white paper. The timeline allows 512 frames and 8,192 overrides. Each capture uses two overrides per layer. Undo retains at most 2 MiB of timeline data. GIF export caps the total area at 268,435,456 pixels.
 
 Use transparent PNG, lossless WebP or TIFF to keep alpha. Standard PNG, JPEG and single-frame GIF include white paper. SVG and PDF retain vector outlines and embed raster layers. A layered PSD copy converts each ink stroke to a separate pixel layer. Save the editable .crow first. The reader supports a subset of 8-bit RGB files, including raw, RLE and ZIP channels. It refuses groups, masks, unsupported profiles, effects and extra channels.
 
@@ -29,6 +37,22 @@ All hosts link the `crossdraw-engine` path dependency. The API uses single-owner
 Pass page coordinates and normalized pressure in chronological order. Begin once with `begin`, `begin_raster` or `begin_erase`, append coalesced samples with `push`, then call `end` on release or `cancel` on lost contact. Send hover and zero-pressure releases to the host UI only. A successful `end` can leave the revision unchanged on a miss. Compare `revision` only within one drawing. Undo and Redo advance that counter. Save after ending contact and validate new data before replacing the current drawing.
 
 The [GPU compositor](gpu/README.md) runs independently of the host windows. The hosts still display the CPU preview. The Linux test script requires a Vulkan adapter for the readback tests. A software Vulkan adapter can run these checks.
+
+## Text and color tools
+
+The standalone text library shapes supplied fonts and edits grapheme selections. The example prints glyph positions. Pass font files in fallback order. Add --vertical to set vertical text. The drawing windows cannot insert text layers yet.
+
+```sh
+cargo run --manifest-path native/text/Cargo.toml --locked --example shape -- 'Hello' /path/to/font.ttf
+```
+
+The standalone color tool reads 8-bit PNG and TIFF with embedded profiles. Use an RGB monitor profile for display and a bidirectional CMYK printer profile for proofing. The output must be a new file. Sample the converted copy to inspect its channel values. The editor windows still assume sRGB. A soft proof cannot verify paper or ink behavior.
+
+```sh
+cargo run --manifest-path native/color/Cargo.toml --locked -- convert source.png display-p3 copy.png
+cargo run --manifest-path native/color/Cargo.toml --locked -- proof source.png printer.icc srgb proof.png
+cargo run --manifest-path native/color/Cargo.toml --locked -- sample proof.png 0 0
+```
 
 ## Import project copies
 

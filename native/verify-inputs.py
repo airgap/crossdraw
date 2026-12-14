@@ -12,6 +12,8 @@ import tomllib
 native = Path(__file__).resolve().parent
 gravity = Path(os.environ["GRAVITAS_ROOT"]).resolve()
 targets = {
+    "color": ("x86_64-unknown-linux-gnu",),
+    "text": ("x86_64-unknown-linux-gnu",),
     "engine": ("x86_64-unknown-linux-gnu",),
     "gpu": ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-linux-android", "x86_64-linux-android"),
     "wasm": ("wasm32-unknown-unknown",),
@@ -73,10 +75,9 @@ for host, triples in targets.items():
     packages = tomllib.loads(lock.decode())["package"]
     locked = {(p["name"], p["version"]): p for p in packages}
     cargo = "./linux-cargo" if host == "linux" else "cargo"
-    pins = {
-        f"crossdraw-{host}": root,
-        "crossdraw-engine": native / "engine",
-    }
+    pins = {f"crossdraw-{host}": root}
+    if host in ("gpu", "linux", "windows", "android", "wasm"):
+        pins["crossdraw-engine"] = native / "engine"
     if host == "linux":
         pins["gravitas-ui"] = gravity / "shell/ui"
         pins["gravitas-xdg"] = gravity / "shell/xdg"
@@ -116,8 +117,11 @@ for host, triples in targets.items():
             inventory.append(item)
         if missing:
             raise SystemExit(f"Missing local inputs for {host}/{target}: {sorted(missing)}")
-        if not any(p["name"] == "crossdraw-engine" and p["version"] == "0.1.0" for p in inventory):
-            raise SystemExit(f"Expected crossdraw-engine 0.1.0 for {host} on {target}")
+        for crate in pins:
+            if crate.startswith("crossdraw-") and not any(
+                p["name"] == crate and p["version"] == "0.1.0" for p in inventory
+            ):
+                raise SystemExit(f"Expected {crate} 0.1.0 for {host} on {target}")
         reports[f"{host}/{target}"] = {"lock": sha256(lock).hexdigest(), "packages": inventory}
 
 print(json.dumps({"gravitas_inputs": digest.hexdigest(), "targets": reports}, indent=2))
