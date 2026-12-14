@@ -373,7 +373,10 @@ final class InkView extends View {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             if (pendingFill && paper.contains(event.getX(index), event.getY(index))) {
                 try {
-                    if (engine.tool == InkEngine.Tool.FILL_VISIBLE) {
+                    if (engine.fillTolerance != 0) {
+                        engine.fillWithin(engine.paintLayer, seedX, seedY, engine.fillTolerance,
+                            engine.tool == InkEngine.Tool.FILL_VISIBLE, engine.paintOpacity, engine.alphaLock);
+                    } else if (engine.tool == InkEngine.Tool.FILL_VISIBLE) {
                         engine.fillVisible(engine.paintLayer, seedX, seedY, engine.paintOpacity, engine.alphaLock);
                     } else {
                         engine.fillRaster(engine.paintLayer, seedX, seedY, engine.paintOpacity, engine.alphaLock);

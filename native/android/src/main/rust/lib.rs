@@ -608,6 +608,34 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_fillVisible(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_fillWithin(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jint,
+    y: jint,
+    tolerance: jint,
+    visible: jboolean,
+    opacity: jfloat,
+    alpha_lock: jboolean,
+) {
+    with_drawing(&env, owner, |d| {
+        let tolerance = u8::try_from(tolerance)?;
+        let options = PaintOptions {
+            opacity,
+            alpha_lock: alpha_lock != 0,
+            ..PaintOptions::default()
+        };
+        if visible != 0 {
+            d.fill_visible_within(index as usize, x as u32, y as u32, tolerance, options)?;
+        } else {
+            d.fill_raster_within(index as usize, x as u32, y as u32, tolerance, options)?;
+        }
+        Ok(())
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_exportImage(
     env: JNIEnv,
     owner: JObject,
@@ -620,6 +648,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_exportImage(
             "jpg" => d.jpeg()?,
             "gif" => d.gif()?,
             "animation" => d.animated_gif()?,
+            "apng" => d.animated_png()?,
             "webp" => d.webp()?,
             "tiff" => d.tiff()?,
             "psd" => d.encode_psd()?,
@@ -684,6 +713,17 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_addAdjustment(
                 exposure: value.into(),
                 offset: 0.,
                 gamma: 1.,
+            },
+            7 => Adjustment::ShadowHighlight {
+                shadows: value.into(),
+                highlights: contrast.into(),
+            },
+            8 => Adjustment::PhotoFilter {
+                color: u32::try_from(value).map_err(|_| {
+                    "Choose a photo filter color from #000000 to #ffffff and density from 0 to 100"
+                })?,
+                density: contrast.into(),
+                preserve_luminosity: true,
             },
             _ => return Err("Unsupported adjustment".into()),
         };
@@ -1082,6 +1122,14 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_checkAnimatedGif(
     owner: JObject,
 ) {
     with_drawing(&env, owner, |d| Ok(d.check_animated_gif()?));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_checkAnimatedPng(
+    env: JNIEnv,
+    owner: JObject,
+) {
+    with_drawing(&env, owner, |d| Ok(d.check_animated_png()?));
 }
 
 fn text_layers(env: &JNIEnv, source: jbyteArray) -> Result<jobjectArray> {

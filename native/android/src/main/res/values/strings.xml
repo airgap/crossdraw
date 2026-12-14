@@ -119,6 +119,8 @@
     <string name="vibrance_50" formatted="false">Vibrance +50%</string>
     <string name="exposure_up">Exposure +1 EV</string>
     <string name="exposure_down">Exposure −1 EV</string>
+    <string name="shadows_highlights" formatted="false">Shadows +35%, Highlights +20%</string>
+    <string name="warming_filter" formatted="false">Warming photo filter 25%</string>
     <string name="brightness">Brightness</string>
     <string name="contrast">Contrast</string>
     <string name="clear_all">Clear all</string>
@@ -216,6 +218,8 @@
     <string name="smudge_selected">Smudge selected raster</string>
     <string name="smudge_strength">Strength %1$d%%</string>
     <string name="fill_visible">Fill visible</string>
+    <string name="fill_tolerance">Fill tolerance · this session</string>
+    <string name="fill_exact">0 · Exact match</string>
     <string name="fill_visible_selected">Fill selected raster using boundaries from visible layers</string>
     <string name="smudge_power">Smudge strength</string>
     <string name="edit_lettering">Edit lettering in a copy…</string>
@@ -233,4 +237,7 @@
     <string name="mask_enabled">Enable vector mask</string>
     <string name="mask_none">No editable vector masks. Choose an uncompressed v3 .crow file with an unlocked vector mask on a static artboard.</string>
     <string name="mask_layer">%1$d. %2$s · %3$s (%4$s)</string>
+    <string name="format_apng">APNG · Animation</string>
+    <string name="export_apng">Animation.apng</string>
+    <string name="preparing_apng">Preparing animation…</string>
 </resources>

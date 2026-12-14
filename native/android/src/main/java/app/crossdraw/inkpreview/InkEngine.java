@@ -54,6 +54,7 @@ final class InkEngine implements AutoCloseable {
     float smudgeStrength = 1;
     float smudgeSoftness;
     boolean smudgeAlphaLock;
+    int fillTolerance;
     boolean eraser;
     boolean modified;
     boolean loadFailed;
@@ -115,6 +116,7 @@ final class InkEngine implements AutoCloseable {
     native void moveFrame(int from, int to) throws IOException;
     native void deleteFrame(int index) throws IOException;
     native void checkAnimatedGif() throws IOException;
+    native void checkAnimatedPng() throws IOException;
     native void clearFrames() throws IOException;
     native void framePixels(int index, ByteBuffer rgba) throws IOException;
     native int newRaster() throws IOException;
@@ -127,6 +129,8 @@ final class InkEngine implements AutoCloseable {
                             float strength, boolean alphaLock) throws IOException;
     native void fillRaster(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;
     native void fillVisible(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;
+    native void fillWithin(int index, int x, int y, int tolerance, boolean visible, float opacity,
+                           boolean alphaLock) throws IOException;
     native String layerId(int index);
     native int layerIndex(String id);
     native String layerName(int index);

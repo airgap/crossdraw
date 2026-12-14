@@ -257,7 +257,8 @@ final class LayerPanel {
         String[] names = { activity.getString(R.string.invert), activity.getString(R.string.desaturate),
             activity.getString(R.string.threshold), activity.getString(R.string.posterize),
             activity.getString(R.string.brightness_contrast), activity.getString(R.string.vibrance_50),
-            activity.getString(R.string.exposure_up), activity.getString(R.string.exposure_down) };
+            activity.getString(R.string.exposure_up), activity.getString(R.string.exposure_down),
+            activity.getString(R.string.shadows_highlights), activity.getString(R.string.warming_filter) };
         AlertDialog.Builder dialog = new AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.adjustment_count, count))
             .setNegativeButton(R.string.cancel, null)
@@ -272,6 +273,14 @@ final class LayerPanel {
                 }
                 if (kind == 6 || kind == 7) {
                     applyEffect(layer, 6, kind == 6 ? 1 : -1, 0);
+                    return;
+                }
+                if (kind == 8) {
+                    applyEffect(layer, 7, 35, 20);
+                    return;
+                }
+                if (kind == 9) {
+                    applyEffect(layer, 8, 0xf49532, 25);
                     return;
                 }
                 LinearLayout form = new LinearLayout(activity);

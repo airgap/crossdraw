@@ -136,9 +136,12 @@ final class CelProbe {
             check(restored.frameCount() == 0, "Recovered Redo failed");
             restored.undo();
             gif = restored.exportImage("animation");
+            restored.checkAnimatedPng();
+            byte[] apng = restored.exportImage("apng");
             copy.decode(restored.encode());
             check(copy.currentFrame() == 2 && copy.frameCount() == 3
-                && Arrays.equals(gif, copy.exportImage("animation")), "Reopen changed frame selection or export");
+                && Arrays.equals(gif, copy.exportImage("animation"))
+                && Arrays.equals(apng, copy.exportImage("apng")), "Reopen changed frame selection or export");
             check(copy.copyFrame(1) == 2 && copy.currentFrame() == 2
                 && Arrays.equals(copy.png(), second), "Copy used active page instead of selected frame");
             copy.deleteLayer(1);
@@ -161,6 +164,18 @@ final class CelProbe {
                 throw new AssertionError("Missing timeline passed GIF preflight");
             } catch (IOException expected) {
                 check(editor.frameCount() == 0, "Preflight changed empty drawing");
+            }
+            try {
+                editor.checkAnimatedPng();
+                throw new AssertionError("Missing timeline passed APNG preflight");
+            } catch (IOException expected) {
+                check(editor.frameCount() == 0, "APNG preflight changed empty drawing");
+            }
+            try {
+                editor.exportImage("apng");
+                throw new AssertionError("APNG exported without frames");
+            } catch (IOException expected) {
+                check(editor.frameCount() == 0, "Rejected APNG changed the timeline");
             }
             editor.newRaster();
             editor.captureFrame(120);

@@ -108,7 +108,89 @@ final class RasterProbe {
         }
     }
 
+    private static final int[] DELTAS = {0, 24, 25, 64, 65, 64, 24, 0};
+
+    static byte[] stripes() {
+        // The matching stripes past 65 must stay separated, even if each neighbor is close in color.
+        byte[] stripes = flatPsd();
+        for (int i = 0; i < 64 * 48; i++) stripes[40 + i] += DELTAS[i % 64 / 8];
+        return stripes;
+    }
+
+    static void checkTolerance(InkEngine editor, int tolerance) {
+        ByteBuffer pixels = ByteBuffer.allocateDirect(64 * 48 * 4);
+        editor.render(pixels);
+        int edge = tolerance == 0 ? 8 : tolerance == 24 ? 16 : 32;
+        for (int i = 0; i < 64 * 48; i++) {
+            int x = i % 64;
+            int expected = x < edge ? 0xff0000ff : 0x25c45aff + (DELTAS[x / 8] << 24);
+            check(pixels.getInt(i * 4) == expected, "Wrong fill boundary at " + x);
+        }
+    }
+
+    private static void tolerance() throws IOException {
+        byte[] stripes = stripes();
+        for (boolean visible : new boolean[]{false, true}) {
+            try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
+                editor.decode(stripes);
+                int layer = visible ? editor.newRaster() : 0;
+                editor.setBrush(0xff0000, 8);
+                byte[] original = editor.png();
+                for (int tolerance : new int[]{0, 24, 64}) {
+                    if (tolerance > 0) editor.fillWithin(layer, 2, 3, tolerance, visible, 1, false);
+                    else if (visible) editor.fillVisible(layer, 2, 3, 1, false);
+                    else editor.fillRaster(layer, 2, 3, 1, false);
+                    checkTolerance(editor, tolerance);
+                    byte[] filled = editor.png();
+                    editor.undo();
+                    check(Arrays.equals(original, editor.png()), "Tolerance Undo lost source");
+                    editor.redo();
+                    check(Arrays.equals(filled, editor.png()), "Tolerance Redo drift");
+                    reopened.decode(editor.encode());
+                    check(Arrays.equals(filled, reopened.png()), "Tolerance fill lost on reopen");
+                    if (visible) {
+                        reopened.toggleLayer(layer);
+                        check(Arrays.equals(original, reopened.png()), "Visible fill changed underlying stripes");
+                    }
+                    editor.undo();
+                }
+                if (visible) {
+                    editor.fillWithin(layer, 2, 3, 24, true, 1, true);
+                    check(Arrays.equals(original, editor.png()), "Visible tolerance ignored alpha lock");
+                }
+                for (int invalid : new int[]{-1, 256}) {
+                    try {
+                        editor.fillWithin(layer, 2, 3, invalid, visible, 1, false);
+                        throw new AssertionError("Invalid tolerance accepted");
+                    } catch (IOException rejected) {
+                        check(Arrays.equals(original, editor.png()), "Rejected fill changed source");
+                    }
+                }
+            }
+        }
+        // Exact visible fill samples the paper. Tolerant fill must distinguish white paint from empty space.
+        try (InkEngine editor = new InkEngine()) {
+            editor.decode(flatPsd());
+            editor.toggleLayer(0);
+            int layer = editor.newRaster();
+            editor.setBrush(0xffffff, 10);
+            editor.beginRaster(layer, 32, 24, 1, false, 0, 1, false);
+            check(editor.end(), "Missing white paint");
+            editor.setBrush(0xff0000, 8);
+            ByteBuffer rgba = ByteBuffer.allocateDirect(64 * 48 * 4);
+            int center = (24 * 64 + 32) * 4;
+            editor.fillWithin(layer, 0, 0, 24, true, 1, false);
+            editor.render(rgba);
+            check(rgba.getInt(0) == 0xff0000ff && rgba.getInt(center) == 0xffffffff, "Tolerant fill covered white ink");
+            editor.undo();
+            editor.fillVisible(layer, 0, 0, 1, false);
+            editor.render(rgba);
+            check(rgba.getInt(center) == 0xff0000ff, "Legacy visible fill changed");
+        }
+    }
+
     static void run(Path scratch) throws IOException {
+        tolerance();
         fillVisible();
         smudge(scratch);
         Path dir = Files.createTempDirectory(scratch, "raster-");

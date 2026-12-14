@@ -227,6 +227,44 @@ final class ProviderProbe extends ContentProvider {
         }
     }
 
+    private static void checkApng(byte[] data) {
+        byte[] signature = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+        if (data.length < 8 || !Arrays.equals(Arrays.copyOf(data, 8), signature)) {
+            throw new AssertionError("APNG signature");
+        }
+        ByteBuffer chunks = ByteBuffer.wrap(data, 8, data.length - 8);
+        int animations = 0, controls = 0, frames = -1;
+        boolean image = false, end = false;
+        while (!end && chunks.remaining() >= 12) {
+            int length = chunks.getInt(), type = chunks.getInt();
+            if (length < 0 || length > chunks.remaining() - 4) throw new AssertionError("APNG chunk length");
+            if (type == 0x6163544c) {
+                animations++;
+                if (image || length != 8) throw new AssertionError("APNG acTL placement");
+                frames = chunks.getInt(chunks.position());
+            } else if (type == 0x6663544c) {
+                int start = chunks.position();
+                if (length != 26 || Short.toUnsignedInt(chunks.getShort(start + 20)) != (controls == 0 ? 120 : 240)
+                    || Short.toUnsignedInt(chunks.getShort(start + 22)) != 1000) {
+                    throw new AssertionError("APNG frame delay");
+                }
+                controls++;
+            } else if (type == 0x49444154) {
+                if (controls != 1) throw new AssertionError("APNG default image is not its first frame");
+                image = true;
+            }
+            end = type == 0x49454e44;
+            chunks.position(chunks.position() + length + 4);
+        }
+        if (!end || chunks.hasRemaining() || !image || animations != 1 || controls != 2 || frames != 2) {
+            throw new AssertionError("APNG chunks acTL " + animations + " fcTL " + controls + " frames " + frames);
+        }
+        Bitmap still = BitmapFactory.decodeByteArray(data, 0, data.length);
+        if (still == null || still.getWidth() != 64 || still.getHeight() != 48 || still.getPixel(10, 10) != 0xffc54437) {
+            throw new AssertionError("APNG default image");
+        }
+    }
+
     private static void checkPages(File target) throws IOException {
         try (PdfRenderer pdf = new PdfRenderer(ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY))) {
             if (pdf.getPageCount() != 2) throw new AssertionError("Timeline PDF page count");
@@ -268,8 +306,10 @@ final class ProviderProbe extends ContentProvider {
             editor.beginRaster(layer, 10, 10, 1, false, 0, 1, false);
             if (!editor.end()) throw new AssertionError("Paint not committed");
             String[] types = {"image/png", "image/svg+xml", "image/png", "image/vnd.adobe.photoshop",
-                "application/pdf", "image/jpeg", "image/webp", "image/tiff", "image/gif", "image/gif", "application/pdf"};
-            String[] endings = {".png", ".svg", ".png", ".psd", ".pdf", ".jpg", ".webp", ".tiff", ".gif", ".gif", ".pdf"};
+                "application/pdf", "image/jpeg", "image/webp", "image/tiff", "image/gif", "image/gif", "application/pdf",
+                "image/apng"};
+            String[] endings = {".png", ".svg", ".png", ".psd", ".pdf", ".jpg", ".webp", ".tiff", ".gif", ".gif", ".pdf",
+                ".apng"};
             for (MainActivity.Output format : MainActivity.Output.values()) {
                 if (format == MainActivity.Output.ANIMATION) {
                     editor.captureFrame(120);
@@ -295,6 +335,13 @@ final class ProviderProbe extends ContentProvider {
                         throw new AssertionError("Wrong timeline PDF name");
                     }
                     checkPages(target);
+                }
+                if (format == MainActivity.Output.APNG) {
+                    if (!context.getString(R.string.export_apng).equals(intent.getStringExtra(Intent.EXTRA_TITLE))) {
+                        throw new AssertionError("Wrong APNG name");
+                    }
+                    if (editor.frameCount() != 2) throw new AssertionError("APNG export changed the timeline");
+                    checkApng(saved);
                 }
                 if (format == MainActivity.Output.PSD) {
                     copy.decode(saved);

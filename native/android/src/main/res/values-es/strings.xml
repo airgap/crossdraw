@@ -119,6 +119,8 @@
     <string name="vibrance_50" formatted="false">Intensidad +50 %</string>
     <string name="exposure_up">Exposición +1 EV</string>
     <string name="exposure_down">Exposición −1 EV</string>
+    <string name="shadows_highlights" formatted="false">Sombras +35 %, iluminaciones +20 %</string>
+    <string name="warming_filter" formatted="false">Filtro fotográfico cálido 25 %</string>
     <string name="brightness">Brillo</string>
     <string name="contrast">Contraste</string>
     <string name="clear_all">Borrar todo</string>
@@ -216,6 +218,8 @@
     <string name="smudge_selected">Difuminar en la capa de píxeles seleccionada</string>
     <string name="smudge_strength">Intensidad %1$d%%</string>
     <string name="fill_visible">Rellenar visible</string>
+    <string name="fill_tolerance">Tolerancia de relleno · esta sesión</string>
+    <string name="fill_exact">0 · Coincidencia exacta</string>
     <string name="fill_visible_selected">Rellenar la capa seleccionada con los límites de las capas visibles</string>
     <string name="smudge_power">Intensidad del difuminado</string>
     <string name="edit_lettering">Editar texto en una copia…</string>
@@ -233,4 +237,7 @@
     <string name="mask_enabled">Activar máscara vectorial</string>
     <string name="mask_none">No hay máscaras vectoriales editables. Elige un archivo .crow v3 sin comprimir con una máscara vectorial desbloqueada en una mesa de trabajo estática.</string>
     <string name="mask_layer">%1$d. %2$s · %3$s (%4$s)</string>
+    <string name="format_apng">APNG · Animación</string>
+    <string name="export_apng">Animación.apng</string>
+    <string name="preparing_apng">Preparando animación…</string>
 </resources>

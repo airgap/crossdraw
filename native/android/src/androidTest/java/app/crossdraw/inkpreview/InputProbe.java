@@ -87,12 +87,19 @@ public final class InputProbe extends Instrumentation {
                     .equals("Opacidad de la capa 35%"), "Spanish resource selection failed");
             check(MainActivity.documentIntent(es, MainActivity.PNG + MainActivity.Output.PAGES.ordinal())
                 .getStringExtra(Intent.EXTRA_TITLE).equals("Cuadros.pdf"), "Wrong Spanish timeline PDF filename");
+            check(MainActivity.documentIntent(es, MainActivity.PNG + MainActivity.Output.APNG.ordinal())
+                .getStringExtra(Intent.EXTRA_TITLE).equals("Animación.apng"), "Wrong Spanish APNG filename");
+            check(es.getString(R.string.fill_tolerance).equals("Tolerancia de relleno · esta sesión")
+                && es.getString(R.string.fill_exact).equals("0 · Coincidencia exacta"), "Missing Spanish fill labels");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
             check(es.getString(R.string.rotate_counterclockwise).equals("Girar región 90° a la izquierda")
                 && es.getString(R.string.copy_region).equals("Copiar región a una capa nueva"), "Missing Spanish region labels");
             check(es.getString(R.string.vibrance_50).equals("Intensidad +50 %")
                 && es.getString(R.string.exposure_up).equals("Exposición +1 EV")
-                && es.getString(R.string.exposure_down).equals("Exposición −1 EV"), "Missing Spanish light controls");
+                && es.getString(R.string.exposure_down).equals("Exposición −1 EV")
+                && es.getString(R.string.shadows_highlights).equals("Sombras +35 %, iluminaciones +20 %")
+                && es.getString(R.string.warming_filter).equals("Filtro fotográfico cálido 25 %"),
+                "Missing Spanish light controls");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -106,7 +113,7 @@ public final class InputProbe extends Instrumentation {
                 CelProbe.run(scratch.toPath(), ProjectFiles.read(input));
             }
             report.putString("cels", "PASS browser and native cels, shared overrides, selection, independent edits, raster rejection, draft and reopen");
-            report.putString("frames", "PASS seven adjustments, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
+            report.putString("frames", "PASS nine adjustments, mid-gray shadow/highlight, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
             report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
                 LayerProbe.fixture(ProjectFiles.read(input));
@@ -137,12 +144,13 @@ public final class InputProbe extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 ProviderProbe.run(getTargetContext());
                 report.putString("provider", "PASS copy, reopen, alias and redirected source protection, denial, revoked grants, pipe, ENOSPC and readback");
-                report.putString("exports", "PASS eleven exports, PNG/WebP transparency, SVG geometry, PSD layers, timeline PDF pages, MIME, names, provider readback");
+                report.putString("exports", "PASS twelve exports, APNG frames, PNG/WebP transparency, SVG geometry, PSD layers, timeline PDF pages, MIME, names, provider readback");
             }
             layers();
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 celTools();
                 rasterTools();
+                fillTolerance();
                 smudgeTools();
                 lightAndColor();
                 animationTools();
@@ -778,6 +786,86 @@ public final class InputProbe extends Instrumentation {
         });
     }
 
+    private void fillTolerance() throws Throwable {
+        for (boolean visible : new boolean[]{false, true}) {
+            try (InkEngine editor = new InkEngine()) {
+                editor.decode(RasterProbe.stripes());
+                editor.paintLayer = visible ? editor.newRaster() : 0;
+                editor.tool = visible ? InkEngine.Tool.FILL_VISIBLE : InkEngine.Tool.FILL;
+                editor.setBrush(0xff0000, 8);
+                onUi(() -> {
+                    int[] changes = {0};
+                    InkView canvas = new InkView(activity, editor, ink -> changes[0]++, () -> {});
+                    canvas.layout(0, 0, 64, 48);
+                    for (int tolerance : new int[]{0, 24, 64}) {
+                        editor.fillTolerance = tolerance;
+                        long time = SystemClock.uptimeMillis();
+                        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                            MotionEvent tap = MotionEvent.obtain(time, time, action, 2, 3, 0);
+                            try { check(canvas.dispatchTouchEvent(tap), "Fill tap ignored"); }
+                            finally { tap.recycle(); }
+                        }
+                        RasterProbe.checkTolerance(editor, tolerance);
+                        editor.undo();
+                    }
+                    check(changes[0] == 3, "Expected one edit per fill");
+                });
+            }
+        }
+        View root = activity.findViewById(android.R.id.content);
+        Button mode = control(root, R.id.drawing_tool);
+        Button brush = control(root, R.id.brush);
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.fill_selected)));
+        onUi(() -> brush.performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.fill_tolerance);
+            Spinner tolerance = dialog.findViewById(R.id.fill_tolerance);
+            check(tolerance.isShown() && tolerance.isFocusable() && tolerance.getSelectedItemPosition() == 0
+                && activity.getString(R.string.fill_exact).equals(tolerance.getSelectedItem()), "Missing default exact fill");
+            tolerance.setSelection(2);
+            control(dialog, android.R.id.button2).performClick();
+        });
+        for (int i = 1; i <= 2; i++) {
+            int choice = i;
+            if (choice == 2) {
+                onUi(() -> mode.performClick());
+                onUi(() -> choose(activity.getString(R.string.fill_visible_selected)));
+            }
+            onUi(() -> brush.performClick());
+            onUi(() -> {
+                View dialog = dialogWith(R.id.fill_tolerance);
+                Spinner tolerance = dialog.findViewById(R.id.fill_tolerance);
+                check(tolerance.isShown() && tolerance.getSelectedItemPosition() == choice - 1, "Lost tolerance or applied cancel");
+                tolerance.setSelection(choice);
+                check((choice == 1 ? "24" : "64").equals(tolerance.getSelectedItem()), "Wrong tolerance choice");
+                control(dialog, android.R.id.button1).performClick();
+            });
+            onUi(() -> {
+                blank = draw();
+                send(pen(MotionEvent.ACTION_DOWN, 180, 120, 1, 0));
+                send(pen(MotionEvent.ACTION_UP, 180, 120, 0, 0));
+                check(changed() > 1000, "Tolerant tap did not fill");
+                int[] filled = draw();
+                ctrl(KeyEvent.KEYCODE_Z);
+                check(changed() == 0, "Tolerant tap Undo changed source");
+                ctrl(KeyEvent.KEYCODE_Y);
+                check(Arrays.equals(draw(), filled), "Tolerant tap Redo drift");
+                ctrl(KeyEvent.KEYCODE_Z);
+            });
+        }
+        onUi(() -> brush.performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.fill_tolerance);
+            Spinner tolerance = dialog.findViewById(R.id.fill_tolerance);
+            check(tolerance.getSelectedItemPosition() == 2, "Visible fill tolerance lost");
+            tolerance.setSelection(0);
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> control(root, R.id.save).performClick());
+        report.putString("tolerance", "PASS default, cancel, fill and visible tap, shared 24/64, Undo/Redo and reset");
+    }
+
     private void smudgeTools() throws Throwable {
         View root = activity.findViewById(android.R.id.content);
         Button mode = control(root, R.id.drawing_tool);
@@ -899,7 +987,8 @@ public final class InputProbe extends Instrumentation {
         Button effects = control(root, R.id.effects);
         File project = new File(scratch, "preview.crow");
         byte[] before = Files.readAllBytes(project.toPath());
-        for (int label : new int[]{R.string.vibrance_50, R.string.exposure_up, R.string.exposure_down}) {
+        for (int label : new int[]{R.string.vibrance_50, R.string.exposure_up, R.string.exposure_down,
+            R.string.shadows_highlights, R.string.warming_filter}) {
             String name = activity.getString(label);
             onUi(() -> {
                 blank = draw();
@@ -924,8 +1013,12 @@ public final class InputProbe extends Instrumentation {
                 expected.decode(before);
                 saved.decode(Files.readAllBytes(project.toPath()));
                 int layer = expected.layerCount() - 1;
+                byte[] plain = expected.png();
                 if (label == R.string.vibrance_50) expected.addAdjustment(layer, 5, 50, 0);
+                else if (label == R.string.shadows_highlights) expected.addAdjustment(layer, 7, 35, 20);
+                else if (label == R.string.warming_filter) expected.addAdjustment(layer, 8, 0xf49532, 25);
                 else expected.addAdjustment(layer, 6, label == R.string.exposure_up ? 1 : -1, 0);
+                check(!Arrays.equals(plain, expected.png()), name + " left the source colors unchanged");
                 check(saved.adjustmentCount(layer) == 1 && Arrays.equals(saved.png(), expected.png()),
                     name + " applied the wrong adjustment");
             }
@@ -939,7 +1032,7 @@ public final class InputProbe extends Instrumentation {
                 control(root, R.id.save).performClick();
             });
         }
-        report.putString("lightAndColor", "PASS Vibrance +50%, Exposure ±1 EV, selected layer, focus, Undo/Redo, reopen and clear");
+        report.putString("lightAndColor", "PASS Vibrance +50%, Exposure ±1 EV, Shadows +35%/Highlights +20%, Warming filter 25%, selected layer, focus, Undo/Redo, reopen and clear");
     }
 
     private void animationTools() throws Throwable {

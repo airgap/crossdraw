@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
     static final int INSERT_PNG = 19;
     private static final int SAVE_AS = 20;
     private static final int SAVE_AND_CLOSE = 21;
+    private static final int PREPARE_APNG = 22;
 
     enum Output {
         PAPER(R.string.format_png, "image/png", "png"),
@@ -66,7 +67,8 @@ public class MainActivity extends Activity {
         TIFF(R.string.format_tiff, "image/tiff", "tiff"),
         GIF(R.string.format_gif, "image/gif", "gif"),
         ANIMATION(R.string.format_animation, "image/gif", "animation"),
-        PAGES(R.string.format_pages, "application/pdf", "pages");
+        PAGES(R.string.format_pages, "application/pdf", "pages"),
+        APNG(R.string.format_apng, "image/apng", "apng");
 
         final int label;
         final String mime, format;
@@ -98,6 +100,7 @@ public class MainActivity extends Activity {
         long revision;
         Uri target;
         CompletableFuture<byte[]> transfer;
+        byte[] apng;
     }
 
     private ToolSettings settings;
@@ -450,12 +453,16 @@ public class MainActivity extends Activity {
         String[] labels = new String[outputs.length];
         for (int i = 0; i < labels.length; i++) labels[i] = getString(outputs[i].label);
         new AlertDialog.Builder(this).setTitle(R.string.export_drawing).setItems(labels, (dialog, choice) -> {
-            if ((outputs[choice] == Output.ANIMATION || outputs[choice] == Output.PAGES) && engine.frameCount() == 0) {
+            if ((outputs[choice] == Output.ANIMATION || outputs[choice] == Output.PAGES || outputs[choice] == Output.APNG)
+                    && engine.frameCount() == 0) {
                 Toast.makeText(this, R.string.capture_first, Toast.LENGTH_LONG).show();
-            } else if (outputs[choice] == Output.ANIMATION) {
+            } else if (outputs[choice] == Output.ANIMATION || outputs[choice] == Output.APNG) {
                 try {
-                    engine.checkAnimatedGif();
-                    pick(PNG + choice);
+                    if (outputs[choice] == Output.APNG) prepareApng();
+                    else {
+                        engine.checkAnimatedGif();
+                        pick(PNG + choice);
+                    }
                 } catch (IOException error) {
                     Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
                 }
@@ -466,6 +473,23 @@ public class MainActivity extends Activity {
                     .setPositiveButton(R.string.export_psd, (prompt, which) -> pick(PNG + choice)).show();
             } else pick(PNG + choice);
         }).show();
+    }
+
+    private void prepareApng() throws IOException {
+        if (!surface.finishInput() || session.request != 0) return;
+        engine.checkAnimatedPng();
+        // The compressed byte limit is only known after encoding. Avoid creating an empty document on failure.
+        byte[] snapshot = engine.encode();
+        session.request = PREPARE_APNG;
+        session.revision = engine.revision();
+        session.transfer = CompletableFuture.supplyAsync(() -> {
+            try {
+                return exportCopy(snapshot, Output.APNG);
+            } catch (IOException error) {
+                throw new CompletionException(error);
+            }
+        });
+        observeTransfer();
     }
 
     private void showBrush() {
@@ -544,6 +568,19 @@ public class MainActivity extends Activity {
         lock.setChecked(saved == null || saved.tool == InkEngine.Tool.SMUDGE ? engine.alphaLock : saved.alphaLock);
         raster.addView(lock);
         panel.addView(raster);
+        TextView toleranceLabel = new TextView(this);
+        toleranceLabel.setText(R.string.fill_tolerance);
+        toleranceLabel.setLabelFor(R.id.fill_tolerance);
+        raster.addView(toleranceLabel);
+        Spinner tolerance = new Spinner(this);
+        tolerance.setId(R.id.fill_tolerance);
+        int[] levels = {0, 24, 64};
+        String[] choices = {getString(R.string.fill_exact), Integer.toString(levels[1]), Integer.toString(levels[2])};
+        tolerance.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, choices));
+        for (int i = 0; i < levels.length; i++) {
+            if (levels[i] == engine.fillTolerance) tolerance.setSelection(i);
+        }
+        raster.addView(tolerance);
         LinearLayout mix = new LinearLayout(this);
         mix.setOrientation(LinearLayout.VERTICAL);
         SeekBar mixStrength = percentSlider(mix, getString(R.string.smudge_power),
@@ -566,6 +603,9 @@ public class MainActivity extends Activity {
                 palette.setVisibility(smudge ? View.GONE : View.VISIBLE);
                 raster.setVisibility(smudge || kind == InkEngine.Tool.INK ? View.GONE : View.VISIBLE);
                 mix.setVisibility(smudge ? View.VISIBLE : View.GONE);
+                boolean fill = kind == InkEngine.Tool.FILL || kind == InkEngine.Tool.FILL_VISIBLE;
+                toleranceLabel.setVisibility(saved == null && fill ? View.VISIBLE : View.GONE);
+                tolerance.setVisibility(toleranceLabel.getVisibility());
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         };
@@ -607,6 +647,9 @@ public class MainActivity extends Activity {
             try {
                 if (saved == null && view == dialog.getButton(AlertDialog.BUTTON_POSITIVE)) {
                     if (!applyBrush(mode, rgb, size.getProgress(), edge, opacity, alphaLock)) return;
+                    if (mode == InkEngine.Tool.FILL || mode == InkEngine.Tool.FILL_VISIBLE) {
+                        engine.fillTolerance = levels[tolerance.getSelectedItemPosition()];
+                    }
                 } else {
                     String title = name.getText().toString().trim();
                     if (!ToolSettings.validName(title)) {
@@ -942,6 +985,7 @@ public class MainActivity extends Activity {
             case ALPHA -> context.getString(R.string.export_transparent);
             case ANIMATION -> context.getString(R.string.export_animation);
             case PAGES -> context.getString(R.string.export_pages);
+            case APNG -> context.getString(R.string.export_apng);
             default -> context.getString(R.string.export_file, output.format);
         };
         return intent.setType(output.mime).putExtra(Intent.EXTRA_TITLE, file);
@@ -955,6 +999,7 @@ public class MainActivity extends Activity {
             startActivityForResult(intent, request);
         } catch (ActivityNotFoundException error) {
             session.request = 0;
+            session.apng = null;
             showError(getString(R.string.no_picker));
         }
     }
@@ -968,6 +1013,8 @@ public class MainActivity extends Activity {
             if (result == RESULT_OK) showError(getString(R.string.ended));
             return;
         }
+        byte[] prepared = session.apng;
+        session.apng = null;
         if (result != RESULT_OK) {
             session.request = 0;
             return;
@@ -983,7 +1030,8 @@ public class MainActivity extends Activity {
         byte[] snapshot;
         try {
             // Encoding a large export can take seconds. An immutable snapshot survives rotation and closing.
-            snapshot = request == OPEN || request == INSERT_PNG ? null : engine.encode();
+            if (format == Output.APNG) snapshot = prepared;
+            else snapshot = request == OPEN || request == INSERT_PNG ? null : engine.encode();
         } catch (IOException error) {
             session.request = 0;
             showError(error.getMessage());
@@ -995,7 +1043,7 @@ public class MainActivity extends Activity {
         session.transfer = CompletableFuture.supplyAsync(() -> {
             try {
                 if (request == OPEN || request == INSERT_PNG) return ProjectFiles.open(resolver, target);
-                byte[] output = format == null ? snapshot : exportCopy(snapshot, format);
+                byte[] output = format == null || format == Output.APNG ? snapshot : exportCopy(snapshot, format);
                 ProjectFiles.saveCopy(resolver, source, target, output);
                 return null;
             } catch (IOException error) {
@@ -1013,9 +1061,13 @@ public class MainActivity extends Activity {
     }
 
     private void observeTransfer() {
-        boolean opening = session.request == OPEN || session.request == INSERT_PNG;
+        int message = switch (session.request) {
+            case OPEN, INSERT_PNG -> R.string.opening;
+            case PREPARE_APNG -> R.string.preparing_apng;
+            default -> R.string.saving_copy;
+        };
         progress = new AlertDialog.Builder(this)
-            .setMessage(opening ? getString(R.string.opening) : getString(R.string.saving_copy))
+            .setMessage(message)
             .setCancelable(false)
             .show();
         // A slow provider can outlive several Activity instances.
@@ -1027,6 +1079,7 @@ public class MainActivity extends Activity {
     }
 
     private void completeTransfer(byte[] bytes, Throwable error) {
+        boolean preparing = session.request == PREPARE_APNG;
         boolean inserting = session.request == INSERT_PNG;
         boolean opening = inserting || session.request == OPEN;
         boolean closing = session.request == SAVE_AND_CLOSE;
@@ -1039,12 +1092,17 @@ public class MainActivity extends Activity {
         session.request = 0;
         if (error != null) {
             Throwable cause = error instanceof CompletionException ? error.getCause() : error;
-            showError(opening ? detail(cause) : getString(R.string.copy_failure, detail(cause)));
+            showError(opening || preparing ? detail(cause) : getString(R.string.copy_failure, detail(cause)));
             return;
         }
-        if (opening) {
+        if (opening || preparing) {
             if (surface.hasInput() || session.revision != engine.revision()) {
                 showError(getString(R.string.changed));
+                return;
+            }
+            if (preparing) {
+                session.apng = bytes;
+                launchPicker(PNG + Output.APNG.ordinal());
                 return;
             }
             try {
