@@ -17,9 +17,10 @@ repositories {
 
 def nativeLibraries = layout.buildDirectory.dir('rust-jni')
 def compileEngine = tasks.register('compileEngine', Exec) {
-    inputs.files('Cargo.toml', 'Cargo.lock', '../engine/Cargo.toml')
+    inputs.files('Cargo.toml', 'Cargo.lock', '../engine/Cargo.toml', '../text/Cargo.toml')
     inputs.dir('src/main/rust')
     inputs.dir('../engine/src')
+    inputs.dir('../text/src')
     outputs.dir(nativeLibraries)
     commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-t', 'x86_64', '-P', '26',
         '-o', nativeLibraries.get().asFile, 'build', '--locked', '--release'

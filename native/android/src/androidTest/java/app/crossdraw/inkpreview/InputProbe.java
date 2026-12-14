@@ -3,6 +3,7 @@ package app.crossdraw.inkpreview;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.Context;
 import android.content.res.Configuration;
 import java.util.Locale;
@@ -76,6 +77,8 @@ public final class InputProbe extends Instrumentation {
 
     @Override public void onStart() {
         try {
+            check((getTargetContext().getApplicationInfo().flags & ApplicationInfo.FLAG_ALLOW_BACKUP) == 0,
+                "The preview must keep private artwork out of backups");
             Configuration config = new Configuration(getTargetContext().getResources().getConfiguration());
             config.setLocale(Locale.forLanguageTag("es"));
             Context es = getTargetContext().createConfigurationContext(config);
@@ -231,7 +234,8 @@ public final class InputProbe extends Instrumentation {
         return MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
             new PointerProperties[]{prop}, new PointerCoords[]{point(x,y,pressure)},
             0, buttons, 1, 1, 0, 0, type == MotionEvent.TOOL_TYPE_MOUSE
-                ? InputDevice.SOURCE_MOUSE : InputDevice.SOURCE_STYLUS, flags);
+                ? InputDevice.SOURCE_MOUSE : type == MotionEvent.TOOL_TYPE_FINGER
+                ? InputDevice.SOURCE_TOUCHSCREEN : InputDevice.SOURCE_STYLUS, flags);
     }
 
     private MotionEvent pair(int action, int firstTool, int secondTool) {
@@ -289,6 +293,41 @@ public final class InputProbe extends Instrumentation {
         report.putString("lifecycle", "PASS lost picker session requests retry without writing");
     }
 
+    private MotionEvent fingers(int action, int[] ids, float... xs) {
+        PointerProperties[] props = new PointerProperties[ids.length];
+        PointerCoords[] coords = new PointerCoords[ids.length];
+        for (int i = 0; i < ids.length; i++) {
+            props[i] = new PointerProperties();
+            props[i].id = ids[i];
+            props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = point(xs[i], 0, 1);
+        }
+        return MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, ids.length, props, coords,
+            0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+    }
+
+    private void thirdFinger() {
+        int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        int third = 2 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        send(tool(MotionEvent.ACTION_DOWN, -100, 0, 1, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+        send(pinch(MotionEvent.ACTION_POINTER_DOWN | second, -100, 100));
+        send(pinch(MotionEvent.ACTION_MOVE, -200, 200));
+        check(Math.abs(view.zoom - 2) < .001f, "First pinch failed");
+        send(fingers(MotionEvent.ACTION_POINTER_DOWN | third, new int[]{3,7,11}, -200,200,100));
+        send(fingers(MotionEvent.ACTION_POINTER_UP | second, new int[]{3,7,11}, -200,200,100));
+        check(view.pinching() && Math.abs(view.zoom - 2) < .001f, "Replacing a pinch finger stopped or jumped");
+        send(fingers(MotionEvent.ACTION_MOVE, new int[]{11,3}, 100,-200));
+        check(Math.abs(view.zoom - 2) < .001f && Math.abs(view.centerX - .5f) < .001f, "Pointer order moved the page");
+        send(fingers(MotionEvent.ACTION_MOVE, new int[]{11,3}, 175,-275));
+        check(Math.abs(view.zoom-3)<.001f, "Remaining two fingers cannot continue zooming");
+        send(fingers(MotionEvent.ACTION_POINTER_UP, new int[]{11,3}, 175,-275));
+        send(tool(MotionEvent.ACTION_UP, -275, 0, 0, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+        check(!view.hasInput(), "Pinch remained active");
+        ctrl(KeyEvent.KEYCODE_0);
+        check(changed()==0, "Three-finger navigation left stray ink");
+        report.putString("thirdFinger", "PASS replacement, index reordering, continued zoom and clean release");
+    }
+
     private void multiPointer() {
         int next = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
         int finger = MotionEvent.TOOL_TYPE_FINGER, stylus = MotionEvent.TOOL_TYPE_STYLUS;
@@ -313,6 +352,17 @@ public final class InputProbe extends Instrumentation {
         check(switched[palm]==blank[palm] && switched[ink]!=blank[ink], "pen failed to replace palm");
         ctrl(KeyEvent.KEYCODE_Z);
         check(changed()==0, "pen takeover created extra history");
+
+        for (int tip : new int[]{stylus, MotionEvent.TOOL_TYPE_ERASER}) {
+            send(tool(MotionEvent.ACTION_DOWN, -160, 40, .9f, 0, finger, 0));
+            for (int event : new int[]{MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP}) {
+                MotionEvent outside = pair(event | next, finger, tip);
+                outside.offsetLocation(360 * scale, 0);
+                send(outside);
+            }
+            send(tool(MotionEvent.ACTION_UP, -160, 40, 0, 0, finger, 0));
+            check(changed()==0 && !view.hasInput(), "Off-page pen left a palm stroke");
+        }
 
         send(pen(MotionEvent.ACTION_DOWN, -160, 40, .9f, 0));
         view.onWindowFocusChanged(false);
@@ -358,6 +408,48 @@ public final class InputProbe extends Instrumentation {
         int[] frame = draw();
         for (int i = 0; i < frame.length; i++) if (frame[i] != blank[i]) count++;
         return count;
+    }
+
+    private void burst() {
+        try (InkEngine actual = new InkEngine(); InkEngine expected = new InkEngine()) {
+            InkView surface = new InkView(activity, actual, changed -> {}, () -> {});
+            surface.layout(0, 0, actual.width(), actual.height());
+            PointerProperties stylus = new PointerProperties();
+            stylus.id = 7;
+            stylus.toolType = MotionEvent.TOOL_TYPE_STYLUS;
+            PointerCoords p = new PointerCoords();
+            PointerCoords[] packet = {p};
+            long start = SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
+                int first = action == MotionEvent.ACTION_DOWN ? 0 : action == MotionEvent.ACTION_MOVE ? 1 : 97;
+                MotionEvent event = null;
+                for (int i = first; i <= (action == MotionEvent.ACTION_MOVE ? 96 : first); i++) {
+                    p.x = 100 + i * 8;
+                    p.y = 200 + i % 5 * 8;
+                    p.pressure = i == 97 ? 0 : (1 + i % 8) / 8f;
+                    if (i == 0) expected.begin(p.x, p.y, p.pressure);
+                    else if (p.pressure > 0) expected.push(p.x, p.y, p.pressure);
+                    if (i == first) event = MotionEvent.obtain(start, start + i, action, 1,
+                        new PointerProperties[]{stylus}, packet, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0);
+                    else event.addBatch(start + i, packet, 0);
+                }
+                try {
+                    if (action == MotionEvent.ACTION_MOVE) check(event.getHistorySize() == 95, "Burst was split");
+                    check(surface.dispatchTouchEvent(event), "Burst event rejected");
+                } finally { event.recycle(); }
+            }
+            check(expected.end() && actual.layerCount() == 1, "Burst did not produce one path");
+            byte[] svg = expected.svg(), png = expected.png();
+            actual.decode(actual.encode());
+            check(Arrays.equals(actual.svg(), svg) && Arrays.equals(actual.png(), png), "Saved burst lost geometry");
+            actual.undo();
+            check(actual.layerCount() == 0, "Burst Undo left ink");
+            actual.redo();
+            check(Arrays.equals(actual.svg(), svg) && Arrays.equals(actual.png(), png), "Burst Redo changed geometry");
+            report.putString("burst", "PASS 95 historical samples, pressure and endpoint, exact reopened SVG/PNG and Undo/Redo");
+        } catch (IOException failed) {
+            throw new AssertionError(failed);
+        }
     }
 
     private void stroke(float pressure) {
@@ -2073,16 +2165,35 @@ public final class InputProbe extends Instrumentation {
         report.putInt("initialLayers", prior);
         blank = draw();
         multiPointer();
+        thirdFinger();
+        burst();
         interruptedCommands();
         send(pen(MotionEvent.ACTION_HOVER_MOVE, 0, 0, 0, 0));
         check(changed() > 0, "no hover ring");
+        int[] upright = draw();
+        for (float angle : new float[]{1.5f, -1.5f}) {
+            PointerCoords tip = point(0, 0, 0);
+            tip.setAxisValue(MotionEvent.AXIS_TILT, .8f);
+            tip.orientation = angle;
+            PointerProperties stylus = new PointerProperties();
+            stylus.id = 3;
+            stylus.toolType = MotionEvent.TOOL_TYPE_STYLUS;
+            long now = SystemClock.uptimeMillis();
+            send(MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, 1,
+                new PointerProperties[]{stylus}, new PointerCoords[]{tip}, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0));
+            int[] tilted = draw();
+            check(!Arrays.equals(tilted, upright), "Tilt direction missing");
+            for (int i = 0; i < tilted.length; i++) {
+                if (tilted[i] != upright[i]) check((i % bitmap.getWidth() - cx) * angle > 0, "Tilt mirrored");
+            }
+        }
         send(pen(MotionEvent.ACTION_HOVER_EXIT, 0, 0, 0, 0));
         check(changed() == 0, "hover persisted");
         send(tool(MotionEvent.ACTION_HOVER_MOVE, 0, 0, 0, 0, MotionEvent.TOOL_TYPE_MOUSE, 0));
         check(changed() > 0, "No mouse hover ring");
         send(tool(MotionEvent.ACTION_HOVER_EXIT, 0, 0, 0, 0, MotionEvent.TOOL_TYPE_MOUSE, 0));
         check(changed() == 0, "Mouse hover persisted");
-        report.putString("hover","PASS visible stylus and mouse rings and clean exit");
+        report.putString("hover","PASS stylus tilt direction, mouse rings and clean exit");
         send(pen(MotionEvent.ACTION_DOWN, -250, -25, .7f, 0));
         send(pen(MotionEvent.ACTION_MOVE, 250, 25, .7f, 0));
         check(changed() > 0, "live stroke missing");

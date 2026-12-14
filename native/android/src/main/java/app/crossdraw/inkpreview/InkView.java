@@ -40,7 +40,7 @@ final class InkView extends View {
     private boolean leftPaper;
     private long strokeRevision;
     private boolean hovering;
-    private float hoverX, hoverY;
+    private float hoverX, hoverY, tilt, orientation;
 
     InkView(Context context, InkEngine engine, Consumer<Boolean> historyChanged, Runnable viewportChanged) {
         super(context);
@@ -101,24 +101,40 @@ final class InkView extends View {
     }
 
     private boolean navigate(MotionEvent event, int action, int index) {
-        if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            int tool = event.getToolType(index);
-            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
-                if (pinchA >= 0) cancelInput();
-                return false;
+        boolean replacing = action == MotionEvent.ACTION_POINTER_UP && pinching();
+        if (action == MotionEvent.ACTION_POINTER_DOWN || replacing) {
+            int next = index;
+            if (replacing) {
+                int lifted = event.getPointerId(index);
+                if (lifted != pinchA && lifted != pinchB) return true;
+                next = event.findPointerIndex(lifted == pinchA ? pinchB : pinchA);
+            } else {
+                int tool = event.getToolType(index);
+                if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                    if (pinching()) {
+                        cancelInput();
+                        viewportChanged.run();
+                    }
+                    return false;
+                }
+                if (pinching()) return true;
+                if (tool != MotionEvent.TOOL_TYPE_FINGER) return false;
+                // The pen can still be down outside the page when another finger arrives.
+                for (int i = 0; i < event.getPointerCount(); i++) {
+                    int type = event.getToolType(i);
+                    if (type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER) return true;
+                }
             }
-            if (pinchA >= 0) return true;
-            if (tool != MotionEvent.TOOL_TYPE_FINGER || (pointer >= 0 && pen)) return false;
-            for (int i = 0; i < event.getPointerCount(); i++) {
-                if (i == index || event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) continue;
-                // A second finger turns the pending finger stroke into navigation.
+            for (int i = 0; next >= 0 && i < event.getPointerCount(); i++) {
+                if (i == index || i == next || event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) continue;
+                // Anchor the new pair on the currently displayed page to avoid a jump at handoff.
                 cancelInput();
                 pinchA = event.getPointerId(i);
-                pinchB = event.getPointerId(index);
-                startSpan = Math.max(1, span(event, i, index));
+                pinchB = event.getPointerId(next);
+                startSpan = Math.max(1, span(event, i, next));
                 startZoom = zoom;
-                anchorX = ((event.getX(i) + event.getX(index)) * .5f - paper.left) / paper.width();
-                anchorY = ((event.getY(i) + event.getY(index)) * .5f - paper.top) / paper.height();
+                anchorX = ((event.getX(i) + event.getX(next)) * .5f - paper.left) / paper.width();
+                anchorY = ((event.getY(i) + event.getY(next)) * .5f - paper.top) / paper.height();
                 return true;
             }
         }
@@ -177,6 +193,12 @@ final class InkView extends View {
                 float diameter = engine.tool == InkEngine.Tool.INK && erasing ? 12 : engine.brushSize();
                 float radius = Math.max(4 * unit, diameter * paper.width() / (2 * bitmap.getWidth()));
                 canvas.drawCircle(hoverX, hoverY, radius, cursor);
+                if (tilt > 0) {
+                    float dx = (float) Math.sin(orientation), dy = -(float) Math.cos(orientation);
+                    float tip = radius + 12 * unit * (float) Math.sin(tilt);
+                    canvas.drawLine(hoverX + dx * radius, hoverY + dy * radius,
+                        hoverX + dx * tip, hoverY + dy * tip, cursor);
+                }
                 if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
                     canvas.drawCircle(hoverX, hoverY, radius / 2, cursor);
                 }
@@ -262,6 +284,8 @@ final class InkView extends View {
         cursor.setColor(erasing ? 0xffc83449 : 0xff086cad);
         hoverX = event.getX();
         hoverY = event.getY();
+        tilt = event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE ? 0 : event.getAxisValue(MotionEvent.AXIS_TILT);
+        orientation = event.getOrientation();
         hovering = event.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT
             && pointer == MotionEvent.INVALID_POINTER_ID && paper.contains(hoverX, hoverY);
         invalidate();
@@ -321,7 +345,6 @@ final class InkView extends View {
             else engine.begin(x, y, pressure);
             drawing = true;
         }
-        refresh();
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -340,10 +363,10 @@ final class InkView extends View {
                 return true;
             }
             boolean stylus = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
-            if (!paper.contains(event.getX(index), event.getY(index))) return true;
-            // A palm may arrive before the pen. It must not take over a pen stroke.
             if (pointer != MotionEvent.INVALID_POINTER_ID && (pen || !stylus)) return true;
+            // A pen landing in the gutter still identifies the pending finger as a palm.
             cancelInput();
+            if (!paper.contains(event.getX(index), event.getY(index))) return true;
             pen = stylus;
             leftPaper = false;
             // Releasing a barrel button mid-stroke must not switch back to ink.
@@ -385,6 +408,8 @@ final class InkView extends View {
                 event.getHistoricalPressure(index, i));
         }
         sample(event.getX(index), event.getY(index), event.getPressure(index));
+        // A coalesced packet needs one redraw request, even with many historical samples.
+        if (drawing) refresh();
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             if (pendingFill && paper.contains(event.getX(index), event.getY(index))) {
                 try {

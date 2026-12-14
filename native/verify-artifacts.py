@@ -36,6 +36,7 @@ APK_MEMBERS = {
     "res/drawable/command_feedback.xml",
     "res/drawable/layer_control.xml",
     "res/layout/lettering.xml",
+    "res/xml/data_extraction_rules.xml",
     "lib/arm64-v8a/libcrossdraw_android.so",
     "lib/x86_64/libcrossdraw_android.so",
 }
