@@ -9,6 +9,8 @@ import {
   type RecoveryStatus,
 } from '@/io/session-persist'
 import { downloadBlob } from '@/io/raster-export'
+import { writeArtwork } from '@/io/write-artwork'
+import { Capacitor } from '@capacitor/core'
 import { formatLabel, useLanguage, useMessages, useLabel } from '@/i18n'
 import { DocumentUnits } from './document-units'
 import { addToast } from '@/ui/toast'
@@ -66,7 +68,11 @@ function Drafts({ status }: { status: RecoveryStatus }) {
   async function exportRevision(draft: DraftInfo, previous = false) {
     try {
       const file = await exportDraft(draft, previous)
-      if (file) return await downloadBlob(file, file.name)
+      if (file) {
+        if (Capacitor.getPlatform() !== 'android') return await downloadBlob(file, file.name)
+        await writeArtwork(await file.arrayBuffer(), file.name)
+        return
+      }
       dialog.current!.close()
       addToast(t.exportStale, 'warning')
     } catch (error) {
