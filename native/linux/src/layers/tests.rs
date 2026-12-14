@@ -482,3 +482,278 @@ fn raster_shortcuts_pick_visible_paint_and_menu_escape_preserves_art() {
     assert_eq!(e.drawing.borrow().revision(), before);
     assert!(e.message.peek().contains("visible paint layer"));
 }
+
+#[test]
+fn png_shortcuts_paste_visible_art_as_editable_layer_and_recover_history() {
+    use gravitas_ui::clipboard::Selection;
+    let mut original = overlap();
+    original.toggle_layer(1).unwrap();
+    original
+        .set_layer_style(0, 0.5, crossdraw_engine::Blend::Normal)
+        .unwrap();
+    let expected = original.transparent_pixels();
+    let (dir, e) = test_editor(original);
+    let mut h = mount(&e);
+    ctrl(&mut h, Key::Char('c'));
+    assert_eq!(
+        h.clipboard().offered_types(Selection::Clipboard),
+        ["image/png"]
+    );
+    assert!(!e.dirty.get());
+    ctrl(&mut h, Key::Char('v'));
+    assert!(!e.busy.peek());
+    assert!(e.dirty.get());
+    assert_eq!(e.layers.index(&e.drawing.borrow()), Some(2));
+    assert!(e.drawing.borrow().is_raster(2));
+    assert!(expected == e.drawing.borrow().layer_pixels(2));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(e.drawing.borrow().layer_count(), 2);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(expected == e.drawing.borrow().layer_pixels(2));
+    click(&mut h, "3  Paste 3");
+    let r = h.find("Drawing");
+    h.click(Point {
+        x: r.x + r.w / 2.,
+        y: r.y + r.h / 2.,
+    });
+    h.frame();
+    let edited = e.drawing.borrow().layer_pixels(2);
+    assert!(expected != edited);
+    assert_eq!(e.drawing.borrow().layer_count(), 3);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    assert!(e.drawing.borrow().layer_pixels(2) == edited);
+    e.history(false);
+    assert!(e.drawing.borrow().layer_pixels(2) == expected);
+    e.history(false);
+    assert_eq!(e.drawing.borrow().layer_count(), 2);
+    e.history(true);
+    e.history(true);
+    let copy = dir.path().join("Pasted.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(copy.clone())));
+    assert!(
+        crate::open(&copy)
+            .unwrap()
+            .matches_project(&e.drawing.borrow())
+    );
+}
+
+#[test]
+fn text_fields_keep_copy_and_paste_and_invalid_images_leave_history_intact() {
+    use gravitas_ui::clipboard::Selection;
+    let mut d = overlap();
+    d.undo();
+    let revision = d.revision();
+    let (_dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    h.clipboard().set(Selection::Clipboard, "#168c97".into());
+    click(&mut h, "Ink hex color");
+    ctrl(&mut h, Key::Char('a'));
+    ctrl(&mut h, Key::Char('v'));
+    assert_eq!(e.color.peek(), "#168c97");
+    ctrl(&mut h, Key::Char('a'));
+    ctrl(&mut h, Key::Char('c'));
+    assert!(
+        h.clipboard()
+            .offered_types(Selection::Clipboard)
+            .iter()
+            .any(|m| m == "text/plain")
+    );
+    click(&mut h, "Paste");
+    assert!(e.message.peek().contains("No readable PNG"));
+    for input in [
+        b"corrupt".to_vec(),
+        Drawing::new(129, 96).unwrap().png().unwrap(),
+        vec![0; (16 << 20) + 1],
+    ] {
+        let oversized = input.len() > 16 << 20;
+        h.clipboard().set_data(
+            Selection::Clipboard,
+            vec![("image/png".into(), Rc::from(input))],
+        );
+        click(&mut h, "Paste");
+        if oversized {
+            assert!(e.message.peek().contains("16 MiB"));
+        }
+        assert_eq!(e.drawing.borrow().revision(), revision);
+        assert!(e.drawing.borrow().can_redo());
+        assert!(!e.busy.peek() && !e.dirty.get());
+        assert!(e.recovery.borrow().restore().unwrap().is_none());
+    }
+    click(&mut h, "Copy PNG");
+    click(&mut h, "Paste");
+    assert!(e.dirty.get());
+    assert!(e.drawing.borrow().is_raster(1));
+}
+
+#[test]
+fn layer_effects_stack_on_original_ink_and_psd_bakes_the_result() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    click(&mut h, "FX");
+    let original = e.drawing.borrow().pixels().to_vec();
+    assert!(disabled(&mut h, "Clear effects"));
+    click(&mut h, "Add effect");
+    let inverted = e.drawing.borrow().pixels().to_vec();
+    assert!(original != inverted);
+    let i = 4 * (40 * 128 + 61);
+    assert_eq!(inverted[i..i + 3], [0xd9, 0xa4, 0x5f]);
+    assert_eq!(e.drawing.borrow().layer_rgb(1), Some(0x265ba0));
+    ctrl(&mut h, Key::Char('z'));
+    assert!(original == e.drawing.borrow().pixels());
+    ctrl(&mut h, Key::Char('y'));
+    assert!(inverted == e.drawing.borrow().pixels());
+    let select = |h: &mut Harness, index: usize, name: &str| {
+        click(h, ["Invert", "Desaturate", "Threshold", "Posterize"][index]);
+        assert_eq!(h.popup_count(), 1);
+        for _ in 0..index + 2 {
+            h.key(Key::Named(NamedKey::Down), Modifiers::default());
+            h.frame();
+        }
+        h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+        h.frame();
+        h.find(name);
+    };
+    for (index, name) in [
+        "Desaturate",
+        "Threshold",
+        "Posterize",
+        "Brightness / contrast",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        select(&mut h, index, name);
+        match name {
+            "Threshold" => replace_field(&mut h, "Threshold value", "60"),
+            "Posterize" => {
+                replace_field(&mut h, "Posterize levels", "1");
+                click(&mut h, "Add effect");
+                assert_eq!(e.drawing.borrow().adjustment_count(1), 3);
+                replace_field(&mut h, "Posterize levels", "4");
+            }
+            "Brightness / contrast" => {
+                replace_field(&mut h, "Brightness value", "-30");
+                replace_field(&mut h, "Contrast value", "20");
+            }
+            _ => {}
+        }
+        click(&mut h, "Add effect");
+        h.find(name);
+        if name == "Brightness / contrast" {
+            assert!(e.message.peek().contains("four adjustments"));
+            assert_eq!(e.drawing.borrow().adjustment_count(1), 4);
+            ctrl(&mut h, Key::Char('z'));
+            assert_eq!(e.drawing.borrow().adjustment_count(1), 3);
+            h.find("Brightness / contrast");
+            let previous = e.drawing.borrow().pixels().to_vec();
+            click(&mut h, "Add effect");
+            assert!(e.drawing.borrow().pixels() != previous);
+            assert_eq!(e.drawing.borrow().adjustment_count(1), 4);
+        } else {
+            assert_eq!(e.drawing.borrow().adjustment_count(1), index + 2);
+        }
+    }
+    let applied = e.drawing.borrow().pixels().to_vec();
+    let psd = dir.path().join("Adjusted.psd");
+    e.chosen(FileAction::Write(Format::Psd), Ok(Some(psd.clone())));
+    let converted = crate::open(&psd).unwrap();
+    assert_eq!(converted.adjustment_count(1), 0);
+    assert!(converted.pixels() == applied);
+    assert_eq!(e.drawing.borrow().adjustment_count(1), 4);
+    click(&mut h, "Clear effects");
+    assert_eq!(e.drawing.borrow().adjustment_count(1), 0);
+    assert!(original == e.drawing.borrow().pixels());
+    ctrl(&mut h, Key::Char('z'));
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    assert_eq!(e.drawing.borrow().adjustment_count(1), 4);
+    assert!(e.drawing.borrow().pixels() == applied);
+    let path = dir.path().join("Adjusted.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    let reopened = crate::open(&path).unwrap();
+    assert!(reopened.matches_project(&e.drawing.borrow()));
+    assert_eq!(reopened.adjustment_count(1), 4);
+}
+
+#[test]
+fn frame_capture_preview_visibility_history_recovery_and_gif_export() {
+    let (dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    let first = e.drawing.borrow().pixels().to_vec();
+    click(&mut h, "Frames");
+    assert!(disabled(&mut h, "Preview"));
+    assert!(disabled(&mut h, "Export GIF…"));
+    replace_field(&mut h, "Frame duration", "12");
+    click(&mut h, "Capture");
+    assert_eq!(e.drawing.borrow().frame_count(), 0);
+    replace_field(&mut h, "Frame duration", "100");
+    click(&mut h, "Capture");
+    assert_eq!(e.drawing.borrow().frame_count(), 1);
+    click(&mut h, "Hide");
+    let second = e.drawing.borrow().pixels().to_vec();
+    assert!(first != second);
+    replace_field(&mut h, "Frame duration", "240");
+    click(&mut h, "Capture");
+    assert_eq!(e.drawing.borrow().frame_count(), 2);
+    assert!(e.drawing.borrow().frame_pixels(0).unwrap() == first);
+    assert!(e.drawing.borrow().frame_pixels(1).unwrap() == second);
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "Preview");
+    h.find("Frame 1 / 2   100 ms");
+    let mark = |h: &mut Harness| {
+        let viewport = h.find("Drawing");
+        let paper = e.paper.get();
+        let px = (viewport.x + paper.x + 61. * paper.w / 128.) as u32;
+        let py = (viewport.y + paper.y + 40. * paper.h / 96.) as u32;
+        let color = h.frame().pixel(px, py).unwrap();
+        [color.red(), color.green(), color.blue()]
+    };
+    assert_eq!(mark(&mut h), [0x26, 0x5b, 0xa0]);
+    e.busy.set(true);
+    h.frame();
+    assert!(disabled(&mut h, "Next frame"));
+    assert!(disabled(&mut h, "Export GIF…"));
+    e.busy.set(false);
+    h.frame();
+    assert!(!disabled(&mut h, "Next frame"));
+    let preview_1 = h.frame().data().to_vec();
+    click(&mut h, "Next frame");
+    h.find("Frame 2 / 2   240 ms");
+    assert!(preview_1 != h.frame().data());
+    assert_eq!(mark(&mut h), [0xb0, 0x23, 0x40]);
+    click(&mut h, "Previous frame");
+    h.find("Frame 1 / 2   100 ms");
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.drawing.borrow().pixels() == second);
+    let path = dir.path().join("Frames.gif");
+    e.chosen(
+        FileAction::Write(Format::AnimatedGif),
+        Ok(Some(path.clone())),
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"GIF8"));
+    assert!(bytes == e.drawing.borrow().animated_gif().unwrap());
+    assert!(e.dirty.get());
+    ctrl(&mut h, Key::Char('z'));
+    h.find("Frames  1");
+    ctrl(&mut h, Key::Char('y'));
+    h.find("Frames  2");
+    click(&mut h, "Preview");
+    click(&mut h, "Back to artwork");
+    click(&mut h, "Clear frames");
+    assert_eq!(e.drawing.borrow().frame_count(), 0);
+    ctrl(&mut h, Key::Char('z'));
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    assert_eq!(e.drawing.borrow().frame_count(), 2);
+    let copy = dir.path().join("Animated.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(copy.clone())));
+    let reopened = crate::open(&copy).unwrap();
+    assert!(reopened.frame_pixels(0).unwrap() == first);
+    assert!(reopened.frame_pixels(1).unwrap() == second);
+    assert!(reopened.matches_project(&e.drawing.borrow()));
+}

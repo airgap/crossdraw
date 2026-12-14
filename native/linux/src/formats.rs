@@ -16,6 +16,7 @@ pub(super) enum Format {
     Pdf,
     Jpeg,
     Gif,
+    AnimatedGif,
     WebP,
     Tiff,
 }
@@ -29,7 +30,7 @@ impl Format {
             Self::Psd => "psd",
             Self::Pdf => "pdf",
             Self::Jpeg => "jpg",
-            Self::Gif => "gif",
+            Self::Gif | Self::AnimatedGif => "gif",
             Self::WebP => "webp",
             Self::Tiff => "tiff",
         }
@@ -52,6 +53,7 @@ impl Format {
             Self::Pdf => "PDF",
             Self::Jpeg => "JPEG",
             Self::Gif => "GIF",
+            Self::AnimatedGif => "Animated GIF",
             Self::WebP => "WebP",
             Self::Tiff => "TIFF",
         }
@@ -62,10 +64,11 @@ impl Format {
             Self::Png => "Export PNG",
             Self::Svg => "Export SVG",
             Self::TransparentPng => "Transparent PNG",
-            Self::Psd => "PSD · Converts vector strokes to pixels",
+            Self::Psd => "PSD · Converts vector strokes to pixels and bakes effects",
             Self::Pdf => "PDF",
             Self::Jpeg => "JPEG · White background",
             Self::Gif => "GIF · White background",
+            Self::AnimatedGif => "Animated GIF · White background",
             Self::WebP => "WebP · Transparent",
             Self::Tiff => "TIFF · Transparent",
         }

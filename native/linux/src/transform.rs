@@ -8,33 +8,41 @@ use gravitas_ui::{
 };
 use std::rc::Rc;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Mode {
     Layer,
     Style,
+    Adjustments,
+    Frames(Option<Rc<super::frames::Preview>>),
     Point(usize),
 }
 
 impl Editor {
     pub(super) fn transform(&self, apply: impl FnOnce(&mut Drawing, usize) -> Result<(), String>) {
+        self.edit(|d| {
+            let i = self.layers.index(d).ok_or("Select a layer")?;
+            apply(d, i)
+        });
+    }
+
+    pub(super) fn edit(&self, apply: impl FnOnce(&mut Drawing) -> Result<(), String>) {
         if self.busy.peek() || self.owner.get().is_some() {
             return;
         }
         let mut d = self.drawing.borrow_mut();
-        let Some(i) = self.layers.index(&d) else {
-            return;
-        };
         let id = self.layers.selected_id(&d);
         let revision = d.revision();
-        let result = apply(&mut d, i);
+        let result = apply(&mut d);
         let changed = revision != d.revision();
         drop(d);
+        // Buttons don't transfer focus away from numeric fields. After submitting,
+        // undo should act on the project even if the edit was refused.
+        self.focus_paper.set(true);
         match result {
-            Err(error) => self.message.set(error),
+            Err(error) => self.notice(&error),
             Ok(()) if changed => {
                 self.checkpoint(id);
                 self.refresh();
-                self.focus_paper.set(true);
             }
             Ok(()) => {}
         }
@@ -70,7 +78,7 @@ fn number(value: &Signal<String>) -> Result<f32, String> {
         .ok_or_else(|| "Enter finite numbers in the selected layer fields".to_owned())
 }
 
-fn field(name: &str, value: &Signal<String>) -> Element {
+pub(super) fn field(name: &str, value: &Signal<String>) -> Element {
     text_field(value.clone())
         .label(name)
         .into_element()
@@ -90,7 +98,9 @@ pub(super) fn trigger(state: Rc<Editor>) -> Element {
     }))
     .disabled(Prop::compute(move || {
         e.revision.get();
-        e.busy.get() || e.owner.get().is_some() || e.drawing.borrow().layer_count() == 0
+        e.busy.get()
+            || e.owner.get().is_some()
+            || (e.tools.get().is_none() && e.drawing.borrow().layer_count() == 0)
     }))
     .on_click(move || {
         state.tools.update(|mode| {
@@ -108,12 +118,19 @@ pub(super) fn trigger(state: Rc<Editor>) -> Element {
     .tooltip("Edit the selected layer or its vector points")
 }
 
-pub(super) fn controls(editor: Rc<Editor>) -> Element {
+pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>) -> Element {
     dynamic(move || {
         let Some(mode) = editor.tools.get() else {
             return vec![];
         };
         editor.layers.changed.get();
+        if let Mode::Frames(preview) = mode {
+            return vec![super::frames::controls(
+                editor.clone(),
+                preview,
+                choose.clone(),
+            )];
+        }
         let d = editor.drawing.borrow();
         let Some(i) = editor.layers.index(&d) else {
             return vec![];
@@ -131,6 +148,13 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
         .single_line(true)
         .into_element()
         .style(|s| s.size.width = taffy::Dimension::length(110.));
+        if mode == Mode::Adjustments {
+            return vec![super::adjustments::controls(
+                editor.clone(),
+                name,
+                d.adjustment_count(i),
+            )];
+        }
         if mode == Mode::Style {
             return vec![super::raster::style_controls(
                 editor.clone(),

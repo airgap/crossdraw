@@ -62,6 +62,10 @@ impl Editor {
             return;
         }
         let result = self.drawing.borrow_mut().new_raster();
+        self.finish_paint_layer(result);
+    }
+
+    pub(super) fn finish_paint_layer(&self, result: Result<usize, String>) {
         match result {
             Ok(_) => {
                 self.paint.enabled.set(true);
@@ -72,7 +76,7 @@ impl Editor {
                 self.refresh();
                 self.focus_paper.set(true);
             }
-            Err(error) => self.message.set(error),
+            Err(error) => self.notice(&error),
         }
     }
     pub(super) fn hover_ring(&self, cx: &mut PaintCx<'_>, paper: Rect, scale: f32) {

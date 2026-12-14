@@ -19,6 +19,16 @@ Choose + Paint or press Ctrl+Shift+N to add a transparent layer. P selects a vis
 
 Choose Style in Layers to edit opacity and blend mode. Apply style commits both in one edit. Transform shifts a layer in pixels, rotates clockwise in degrees or scales by a percentage about the page center. Off-page raster pixels are cropped. Apply ink changes the selected vector stroke to the current color and size. Points shows the selected sample on the canvas. Use Prev and Next to navigate, edit X, Y and pressure (0 to 1), then choose Move, Insert or Remove. Choose Done to resume drawing.
 
+Copy PNG or Ctrl+C puts the visible artwork on the Wayland clipboard with transparency. Paste or Ctrl+V adds an image/png offer as a new editable paint layer at the top left. Use a static 8-bit sRGB PNG without an embedded profile, up to 16 MiB, that fits on the page and within the raster budget. Escape cancels a waiting paste. In text fields Ctrl+C and Ctrl+V operate on text. A clipboard manager may be needed to keep an offer after the app closes.
+
+Choose FX to apply Invert, Desaturate, Threshold, Posterize or Brightness / contrast to the selected layer. Add effect appends one adjustment. Clear effects removes the stack. Each layer holds up to four adjustments. Save a .crow copy to retain them. PSD export renders the adjustments into each pixel layer.
+
+## Frames
+
+Create the layers first. In Frames, enter a duration in milliseconds and choose Capture to append the current layer visibility and opacity. Edit visibility or opacity, then capture again. A frame shares artwork with the other frames. Changes to the underlying pixels, points and effects apply across frames. Layers added later use their ordinary visibility and opacity in earlier frames.
+
+Preview steps through the frames without editing the project. Back to artwork returns to the live layer settings. Clear frames removes the timeline and supports undo. Save Copy keeps the timeline in .crow. Export GIF in Frames writes the animation on white paper. Durations range from 20 to 600000 ms and GIF rounds them to 10 ms. The toolbar’s Export menu writes the ordinary artwork even during a frame preview.
+
 ## Files and export
 
 Open, Save Copy and Export require a desktop file chooser portal and a compositor supporting Wayland window export (zxdg_exporter_v2). Ctrl+O opens a drawing. If there are unsaved edits, choose Save Copy, press Escape to keep editing, or choose Discard & Open. Cancelling the chooser or selecting an unreadable project keeps the current drawing and its history.

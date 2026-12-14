@@ -1,4 +1,7 @@
+mod adjustments;
+mod clipboard;
 mod formats;
+mod frames;
 mod layers;
 mod raster;
 mod tablet;
@@ -80,7 +83,10 @@ struct Editor {
     drawing: RefCell<Drawing>,
     recovery: RefCell<Recovery>,
     layers: layers::Layers,
+    clipboard: clipboard::Images,
     tools: Signal<Option<transform::Mode>>,
+    frame_duration: Signal<String>,
+    adjustments: adjustments::Settings,
     requested: Signal<Option<PathBuf>>,
     color: Signal<String>,
     diameter: Signal<f64>,
@@ -125,7 +131,10 @@ impl Editor {
         let (rgb, diameter) = drawing.brush();
         Rc::new(Self {
             layers: layers::Layers::new(&drawing),
+            clipboard: clipboard::Images::default(),
             tools: signal(None),
+            frame_duration: signal("100".into()),
+            adjustments: adjustments::Settings::new(),
             drawing: RefCell::new(drawing),
             recovery: RefCell::new(recovery),
             requested: signal(None),
@@ -143,6 +152,14 @@ impl Editor {
             paint: raster::Paint::new(),
             discard: signal(None),
         })
+    }
+
+    fn notice(&self, text: &str) {
+        self.message.set(if self.dirty.get() {
+            format!("Unsaved edits · {text}")
+        } else {
+            text.into()
+        });
     }
 
     fn refresh(&self) {
@@ -288,8 +305,13 @@ impl Editor {
     fn checkpoint(&self, selected: Option<String>) {
         // A signal update can immediately re-read the drawing through the mounted list.
         let drawing = self.drawing.borrow();
+        if matches!(self.tools.peek(), Some(transform::Mode::Frames(Some(_)))) {
+            self.tools.set(Some(transform::Mode::Frames(None)));
+        }
         self.layers.sync(&drawing, selected);
-        if drawing.layer_count() == 0 {
+        if drawing.layer_count() == 0
+            && !matches!(self.tools.peek(), Some(transform::Mode::Frames(_)))
+        {
             self.tools.set(None);
         }
         self.dirty.set(true);
@@ -316,7 +338,14 @@ impl Editor {
 
     fn may_discard(&self, intent: Discard, button: bool) -> bool {
         if self.busy.peek() {
-            self.message.set("Finish the file dialog first".into());
+            self.message.set(
+                if self.clipboard.reading() {
+                    "Wait for paste or press Escape to cancel it"
+                } else {
+                    "Finish the file dialog first"
+                }
+                .into(),
+            );
             return false;
         }
         if self.owner.get().is_some() {
@@ -439,8 +468,13 @@ impl Widget for Paper {
         self.0.paper.set(bounds);
         cx.fill_rect(Rect { x: 0., y: 0., w, h }, cx.skin().colors.background);
         if ph > 0. {
-            let pixels = PixmapRef::from_bytes(d.pixels(), d.width(), d.height())
-                .expect("engine RGBA dimensions");
+            let tool = self.0.tools.get();
+            let rgba = match tool {
+                Some(transform::Mode::Frames(Some(ref frame))) => &frame.pixels[..],
+                _ => d.pixels(),
+            };
+            let pixels =
+                PixmapRef::from_bytes(rgba, d.width(), d.height()).expect("engine RGBA dimensions");
             cx.draw_pixmap(pixels, bounds);
             self.0.marker(cx, &d, bounds);
             self.0.hover_ring(cx, bounds, ph / d.height() as f32);
@@ -453,6 +487,9 @@ impl Widget for Paper {
             y: position.y,
         });
         match *event {
+            Event::FocusIn => {
+                self.0.clipboard.handle.get_or_init(|| cx.clipboard());
+            }
             Event::PointerButton {
                 pos,
                 button: MouseButton::Left,
@@ -508,6 +545,9 @@ impl Widget for Shortcuts {
         }
         let m = e.modifiers;
         if e.key == Key::Named(NamedKey::Escape) {
+            if self.editor.cancel_paste() {
+                return true;
+            }
             let cancelled = self.editor.owner.get().is_some();
             self.editor.cancel();
             if self.editor.discard.peek().is_some() {
@@ -550,6 +590,15 @@ impl Widget for Shortcuts {
             return true;
         }
         match e.key {
+            Key::Char('c' | 'C' | 'v' | 'V')
+                if !m.shift && !e.repeat && focus != accesskit::Role::TextInput =>
+            {
+                if matches!(e.key, Key::Char('c' | 'C')) {
+                    self.editor.copy_png();
+                } else {
+                    self.editor.paste_png();
+                }
+            }
             Key::Char('n' | 'N') if m.shift && !e.repeat => self.editor.add_paint(),
             Key::Char('z' | 'Z') => self.editor.history(m.shift),
             Key::Char('y' | 'Y') => self.editor.history(true),
@@ -653,6 +702,10 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     .style(toolbar_style);
     let requested = editor.clone();
     let add = editor.clone();
+    let copy = editor.clone();
+    let paste = editor.clone();
+    let frames = editor.tools.clone();
+    let effects = editor.tools.clone();
     let layers = editor.clone();
     let expanded = editor.layers.open.clone();
     let toolbar = row((
@@ -699,6 +752,32 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         .on_click(move || layers.toggle_layers())
         .into_element()
         .tooltip("Show or hide layers (L)"),
+        button("Copy PNG")
+            .disabled(disabled())
+            .on_click(move || copy.copy_png())
+            .into_element()
+            .tooltip("Copy visible artwork with transparency (Ctrl+C)"),
+        button("Paste")
+            .disabled(disabled())
+            .on_click(move || paste.paste_png())
+            .into_element()
+            .tooltip("Paste a PNG as a new paint layer (Ctrl+V)"),
+        button("FX")
+            .disabled({
+                let state = editor.clone();
+                Prop::compute(move || {
+                    state.revision.get();
+                    state.busy.get()
+                        || state.owner.get().is_some()
+                        || state.drawing.borrow().layer_count() == 0
+                })
+            })
+            .on_click(move || effects.set(Some(transform::Mode::Adjustments)))
+            .into_element()
+            .tooltip("Adjust colors on the selected layer"),
+        button("Frames")
+            .disabled(disabled())
+            .on_click(move || frames.set(Some(transform::Mode::Frames(None)))),
         dynamic(move || {
             let Some(path) = requested.requested.get() else {
                 return vec![];
@@ -732,7 +811,9 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     let tools = editor.tools.clone();
     let status = label(Prop::compute(move || {
         let message = status_message.get();
-        if tools.get().is_some() {
+        if matches!(tools.get(), Some(transform::Mode::Frames(Some(_)))) {
+            format!("{message} · Frame preview · Still exports use the artwork")
+        } else if tools.get().is_some() {
             format!("{message} · Choose Done to resume drawing")
         } else {
             message
@@ -751,7 +832,7 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         s.min_size.height = taffy::LengthPercentageAuto::length(0.);
     });
     let raster = raster::controls(editor.clone());
-    let transforms = transform::controls(editor.clone());
+    let transforms = transform::controls(editor.clone(), choose.clone());
     Element::new(Shortcuts { editor, choose }).children((column((
         workspace, raster, transforms, brush, toolbar, status,
     ))
@@ -768,6 +849,7 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
         Format::Pdf => d.pdf()?,
         Format::Jpeg => d.jpeg()?,
         Format::Gif => d.gif()?,
+        Format::AnimatedGif => d.animated_gif()?,
         Format::WebP => d.webp()?,
         Format::Tiff => d.tiff()?,
     };
