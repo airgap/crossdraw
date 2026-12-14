@@ -4,6 +4,7 @@ mod formats;
 mod frames;
 mod geometry;
 mod layers;
+mod lettering;
 mod preferences;
 mod raster;
 mod tablet;
@@ -52,6 +53,8 @@ enum Discard {
 #[derive(Clone, Copy, PartialEq)]
 enum FileAction {
     Open,
+    OpenLettering,
+    SaveLettering,
     Write(Format),
 }
 
@@ -88,6 +91,7 @@ struct Editor {
     drawing: RefCell<Drawing>,
     recovery: RefCell<Recovery>,
     layers: layers::Layers,
+    lettering: Signal<Option<Rc<lettering::Session>>>,
     clipboard: clipboard::Images,
     preferences: preferences::Preferences,
     geometry: geometry::Geometry,
@@ -146,6 +150,7 @@ impl Editor {
         let (rgb, diameter) = drawing.brush();
         Rc::new(Self {
             layers: layers::Layers::new(&drawing),
+            lettering: signal(None),
             clipboard: clipboard::Images::default(),
             preferences: preferences::Preferences::new(dir),
             geometry: geometry::Geometry::new(),
@@ -186,7 +191,7 @@ impl Editor {
     }
 
     fn sample(&self, source: Input, p: Point, pressure: f32, start: bool) {
-        if self.busy.peek() || pressure <= 0.0 {
+        if self.busy.peek() || self.lettering.peek().is_some() || pressure <= 0.0 {
             return;
         }
         if !self.viewport.contains(p) {
@@ -415,6 +420,10 @@ impl Editor {
     }
 
     fn close(&self, button: bool) -> bool {
+        if self.lettering.peek().is_some() {
+            self.leave_lettering(false);
+            return false;
+        }
         if !self.may_discard(Discard::Close, button) {
             return false;
         }
@@ -463,6 +472,9 @@ impl Editor {
         if self.busy.peek() || self.owner.get().is_some() {
             return;
         }
+        if self.lettering.peek().is_some() != (action == FileAction::SaveLettering) {
+            return;
+        }
         if action == FileAction::Open && !self.may_discard(Discard::Open, button) {
             return;
         }
@@ -475,6 +487,8 @@ impl Editor {
         self.busy.set(false);
         let verb = match action {
             FileAction::Open => "Open",
+            FileAction::OpenLettering => "Open lettering",
+            FileAction::SaveLettering => "Save lettering",
             FileAction::Write(Format::Crow) => "Save",
             FileAction::Write(_) => "Export",
         };
@@ -483,6 +497,8 @@ impl Editor {
                 return Ok(format!("{verb} cancelled"));
             };
             let message = match action {
+                FileAction::OpenLettering => return self.start_lettering(&path),
+                FileAction::SaveLettering => return self.save_lettering(&path),
                 FileAction::Open => {
                     let drawing = open(&path)?;
                     let message = format!("Opened {} × {}", drawing.width(), drawing.height());
@@ -524,11 +540,12 @@ impl Editor {
             Ok(message)
         });
         let status = result.unwrap_or_else(|e| format!("{verb} failed — {e}"));
-        self.message.set(if self.dirty.get() {
-            format!("Unsaved edits · {status}")
-        } else {
-            status
-        });
+        self.message
+            .set(if self.dirty.get() && self.lettering.peek().is_none() {
+                format!("Unsaved edits · {status}")
+            } else {
+                status
+            });
     }
 }
 
@@ -665,6 +682,36 @@ impl Widget for Shortcuts {
             return false;
         }
         let m = e.modifiers;
+        if let Some(session) = self.editor.lettering.peek() {
+            if self.editor.busy.peek() || m.alt || m.logo {
+                return false;
+            }
+            let field = focus == accesskit::Role::MultilineTextInput;
+            let controls = field
+                && !e.repeat
+                && (e.key == Key::Named(NamedKey::Escape)
+                    || (e.key == Key::Named(NamedKey::Tab) && m.ctrl));
+            session.focus_back.set(controls);
+            if controls {
+                return true;
+            }
+            match e.key {
+                Key::Named(NamedKey::Escape) if !e.repeat => self.editor.leave_lettering(false),
+                Key::Char('z' | 'Z' | 'y' | 'Y') if m.ctrl && !field => {
+                    if m.shift || matches!(e.key, Key::Char('y' | 'Y')) {
+                        session.doc.redo();
+                    } else {
+                        session.doc.undo();
+                    }
+                }
+                Key::Char('s' | 'S') if m.ctrl && !e.repeat && session.doc.modified().peek() => {
+                    self.editor
+                        .choose(FileAction::SaveLettering, false, &*self.choose)
+                }
+                _ => return false,
+            }
+            return true;
+        }
         if e.key == Key::Named(NamedKey::Escape) {
             if self.editor.cancel_paste() {
                 return true;
@@ -853,6 +900,27 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
 }
 
 fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 'static) -> Element {
+    let quit = Rc::new(quit);
+    let content = dynamic({
+        let editor = editor.clone();
+        let choose = choose.clone();
+        move || {
+            let session = editor.lettering.get();
+            // Ink and lettering own separate shortcuts, focus and native input fields.
+            vec![gravitas_ui::reactive::untrack(|| match session {
+                Some(session) => lettering::panel(editor.clone(), session, choose.clone()),
+                None => drawing_view(editor.clone(), choose.clone(), quit.clone()),
+            })]
+        }
+    })
+    .style(|s| {
+        s.flex_grow = 1.;
+        s.min_size = taffy::Size::length(0.);
+    });
+    Element::new(Shortcuts { editor, choose }).children((content,))
+}
+
+fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn Fn()>) -> Element {
     let disabled = || {
         let state = editor.clone();
         Prop::compute(move || {
@@ -897,6 +965,7 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     let effects = editor.tools.clone();
     let layers = editor.clone();
     let expanded = editor.layers.open.clone();
+    let lettering = file_button(FileAction::OpenLettering);
     let toolbar = row((
         button(Prop::compute(move || {
             if opening.get() == Some(Discard::Open) {
@@ -1002,6 +1071,7 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
                             d.duplicate_layer(duplicate.layers.index(d).ok_or("Select a layer")?)
                         })
                     }),
+                    MenuItem::new("Edit lettering in copy…", lettering),
                 ],
             ),
         )),
@@ -1081,13 +1151,12 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     });
     let raster = raster::controls(editor.clone());
     let transforms = transform::controls(editor.clone(), choose.clone());
-    Element::new(Shortcuts { editor, choose }).children((column((
-        workspace, raster, transforms, brush, toolbar, status,
-    ))
-    .style(|s| {
-        s.flex_grow = 1.;
-        s.min_size.width = taffy::LengthPercentageAuto::length(0.);
-    }),))
+    column((workspace, raster, transforms, brush, toolbar, status))
+        .style(|s| {
+            s.flex_grow = 1.;
+            s.min_size = taffy::Size::length(0.);
+        })
+        .into_element()
 }
 
 fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
@@ -1105,35 +1174,46 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
         Format::WebP => d.webp()?,
         Format::Tiff => d.tiff()?,
     };
+    publish_copy(path, &bytes, |staged| {
+        // Publish only a complete, reopenable drawing. Never unlink a path another writer could own.
+        if format == Format::Crow {
+            let saved = open(staged)?;
+            if !saved.matches_project(d) {
+                return Err("Reopened copy did not match the drawing".into());
+            }
+        }
+        if format == Format::Psd {
+            let saved = open(staged)?;
+            if saved.width() != d.width()
+                || saved.height() != d.height()
+                || saved.layer_count() != d.layer_count()
+                || (0..d.layer_count()).any(|i| {
+                    saved.layer_name(i) != d.layer_name(i)
+                        || saved.layer_visible(i) != d.layer_visible(i)
+                        || saved.layer_blend(i) != d.layer_blend(i)
+                        || saved.layer_opacity(i)
+                            != d.layer_opacity(i).map(|a| (a * 255.).round() / 255.)
+                        || saved.layer_pixels(i) != d.layer_pixels(i)
+                })
+            {
+                return Err("Reopened PSD did not match the exported layers".into());
+            }
+        }
+        Ok(())
+    })
+}
+
+fn publish_copy(
+    path: &Path,
+    bytes: &[u8],
+    verify: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("Missing destination folder")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    file.write_all(&bytes)
+    file.write_all(bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    // Publish only a complete, reopenable drawing. Never unlink a path another writer could own.
-    if format == Format::Crow {
-        let saved = open(file.path())?;
-        if !saved.matches_project(d) {
-            return Err("Reopened copy did not match the drawing".into());
-        }
-    }
-    if format == Format::Psd {
-        let saved = open(file.path())?;
-        if saved.width() != d.width()
-            || saved.height() != d.height()
-            || saved.layer_count() != d.layer_count()
-            || (0..d.layer_count()).any(|i| {
-                saved.layer_name(i) != d.layer_name(i)
-                    || saved.layer_visible(i) != d.layer_visible(i)
-                    || saved.layer_blend(i) != d.layer_blend(i)
-                    || saved.layer_opacity(i)
-                        != d.layer_opacity(i).map(|a| (a * 255.).round() / 255.)
-                    || saved.layer_pixels(i) != d.layer_pixels(i)
-            })
-        {
-            return Err("Reopened PSD did not match the exported layers".into());
-        }
-    }
+    verify(file.path())?;
     file.persist_noclobber(path).map_err(|e| {
         if e.error.kind() == std::io::ErrorKind::AlreadyExists {
             "File already exists. Choose a new filename.".to_owned()
@@ -1258,6 +1338,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ..Default::default()
                     },
                 ),
+                FileAction::OpenLettering | FileAction::SaveLettering => (
+                    if action == FileAction::OpenLettering {
+                        "Choose an uncompressed Crossdraw v3 file"
+                    } else {
+                        "Save lettering in a new Crossdraw copy"
+                    },
+                    FileFilter {
+                        name: "Crossdraw".into(),
+                        globs: vec![Format::Crow.glob()],
+                        ..Default::default()
+                    },
+                ),
                 FileAction::Write(format) => (
                     format.title(),
                     FileFilter {
@@ -1271,7 +1363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window.get().expect("mounted window");
             let portal = FileChooser::session();
             match action {
-                FileAction::Open => {
+                FileAction::Open | FileAction::OpenLettering => {
                     let options = OpenOptions {
                         title: title.into(),
                         filters,
@@ -1293,10 +1385,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         portal.open(&ui.loop_handle(), options, receive);
                     }
                 }
-                FileAction::Write(format) => {
+                FileAction::Write(_) | FileAction::SaveLettering => {
                     let options = SaveOptions {
                         title: title.into(),
-                        current_name: Some(format!("Drawing.{}", format.extension())),
+                        current_name: Some(if let FileAction::Write(format) = action {
+                            format!("Drawing.{}", format.extension())
+                        } else {
+                            "Lettering.crow".into()
+                        }),
                         filters,
                         ..Default::default()
                     };

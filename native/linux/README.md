@@ -41,6 +41,12 @@ Choose Manage to change the active frame. Set time accepts milliseconds from 0 t
 
 Preview steps through the frames without editing the project. Back to artwork returns to the live layer settings. Escape exits Preview and resumes drawing on the active artwork. Clear frames keeps the active artwork and removes the animation and other drawings. Undo restores the timeline and its drawings. Save Copy keeps the timeline in .crow. Export GIF in Frames writes the animation on white paper. Capture accepts 20 to 600000 ms. GIF rounds to the nearest 10 ms and requires each rounded duration to be at least 20 ms. Timeline PDF writes one page per frame, in order, with captured visibility and opacity. The toolbar’s Export menu writes the ordinary artwork even during a frame preview. Both exports leave the editable project and recovery draft intact.
 
+## Lettering copies
+
+Choose Tools → Edit lettering in copy… to open an uncompressed v3 .crow file alongside your drawing. Prev and Next show the board and layer names. Select an editable layer and change its text. Undo text and Redo text, Ctrl+Z and Ctrl+Y affect only this session. Undo changes before switching layers. Esc moves from the text field to the controls. Choose Save Copy… or Ctrl+S and pick a new filename ending in .crow.
+
+Each copy changes one text layer. Existing styles and artwork stay in the file. Open the copy in the web editor to preview typography. Locked layers, layers with individual character styles or transforms and boards with animation cels are excluded. The active drawing and its recovery draft stay intact. Unsaved lettering has no crash recovery.
+
 ## Files and export
 
 Open, Save Copy and Export use the desktop file chooser portal. On compositors with Wayland window export (zxdg_exporter_v2), the dialog is attached to the editor. On others, including Weston 15, look for a separate chooser window. Finish or cancel it before resuming edits. Ctrl+O opens a drawing. If there are unsaved edits, choose Save Copy, press Escape to keep editing, or choose Discard & Open. Cancelling the chooser or selecting an unreadable project keeps the current drawing and its history.

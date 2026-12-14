@@ -1688,3 +1688,126 @@ fn visible_fill_obeys_ink_boundaries_while_editing_only_selected_paint() {
     assert_eq!(e.drawing.borrow().revision(), revision);
     assert!(e.message.peek().contains("paint layer"));
 }
+
+#[test]
+fn lettering_history_and_verified_copy_leave_open_drawing_and_recovery_untouched() {
+    let (dir, e) = test_editor(overlap());
+    e.checkpoint(None);
+    let original = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+    let revision = e.drawing.borrow().revision();
+    let history = e.drawing.borrow().undo_len();
+    let draft = || std::fs::read(dir.path().join("draft-b")).unwrap();
+    let before = draft();
+    let source = dir.path().join("source.crow");
+    let fixture = include_bytes!("../../../fixtures/lettering.crow");
+    std::fs::write(&source, fixture).unwrap();
+    let request = Rc::new(std::cell::Cell::new(None));
+    let mut h = Harness::new(Size { w: 640., h: 400. }, 1., {
+        let editor = e.clone();
+        let out = request.clone();
+        move || {
+            view(editor, Rc::new(move |action| out.set(Some(action))), || {
+                panic!("unexpected quit")
+            })
+        }
+    });
+    h.frame();
+    tool(&mut h, 6);
+    assert!(request.take() == Some(FileAction::OpenLettering));
+    e.chosen(FileAction::OpenLettering, Ok(Some(source.clone())));
+    h.frame();
+    let session = e.lettering.peek().unwrap();
+    let text = || session.doc.text(0..session.doc.len());
+    assert_eq!(text(), "Hello!");
+    for control in ["Undo text", "Redo text", "Save Copy…", "Prev", "Next"] {
+        assert!(disabled(&mut h, control));
+    }
+    click(&mut h, "Layer text");
+    h.clipboard().set(
+        gravitas_ui::clipboard::Selection::Clipboard,
+        "Río שלום".into(),
+    );
+    ctrl(&mut h, Key::Char('a'));
+    ctrl(&mut h, Key::Char('v'));
+    assert_eq!(text(), "Río שלום");
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(text(), "Hello!");
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(text(), "Río שלום");
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Back to drawing"));
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(text(), "Hello!");
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(text(), "Río שלום");
+    click(&mut h, "Undo text");
+    assert_eq!(text(), "Hello!");
+    click(&mut h, "Redo text");
+    assert_eq!(text(), "Río שלום");
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveLettering));
+    assert!(!e.close(false));
+    for control in ["Back to drawing", "Undo text", "Redo text", "Save Copy…"] {
+        assert!(disabled(&mut h, control));
+    }
+    click(&mut h, "Layer text");
+    h.type_text("busy");
+    assert_eq!(text(), "Río שלום");
+    e.chosen(FileAction::SaveLettering, Ok(None));
+    h.frame();
+    assert!(e.lettering.peek().is_some());
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveLettering));
+    e.chosen(FileAction::SaveLettering, Ok(Some(source.clone())));
+    h.frame();
+    assert!(e.message.peek().contains("already exists"));
+    assert_eq!(std::fs::read(&source).unwrap(), fixture);
+    assert!(e.lettering.peek().is_some());
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveLettering));
+    let copy = dir.path().join("copy.crow");
+    e.chosen(FileAction::SaveLettering, Ok(Some(copy.clone())));
+    h.frame();
+    assert!(e.lettering.peek().is_none());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    let saved = std::fs::read(copy).unwrap();
+    let layers = crossdraw_engine::list_text_layers(&saved).unwrap();
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].text, "Río שלום");
+    assert_eq!(std::fs::read(source).unwrap(), fixture);
+    assert!(original.matches_project(&e.drawing.borrow()));
+    assert_eq!(original.pixels(), e.drawing.borrow().pixels());
+    assert_eq!(revision, e.drawing.borrow().revision());
+    assert_eq!(history, e.drawing.borrow().undo_len());
+    assert!(e.dirty.get());
+    assert_eq!(before, draft());
+}
+
+#[test]
+fn lettering_rejects_bad_sources_and_guards_unsaved_changes_by_revision() {
+    use gravitas_ui::text_doc::EditKind;
+    let (dir, e) = test_editor(overlap());
+    let source = dir.path().join("source.crow");
+    for bytes in [b"invalid".to_vec(), e.drawing.borrow().encode().unwrap()] {
+        std::fs::write(&source, bytes).unwrap();
+        assert!(e.start_lettering(&source).is_err());
+        assert!(e.lettering.peek().is_none());
+    }
+    std::fs::write(&source, include_bytes!("../../../fixtures/lettering.crow")).unwrap();
+    e.start_lettering(&source).unwrap();
+    let session = e.lettering.peek().unwrap();
+    session.doc.edit(0..0, "New ", EditKind::Paste);
+    assert!(!e.close(false));
+    session.doc.edit(0..0, "More ", EditKind::Paste);
+    e.leave_lettering(true);
+    assert!(e.lettering.peek().is_some());
+    for name in ["wrong.png", "no-extension"] {
+        assert!(e.save_lettering(&dir.path().join(name)).is_err());
+        assert!(!dir.path().join(name).exists());
+    }
+    assert!(!dir.path().join("no-extension.crow").exists());
+    e.leave_lettering(true);
+    assert!(e.lettering.peek().is_none());
+    assert!(!e.dirty.get());
+}
