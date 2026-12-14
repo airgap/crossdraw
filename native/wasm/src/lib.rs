@@ -884,3 +884,48 @@ impl Ink {
             .concat())
     }
 }
+
+#[wasm_bindgen]
+pub struct MaskCopy(crossdraw_engine::MaskCopy);
+
+#[wasm_bindgen]
+impl MaskCopy {
+    pub fn layers(file: &[u8]) -> Result<Vec<JsValue>, String> {
+        Ok(crossdraw_engine::list_mask_layers(file)?
+            .into_iter()
+            .map(|layer| JsValue::from_str(&format!("{} · {}", layer.name, layer.board_name)))
+            .collect())
+    }
+
+    #[wasm_bindgen(constructor)]
+    pub fn open(file: &[u8], index: &JsValue) -> Result<MaskCopy, String> {
+        let layers = crossdraw_engine::list_mask_layers(file)?;
+        let target = layers
+            .get(layer_index(index)?)
+            .ok_or("Choose a vector mask")?;
+        crossdraw_engine::MaskCopy::open(file, &target.board_id, &target.layer_id).map(MaskCopy)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn enabled(&self) -> bool {
+        self.0.enabled()
+    }
+
+    pub fn set_enabled(&mut self, enabled: &JsValue) -> Result<bool, String> {
+        Ok(self
+            .0
+            .set_enabled(enabled.as_bool().ok_or("Expected a boolean")?))
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.0.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.0.redo()
+    }
+
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        self.0.save()
+    }
+}

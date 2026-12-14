@@ -1,43 +1,103 @@
 use crossdraw_engine::illustration::render;
+use crossdraw_engine::{list_mask_layers, MaskCopy};
 use std::env;
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
+
+const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png \
+    | illustration masks PROJECT.crow \
+    | illustration enable-mask|disable-mask PROJECT.crow NUMBER NEW.crow";
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     let limit = 16 * 1024 * 1024;
     File::open(path)
         .and_then(|f| f.take(limit + 1).read_to_end(&mut data))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| format!("{path:?}: {e}"))?;
     if data.len() as u64 > limit {
-        return Err(format!("{} exceeds 16 MiB", path.display()));
+        return Err(format!("{path:?} exceeds 16 MiB"));
     }
     Ok(data)
 }
 
-fn main() -> Result<(), String> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let [input, page, regular, bold, out] = args.as_slice() else {
-        return Err("Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png".into());
-    };
-    let index = page
-        .to_str()
-        .and_then(|s| s.parse::<usize>().ok())
-        .and_then(|n| n.checked_sub(1))
-        .ok_or("Page numbers start at 1")?;
-    let bytes = render(
-        &read(input.as_ref())?,
-        index,
-        &read(regular.as_ref())?,
-        &read(bold.as_ref())?,
-    )?;
+fn write_new(out: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut f = File::create_new(out).map_err(|e| format!("{out:?}: {e}"))?;
-    if let Err(e) = f.write_all(&bytes).and_then(|_| f.sync_all()) {
+    if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
         drop(f);
         fs::remove_file(out)
             .map_err(|cleanup| format!("{e}. Removing partial output {out:?} failed: {cleanup}"))?;
         return Err(e.to_string());
     }
     Ok(())
+}
+
+fn one_based(arg: &OsStr, what: &str) -> Result<usize, String> {
+    arg.to_str()
+        .and_then(|s| s.parse::<usize>().ok())
+        .and_then(|n| n.checked_sub(1))
+        .ok_or_else(|| format!("{what} numbers start at 1"))
+}
+
+fn state(enabled: bool) -> &'static str {
+    if enabled {
+        "enabled"
+    } else {
+        "disabled"
+    }
+}
+
+fn masks(input: &Path) -> Result<(), String> {
+    let mut stdout = io::stdout().lock();
+    for (i, m) in list_mask_layers(&read(input)?)?.iter().enumerate() {
+        writeln!(
+            stdout,
+            "{}\t{}\t{:?}\t{:?}",
+            i + 1,
+            state(m.enabled),
+            m.name,
+            m.board_name
+        )
+        .map_err(|e| format!("stdout: {e}"))?;
+    }
+    stdout.flush().map_err(|e| format!("stdout: {e}"))
+}
+
+fn toggle(input: &Path, number: &OsStr, out: &Path, enable: bool) -> Result<(), String> {
+    let index = one_based(number, "Mask")?;
+    let bytes = read(input)?;
+    let list = list_mask_layers(&bytes)?;
+    let mask = list.get(index).ok_or_else(|| {
+        format!(
+            "{input:?} has {} editable masks. List them with `illustration masks`",
+            list.len()
+        )
+    })?;
+    let mut copy = MaskCopy::open(&bytes, &mask.board_id, &mask.layer_id)?;
+    if !copy.set_enabled(enable) {
+        return Err(format!("Mask {} is already {}", index + 1, state(enable)));
+    }
+    write_new(out, &copy.save()?)
+}
+
+fn main() -> Result<(), String> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [input, page, regular, bold, out] => {
+            let index = one_based(page, "Page")?;
+            let bytes = render(
+                &read(input.as_ref())?,
+                index,
+                &read(regular.as_ref())?,
+                &read(bold.as_ref())?,
+            )?;
+            write_new(out.as_ref(), &bytes)
+        }
+        [cmd, input] if cmd == "masks" => masks(input.as_ref()),
+        [cmd, input, number, out] if cmd == "enable-mask" || cmd == "disable-mask" => {
+            toggle(input.as_ref(), number, out.as_ref(), cmd == "enable-mask")
+        }
+        _ => Err(USAGE.into()),
+    }
 }

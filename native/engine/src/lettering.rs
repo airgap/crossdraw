@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range;
 
-const MALFORMED: &str = "Malformed project data";
+pub(super) const MALFORMED: &str = "Malformed project data";
 const NOT_FOUND: &str = "No text layer with that ID on that board";
 const LOCKED: &str = "The text layer or an enclosing group is locked";
 const AMBIGUOUS: &str = "The board or layer ID is missing or not unique in this document";
@@ -66,7 +66,7 @@ impl Lettering {
         if let Some(reason) = found.refusal {
             return Err(reason.into());
         }
-        let steps = steps(&found);
+        let steps = steps(found.board, &found.path, "text");
         let span = locate(payload, &steps)?;
         // The byte walk must land on the string held by the validated tree.
         if !matches!(read_str_from_slice(&payload[span.clone()]),
@@ -139,33 +139,39 @@ impl Lettering {
         }
         let len = (out.len() - 16) as u32;
         out[12..16].copy_from_slice(&len.to_le_bytes());
-        self.verify(&out)?;
+        verify(&self.source, &out, &self.steps, self.text().into())?;
         Ok(out)
     }
+}
 
-    fn verify(&self, out: &[u8]) -> Result<(), String> {
-        let before = checked::read(&self.source[16..])?;
-        let after = checked::read(payload(out)?).map_err(|e| format!("Readback failed: {e}"))?;
-        let mut expected = before.document;
-        let mut target = &mut expected;
-        for step in &self.steps {
-            target = match *step {
-                Step::Key(key) => target.get_mut(key),
-                Step::Index(index) => target.get_mut(index),
-            }
-            .ok_or(MALFORMED)?;
+// `out` must decode to the source tree with only the value at `steps` replaced.
+pub(super) fn verify(
+    source: &[u8],
+    out: &[u8],
+    steps: &[Step],
+    value: Value,
+) -> Result<(), String> {
+    let before = checked::read(&source[16..])?;
+    let after = checked::read(payload(out)?).map_err(|e| format!("Readback failed: {e}"))?;
+    let mut expected = before.document;
+    let mut target = &mut expected;
+    for step in steps {
+        target = match *step {
+            Step::Key(key) => target.get_mut(key),
+            Step::Index(index) => target.get_mut(index),
         }
-        *target = self.text().into();
-        let (a, b) = (&before.chunks, &after.chunks);
-        let chunks = a.len() == b.len()
-            && a.iter().zip(b).all(|((p, x), (q, y))| {
-                p == q && x.width == y.width && x.height == y.height && x.data == y.data
-            });
-        if after.document != expected || !chunks {
-            return Err("Readback differs from the requested text edit".into());
-        }
-        Ok(())
+        .ok_or(MALFORMED)?;
     }
+    *target = value;
+    let (a, b) = (&before.chunks, &after.chunks);
+    let chunks = a.len() == b.len()
+        && a.iter().zip(b).all(|((p, x), (q, y))| {
+            p == q && x.width == y.width && x.height == y.height && x.data == y.data
+        });
+    if after.document != expected || !chunks {
+        return Err("Readback differs from the requested edit".into());
+    }
+    Ok(())
 }
 
 struct Found {
@@ -202,22 +208,30 @@ fn scan(doc: &Value) -> Result<Vec<Found>, String> {
         };
         scan.board = index;
         scan.board_id = board["id"].as_str().unwrap_or_default();
-        scan.board_name = match board.get("name") {
-            Some(Value::String(name))
-                if !name.chars().any(char::is_control) && !name.is_empty() =>
-            {
-                name
-            }
-            None | Some(Value::Null) => scan.board_id,
-            _ => return Err(MALFORMED.into()),
-        };
+        scan.board_name = board_name(board, scan.board_id)?;
         scan.layers(&board["layers"], refusal)?;
     }
     Ok(scan.found)
 }
 
+pub(super) fn board_name<'v>(board: &'v Value, id: &'v str) -> Result<&'v str, String> {
+    match board.get("name") {
+        Some(Value::String(name)) if !name.chars().any(char::is_control) && !name.is_empty() => {
+            Ok(name.as_str())
+        }
+        None | Some(Value::Null) => Ok(id),
+        _ => Err(MALFORMED.into()),
+    }
+}
+
+pub(super) fn unique(ids: &HashMap<&str, usize>, id: &Value) -> bool {
+    id.as_str().is_some_and(|id| {
+        !id.is_empty() && !id.chars().any(char::is_control) && ids.get(id) == Some(&1)
+    })
+}
+
 // Cel copies, masks, symbols and other boards all count, wherever they nest.
-fn count_ids<'v>(value: &'v Value, ids: &mut HashMap<&'v str, usize>) {
+pub(super) fn count_ids<'v>(value: &'v Value, ids: &mut HashMap<&'v str, usize>) {
     match value {
         Value::Array(items) => items.iter().for_each(|v| count_ids(v, ids)),
         Value::Object(map) => {
@@ -241,9 +255,7 @@ struct Scan<'v> {
 
 impl<'v> Scan<'v> {
     fn unique(&self, id: &Value) -> bool {
-        id.as_str().is_some_and(|id| {
-            !id.is_empty() && !id.chars().any(char::is_control) && self.ids.get(id) == Some(&1)
-        })
+        unique(&self.ids, id)
     }
 
     fn layers(&mut self, layers: &'v Value, inherited: Option<&'static str>) -> Result<(), String> {
@@ -301,30 +313,31 @@ impl<'v> Scan<'v> {
     }
 }
 
-enum Step {
+pub(super) enum Step {
     Key(&'static str),
     Index(usize),
 }
 
-fn steps(found: &Found) -> Vec<Step> {
+// Address of field `key` on the layer at `path` (indices from the board's top-level layers).
+pub(super) fn steps(board: usize, path: &[usize], key: &'static str) -> Vec<Step> {
     let mut steps = vec![
         Step::Key("artboards"),
-        Step::Index(found.board),
+        Step::Index(board),
         Step::Key("layers"),
     ];
-    for (depth, &index) in found.path.iter().enumerate() {
+    for (depth, &index) in path.iter().enumerate() {
         if depth > 0 {
             steps.push(Step::Key("children"));
         }
         steps.push(Step::Index(index));
     }
-    steps.push(Step::Key("text"));
+    steps.push(Step::Key(key));
     steps
 }
 
 // Byte range of the value at `steps`. The payload already passed checked::read,
 // so keys are unique strings; lengths are still bounds checked.
-fn locate(payload: &[u8], steps: &[Step]) -> Result<Range<usize>, String> {
+pub(super) fn locate(payload: &[u8], steps: &[Step]) -> Result<Range<usize>, String> {
     let mut input = payload;
     for step in steps {
         match *step {

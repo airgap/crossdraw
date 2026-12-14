@@ -66,6 +66,16 @@ In WASM, `proof_artboard(file, index, regular, bold)` takes three byte arrays an
 
 The renderer handles translated groups, panel masks made from vector paths, solid vector fills and strokes, embedded pattern tiles and horizontal sans-serif text. Use plain text without added letter spacing. Custom profiles, visible effects, non-normal blends, rotated layers and unsupported content can prevent proofing. An artboard is limited to 8,192 pixels per side and 8,388,608 pixels in total. Complex paths, many isolated groups or large text runs can exhaust the drawing budget. This read-only path leaves the project unchanged.
 
+The `illustration` command can also list, enable or disable existing vector masks. Select an entry by its one-based position in the list for that file. The new copy differs only at the visibility flag. To undo an edit after saving, switch that entry back in another new file.
+
+```sh
+./illustration masks book.crow
+./illustration disable-mask book.crow 1 exposed.crow
+./illustration enable-mask exposed.crow 1 restored.crow
+```
+
+The Rust and WASM `MaskCopy` editors use the same layer order. In WASM use the zero-based index from `MaskCopy.layers(file)`. Rust takes the board and layer IDs from `list_mask_layers`. In-memory Undo and Redo track each change. Edits require a static board, unambiguous IDs and unlocked ancestors, layer and mask. Only masks on groups and vector layers are listed.
+
 ## Text and color tools
 
 Use [lettering.crow](fixtures/lettering.crow) to try text editing on a separate project copy. The engine and WebAssembly reader list unlocked text layers in uncompressed v3 files, including nested groups and multiple artboards. Select a layer by its board and layer IDs. Editing supports grapheme selection, replacement, Backspace, Undo and Redo. Export replaces only the selected string and payload length, then checks every decoded field and raster chunk against the expected edit. A fully undone copy retains the original bytes.

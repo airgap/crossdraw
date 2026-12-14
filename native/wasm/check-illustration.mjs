@@ -32,3 +32,70 @@ assert.throws(() => render(bytes.subarray(0, bytes.length - 1), 0))
 document.metadata.iccProfile = { name: 'unavailable' }
 assert.throws(() => render(encode(), 0))
 console.log('Static artboard proof, dimensions, ICC, page bounds and refused inputs passed')
+
+const transform = { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 }
+const common = { type: 'vector', locked: false, visible: true, transform, blendMode: 'normal', opacity: 1 }
+function rect(id, w) {
+  return {
+    id,
+    closed: true,
+    segments: [
+      { type: 'move', x: 0, y: 0 },
+      { type: 'line', x: w, y: 0 },
+      { type: 'line', x: w, y: 42 },
+      { type: 'line', x: 0, y: 42 },
+      { type: 'close' },
+    ],
+  }
+}
+delete document.metadata.iccProfile
+board.layers = [
+  {
+    ...common,
+    id: 'frame',
+    name: 'Panel',
+    paths: [rect('box', 70)],
+    fill: { type: 'solid', color: '#44bbff', opacity: 1 },
+    mask: { ...common, id: 'clip', name: 'Mask', paths: [rect('window', 24)] },
+  },
+]
+const source = encode()
+const { MaskCopy } = await import(url)
+assert.deepEqual(MaskCopy.layers(source), ['Panel · ' + board.name])
+for (const index of [1, -1, 0.5, 2 ** 32, '0', null, undefined]) assert.throws(() => new MaskCopy(source, index))
+const editor = new MaskCopy(source, 0)
+assert.equal(editor.enabled, true)
+for (const value of [1, 'true', null, undefined]) assert.throws(() => editor.set_enabled(value))
+assert.equal(editor.set_enabled(false), true)
+assert.equal(editor.set_enabled(false), false)
+const unmasked = editor.save()
+assert.equal(unmasked.length, source.length)
+assert.equal(source.filter((b, i) => b !== unmasked[i]).length, 1)
+const original = parseDocument(source.slice().buffer).document
+original.artboards[0].layers[0].mask.visible = false
+assert.deepEqual(parseDocument(unmasked.slice().buffer).document, original)
+const reopened = new MaskCopy(unmasked, 0)
+assert.equal(reopened.enabled, false)
+assert.equal(reopened.set_enabled(true), true)
+assert.deepEqual(reopened.save(), source)
+assert.equal(editor.undo(), true)
+assert.deepEqual(editor.save(), source)
+assert.equal(editor.undo(), false)
+assert.equal(editor.redo(), true)
+assert.deepEqual(editor.save(), unmasked)
+const imageData = (file) => {
+  const image = Buffer.from(render(file, 0))
+  const parts = []
+  for (let i = 8; i < image.length; ) {
+    const length = image.readUInt32BE(i)
+    if (image.toString('ascii', i + 4, i + 8) === 'IDAT') parts.push(image.subarray(i + 8, i + 8 + length))
+    i += length + 12
+  }
+  assert.ok(parts.length > 0)
+  return Buffer.concat(parts)
+}
+assert.notDeepEqual(imageData(source), imageData(unmasked))
+assert.deepEqual(imageData(editor.save()), imageData(unmasked))
+editor.free()
+reopened.free()
+console.log('Vector mask changes one byte, reopens in browser format and restores the rendered crop')

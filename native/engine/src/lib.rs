@@ -14,6 +14,8 @@ mod images;
 mod layers;
 mod lettering;
 pub use lettering::{list_text_layers, Lettering, TextLayerInfo};
+mod mask_edit;
+pub use mask_edit::{list_mask_layers, MaskCopy, MaskLayerInfo};
 mod pages;
 pub use pages::Pages;
 mod paint;
