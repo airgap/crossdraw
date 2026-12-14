@@ -90,10 +90,10 @@ fn parse(bytes: &[u8]) -> Result<Stack<'_>, String> {
         if stack > MAX_STACK {
             return Err(STACK.into());
         }
-        if layer.channels.iter().map(|c| c.0).ne([3, 0, 1, 2]) {
-            return Err(
-                "PSD layers must store transparency, red, green and blue channels in order".into(),
-            );
+        // `record` refuses duplicate ids and missing RGB, so four entries are exactly
+        // A, R, G and B in any order; every later step places planes by id.
+        if layer.channels.len() != 4 {
+            return Err("PSD layers must store transparency, red, green and blue channels".into());
         }
         if layer.blend != Blend::Normal {
             return Err("Layered PSD copies support normal blending only".into());
@@ -478,7 +478,15 @@ mod tests {
         ]
     }
 
+    // PSD channel id, RGBA index, and whether the plane is stored raw instead of RLE.
+    type Channel = (i16, usize, bool);
+    const ORDER: [Channel; 4] = [(-1, 3, false), (0, 0, false), (1, 1, false), (2, 2, false)];
+
     fn build(w: usize, h: usize, specs: &[Spec], pixels: bool) -> Vec<u8> {
+        build_with(w, h, specs, pixels, &ORDER)
+    }
+
+    fn build_with(w: usize, h: usize, specs: &[Spec], pixels: bool, order: &[Channel]) -> Vec<u8> {
         let mut out = b"8BPS\0\x01\0\0\0\0\0\0\0\x04".to_vec();
         out.extend_from_slice(&(h as u32).to_be_bytes());
         out.extend_from_slice(&(w as u32).to_be_bytes());
@@ -496,11 +504,16 @@ mod tests {
             for v in [t, l, b, r] {
                 out.extend_from_slice(&(v as u32).to_be_bytes());
             }
-            out.extend_from_slice(&[0, 4]);
-            for (id, c) in [(-1i16, 3), (0, 0), (1, 1), (2, 2)] {
+            out.extend_from_slice(&(order.len() as u16).to_be_bytes());
+            for &(id, c, raw) in order {
                 let start = data.len();
                 // Empty records omit even the compression word, as ibisPaint does.
-                if pixels && r > l && b > t {
+                if pixels && r > l && b > t && raw {
+                    data.extend_from_slice(&[0, 0]);
+                    for y in t..b {
+                        data.extend((l..r).map(|x| paint(i, x, y)[c]));
+                    }
+                } else if pixels && r > l && b > t {
                     rle(&mut data, b - t, |y, line| {
                         line.extend((l..r).map(|x| paint(i, x, t + y)[c]))
                     });
@@ -817,7 +830,6 @@ mod tests {
         let first = COUNT + 2 + 18;
         let mut v = psd.clone();
         v[first..first + 2].copy_from_slice(&[0, 0]);
-        v[first + 6..first + 8].copy_from_slice(&[255, 255]);
         cases.push(v);
         let mut v = psd.clone();
         v[first..first + 2].copy_from_slice(&(-2i16).to_be_bytes());
@@ -850,6 +862,146 @@ mod tests {
             &[("", None, FULL)],
         ] {
             assert!(Drawing::psd_parts(&build(W, H, specs, true)).is_err());
+        }
+    }
+
+    #[test]
+    fn reordered_raw_and_rle_channels_round_trip_by_id() {
+        let orders: [[Channel; 4]; 3] = [
+            [(0, 0, true), (1, 1, true), (2, 2, true), (-1, 3, true)],
+            [(2, 2, false), (-1, 3, true), (1, 1, false), (0, 0, true)],
+            [(1, 1, false), (0, 0, false), (-1, 3, false), (2, 2, false)],
+        ];
+        for order in &orders {
+            let psd = build_with(W, H, &SAMPLE, true, order);
+            assert_eq!(Drawing::psd_parts(&psd).unwrap().len(), SAMPLE.len());
+            for i in [0, 1, 3] {
+                let [l, t, r, b] = SAMPLE[i].2;
+                let d = Drawing::decode_psd_part(&psd, i).unwrap();
+                for (p, px) in d.layer_pixels(0).chunks_exact(4).enumerate() {
+                    let (x, y) = (p % W, p / W);
+                    let inside = (l..r).contains(&x) && (t..b).contains(&y);
+                    let want = if inside { paint(i, x, y) } else { [0; 4] };
+                    assert_eq!(px, &want[..]);
+                }
+            }
+
+            let mut d = Drawing::decode_psd_part(&psd, 1).unwrap();
+            assert_eq!(d.encode_psd_part(&psd, 1).unwrap(), psd);
+            let raster = d.strokes[0].raster.as_mut().unwrap();
+            raster[4 * (2 * W + 3)..][..4].copy_from_slice(&[1, 2, 3, 4]);
+            raster[4 * (W + 1)..][..4].fill(0);
+            d.replay();
+            let edited = d.layer_pixels(0);
+            let out = d.encode_psd_part(&psd, 1).unwrap();
+            let (before, after) = (parse(&psd).unwrap(), parse(&out).unwrap());
+            assert_eq!(out[..COUNT - 8], psd[..COUNT - 8]);
+            let fields = before.records[1] + 18;
+            assert_eq!(out[COUNT..fields], psd[COUNT..fields]);
+            // Each length must land beside its own id, whatever the stored order.
+            for (k, &(_, c, _)) in order.iter().enumerate() {
+                let mut plane = Vec::new();
+                rle(&mut plane, H, |y, line| {
+                    line.extend(edited[4 * W * y..][..4 * W].chunks_exact(4).map(|p| p[c]))
+                });
+                let at = fields + 6 * k;
+                assert_eq!(out[at..at + 2], psd[at..at + 2]);
+                assert_eq!(out[at + 2..at + 6], (plane.len() as u32).to_be_bytes());
+            }
+            assert_eq!(
+                out[fields + 24..after.data[0]],
+                psd[fields + 24..before.data[0]]
+            );
+            // Neighbouring layers keep their exact raw or RLE bytes.
+            assert_eq!(
+                out[after.data[0]..after.data[1]],
+                psd[before.data[0]..before.data[1]]
+            );
+            assert_eq!(
+                out[after.data[2]..after.used],
+                psd[before.data[2]..before.used]
+            );
+            assert_eq!(
+                Drawing::decode_psd_part(&out, 1).unwrap().layer_pixels(0),
+                edited
+            );
+
+            let preview = planes(Reader(&out[after.composite..]), W, H * 4).unwrap();
+            let mut composite = Drawing::new(W as u32, H as u32).unwrap();
+            for i in [0, 1, 3] {
+                let source = Drawing::decode_psd_part(&out, i).unwrap();
+                composite.strokes.extend(source.strokes);
+            }
+            composite.replay();
+            for (p, px) in composite.pixels().chunks_exact(4).enumerate() {
+                for c in 0..3 {
+                    assert_eq!(preview[c * W * H + p], px[c]);
+                }
+                assert_eq!(preview[3 * W * H + p], 255);
+            }
+
+            let mut region = Drawing::decode_psd_region(&psd, 3).unwrap();
+            assert_eq!(region.encode_psd_region(&psd, 3).unwrap(), psd);
+            region.strokes[0].raster.as_mut().unwrap()[..4].copy_from_slice(&[9, 8, 7, 6]);
+            region.replay();
+            let out = region.encode_psd_region(&psd, 3).unwrap();
+            let layer = Drawing::decode_psd_part(&out, 3).unwrap();
+            assert_eq!(&layer.layer_pixels(0)[4 * (W + 1)..][..4], &[9, 8, 7, 6]);
+            for i in [0, 1] {
+                assert_eq!(
+                    Drawing::decode_psd_part(&out, i).unwrap().layer_pixels(0),
+                    Drawing::decode_psd_part(&psd, i).unwrap().layer_pixels(0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn swapped_channel_ids_reassign_planes_in_place() {
+        let psd = build(W, H, &SAMPLE, true);
+        let first = COUNT + 2 + 18;
+        let mut swapped = psd.clone();
+        swapped[first..first + 2].copy_from_slice(&[0, 0]);
+        swapped[first + 6..first + 8].copy_from_slice(&[255, 255]);
+        let d = Drawing::decode_psd_part(&swapped, 0).unwrap();
+        for (p, px) in d.layer_pixels(0).chunks_exact(4).enumerate() {
+            let [r, g, b, a] = paint(0, p % W, p / W);
+            assert_eq!(px, &[a, g, b, r]);
+        }
+        assert_eq!(d.encode_psd_part(&swapped, 0).unwrap(), swapped);
+        assert!(d.encode_psd_part(&psd, 0).is_err());
+    }
+
+    #[test]
+    fn rejects_channel_sets_other_than_four_distinct_ids() {
+        let cases: [(&[Channel], &str); 5] = [
+            (
+                &[(2, 2, false), (0, 0, true), (1, 1, false)],
+                "must store transparency",
+            ),
+            (
+                &[(0, 0, false), (1, 1, false), (2, 2, false)],
+                "must store transparency",
+            ),
+            (
+                &[(0, 0, false), (-1, 3, false), (0, 0, false), (2, 2, false)],
+                "Duplicate",
+            ),
+            (
+                &[(-1, 3, true), (-1, 3, false), (1, 1, false), (2, 2, false)],
+                "Duplicate",
+            ),
+            (
+                &[ORDER[0], ORDER[1], ORDER[2], ORDER[3], ORDER[1]],
+                "optional transparency without masks",
+            ),
+        ];
+        for (order, want) in cases {
+            let psd = build_with(W, H, &SAMPLE, true, order);
+            let err = Drawing::psd_parts(&psd).unwrap_err();
+            assert!(err.contains(want), "{err}");
+            assert!(Drawing::decode_psd_part(&psd, 0).is_err());
+            assert!(Drawing::decode_psd_region(&psd, 0).is_err());
         }
     }
 
