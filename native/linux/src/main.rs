@@ -35,6 +35,9 @@ use gravitas_ui::{
 use tiny_skia::PixmapRef;
 use wayland_client::Connection;
 
+// The usable area of a decorated 1280 × 800 desktop at 2× scale.
+const MIN_WINDOW: Size = Size { w: 624., h: 352. };
+
 #[derive(Clone, Copy, PartialEq)]
 enum Input {
     Pan,
@@ -876,14 +879,20 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
                 Color::from_rgba8(r, g, b, 255),
             );
         })
-        .style(|s| s.size = taffy::Size::length(24.)),
+        .style(|s| {
+            s.size = taffy::Size::length(24.);
+            s.flex_shrink = 0.;
+        }),
         label("Size"),
         slider("Brush diameter", editor.diameter.clone(), 1.0..=64.0)
             .step(1.)
             .reset_to(12.)
             .value_text(|v| format!("{} px", v.round() as u32))
             .into_element()
-            .style(|s| s.size.width = taffy::Dimension::length(115.)),
+            .style(|s| {
+                s.size.width = taffy::Dimension::length(115.);
+                s.min_size.width = taffy::LengthPercentageAuto::length(80.);
+            }),
         label(Prop::compute(move || {
             format!("{} px", diameter.get().round() as u32)
         }))
@@ -1411,7 +1420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             title: APP_NAME.into(),
             app_id: APP_ID.into(),
             size: Size { w: 1040., h: 844. },
-            min_size: Some(Size { w: 640., h: 400. }),
+            min_size: Some(MIN_WINDOW),
             placement: None,
             fit: None,
             resize_edges: true,
@@ -1468,6 +1477,47 @@ mod tests {
         });
         ui.frame();
         (dir, editor, ui)
+    }
+
+    #[test]
+    fn double_scale_keeps_drawing_tools_and_focused_layer_actions_in_view() {
+        let (_dir, editor) = test_editor(Drawing::new(320, 240).unwrap());
+        let mounted = editor.clone();
+        let mut h = Harness::new(MIN_WINDOW, 2., move || {
+            view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
+                panic!("unexpected close")
+            })
+        });
+        h.frame();
+        editor.add_paint();
+        h.frame();
+        assert_eq!(h.find("Ink color preview").w, 24.);
+        for name in ["Drawing", "Brush diameter", "Redo", "Tools", "Smudge"] {
+            let r = h.find(name);
+            assert!(
+                r.w > 0.
+                    && r.h > 0.
+                    && r.x >= 0.
+                    && r.y >= 0.
+                    && r.x + r.w <= h.size().w
+                    && r.y + r.h <= h.size().h,
+                "{name} {r:?}"
+            );
+        }
+        h.key(Key::Char('l'), Modifiers::default());
+        h.frame();
+        let panel = h.find("Layer controls");
+        assert!(h.find("Ink layers").h >= 34.);
+        for name in ["Ink layers", "Hide", "Delete"] {
+            assert_eq!(h.focused_name().as_deref(), Some(name));
+            let r = h.find(name);
+            assert!(
+                r.y >= panel.y && r.y + r.h <= panel.y + panel.h,
+                "{name} {r:?} {panel:?}"
+            );
+            h.key(Key::Named(NamedKey::Tab), Modifiers::default());
+            h.frame();
+        }
     }
 
     #[test]

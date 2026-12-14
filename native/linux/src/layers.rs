@@ -6,7 +6,7 @@ use gravitas_ui::{
     paint::PaintCx,
     reactive::{Signal, signal},
     widget::{EventCx, Widget},
-    widgets::{button, canvas, column, dynamic, label, list, row},
+    widgets::{button, canvas, column, dynamic, label, list, row, scroll_view},
 };
 use std::rc::Rc;
 
@@ -262,10 +262,11 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
                 .collect::<Vec<_>>()
         });
         let keys = editor.clone();
+        const ROW_HEIGHT: f32 = 34.;
         let stack = list(
             "Ink layers",
             items,
-            34.,
+            ROW_HEIGHT,
             |(position, name, visible, rgb), _| layer_row(*position, name, *visible, *rgb),
         )
         .selected(editor.layers.selected.clone())
@@ -273,7 +274,11 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
         .on_key(move |key, _| keys.layer_key(key))
         .into_element()
         .focus_when(true)
-        .style(|s| s.flex_grow = 1.);
+        .style(|s| {
+            s.flex_grow = 1.;
+            // Wrapped toolbars must leave at least one selectable layer visible.
+            s.min_size.height = taffy::LengthPercentageAuto::length(ROW_HEIGHT);
+        });
         let control = |action, text: Prop<String>, hint| {
             let inspect = editor.clone();
             let target = editor.clone();
@@ -306,43 +311,50 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
         .live(accesskit::Live::Polite);
         let style = editor.clone();
         let inspect = editor.clone();
-        vec![
-            column((
-                row((
-                    title
-                        .single_line(true)
-                        .into_element()
-                        .style(|s| s.flex_grow = 1.),
-                    button("Style")
-                        .disabled(Prop::compute(move || !inspect.can_edit(Action::Visibility)))
-                        .on_click(move || style.tools.set(Some(super::transform::Mode::Style))),
-                )),
-                stack,
-                row((
-                    control(Action::Up, "Move up".into(), "Move layer up (Ctrl+Up)"),
-                    control(
-                        Action::Down,
-                        "Move down".into(),
-                        "Move layer down (Ctrl+Down)",
-                    ),
-                ))
-                .style(|s| s.gap = taffy::Size::length(8.)),
-                row((
-                    control(Action::Visibility, visibility, "Toggle visibility (Space)"),
-                    control(
-                        Action::Delete,
-                        "Delete".into(),
-                        "Delete selected layer (Delete)",
-                    ),
-                ))
-                .style(|s| s.gap = taffy::Size::length(8.)),
+        let panel = column((
+            row((
+                title
+                    .single_line(true)
+                    .into_element()
+                    .style(|s| s.flex_grow = 1.),
+                button("Style")
+                    .disabled(Prop::compute(move || !inspect.can_edit(Action::Visibility)))
+                    .on_click(move || style.tools.set(Some(super::transform::Mode::Style))),
+            )),
+            stack,
+            row((
+                control(Action::Up, "Move up".into(), "Move layer up (Ctrl+Up)"),
+                control(
+                    Action::Down,
+                    "Move down".into(),
+                    "Move layer down (Ctrl+Down)",
+                ),
             ))
-            .style(|s| {
-                s.flex_grow = 1.;
-                s.padding = taffy::Rect::length(8.);
-                s.gap = taffy::Size::length(8.);
-                s.size.width = taffy::Dimension::length(236.);
-            }),
+            .style(|s| s.gap = taffy::Size::length(8.)),
+            row((
+                control(Action::Visibility, visibility, "Toggle visibility (Space)"),
+                control(
+                    Action::Delete,
+                    "Delete".into(),
+                    "Delete selected layer (Delete)",
+                ),
+            ))
+            .style(|s| s.gap = taffy::Size::length(8.)),
+        ))
+        .style(|s| {
+            s.flex_grow = 1.;
+            s.padding = taffy::Rect::length(1.);
+            s.padding.left = taffy::LengthPercentage::length(8.);
+            s.padding.right = taffy::LengthPercentage::length(8.);
+            s.gap = taffy::Size::length(2.);
+        });
+        vec![
+            scroll_view("Layer controls", panel)
+                .into_element()
+                .style(|s| {
+                    s.flex_grow = 1.;
+                    s.size.width = taffy::Dimension::length(236.);
+                }),
         ]
     })
     .style(|s| s.flex_shrink = 0.)
