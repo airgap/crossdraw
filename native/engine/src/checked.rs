@@ -1,18 +1,106 @@
 // A small MessagePack payload can describe millions of values. Bound the tree
 // before allocating it, and reject duplicate keys before they hide other data.
+use super::{MAX_RASTER, MAX_STROKES};
+use rmp::decode::{read_bin_len, read_int, read_map_len, read_str_from_slice};
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde::Serialize;
 use serde_json::{Map, Value};
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
-pub(super) fn read(payload: &[u8]) -> Result<Value, String> {
-    let mut reader = rmp_serde::Deserializer::new(std::io::Cursor::new(payload));
-    reader.set_max_depth(16);
+#[derive(Serialize)]
+pub(super) struct Project<'a> {
+    #[serde(flatten)]
+    pub document: Value,
+    #[serde(rename = "rasterChunks", skip_serializing_if = "BTreeMap::is_empty")]
+    pub chunks: BTreeMap<&'a str, Chunk<'a>>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Chunk<'a> {
+    pub width: u32,
+    pub height: u32,
+    #[serde(with = "serde_bytes")]
+    pub data: &'a [u8],
+}
+
+const INVALID: &str = "Invalid raster chunk";
+
+fn key<'a>(input: &mut &'a [u8]) -> Result<&'a str, String> {
+    let (name, rest) = read_str_from_slice(*input).map_err(|_| "Invalid project key")?;
+    *input = rest;
+    Ok(name)
+}
+
+// Read binary directly: rmp-serde also offers malformed UTF-8 strings to a
+// bytes visitor, while the web editor requires a MessagePack bin marker.
+fn chunk<'a>(input: &mut &'a [u8], remaining: &mut usize) -> Result<Chunk<'a>, String> {
+    if read_map_len(input).map_err(|_| INVALID)? != 3 {
+        return Err(INVALID.into());
+    }
+    let (mut width, mut height, mut data) = (None, None, None);
+    for _ in 0..3 {
+        match key(input)? {
+            "width" if width.is_none() => width = Some(read_int(input).map_err(|_| INVALID)?),
+            "height" if height.is_none() => height = Some(read_int(input).map_err(|_| INVALID)?),
+            "data" if data.is_none() => {
+                let len = read_bin_len(input).map_err(|_| INVALID)? as usize;
+                *remaining = remaining
+                    .checked_sub(len)
+                    .ok_or("Raster data exceeds 8 MiB")?;
+                let (pixels, rest) = input.split_at_checked(len).ok_or(INVALID)?;
+                data = Some(pixels);
+                *input = rest;
+            }
+            _ => return Err(INVALID.into()),
+        }
+    }
+    Ok(Chunk {
+        width: width.ok_or(INVALID)?,
+        height: height.ok_or(INVALID)?,
+        data: data.ok_or(INVALID)?,
+    })
+}
+
+pub(super) fn read(mut payload: &[u8]) -> Result<Project<'_>, String> {
+    let fields = read_map_len(&mut payload).map_err(|e| e.to_string())?;
+    if fields > 32 {
+        return Err("Unsupported project fields".into());
+    }
+    let mut document = Map::new();
+    let mut chunks = BTreeMap::new();
     let mut budget = Budget(320_000);
-    let doc = budget.deserialize(&mut reader).map_err(|e| e.to_string())?;
-    if reader.position() as usize != payload.len() {
+    for _ in 0..fields {
+        let name = key(&mut payload)?;
+        if name == "rasterChunks" {
+            let count = read_map_len(&mut payload).map_err(|_| INVALID)? as usize;
+            if !chunks.is_empty() || !(1..=MAX_STROKES).contains(&count) {
+                return Err("Invalid or duplicate raster chunk table".into());
+            }
+            let mut remaining = MAX_RASTER;
+            for _ in 0..count {
+                let id = key(&mut payload)?;
+                if id.is_empty() || id.len() > 128 || id == "__proto__" || chunks.contains_key(id) {
+                    return Err("Invalid or duplicate raster chunk ID".into());
+                }
+                chunks.insert(id, chunk(&mut payload, &mut remaining)?);
+            }
+        } else {
+            if name.len() > 64 || document.contains_key(name) {
+                return Err("Unsupported or duplicate project field".into());
+            }
+            let mut reader = rmp_serde::Deserializer::new(&mut payload);
+            reader.set_max_depth(16);
+            let value = budget.deserialize(&mut reader).map_err(|e| e.to_string())?;
+            document.insert(name.to_owned(), value);
+        }
+    }
+    if !payload.is_empty() {
         return Err("Extra data after project".into());
     }
-    Ok(doc)
+    Ok(Project {
+        document: Value::Object(document),
+        chunks,
+    })
 }
 
 struct Budget(usize);

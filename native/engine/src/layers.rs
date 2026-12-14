@@ -1,0 +1,262 @@
+use super::*;
+
+impl Stroke {
+    pub(super) fn raster(name: String, rgba: Vec<u8>) -> Self {
+        Self {
+            brush: DEFAULT_BRUSH,
+            id: Uuid::new_v4().to_string(),
+            path_id: Uuid::new_v4().to_string(),
+            name,
+            points: Vec::new(),
+            length: 0.,
+            hidden: false,
+            raster: Some(rgba),
+            opacity: 1.,
+            blend: Blend::Normal,
+        }
+    }
+
+    pub(super) fn raster_bytes(&self) -> usize {
+        self.raster.as_ref().map_or(0, Vec::len)
+    }
+
+    pub(super) fn render_ink(&self, pixels: &mut [u8], width: u32, clip: [usize; 4]) {
+        let [left, top, right, bottom] = clip;
+        let mut previous = self.points[0];
+        for &point in &self.points {
+            if previous.x.max(point.x) + self.brush.padding() >= left as f32
+                && previous.x.min(point.x) - self.brush.padding() <= right as f32
+                && previous.y.max(point.y) + self.brush.padding() >= top as f32
+                && previous.y.min(point.y) - self.brush.padding() <= bottom as f32
+            {
+                paint(pixels, width, previous, point, self.brush, clip, None);
+            }
+            previous = point;
+        }
+    }
+
+    pub(super) fn bounds(&self) -> [usize; 4] {
+        let pad = self.brush.padding();
+        let mut bounds = [usize::MAX, usize::MAX, 0, 0];
+        for p in &self.points {
+            bounds[0] = bounds[0].min((p.x - pad) as usize);
+            bounds[1] = bounds[1].min((p.y - pad) as usize);
+            bounds[2] = bounds[2].max((p.x + pad) as usize);
+            bounds[3] = bounds[3].max((p.y + pad) as usize);
+        }
+        bounds
+    }
+
+    pub(super) fn composite(&self, pixels: &mut [u8], width: u32, clip: [usize; 4]) {
+        let mut clip = clip;
+        if self.raster.is_none() {
+            let [l, t, r, b] = self.bounds();
+            clip = [
+                clip[0].max(l),
+                clip[1].max(t),
+                clip[2].min(r),
+                clip[3].min(b),
+            ];
+        }
+        let [left, top, right, bottom] = clip;
+        if left >= right || top >= bottom {
+            return;
+        }
+        let stride = width as usize * 4;
+        let span = (right - left) * 4;
+        let mut ink;
+        let (source, start, step) = if let Some(raster) = &self.raster {
+            (raster, top * stride + left * 4, stride)
+        } else {
+            ink = vec![0; span * (bottom - top)];
+            self.render_ink(&mut ink, width, clip);
+            (&ink, 0, span)
+        };
+        for row in 0..bottom - top {
+            let begin = start + row * step;
+            let target = (row + top) * stride + left * 4;
+            for (dst, src) in pixels[target..target + span]
+                .chunks_exact_mut(4)
+                .zip(source[begin..begin + span].chunks_exact(4))
+            {
+                if src[3] == 0 || self.opacity == 0. {
+                    continue;
+                }
+                let a = self.opacity * f32::from(src[3]) / 255.;
+                let base = f32::from(dst[3]) / 255.;
+                let alpha = a + base * (1. - a);
+                for i in 0..3 {
+                    let d = f32::from(dst[i]);
+                    let s = f32::from(src[i]);
+                    let blended = match self.blend {
+                        Blend::Normal => s,
+                        Blend::Screen => 255. - (255. - d) * (255. - s) / 255.,
+                        Blend::Multiply => d * s / 255.,
+                        Blend::Darken => d.min(s),
+                        Blend::Lighten => d.max(s),
+                    };
+                    let color = if base == 1. {
+                        d + a * (blended - d)
+                    } else {
+                        (d * base * (1. - a) + a * ((1. - base) * s + base * blended)) / alpha
+                    };
+                    dst[i] = color.round() as u8;
+                }
+                dst[3] = (alpha * 255.).round() as u8;
+            }
+        }
+    }
+}
+
+impl Drawing {
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn is_raster(&self, index: usize) -> bool {
+        self.strokes.get(index).is_some_and(|s| s.raster.is_some())
+    }
+    pub fn layer_blend(&self, index: usize) -> Option<Blend> {
+        self.strokes.get(index).map(|s| s.blend)
+    }
+    pub fn layer_opacity(&self, index: usize) -> Option<f32> {
+        self.strokes.get(index).map(|s| s.opacity)
+    }
+
+    pub fn set_layer_style(
+        &mut self,
+        index: usize,
+        opacity: f32,
+        blend: Blend,
+    ) -> Result<(), String> {
+        self.check_layer(index)?;
+        if !(0.0..=1.).contains(&opacity) {
+            return Err("Opacity must be between 0 and 1".into());
+        }
+        let layer = &self.strokes[index];
+        if layer.opacity != opacity || layer.blend != blend {
+            self.apply_layer_edit(Edit::Style(index, opacity, blend));
+        }
+        Ok(())
+    }
+
+    pub fn layer_bounds(&self, index: usize) -> Option<[u32; 4]> {
+        let s = self.strokes.get(index)?;
+        if s.raster.is_some() {
+            return Some([0, 0, self.width, self.height]);
+        }
+        let [l, t, r, b] = s.bounds();
+        Some([
+            l as u32,
+            t as u32,
+            self.width.min(r as u32),
+            self.height.min(b as u32),
+        ])
+    }
+
+    /// Append directly to the batch so a large project needs no per-layer staging buffer.
+    pub fn append_layer_tile(
+        &self,
+        index: usize,
+        [x, y, w, h]: [u32; 4],
+        batch: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let layer = self.strokes.get(index).ok_or("Invalid tile layer")?;
+        if x > self.width || y > self.height || w > self.width - x || h > self.height - y {
+            return Err("Tile outside document".into());
+        }
+        if let Some(raster) = &layer.raster {
+            for row in 0..h {
+                let base = ((y + row) * self.width + x) * 4;
+                batch.extend_from_slice(&raster[base as usize..(base + w * 4) as usize]);
+            }
+        } else {
+            let start = batch.len();
+            batch.resize(start + (w * h * 4) as usize, 0);
+            layer.render_ink(
+                &mut batch[start..],
+                self.width,
+                [x as usize, y as usize, (x + w) as usize, (y + h) as usize],
+            );
+        }
+        Ok(())
+    }
+
+    pub fn layer_pixels(&self, index: usize) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(self.pixels.len());
+        self.append_layer_tile(index, [0, 0, self.width, self.height], &mut pixels)
+            .expect("existing layer index");
+        pixels
+    }
+
+    pub fn transparent_pixels(&self) -> Vec<u8> {
+        let mut rgba = vec![0; self.pixels.len()];
+        for layer in self.strokes.iter().filter(|s| !s.hidden) {
+            layer.composite(
+                &mut rgba,
+                self.width,
+                [0, 0, self.width as usize, self.height as usize],
+            );
+        }
+        rgba
+    }
+
+    pub fn add_raster(&mut self, name: String, rgba: Vec<u8>) -> Result<usize, String> {
+        if self.has_pending()
+            || self.layer_count() >= MAX_STROKES
+            || name.is_empty()
+            || name.len() > 128
+            || rgba.len() != self.pixels.len()
+        {
+            return Err(
+                "Finish painting and supply a named full-page RGBA layer within the layer limit"
+                    .into(),
+            );
+        }
+        if self.strokes.iter().map(Stroke::raster_bytes).sum::<usize>() + rgba.len() > MAX_RASTER {
+            return Err("Raster layers exceed the 8 MiB pixel budget".into());
+        }
+        let index = self.layer_count();
+        self.strokes.push(Stroke::raster(name, rgba));
+        self.record(Edit::Remove(vec![index]));
+        self.replay();
+        Ok(index)
+    }
+
+    pub(super) fn next_name(&self, prefix: &str) -> String {
+        let mut ordinal = self.layer_count() + 1;
+        loop {
+            let name = format!("{prefix} {ordinal}");
+            if !self.strokes.iter().any(|s| s.name == name) {
+                return name;
+            }
+            ordinal += 1;
+        }
+    }
+
+    pub fn new_raster(&mut self) -> Result<usize, String> {
+        if self.pixels.len() > MAX_RASTER {
+            return Err("Raster layer exceeds 8 MiB".into());
+        }
+        self.add_raster(self.next_name("Paint"), vec![0; self.pixels.len()])
+    }
+
+    pub(super) fn replace_layer(&mut self, index: usize, stroke: Stroke) -> Result<(), String> {
+        self.check_layer(index)?;
+        let current = &self.strokes[index];
+        if current.id != stroke.id
+            || current.path_id != stroke.path_id
+            || current.raster_bytes() != stroke.raster_bytes()
+        {
+            return Err("Layer identity or dimensions changed".into());
+        }
+        if current != &stroke {
+            let edit = if let (Some(old), Some(new)) = (&current.raster, &stroke.raster) {
+                Edit::pixels(index, self.width, new, old)
+            } else {
+                Edit::Replace(index, Box::new(stroke))
+            };
+            self.apply_layer_edit(edit);
+        }
+        Ok(())
+    }
+}

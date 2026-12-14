@@ -3,13 +3,13 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"CROWDR02";
+const MAGIC: &[u8; 8] = b"CROWDR03";
 
-const LIMIT: u64 = 16 * 1024 * 1024;
+const LIMIT: u64 = 32 * 1024 * 1024;
 const CORRUPT: &str = "Invalid draft. Keep the recovery directory for inspection.";
 
 fn supported(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC) || bytes.starts_with(b"CROWDR01")
+    bytes.starts_with(MAGIC) || bytes.starts_with(b"CROWDR01") || bytes.starts_with(b"CROWDR02")
 }
 
 /// The open file owns the OS lock until the last drawing window closes.
@@ -239,6 +239,7 @@ impl Drawing {
             || self.undo.len() + self.redo.len() > MAX_STROKES
             || self.revision > u64::MAX / 2
             || self.created.len() > 128
+            || !self.valid_metadata()
         {
             return Err(CORRUPT.into());
         }
@@ -249,25 +250,52 @@ impl Drawing {
             return Err(CORRUPT.into());
         }
         let mut total = 0;
-        for stroke in self
-            .strokes
+        let mut bytes: usize = self
+            .undo
             .iter()
-            .chain(self.undo.iter().chain(&self.redo).flat_map(|op| {
+            .chain(&self.redo)
+            .filter_map(|e| match e {
+                Edit::Pixels(_, _, _, patch) => Some(patch.len()),
+                _ => None,
+            })
+            .sum();
+        // Replacements reuse both IDs. The branch walk below verifies their owner.
+        for (stroke, replacement) in self.strokes.iter().map(|s| (s, false)).chain(
+            self.undo.iter().chain(&self.redo).flat_map(|op| {
                 let paths: &[(usize, Stroke)] = match op {
                     Edit::Restore(paths) => paths,
-                    Edit::Remove(_) | Edit::Move(..) | Edit::Toggle(_) => &[],
+                    _ => &[],
                 };
-                paths.iter().map(|(_, s)| s)
-            }))
-        {
+                let previous = if let Edit::Replace(_, s) = op {
+                    Some((s.as_ref(), true))
+                } else {
+                    None
+                };
+                paths.iter().map(|(_, s)| (s, false)).chain(previous)
+            }),
+        ) {
             stroke.brush.validate()?;
             total += stroke.points.len();
+            bytes += stroke.raster_bytes();
             if total > 3 * MAX_POINTS
-                || stroke.points.is_empty()
-                || !unique(&stroke.id)
-                || !unique(&stroke.path_id)
+                || bytes > 3 * super::MAX_RASTER
+                || (!replacement && (!unique(&stroke.id) || !unique(&stroke.path_id)))
                 || stroke.name.len() > 128
+                || !(0.0..=1.).contains(&stroke.opacity)
             {
+                return Err(CORRUPT.into());
+            }
+            if let Some(rgba) = &stroke.raster {
+                if rgba.len() != (self.width * self.height * 4) as usize
+                    || !stroke.points.is_empty()
+                    || stroke.length != 0.
+                    || stroke.brush != super::DEFAULT_BRUSH
+                {
+                    return Err(CORRUPT.into());
+                }
+                continue;
+            }
+            if stroke.points.is_empty() {
                 return Err(CORRUPT.into());
             }
             let mut previous = stroke.points[0];
@@ -292,17 +320,23 @@ impl Drawing {
         }
         // Check both branches before any restored index is used in a destructive edit.
         let base: Vec<_> = self.strokes.iter().collect();
-        check_branch(base.clone(), self.undo.iter().rev())?;
-        check_branch(base, self.redo.iter().rev())
+        check_branch(
+            self.width as usize * 4,
+            base.clone(),
+            self.undo.iter().rev(),
+        )?;
+        check_branch(self.width as usize * 4, base, self.redo.iter().rev())
     }
 }
 
 fn check_branch<'a>(
+    stride: usize,
     mut live: Vec<&'a Stroke>,
     edits: impl Iterator<Item = &'a Edit>,
 ) -> Result<(), String> {
     let valid = |v: &[&Stroke]| {
         v.len() <= MAX_STROKES
+            && v.iter().map(|s| s.raster_bytes()).sum::<usize>() <= super::MAX_RASTER
             && v.iter().map(|s| s.points.len()).sum::<usize>() <= MAX_POINTS
             && v.iter().map(|s| s.length).sum::<f64>() <= MAX_TRAVEL
     };
@@ -311,6 +345,36 @@ fn check_branch<'a>(
     }
     for edit in edits {
         match edit {
+            Edit::Pixels(index, start, span, patch) => {
+                let len = live.get(*index).ok_or(CORRUPT)?.raster_bytes();
+                if patch.is_empty()
+                    || *span == 0
+                    || *span > stride
+                    || !span.is_multiple_of(4)
+                    || !start.is_multiple_of(4)
+                    || *start >= len
+                    || start % stride + span > stride
+                    || !patch.len().is_multiple_of(*span)
+                    || patch.len() / span > (len / stride - start / stride)
+                {
+                    return Err(CORRUPT.into());
+                }
+            }
+            Edit::Replace(index, stroke) => {
+                let current = live.get_mut(*index).ok_or(CORRUPT)?;
+                if current.id != stroke.id
+                    || current.path_id != stroke.path_id
+                    || current.raster.is_some() != stroke.raster.is_some()
+                {
+                    return Err(CORRUPT.into());
+                }
+                *current = stroke;
+            }
+            Edit::Style(i, opacity, _) => {
+                if *i >= live.len() || !(0.0..=1.).contains(opacity) {
+                    return Err(CORRUPT.into());
+                }
+            }
             Edit::Toggle(i) => {
                 if *i >= live.len() {
                     return Err(CORRUPT.into());

@@ -186,3 +186,343 @@ assert.deepEqual(layered.pixels(), crossed)
 assert.ok(layered.redo())
 assert.deepEqual(ids(layered), kept)
 layered.free()
+
+const spot = (x, y) => 4 * (y * 1024 + x)
+const ascii = (bytes, from, to) => String.fromCharCode(...bytes.subarray(from, to))
+const close = (actual, expected) => {
+  assert.equal(actual.length, expected.length)
+  actual.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) <= 1, `${actual} vs ${expected}`))
+}
+const partial = (image) => {
+  let n = 0
+  for (let i = 3; i < image.length; i += 4) if (image[i] > 0 && image[i] < 255) n++
+  return n
+}
+const invalid = [undefined, null, false, '0', NaN, Infinity, -1, 0.5, 2 ** 32]
+const solid = [false, 0, 1, false]
+const blank = new Uint8Array(pixels.length)
+const red = [208, 32, 32, 255]
+const line = spot(250, 200)
+
+const painter = new Ink(edited)
+for (let i = 0; i < top; i++) {
+  assert.equal(painter.is_raster(i), false)
+  assert.equal(painter.layer_opacity(i), 1)
+  assert.equal(painter.layer_blend(i), 'normal')
+}
+const purpleLayer = painter.layer_pixels(purple)
+assert.equal(purpleLayer.length, pixels.length)
+assert.deepEqual(at(purpleLayer, far), [75, 33, 140, 255])
+for (const target of [...invalid, top]) {
+  assert.equal(painter.is_raster(target), undefined)
+  assert.equal(painter.layer_opacity(target), undefined)
+  assert.equal(painter.layer_blend(target), undefined)
+  assert.equal(painter.layer_pixels(target), undefined)
+  assert.throws(() => painter.set_layer_style(target, 1, 'normal'))
+  assert.throws(() => painter.begin_raster(target, 10, 10, 1, ...solid))
+  assert.throws(() => painter.fill_raster(target, 10, 10, ...solid))
+}
+assert.throws(() => painter.begin_raster(purple, 300, 44, 1, ...solid))
+assert.throws(() => painter.fill_raster(purple, 300, 44, ...solid))
+// save rejects an active stroke, so passing proves no failed call left one open.
+painter.save()
+assert.deepEqual(painter.pixels(), added)
+
+// Opacity and blend change the composite but never a layer's own pixels.
+painter.set_layer_style(purple, 0.6, 'screen')
+assert.equal(painter.layer_opacity(purple), Math.fround(0.6))
+assert.equal(painter.layer_blend(purple), 'screen')
+assert.deepEqual(painter.layer_pixels(purple), purpleLayer)
+assert.notDeepEqual(painter.pixels(), added)
+assert.ok(painter.undo())
+assert.equal(painter.layer_opacity(purple), 1)
+assert.equal(painter.layer_blend(purple), 'normal')
+assert.deepEqual(painter.pixels(), added)
+for (const value of [undefined, null, '0.5', NaN, Infinity, -0.1, 1.1]) {
+  assert.throws(() => painter.set_layer_style(purple, value, 'normal'))
+}
+for (const value of [undefined, null, 0, '', 'Normal', 'overlay']) {
+  assert.throws(() => painter.set_layer_style(purple, 1, value))
+}
+// A failed edit that touched history would have cleared the redo stack.
+assert.ok(painter.redo())
+assert.equal(painter.layer_blend(purple), 'screen')
+assert.ok(painter.undo())
+assert.deepEqual(painter.pixels(), added)
+
+assert.equal(painter.new_raster(), top)
+assert.equal(painter.layer_count(), top + 1)
+assert.equal(painter.is_raster(top), true)
+assert.equal(painter.layer_opacity(top), 1)
+assert.equal(painter.layer_blend(top), 'normal')
+assert.equal(painter.layer_visible(top), true)
+assert.deepEqual(painter.layer_pixels(top), blank)
+assert.deepEqual(painter.pixels(), added)
+assert.ok(painter.undo())
+assert.equal(painter.layer_count(), top)
+assert.ok(painter.redo())
+assert.equal(painter.layer_count(), top + 1)
+assert.equal(painter.is_raster(top), true)
+
+painter.set_brush(0xd02020, 20)
+painter.begin_raster(top, 100, 200, 1, ...solid)
+painter.push(400, 200, 1)
+assert.throws(() => painter.save())
+painter.cancel()
+assert.deepEqual(painter.layer_pixels(top), blank)
+painter.begin_raster(top, 100, 200, 1, ...solid)
+painter.push(400, 200, 1)
+assert.ok(painter.end())
+assert.equal(painter.layer_count(), top + 1)
+const stroked = painter.layer_pixels(top)
+assert.deepEqual(at(stroked, line), red)
+assert.deepEqual(at(stroked, spot(250, 260)), [0, 0, 0, 0])
+assert.deepEqual(at(painter.pixels(), line), red)
+assert.deepEqual(at(painter.pixels(), far), at(added, far))
+
+for (const [slot, values] of [
+  [0, [undefined, null, 0, 'false']],
+  [1, [undefined, null, '0', NaN, Infinity, -0.1, 1.1]],
+  [2, [undefined, null, '1', NaN, Infinity, -0.1, 1.1]],
+  [3, [undefined, null, 1, 'true']],
+]) {
+  for (const value of values) {
+    const options = solid.with(slot, value)
+    assert.throws(() => painter.begin_raster(top, 250, 300, 1, ...options))
+    assert.throws(() => painter.fill_raster(top, 250, 300, ...options))
+  }
+}
+for (const value of invalid) {
+  assert.throws(() => painter.fill_raster(top, value, 300, ...solid))
+  assert.throws(() => painter.fill_raster(top, 250, value, ...solid))
+}
+assert.throws(() => painter.fill_raster(top, 1024, 300, ...solid))
+assert.throws(() => painter.fill_raster(top, 250, 768, ...solid))
+painter.save()
+assert.deepEqual(painter.layer_pixels(top), stroked)
+
+painter.set_brush(0x2020d0, 20)
+painter.begin_raster(top, 300, 150, 1, false, 0, 1, true)
+painter.push(300, 260, 1)
+assert.ok(painter.end())
+const locked = painter.layer_pixels(top)
+assert.deepEqual(at(locked, spot(300, 200)), [32, 32, 208, 255])
+assert.equal(locked[spot(300, 250) + 3], 0)
+assert.deepEqual(at(locked, spot(200, 200)), red)
+painter.begin_raster(top, 200, 200, 1, true, 0, 1, false)
+assert.ok(painter.end())
+const erased = painter.layer_pixels(top)
+assert.equal(erased[spot(200, 200) + 3], 0)
+assert.deepEqual(at(painter.pixels(), spot(200, 200)), at(added, spot(200, 200)))
+assert.ok(painter.undo())
+assert.deepEqual(painter.layer_pixels(top), locked)
+assert.ok(painter.undo())
+assert.deepEqual(painter.layer_pixels(top), stroked)
+assert.ok(painter.redo())
+assert.ok(painter.redo())
+assert.deepEqual(painter.layer_pixels(top), erased)
+
+const edges = partial(erased)
+painter.begin_raster(top, 100, 400, 1, ...solid)
+painter.push(400, 400, 1)
+assert.ok(painter.end())
+const hardEdges = partial(painter.layer_pixels(top)) - edges
+assert.ok(painter.undo())
+painter.begin_raster(top, 100, 400, 1, false, 1, 1, false)
+painter.push(400, 400, 1)
+assert.ok(painter.end())
+assert.ok(partial(painter.layer_pixels(top)) - edges > hardEdges)
+assert.ok(painter.undo())
+painter.begin_raster(top, 600, 400, 1, false, 0, 0.5, false)
+assert.ok(painter.end())
+close(at(painter.layer_pixels(top), spot(600, 400)), [32, 32, 208, 128])
+assert.ok(painter.undo())
+assert.deepEqual(painter.layer_pixels(top), erased)
+
+painter.set_brush(0xd02020, 20)
+painter.begin_raster(top, 600, 44, 1, ...solid)
+assert.ok(painter.end())
+const dabbed = painter.layer_pixels(top)
+assert.deepEqual(at(dabbed, far), red)
+const under = at(added, far)
+for (const [mode, mix] of [
+  ['multiply', (a, b) => (a * b) / 255],
+  ['screen', (a, b) => a + b - (a * b) / 255],
+  ['darken', Math.min],
+  ['lighten', Math.max],
+  ['normal', (a, b) => b],
+]) {
+  painter.set_layer_style(top, 1, mode)
+  assert.equal(painter.layer_blend(top), mode)
+  close(at(painter.pixels(), far), [...under.slice(0, 3).map((a, i) => mix(a, red[i])), 255])
+  assert.deepEqual(painter.layer_pixels(top), dabbed)
+}
+painter.set_layer_style(top, 0.6, 'normal')
+close(at(painter.pixels(), far), [...under.slice(0, 3).map((a, i) => a * 0.4 + red[i] * 0.6), 255])
+const faded = painter.pixels()
+assert.ok(painter.undo())
+assert.equal(painter.layer_opacity(top), 1)
+assert.ok(painter.undo())
+assert.equal(painter.layer_blend(top), 'lighten')
+assert.ok(painter.redo())
+assert.ok(painter.redo())
+assert.equal(painter.layer_opacity(top), Math.fround(0.6))
+assert.deepEqual(painter.pixels(), faded)
+painter.toggle_layer(top)
+assert.deepEqual(painter.pixels(), added)
+painter.toggle_layer(top)
+assert.deepEqual(painter.pixels(), faded)
+
+// Two full 1024x768 rasters fit under MAX_RASTER and a third does not.
+assert.equal(painter.new_raster(), top + 1)
+assert.throws(() => painter.new_raster())
+assert.equal(painter.layer_count(), top + 2)
+assert.deepEqual(painter.layer_pixels(top + 1), blank)
+painter.set_layer_style(purple, 0.6, 'darken')
+const styled = painter.pixels()
+const layout = ids(painter)
+assert.equal(new Set(layout).size, top + 2)
+const project = painter.save()
+assert.deepEqual(exported(project), layout)
+
+const reloaded = new Ink(project)
+assert.deepEqual(ids(reloaded), layout)
+for (let i = 0; i < top + 2; i++) {
+  assert.equal(reloaded.is_raster(i), painter.is_raster(i))
+  assert.equal(reloaded.layer_opacity(i), painter.layer_opacity(i))
+  assert.equal(reloaded.layer_blend(i), painter.layer_blend(i))
+  assert.equal(reloaded.layer_visible(i), painter.layer_visible(i))
+  assert.deepEqual(reloaded.layer_pixels(i), painter.layer_pixels(i))
+}
+assert.deepEqual(reloaded.pixels(), styled)
+assert.throws(() => reloaded.new_raster())
+reloaded.set_brush(0x20d020, 12)
+reloaded.begin_raster(top + 1, 600, 44, 1, ...solid)
+assert.ok(reloaded.end())
+assert.deepEqual(at(reloaded.layer_pixels(top + 1), far), [32, 208, 32, 255])
+const greened = reloaded.pixels()
+assert.notDeepEqual(greened, styled)
+assert.ok(reloaded.undo())
+assert.deepEqual(reloaded.pixels(), styled)
+assert.ok(reloaded.redo())
+assert.deepEqual(reloaded.pixels(), greened)
+reloaded.fill_raster(top + 1, 10, 700, ...solid)
+const filled = reloaded.layer_pixels(top + 1)
+assert.deepEqual(at(filled, spot(10, 700)), [32, 208, 32, 255])
+assert.deepEqual(reloaded.layer_pixels(top), painter.layer_pixels(top))
+assert.ok(reloaded.undo())
+assert.deepEqual(reloaded.pixels(), greened)
+assert.ok(reloaded.redo())
+assert.deepEqual(reloaded.layer_pixels(top + 1), filled)
+reloaded.begin(24, 300, 1)
+reloaded.push(500, 300, 1)
+assert.ok(reloaded.end())
+assert.equal(reloaded.layer_count(), top + 3)
+assert.equal(reloaded.is_raster(top + 2), false)
+assert.ok(reloaded.undo())
+assert.equal(reloaded.layer_count(), top + 2)
+assert.deepEqual(reloaded.layer_pixels(top + 1), filled)
+reloaded.free()
+
+const pdf = painter.pdf()
+assert.equal(ascii(pdf, 0, 5), '%PDF-')
+assert.ok(ascii(pdf, pdf.length - 32, pdf.length).includes('%%EOF'))
+const png = painter.transparent_png()
+assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
+assert.equal(ascii(png, 12, 16), 'IHDR')
+const header = new DataView(png.buffer, png.byteOffset)
+assert.equal(header.getUint32(16), 1024)
+assert.equal(header.getUint32(20), 768)
+assert.deepEqual([png[24], png[25]], [8, 6])
+// Reject an oversized layered PSD before writing a copy that cannot reopen.
+assert.throws(() => painter.encode_psd(), /decoded layer budget/)
+assert.deepEqual(painter.pixels(), styled)
+assert.ok(painter.undo())
+assert.equal(painter.layer_blend(purple), 'normal')
+painter.free()
+
+const flat = new Ink(project)
+for (let i = 0; i < purple; i++) flat.delete_layer(0)
+flat.delete_layer(2)
+assert.deepEqual(ids(flat), [layout[purple], layout[top]])
+const psd = flat.encode_psd()
+assert.equal(ascii(psd, 0, 4), '8BPS')
+for (const broken of [psd.subarray(0, psd.length >> 1), new Uint8Array(), original]) {
+  assert.throws(() => Ink.open_psd(broken))
+}
+assert.throws(() => new Ink(psd))
+const opened = Ink.open_psd(psd)
+assert.equal(opened.width, 1024)
+assert.equal(opened.height, 768)
+assert.equal(opened.layer_count(), 2)
+for (let i = 0; i < 2; i++) {
+  assert.equal(opened.is_raster(i), true)
+  assert.equal(opened.layer_name(i), flat.layer_name(i))
+  assert.equal(opened.layer_visible(i), flat.layer_visible(i))
+  assert.equal(opened.layer_opacity(i), flat.layer_opacity(i))
+  assert.equal(opened.layer_blend(i), flat.layer_blend(i))
+  assert.deepEqual(opened.layer_pixels(i), flat.layer_pixels(i))
+}
+const flattened = flat.pixels()
+assert.deepEqual(opened.pixels(), flattened)
+flat.free()
+opened.set_brush(0x4b218c, 24)
+opened.begin_raster(1, 500, 600, 1, ...solid)
+opened.push(900, 600, 1)
+assert.ok(opened.end())
+const repainted = opened.pixels()
+assert.deepEqual(at(opened.layer_pixels(1), spot(700, 600)), [75, 33, 140, 255])
+assert.ok(opened.undo())
+assert.deepEqual(opened.pixels(), flattened)
+assert.ok(opened.redo())
+assert.deepEqual(opened.pixels(), repainted)
+const native = new Ink(opened.save())
+assert.equal(native.layer_count(), 2)
+for (let i = 0; i < 2; i++) {
+  assert.equal(native.is_raster(i), true)
+  assert.deepEqual(native.layer_pixels(i), opened.layer_pixels(i))
+}
+assert.deepEqual(native.pixels(), repainted)
+native.free()
+const again = Ink.open_psd(opened.encode_psd())
+assert.deepEqual(again.pixels(), repainted)
+again.free()
+opened.begin(24, 300, 1)
+opened.push(500, 300, 1)
+assert.ok(opened.end())
+assert.equal(opened.layer_count(), 3)
+assert.equal(opened.is_raster(2), false)
+assert.ok(opened.undo())
+assert.deepEqual(opened.pixels(), repainted)
+opened.free()
+
+const transforms = new Ink(project)
+for (const change of [
+  () => transforms.translate_layer(top, 3, 7),
+  () => transforms.rotate_layer(top, Math.PI / 12, 512, 384),
+  () => transforms.scale_layer(top, 0.75, 512, 384),
+  () => transforms.translate_layer(purple, 0, 8),
+]) {
+  const before = transforms.layer_pixels(top)
+  const screen = transforms.pixels()
+  change()
+  const after = transforms.pixels()
+  assert.notDeepEqual(after, screen)
+  const disk = new Ink(transforms.save())
+  assert.deepEqual(disk.pixels(), after)
+  disk.free()
+  assert.ok(transforms.undo())
+  assert.deepEqual(transforms.layer_pixels(top), before)
+  assert.deepEqual(transforms.pixels(), screen)
+  assert.ok(transforms.redo())
+  assert.deepEqual(transforms.pixels(), after)
+}
+assert.throws(() => transforms.translate_layer(0.5, 2, 3))
+assert.throws(() => transforms.scale_layer(top, 0, 0, 0))
+assert.equal(ascii(transforms.gif(), 0, 3), 'GIF')
+assert.equal(ascii(transforms.webp(), 8, 12), 'WEBP')
+assert.equal(ascii(transforms.svg(), 0, 4), '<svg')
+assert.equal(ascii(transforms.png(), 12, 16), 'IHDR')
+assert.deepEqual([...transforms.jpeg().slice(0, 2)], [255, 216])
+assert.ok(['II', 'MM'].includes(ascii(transforms.tiff(), 0, 2)))
+transforms.free()

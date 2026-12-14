@@ -2,7 +2,13 @@
 mod checked;
 mod crow;
 mod export;
+mod images;
+mod layers;
+mod paint;
+mod psd;
+pub use paint::PaintOptions;
 mod recovery;
+mod transform;
 pub use recovery::Recovery;
 
 use serde::{Deserialize, Serialize};
@@ -44,7 +50,31 @@ impl Point {
     }
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+const DEFAULT_BRUSH: Brush = Brush {
+    rgb: 0x1b273d,
+    diameter: 12.,
+};
+const MAX_RASTER: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Darken,
+    Lighten,
+}
+
+fn opaque() -> f32 {
+    1.
+}
+fn default_title() -> String {
+    "Native ink".into()
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Stroke {
     brush: Brush,
     id: String,
@@ -55,20 +85,77 @@ struct Stroke {
     // Drafts written before the Layers panel only contained visible ink.
     #[serde(default)]
     hidden: bool,
+    #[serde(default, with = "serde_bytes")]
+    raster: Option<Vec<u8>>,
+    #[serde(default = "opaque")]
+    opacity: f32,
+    #[serde(default)]
+    blend: Blend,
 }
 
-// Each stack holds the inverse operation. Only one copy of a path is ever owned.
+// Each stack holds the inverse operation. Replacement edits retain the previous contents.
 #[derive(Serialize, Deserialize)]
 enum Edit {
     Remove(Vec<usize>),
     Restore(Vec<(usize, Stroke)>),
     Toggle(usize),
     Move(usize, usize),
+    Style(usize, f32, Blend),
+    Replace(usize, Box<Stroke>),
+    Pixels(usize, usize, usize, #[serde(with = "serde_bytes")] Vec<u8>),
 }
 
 impl Edit {
-    fn apply(self, strokes: &mut Vec<Stroke>) -> Self {
+    // A vertical line must not retain every unmodified pixel between its endpoints.
+    fn pixels(index: usize, width: u32, source: &[u8], other: &[u8]) -> Self {
+        let stride = width as usize * 4;
+        let (mut left, mut top, mut right, mut bottom) = (stride, source.len() / stride, 0, 0);
+        for (y, (a, b)) in source
+            .chunks_exact(stride)
+            .zip(other.chunks_exact(stride))
+            .enumerate()
+        {
+            if a == b {
+                continue;
+            }
+            top = top.min(y);
+            bottom = y + 1;
+            if left > 0 {
+                left = left.min(a.iter().zip(b).position(|(a, b)| a != b).unwrap() & !3);
+            }
+            if right < stride {
+                right = right.max((a.iter().zip(b).rposition(|(a, b)| a != b).unwrap() + 4) & !3);
+            }
+        }
+        let span = right - left;
+        let mut patch = Vec::with_capacity(span * (bottom - top));
+        for row in source[top * stride..bottom * stride].chunks_exact(stride) {
+            patch.extend_from_slice(&row[left..right]);
+        }
+        Self::Pixels(index, top * stride + left, span, patch)
+    }
+
+    fn apply(self, strokes: &mut Vec<Stroke>, width: u32) -> Self {
         match self {
+            Self::Pixels(index, start, span, mut patch) => {
+                let rgba = strokes[index].raster.as_mut().unwrap();
+                for (i, row) in patch.chunks_exact_mut(span).enumerate() {
+                    let offset = start + i * width as usize * 4;
+                    rgba[offset..offset + span].swap_with_slice(row);
+                }
+                Self::Pixels(index, start, span, patch)
+            }
+            Self::Style(index, opacity, blend) => {
+                let s = &mut strokes[index];
+                let inverse = Self::Style(index, s.opacity, s.blend);
+                s.opacity = opacity;
+                s.blend = blend;
+                inverse
+            }
+            Self::Replace(index, mut stroke) => {
+                std::mem::swap(&mut strokes[index], &mut *stroke);
+                Self::Replace(index, stroke)
+            }
             Self::Toggle(index) => {
                 strokes[index].hidden = !strokes[index].hidden;
                 Self::Toggle(index)
@@ -98,16 +185,34 @@ impl Edit {
         }
     }
 
+    fn raster_bytes(&self) -> usize {
+        match self {
+            Self::Pixels(_, _, _, patch) => patch.len(),
+            Self::Replace(_, s) => s.raster_bytes(),
+            Self::Restore(paths) => paths.iter().map(|(_, s)| s.raster_bytes()).sum(),
+            _ => 0,
+        }
+    }
     fn points(&self) -> usize {
         match self {
-            Self::Remove(_) | Self::Toggle(_) | Self::Move(..) => 0,
+            Self::Remove(_)
+            | Self::Toggle(_)
+            | Self::Move(..)
+            | Self::Style(..)
+            | Self::Pixels(..) => 0,
+            Self::Replace(_, s) => s.points.len(),
             Self::Restore(paths) => paths.iter().map(|(_, s)| s.points.len()).sum(),
         }
     }
 }
 
+// Keep original RGB and accumulated layer coverage only in tiles touched by live ink.
+const SIDE: usize = 64;
+type PreviewTile = Box<[[u8; 4]]>;
+
 enum Gesture {
     Ink {
+        backdrop: Vec<Option<PreviewTile>>,
         stroke: Stroke,
         remaining: usize,
         travel: f64,
@@ -115,6 +220,14 @@ enum Gesture {
     Erase {
         last: Point,
         hits: Vec<bool>,
+    },
+    Raster {
+        index: usize,
+        original: Box<Stroke>,
+        coverage: Vec<u8>,
+        last: Option<Point>,
+        options: PaintOptions,
+        brush: Brush,
     },
     Rejected,
 }
@@ -139,6 +252,12 @@ pub struct Drawing {
     revision: u64,
     #[serde(skip)]
     pending: Option<Gesture>,
+    #[serde(default = "default_title")]
+    title: String,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    dpi: Option<f64>,
 }
 
 impl Drawing {
@@ -153,10 +272,10 @@ impl Drawing {
             created: crow::now()?,
             width,
             height,
-            brush: Brush {
-                rgb: 0x1b273d,
-                diameter: 12.,
-            },
+            brush: DEFAULT_BRUSH,
+            title: default_title(),
+            unit: None,
+            dpi: None,
             pixels: vec![255; count as usize * 4],
             strokes: Vec::new(),
             undo: VecDeque::new(),
@@ -195,6 +314,9 @@ impl Drawing {
         self.id == other.id
             && self.board == other.board
             && self.created == other.created
+            && self.title == other.title
+            && self.unit == other.unit
+            && self.dpi == other.dpi
             && self.width == other.width
             && self.height == other.height
             && self.strokes == other.strokes
@@ -254,7 +376,7 @@ impl Drawing {
     }
 
     fn apply_layer_edit(&mut self, edit: Edit) {
-        let inverse = edit.apply(&mut self.strokes);
+        let inverse = edit.apply(&mut self.strokes, self.width);
         self.record(inverse);
         self.replay();
     }
@@ -266,12 +388,7 @@ impl Drawing {
         }
         let remaining = MAX_POINTS - self.strokes.iter().map(|s| s.points.len()).sum::<usize>();
         let travel = self.strokes.iter().map(|s| s.length).sum();
-        let mut ordinal = self.strokes.len() + 1;
-        let mut name = format!("Ink {ordinal}");
-        while self.strokes.iter().any(|s| s.name == name) {
-            ordinal += 1;
-            name = format!("Ink {ordinal}");
-        }
+        let name = self.next_name("Ink");
         let stroke = Stroke {
             brush: self.brush,
             id: Uuid::new_v4().to_string(),
@@ -280,13 +397,79 @@ impl Drawing {
             points: Vec::new(),
             length: 0.,
             hidden: false,
+            raster: None,
+            opacity: 1.,
+            blend: Blend::Normal,
         };
         self.pending = Some(Gesture::Ink {
+            backdrop: vec![
+                None;
+                (self.width as usize).div_ceil(SIDE)
+                    * (self.height as usize).div_ceil(SIDE)
+            ],
             stroke,
             remaining,
             travel,
         });
         self.push(x, y, pressure);
+    }
+
+    fn check_paint(&self, index: usize, options: PaintOptions) -> Result<(), String> {
+        self.check_layer(index)?;
+        if !self.is_raster(index) || self.strokes[index].hidden {
+            return Err("Select a visible paint layer".into());
+        }
+        if !(0.0..=1.).contains(&options.softness) || !(0.0..=1.).contains(&options.opacity) {
+            return Err("Choose softness and opacity from 0 to 1".into());
+        }
+        Ok(())
+    }
+
+    pub fn begin_raster(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        options: PaintOptions,
+    ) -> Result<(), String> {
+        self.check_paint(index, options)?;
+        if !x.is_finite() || !y.is_finite() || !pressure.is_finite() {
+            return Err("Invalid paint sample".into());
+        }
+        self.pending = Some(Gesture::Raster {
+            index,
+            original: Box::new(self.strokes[index].clone()),
+            coverage: vec![0; self.pixels.len() / 4],
+            last: None,
+            options,
+            brush: self.brush,
+        });
+        self.push(x, y, pressure);
+        Ok(())
+    }
+
+    pub fn fill_raster(
+        &mut self,
+        index: usize,
+        x: u32,
+        y: u32,
+        options: PaintOptions,
+    ) -> Result<(), String> {
+        self.check_paint(index, options)?;
+        if x >= self.width || y >= self.height {
+            return Err("Fill must start inside the canvas".into());
+        }
+        let mut updated = self.strokes[index].clone();
+        paint::fill(
+            updated.raster.as_mut().unwrap(),
+            self.width,
+            x,
+            y,
+            self.brush.rgb,
+            options,
+        );
+        self.replace_layer(index, updated)
     }
 
     pub fn begin_erase(&mut self, x: f32, y: f32) {
@@ -316,6 +499,7 @@ impl Drawing {
         };
         match self.pending.as_mut() {
             Some(Gesture::Ink {
+                backdrop,
                 stroke,
                 remaining,
                 travel,
@@ -340,8 +524,39 @@ impl Drawing {
                     point,
                     stroke.brush,
                     [0, 0, self.width as usize, self.height as usize],
+                    Some(backdrop),
                 );
                 stroke.points.push(point);
+            }
+            Some(Gesture::Raster {
+                index,
+                last,
+                options,
+                brush,
+                original,
+                coverage,
+            }) => {
+                let from = last.unwrap_or(point);
+                if *last == Some(point) {
+                    return;
+                }
+                paint::dab(
+                    self.strokes[*index].raster.as_mut().unwrap(),
+                    self.width,
+                    from,
+                    point,
+                    *brush,
+                    *options,
+                    (original.raster.as_ref().unwrap(), coverage),
+                );
+                *last = Some(point);
+                let pad = brush.padding();
+                self.repaint(
+                    (from.x.min(point.x) - pad) as usize,
+                    (from.y.min(point.y) - pad) as usize,
+                    ((from.x.max(point.x) + pad) as usize).min(self.width as usize),
+                    ((from.y.max(point.y) + pad) as usize).min(self.height as usize),
+                );
             }
             Some(Gesture::Erase { last, hits }) => {
                 let mut left = self.width as usize;
@@ -349,7 +564,12 @@ impl Drawing {
                 let mut right = 0;
                 let mut bottom = 0;
                 for (hit, stroke) in hits.iter_mut().zip(&self.strokes) {
-                    if !stroke.hidden && !*hit && stroke.intersects(*last, point) {
+                    if stroke.raster.is_none()
+                        && !stroke.hidden
+                        && stroke.opacity > 0.
+                        && !*hit
+                        && stroke.intersects(*last, point)
+                    {
                         *hit = true;
                         for p in &stroke.points {
                             left = left.min((p.x - stroke.brush.padding()) as usize);
@@ -381,6 +601,19 @@ impl Drawing {
                 self.strokes.push(stroke);
                 Edit::Remove(vec![i])
             }
+            Some(Gesture::Raster {
+                index, original, ..
+            }) => {
+                if self.strokes[index] == *original {
+                    return true;
+                }
+                Edit::pixels(
+                    index,
+                    self.width,
+                    original.raster.as_ref().unwrap(),
+                    self.strokes[index].raster.as_ref().unwrap(),
+                )
+            }
             Some(Gesture::Erase { hits, .. }) => {
                 let indices: Vec<_> = hits
                     .iter()
@@ -390,7 +623,7 @@ impl Drawing {
                 if indices.is_empty() {
                     return true;
                 }
-                Edit::Remove(indices).apply(&mut self.strokes)
+                Edit::Remove(indices).apply(&mut self.strokes, self.width)
             }
             _ => return false,
         };
@@ -402,14 +635,23 @@ impl Drawing {
         self.redo.clear();
         self.undo.push_back(edit);
         let mut retained: usize = self.undo.iter().map(Edit::points).sum();
-        while self.undo.len() > MAX_STROKES || retained > MAX_POINTS * 2 {
-            retained -= self.undo.pop_front().expect("over budget history").points();
+        let mut bytes: usize = self.undo.iter().map(Edit::raster_bytes).sum();
+        while self.undo.len() > MAX_STROKES || retained > MAX_POINTS * 2 || bytes > MAX_RASTER * 2 {
+            let old = self.undo.pop_front().expect("over budget history");
+            retained -= old.points();
+            bytes -= old.raster_bytes();
         }
         self.revision += 1;
     }
 
     pub fn cancel(&mut self) {
-        if self.pending.take().is_some() {
+        if let Some(gesture) = self.pending.take() {
+            if let Gesture::Raster {
+                index, original, ..
+            } = gesture
+            {
+                self.strokes[index] = *original;
+            }
             self.replay()
         }
     }
@@ -433,7 +675,7 @@ impl Drawing {
         let Some(edit) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(edit.apply(&mut self.strokes));
+        self.redo.push(edit.apply(&mut self.strokes, self.width));
         self.revision += 1;
         self.replay();
         true
@@ -446,7 +688,8 @@ impl Drawing {
         let Some(edit) = self.redo.pop() else {
             return false;
         };
-        self.undo.push_back(edit.apply(&mut self.strokes));
+        self.undo
+            .push_back(edit.apply(&mut self.strokes, self.width));
         self.revision += 1;
         self.replay();
         true
@@ -467,25 +710,7 @@ impl Drawing {
             {
                 continue;
             }
-            let mut previous = stroke.points[0];
-            for &point in &stroke.points {
-                // Source-over blending must touch only the cleared region during a partial redraw.
-                if previous.x.max(point.x) + stroke.brush.padding() >= left as f32
-                    && previous.x.min(point.x) - stroke.brush.padding() <= right as f32
-                    && previous.y.max(point.y) + stroke.brush.padding() >= top as f32
-                    && previous.y.min(point.y) - stroke.brush.padding() <= bottom as f32
-                {
-                    paint(
-                        &mut self.pixels,
-                        self.width,
-                        previous,
-                        point,
-                        stroke.brush,
-                        [left, top, right, bottom],
-                    );
-                }
-                previous = point;
-            }
+            stroke.composite(&mut self.pixels, self.width, [left, top, right, bottom]);
         }
     }
 }
@@ -539,7 +764,15 @@ fn dabs(a: Point, b: Point, diameter: f32) -> impl Iterator<Item = (f32, f32, f3
     })
 }
 
-fn paint(pixels: &mut [u8], width: u32, a: Point, b: Point, brush: Brush, clip: [usize; 4]) {
+fn paint(
+    pixels: &mut [u8],
+    width: u32,
+    a: Point,
+    b: Point,
+    brush: Brush,
+    clip: [usize; 4],
+    mut backdrop: Option<&mut [Option<PreviewTile>]>,
+) {
     let [left, top, right, bottom] = clip;
     let [_, red, green, blue] = brush.rgb.to_be_bytes();
     for (x, y, radius) in dabs(a, b, brush.diameter) {
@@ -547,18 +780,35 @@ fn paint(pixels: &mut [u8], width: u32, a: Point, b: Point, brush: Brush, clip: 
             for col in left.max((x - radius - 0.5) as usize)..right.min((x + radius + 1.5) as usize)
             {
                 let d2 = (col as f32 + 0.5 - x).powi(2) + (row as f32 + 0.5 - y).powi(2);
-                let offset = 4 * (row * width as usize + col);
-                if d2 <= (radius - 0.5).max(0.).powi(2) && radius >= 0.5 {
-                    pixels[offset..offset + 3].copy_from_slice(&[red, green, blue]);
-                } else if d2 < (radius + 0.5).powi(2) {
-                    let coverage = (radius + 0.5 - d2.sqrt()).min(1.);
-                    for (channel, ink) in pixels[offset..offset + 3]
-                        .iter_mut()
-                        .zip([red, green, blue])
-                    {
-                        let base = f32::from(*channel);
-                        *channel = (base + coverage * (f32::from(ink) - base)).round() as u8;
+                if d2 >= (radius + 0.5).powi(2) {
+                    continue;
+                }
+                let coverage = (radius + 0.5 - d2.sqrt()).min(1.);
+                let offset = 4 * ((row - top) * (right - left) + col - left);
+                let dst = &mut pixels[offset..offset + 4];
+                if let Some(tiles) = backdrop.as_deref_mut() {
+                    let tile =
+                        &mut tiles[(row / SIDE) * (width as usize).div_ceil(SIDE) + col / SIDE];
+                    let saved =
+                        tile.get_or_insert_with(|| vec![[0; 4]; SIDE * SIDE].into_boxed_slice());
+                    let base = &mut saved[(row % SIDE) * SIDE + col % SIDE];
+                    if base[3] == 255 {
+                        continue;
                     }
+                    if base[3] == 0 {
+                        base[..3].copy_from_slice(&dst[..3]);
+                    }
+                    let alpha = f32::from(base[3]);
+                    base[3] = (alpha + coverage * (255. - alpha)).round() as u8;
+                    let a = f32::from(base[3]) / 255.;
+                    for (i, ink) in [red, green, blue].into_iter().enumerate() {
+                        let d = f32::from(base[i]);
+                        dst[i] = (d + a * (f32::from(ink) - d)).round() as u8;
+                    }
+                } else {
+                    dst[..3].copy_from_slice(&[red, green, blue]);
+                    let alpha = f32::from(dst[3]);
+                    dst[3] = (alpha + coverage * (255. - alpha)).round() as u8;
                 }
             }
         }

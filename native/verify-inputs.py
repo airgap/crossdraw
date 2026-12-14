@@ -13,6 +13,7 @@ native = Path(__file__).resolve().parent
 gravity = Path(os.environ["GRAVITAS_ROOT"]).resolve()
 targets = {
     "engine": ("x86_64-unknown-linux-gnu",),
+    "gpu": ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-linux-android", "x86_64-linux-android"),
     "wasm": ("wasm32-unknown-unknown",),
     "android": ("aarch64-linux-android", "x86_64-linux-android"),
     "linux": ("x86_64-unknown-linux-gnu",),

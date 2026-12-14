@@ -1,4 +1,4 @@
-use crossdraw_engine::Drawing;
+use crossdraw_engine::{Blend, Drawing, PaintOptions};
 use wasm_bindgen::prelude::*;
 
 // Passing a JS number directly to a Wasm integer parameter silently turns
@@ -11,6 +11,56 @@ fn layer_index(value: &JsValue) -> Result<usize, String> {
         .ok_or_else(|| "Expected a non-negative integer layer index".to_owned())
 }
 
+// Same coercion hazard as layer_index: -1 would wrap to the far canvas edge.
+fn pixel_coordinate(value: &JsValue) -> Result<u32, String> {
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0. && (0.0..=u32::MAX as f64).contains(n))
+        .map(|n| n as u32)
+        .ok_or_else(|| "Expected a non-negative integer pixel coordinate".to_owned())
+}
+
+// f32 parameters turn undefined into NaN and numeric strings into numbers.
+fn unit(value: &JsValue, name: &str) -> Result<f32, String> {
+    value
+        .as_f64()
+        .filter(|n| (0.0..=1.0).contains(n))
+        .map(|n| n as f32)
+        .ok_or_else(|| format!("Expected {name} to be a number from 0 to 1"))
+}
+
+// bool parameters use truthiness, so the string "false" would erase.
+fn flag(value: &JsValue, name: &str) -> Result<bool, String> {
+    value
+        .as_bool()
+        .ok_or_else(|| format!("Expected {name} to be a boolean"))
+}
+
+fn paint_options(
+    erase: &JsValue,
+    softness: &JsValue,
+    opacity: &JsValue,
+    alpha_lock: &JsValue,
+) -> Result<PaintOptions, String> {
+    Ok(PaintOptions {
+        erase: flag(erase, "erase")?,
+        softness: unit(softness, "softness")?,
+        opacity: unit(opacity, "opacity")?,
+        alpha_lock: flag(alpha_lock, "alpha_lock")?,
+    })
+}
+
+fn blend(value: &JsValue) -> Result<Blend, String> {
+    match value.as_string().as_deref() {
+        Some("normal") => Ok(Blend::Normal),
+        Some("multiply") => Ok(Blend::Multiply),
+        Some("screen") => Ok(Blend::Screen),
+        Some("darken") => Ok(Blend::Darken),
+        Some("lighten") => Ok(Blend::Lighten),
+        _ => Err("Expected blend to be normal, multiply, screen, darken or lighten".to_owned()),
+    }
+}
+
 #[wasm_bindgen]
 pub struct Ink(Drawing);
 
@@ -19,6 +69,10 @@ impl Ink {
     #[wasm_bindgen(constructor)]
     pub fn open(project: &[u8]) -> Result<Ink, String> {
         Drawing::decode(project).map(Ink)
+    }
+
+    pub fn open_psd(file: &[u8]) -> Result<Ink, String> {
+        Drawing::decode_psd(file).map(Ink)
     }
 
     #[wasm_bindgen(getter)]
@@ -61,6 +115,18 @@ impl Ink {
 
     pub fn save(&self) -> Result<Vec<u8>, String> {
         self.0.encode()
+    }
+
+    pub fn pdf(&self) -> Result<Vec<u8>, String> {
+        self.0.pdf()
+    }
+
+    pub fn transparent_png(&self) -> Result<Vec<u8>, String> {
+        self.0.transparent_png()
+    }
+
+    pub fn encode_psd(&self) -> Result<Vec<u8>, String> {
+        self.0.encode_psd()
     }
 
     pub fn undo(&mut self) -> bool {
@@ -125,5 +191,144 @@ impl Ink {
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
     ) -> Result<(), String> {
         self.0.delete_layer(layer_index(index)?)
+    }
+
+    pub fn new_raster(&mut self) -> Result<usize, String> {
+        self.0.new_raster()
+    }
+
+    // The engine signatures of is_raster and layer_pixels cannot report a missing
+    // layer, so the range check keeps them returning undefined like the other getters.
+    pub fn is_raster(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<bool> {
+        let index = layer_index(index)
+            .ok()
+            .filter(|&i| i < self.0.layer_count())?;
+        Some(self.0.is_raster(index))
+    }
+
+    pub fn layer_pixels(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<Vec<u8>> {
+        let index = layer_index(index)
+            .ok()
+            .filter(|&i| i < self.0.layer_count())?;
+        Some(self.0.layer_pixels(index))
+    }
+
+    pub fn layer_opacity(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<f32> {
+        self.0.layer_opacity(layer_index(index).ok()?)
+    }
+
+    pub fn layer_blend(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<String> {
+        let name = match self.0.layer_blend(layer_index(index).ok()?)? {
+            Blend::Normal => "normal",
+            Blend::Multiply => "multiply",
+            Blend::Screen => "screen",
+            Blend::Darken => "darken",
+            Blend::Lighten => "lighten",
+        };
+        Some(name.to_owned())
+    }
+
+    pub fn set_layer_style(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] mode: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        self.0
+            .set_layer_style(index, unit(opacity, "opacity")?, blend(mode)?)
+    }
+
+    // Flat arguments because reading an options object needs js-sys, which
+    // is not a direct dependency.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_raster(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] erase: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let options = paint_options(erase, softness, opacity, alpha_lock)?;
+        self.0.begin_raster(index, x, y, pressure, options)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_raster(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] erase: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] opacity: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+    ) -> Result<(), String> {
+        let index = layer_index(index)?;
+        let (x, y) = (pixel_coordinate(x)?, pixel_coordinate(y)?);
+        let options = paint_options(erase, softness, opacity, alpha_lock)?;
+        self.0.fill_raster(index, x, y, options)
+    }
+    pub fn svg(&self) -> Result<Vec<u8>, String> {
+        self.0.svg()
+    }
+    pub fn gif(&self) -> Result<Vec<u8>, String> {
+        self.0.gif()
+    }
+    pub fn jpeg(&self) -> Result<Vec<u8>, String> {
+        self.0.jpeg()
+    }
+    pub fn webp(&self) -> Result<Vec<u8>, String> {
+        self.0.webp()
+    }
+    pub fn tiff(&self) -> Result<Vec<u8>, String> {
+        self.0.tiff()
+    }
+    pub fn png(&self) -> Result<Vec<u8>, String> {
+        self.0.png()
+    }
+
+    pub fn translate_layer(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        dx: f32,
+        dy: f32,
+    ) -> Result<(), String> {
+        self.0.translate_layer(layer_index(index)?, dx, dy)
+    }
+    pub fn scale_layer(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        factor: f32,
+        x: f32,
+        y: f32,
+    ) -> Result<(), String> {
+        self.0.scale_layer(layer_index(index)?, factor, x, y)
+    }
+    pub fn rotate_layer(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        radians: f32,
+        x: f32,
+        y: f32,
+    ) -> Result<(), String> {
+        self.0.rotate_layer(layer_index(index)?, radians, x, y)
     }
 }
