@@ -112,6 +112,20 @@ native/check-linux.sh
 
 The WebAssembly build is a standalone experiment. It reads the same preview subset, supports pressure and erasure, and copies the entire RGBA page to JavaScript on request. The deployed editor and its embed wrappers continue to use their existing renderer.
 
+### Compare CPU and browser editing
+
+Run the optimized example to generate the pressure samples and native reference. It records wall time for each 96-sample stroke, commit, full RGBA copy, Undo, Redo, save and reopen. Each pass starts on a blank 2048 × 2048 page. The benchmark excludes system input and display latency.
+
+```sh
+cargo run --manifest-path native/engine/Cargo.toml --release --locked --example parity_bench > native.json
+```
+
+Serve the generated web bindings, [browser benchmark](wasm/parity-bench.mjs) and native.json together on localhost. Import `runParityBench` in the page and pass it the initialized `Ink` class and the parsed native report. Save the returned JSON as browser.json. Check `ok` in both reports. The second native run verifies the browser project's pixels and layer count.
+
+```sh
+cargo run --manifest-path native/engine/Cargo.toml --release --locked --example parity_bench -- browser.json > compared.json
+```
+
 ### Android
 
 Use JDK 21, Android SDK 36, NDK 27.1.12297006 and cargo-ndk 4.1.2. Set ANDROID_HOME and ANDROID_NDK_HOME to those installations. The Gradle wrapper is shared with the existing Android build. The preview uses Android Views and a JNI library, with an independent application ID of `app.crossdraw.inkpreview`. It keeps one manual save in the app's private storage. Each successful private save replaces that slot. Ctrl+O opens a project from the system picker. Ctrl+Shift+S creates a verified provider copy and leaves the private save untouched. Imported projects must be 1024 × 768. Choose an empty, seekable destination that supports non-truncating writes, locking and readback. Downloads and Documents worked with the system picker on the API 37 emulator. Avoid concurrent writes because file locks are advisory. The provider controls file creation and access grants. Tap Layers to open the list. Select a row and use Up, Down, Hide, Show or Delete. Escape closes the panel. Use Brush for ink settings and Export for PNG or SVG. Retry the picker if Android destroyed the original session. A provider can leave a partial destination after a failed write. The pen eraser tip or primary button at contact temporarily enables the stroke eraser.
