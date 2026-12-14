@@ -60,6 +60,7 @@ class PluginEventBus {
   private listeners = new Map<PluginEvent, Set<Listener>>()
 
   on(event: PluginEvent, callback: Listener): () => void {
+    startPluginEventForwarding()
     if (!this.listeners.has(event)) {
       this.listeners.set(event, new Set())
     }
@@ -168,7 +169,6 @@ export function createCrossdrawPluginAPI(): CrossdrawPluginAPI {
 
     addLayer(artboardId: string, layer: Layer): void {
       store.getState().addLayer(artboardId, layer)
-      eventBus.emit('layerAdded', artboardId, layer.id)
     },
 
     updateLayer(artboardId: string, layerId: string, updates: Partial<Layer>): void {
@@ -177,12 +177,10 @@ export function createCrossdrawPluginAPI(): CrossdrawPluginAPI {
 
     removeLayer(artboardId: string, layerId: string): void {
       store.getState().deleteLayer(artboardId, layerId)
-      eventBus.emit('layerRemoved', artboardId, layerId)
     },
 
     selectLayer(layerId: string): void {
       store.getState().selectLayer(layerId)
-      eventBus.emit('selectionChanged', [layerId])
     },
 
     // ------------------------------------------------------------------
@@ -197,7 +195,6 @@ export function createCrossdrawPluginAPI(): CrossdrawPluginAPI {
       const state = store.getState()
       // Validate tool name against EditorState activeTool union
       state.setActiveTool(tool as Parameters<typeof state.setActiveTool>[0])
-      eventBus.emit('toolChanged', tool)
     },
 
     showNotification(message: string, type: 'info' | 'warning' | 'error' = 'info'): void {
@@ -251,39 +248,84 @@ export function createCrossdrawPluginAPI(): CrossdrawPluginAPI {
 
 let unsubscribeStore: (() => void) | null = null
 
+/** True when every level of both trees holds the same layer IDs in the same order. */
+function sameLayerStructure(a: readonly Layer[], b: readonly Layer[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x === y) continue
+    if (x.id !== y.id || x.type !== y.type) return false
+    if (x.type === 'group' && y.type === 'group' && !sameLayerStructure(x.children, y.children)) return false
+  }
+  return true
+}
+
+function collectLayerIds(layers: readonly Layer[], out: Set<string>): Set<string> {
+  for (const l of layers) {
+    out.add(l.id)
+    if (l.type === 'group') collectLayerIds(l.children, out)
+  }
+  return out
+}
+
+const NO_LAYERS: readonly Layer[] = []
+
+/**
+ * Compare layer trees per artboard and append [event, artboardId, layerId] tuples.
+ * Unchanged subtrees are skipped by reference (Immer structural sharing); the full
+ * ID sets are only built for artboards whose structure actually changed.
+ */
+function diffDocumentLayers(prev: DesignDocument, next: DesignDocument, out: Array<[PluginEvent, ...unknown[]]>) {
+  if (prev.artboards === next.artboards) return
+  const prevBoards = new Map<string, readonly Layer[]>()
+  for (const ab of prev.artboards) prevBoards.set(ab.id, ab.layers)
+  for (const ab of next.artboards) {
+    const before = prevBoards.get(ab.id) ?? NO_LAYERS
+    prevBoards.delete(ab.id)
+    if (sameLayerStructure(before, ab.layers)) continue
+    const beforeIds = collectLayerIds(before, new Set())
+    const afterIds = collectLayerIds(ab.layers, new Set())
+    for (const id of beforeIds) if (!afterIds.has(id)) out.push(['layerRemoved', ab.id, id])
+    for (const id of afterIds) if (!beforeIds.has(id)) out.push(['layerAdded', ab.id, id])
+  }
+  for (const [abId, layers] of prevBoards) {
+    for (const id of collectLayerIds(layers, new Set())) out.push(['layerRemoved', abId, id])
+  }
+}
+
 /**
  * Start listening to store changes and forwarding them to the plugin event bus.
  * Call once during app initialisation.
+ *
+ * layerAdded/layerRemoved are derived from committed edits only (a new history
+ * entry). Silent per-stroke previews, undo/redo navigation, document loads and
+ * remote collaboration changes skip the layer diff, so plugins that
+ * react by editing (e.g. Auto-Name) never truncate the redo stack.
  */
 export function startPluginEventForwarding(): void {
   if (unsubscribeStore) return // already started
 
   const store = useEditorStore
-
-  let prevSelectionIds: string[] = store.getState().selection.layerIds
-  let prevTool: string = store.getState().activeTool
-  let prevDocModified: string = store.getState().document.metadata.modified
-
-  unsubscribeStore = store.subscribe((state) => {
-    // Selection changes
-    const curSel = state.selection.layerIds
-    if (curSel !== prevSelectionIds) {
-      prevSelectionIds = curSel
-      eventBus.emit('selectionChanged', curSel)
+  unsubscribeStore = store.subscribe((state, prev) => {
+    // Capture changes before calling listeners. A plugin can synchronously edit the store.
+    const pending: Array<[PluginEvent, ...unknown[]]> = []
+    if (state.selection.layerIds !== prev.selection.layerIds) {
+      pending.push(['selectionChanged', state.selection.layerIds])
     }
-
-    // Tool changes
-    if (state.activeTool !== prevTool) {
-      prevTool = state.activeTool
-      eventBus.emit('toolChanged', prevTool)
+    if (state.activeTool !== prev.activeTool) {
+      pending.push(['toolChanged', state.activeTool])
     }
-
-    // Document changes (coarse — we just check the modified timestamp)
-    const curMod = state.document.metadata.modified
-    if (curMod !== prevDocModified) {
-      prevDocModified = curMod
-      eventBus.emit('documentChanged')
+    if (state.document !== prev.document) {
+      const committed =
+        state.history !== prev.history &&
+        state.historyIndex >= 0 &&
+        state.history[state.historyIndex] !== prev.history[prev.historyIndex]
+      pending.push(['documentChanged'])
+      if (committed) diffDocumentLayers(prev.document, state.document, pending)
     }
+    for (const [event, ...args] of pending) eventBus.emit(event, ...args)
   })
 }
 

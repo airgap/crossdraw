@@ -1405,6 +1405,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         isDirty: false,
         filePath: null,
         activeTabId: 'overview',
+        viewport: { ...get().viewport, artboardId: null },
         tabViewports: {},
       })
     },
@@ -3288,6 +3289,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         cloudFileId: fileId,
         cloudLink: { fileId, contextKey, documentId: doc.id, etag },
         activeTabId: 'overview',
+        viewport: { ...get().viewport, artboardId: null },
         tabViewports: {},
       })
       endCloudStatus(token, 'idle')
@@ -3346,6 +3348,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         selection: { layerIds: [] },
         isDirty: true,
         activeTabId: 'overview',
+        viewport: { ...get().viewport, artboardId: null },
         tabViewports: {},
         // decodeDocument dropped the cloud link; an older version of the same drawing keeps it
         // (getActiveCloudFileId still checks the document id and account).

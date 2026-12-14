@@ -44,23 +44,50 @@ interface PluginEntry {
   initFn: ((api: CrossdrawPluginAPI) => void) | null
   /** Cleanup function returned by the init, if any */
   cleanupFn: (() => void) | null
+  /** Ends the current activation: drops its event subscriptions and silences its callbacks */
+  endSession: (() => void) | null
 }
 
 const plugins = new Map<string, PluginEntry>()
 
 /** Lazily created, shared API instance */
 let sharedAPI: CrossdrawPluginAPI | null = null
-let eventForwardingStarted = false
 
 function getSharedAPI(): CrossdrawPluginAPI {
-  if (!sharedAPI) {
-    sharedAPI = createCrossdrawPluginAPI()
-    if (!eventForwardingStarted) {
-      startPluginEventForwarding()
-      eventForwardingStarted = true
-    }
-  }
+  if (!sharedAPI) sharedAPI = createCrossdrawPluginAPI()
+  // Idempotent; also restarts forwarding if it was stopped (e.g. between tests).
+  startPluginEventForwarding()
   return sharedAPI
+}
+
+/**
+ * Wrap the shared API for one activation. Every `on()` subscription is recorded
+ * so it is removed when the plugin is disabled, even if the plugin (or a
+ * sandboxed source plugin, which cannot return a cleanup) never unsubscribes.
+ */
+function createSessionAPI(shared: CrossdrawPluginAPI): { api: CrossdrawPluginAPI; end: () => void } {
+  let active = true
+  const subscriptions = new Set<() => void>()
+  const api: CrossdrawPluginAPI = {
+    ...shared,
+    on(event, callback) {
+      if (!active) return () => {}
+      const off = shared.on(event, (...args) => {
+        if (active) callback(...args)
+      })
+      const unsubscribe = () => {
+        subscriptions.delete(unsubscribe)
+        off()
+      }
+      subscriptions.add(unsubscribe)
+      return unsubscribe
+    },
+  }
+  const end = () => {
+    active = false
+    for (const unsubscribe of [...subscriptions]) unsubscribe()
+  }
+  return { api, end }
 }
 
 // ---------------------------------------------------------------------------
@@ -81,6 +108,7 @@ export function registerPlugin(manifest: PluginManifest, initFn: (api: Crossdraw
     enabled: false,
     initFn,
     cleanupFn: null,
+    endSession: null,
   })
 }
 
@@ -97,6 +125,7 @@ export function registerPluginFromSource(manifest: PluginManifest, code: string)
     enabled: false,
     initFn: (api) => runPluginInSandbox(code, api),
     cleanupFn: null,
+    endSession: null,
   }
   plugins.set(manifest.id, entry)
 }
@@ -134,17 +163,22 @@ export function enablePlugin(id: string): void {
   }
   if (entry.enabled) return
 
-  const api = getSharedAPI()
+  const session = createSessionAPI(getSharedAPI())
+  entry.endSession = session.end
 
   try {
     if (entry.initFn) {
-      const result = entry.initFn(api) as unknown
+      const result = entry.initFn(session.api) as unknown
       if (typeof result === 'function') {
         entry.cleanupFn = result as () => void
       }
     }
     entry.enabled = true
   } catch (err) {
+    // Drop anything the failed init subscribed before throwing.
+    session.end()
+    entry.endSession = null
+    entry.cleanupFn = null
     console.error(`[PluginManager] Failed to enable plugin "${id}":`, err)
     throw err
   }
@@ -159,14 +193,16 @@ export function disablePlugin(id: string): void {
   if (!entry) return
   if (!entry.enabled) return
 
+  const cleanup = entry.cleanupFn
+  entry.endSession?.()
+  entry.endSession = null
+  entry.cleanupFn = null
+  entry.enabled = false
   try {
-    entry.cleanupFn?.()
+    cleanup?.()
   } catch (err) {
     console.error(`[PluginManager] Cleanup error for plugin "${id}":`, err)
   }
-
-  entry.cleanupFn = null
-  entry.enabled = false
 }
 
 /**
@@ -189,7 +225,7 @@ export function getPlugin(id: string): LoadedPlugin | undefined {
  * Remove all plugins. Useful for tests or full teardown.
  */
 export function clearAllPlugins(): void {
-  for (const id of plugins.keys()) {
+  for (const id of [...plugins.keys()]) {
     unregisterPlugin(id)
   }
 }
