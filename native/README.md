@@ -6,15 +6,19 @@ Select Eraser to remove whole strokes, or press E on desktop. B returns to the b
 
 Choose a six-digit RGB color and a diameter from 1 to 64 pixels. Settings apply to the next stroke. On desktop use [ and ] for size, Ctrl+Shift+P for PNG and Ctrl+Shift+V for SVG. PNG exports the current opaque page. SVG exports pressure outlines on white. Both leave the drawing editable and unsaved.
 
-Open Layers to inspect strokes from top to bottom. Every new stroke gets its own layer above the others. Selection targets visibility, reordering and deletion. A hidden layer stays editable in the project and the eraser leaves it alone. PNG and SVG omit hidden strokes. A project save preserves layer IDs, order, names, visibility, geometry and style. Reopening reconstructs Undo from the saved strokes, including hidden ones. Older previews may refuse a colored file. Keep the newer build and an independent project copy. Antialiased edges can look darker than in the first preview.
+Open Layers to inspect strokes from top to bottom. Every vector stroke gets its own layer above the others. Selection targets visibility, reordering and deletion. A hidden layer stays editable in the project and the eraser leaves it alone. PNG and SVG omit hidden strokes. A project save preserves layer IDs, order, names, visibility, geometry and style. Reopening reconstructs Undo from the saved strokes, including hidden ones. Older previews may refuse a colored file. Keep the newer build and an independent project copy. Antialiased edges can look darker than in the first preview.
 
-Drafts from the preceding preview open with all strokes visible. Save a project copy before switching to an older build. Earlier previews cannot recover the new draft format or edit projects with hidden ink.
+Both previous draft formats open here. The first version had only visible strokes. The second also restores hidden strokes. Save a project copy before switching to an older build. Earlier previews cannot recover the new draft format or edit projects with hidden ink.
 
 The private draft records completed edits, including erased strokes, the current brush and both history stacks. On restart the newest valid checkpoint opens as unsaved work. The app can recover the prior checkpoint if the newest is damaged. Work in progress or edits since the last successful checkpoint can be lost. Each recovery directory supports one writer. Keep any unreadable drafts for inspection. An explicit discard or verified project save can retire the draft. Image export does not clear it.
 
-The preview retains up to 1,024 edits and 65,536 erased points in the undo stack. The preview refuses other project structures, including raster data, extra boards and unfamiliar properties. Keep originals in the existing editor. Browser renderers can interpolate the same width profile differently.
+Add a paint layer for pressure brushes, soft edges, pixel erasing and connected fill. Paint under ink by moving the paint layer lower in the stack. Layer opacity and Normal, Multiply, Screen, Darken and Lighten apply to the entire layer. Transforming a paint layer resamples it and clips pixels outside the page. Undo restores the previous pixels. Vector layers retain editable pressure points.
 
-The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Removing ink by undoing or erasing frees drawing capacity. Input files must be uncompressed v3 and at most 16 MiB. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
+Use transparent PNG, lossless WebP or TIFF to keep alpha. Standard PNG, JPEG and single-frame GIF include white paper. SVG and PDF retain vector outlines and embed raster layers. A layered PSD copy converts each ink stroke to a separate pixel layer. Save the editable .crow first. The reader supports a subset of 8-bit RGB files, including raw, RLE and ZIP channels. It refuses groups, masks, unsupported profiles, effects and extra channels.
+
+The preview retains up to 1,024 edits, 65,536 stored points and 16 MiB of retained raster changes in the undo stack. Combined full-canvas RGBA layers must fit 8 MiB. At 1024 × 768 that allows two paint layers. The same limit applies to all layers when making a PSD copy. The preview refuses extra boards and unfamiliar properties. Keep originals in the existing editor. Browser renderers can interpolate the same width profile differently.
+
+The CPU preview accepts up to 1,024 strokes, 32,768 points and 500,000 pixels of total path length. A gesture that crosses a limit is discarded in full. Removing ink by undoing or erasing frees drawing capacity. Project files must be uncompressed .crow v3 and at most 16 MiB. A page can have up to 8,192 pixels on either side and at most 16,777,216 pixels in total.
 
 Try the [layer fixture](fixtures/layers.crow). The blue stroke crosses over red. Reveal the hidden green stroke and raise red two places to the top. Undo three times to restore the original crossing and hide green again. Save a copy and reopen it to check that the hidden green layer is still available.
 
@@ -22,7 +26,18 @@ Try the [layer fixture](fixtures/layers.crow). The blue stroke crosses over red.
 
 All hosts link the `crossdraw-engine` path dependency. The API uses single-owner Rust values. Android retains the drawing across Activity recreation and releases the JNI handle on final destruction. The desktop event loops own the drawing for the window lifetime. Hosts must copy or finish reading the pixel slice before changing the drawing. The surface is opaque RGBA8, tightly packed from top left.
 
-Pass page coordinates and normalized pressure in chronological order. Begin once with `begin` or `begin_erase`, append coalesced samples with `push`, then call `end` on release or `cancel` on lost contact. Send hover and zero-pressure releases to the host UI only. A successful `end` can leave the revision unchanged on a miss. Compare `revision` only within one drawing. Undo and Redo advance that counter. Save after ending contact and validate new data before replacing the current drawing.
+Pass page coordinates and normalized pressure in chronological order. Begin once with `begin`, `begin_raster` or `begin_erase`, append coalesced samples with `push`, then call `end` on release or `cancel` on lost contact. Send hover and zero-pressure releases to the host UI only. A successful `end` can leave the revision unchanged on a miss. Compare `revision` only within one drawing. Undo and Redo advance that counter. Save after ending contact and validate new data before replacing the current drawing.
+
+The [GPU compositor](gpu/README.md) runs independently of the host windows. The hosts still display the CPU preview. The Linux test script requires a Vulkan adapter for the readback tests. A software Vulkan adapter can run these checks.
+
+## Import project copies
+
+The import tool checks only the listed .crow files. Its default inventory reports SHA-256, length and whether each project reopens in the native engine. Use `--copy` with a new destination folder to publish the entire batch after checking each copy. Existing folders and earlier interrupted imports stay untouched.
+
+```sh
+cargo run --manifest-path native/engine/Cargo.toml --locked --example import_copies -- native/fixtures/pressure.crow
+cargo run --manifest-path native/engine/Cargo.toml --locked --example import_copies -- --copy ./imported native/fixtures/pressure.crow
+```
 
 ## Build and test
 

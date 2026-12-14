@@ -71,3 +71,25 @@ test('native hidden layers remain editable and stacking order survives browser h
     useEditorStore.setState(previous, true)
   }
 })
+
+test('native paint retains straight alpha and a separate editable ink layer in a browser save', async () => {
+  const file = Bun.file(new URL('../native/fixtures/paint.crow', import.meta.url))
+  const { document, chunks } = parseDocument(await file.arrayBuffer())
+  const [paint, ink] = document.artboards[0]!.layers
+  if (paint?.type !== 'raster' || ink?.type !== 'vector') throw new Error('Expected paint under ink')
+  expect([paint.opacity, ink.blendMode, ink.opacity]).toEqual([0.75, 'multiply', 0.5])
+  const source = chunks[paint.imageChunkId]!
+  const at = (x: number, y: number) => 4 * (y * source.width + x)
+  expect([...source.data.slice(at(16, 6), at(17, 6))]).toEqual([192, 80, 136, 128])
+  expect(source.data[3]).toBe(0)
+  const ctx = createCanvas(source.width, source.height).getContext('2d')
+  const pixels = ctx.createImageData(source.width, source.height)
+  pixels.data.set(source.data)
+  pixels.data.set([1, 2, 3, 4], 0)
+  const edited = parseDocument(
+    encodeDocument(document, (id) => (id === paint.imageChunkId ? (pixels as ImageData) : undefined)),
+  )
+  expect(edited.document).toEqual(document)
+  expect(edited.chunks[paint.imageChunkId]!.data).toEqual(new Uint8Array(pixels.data))
+  expect(source.data[3]).toBe(0)
+})

@@ -14,7 +14,7 @@ pub(super) struct Layers {
     pub(super) open: Signal<bool>,
     // The list starts at the top, while the engine paints bottom to top.
     selected: Signal<Option<usize>>,
-    changed: Signal<u64>,
+    pub(super) changed: Signal<u64>,
     offset: Signal<f32>,
 }
 
@@ -28,8 +28,24 @@ impl Layers {
         }
     }
 
-    fn index(&self, d: &Drawing) -> Option<usize> {
+    pub(super) fn index(&self, d: &Drawing) -> Option<usize> {
         d.layer_count().checked_sub(self.selected.get()? + 1)
+    }
+
+    pub(super) fn select_paint(&self, drawing: &Drawing) -> bool {
+        if self
+            .index(drawing)
+            .is_some_and(|i| drawing.is_raster(i) && drawing.layer_visible(i) == Some(true))
+        {
+            return true;
+        }
+        let row = (0..drawing.layer_count())
+            .rev()
+            .position(|i| drawing.is_raster(i) && drawing.layer_visible(i) == Some(true));
+        if row.is_some() {
+            self.selected.set(row);
+        }
+        row.is_some()
     }
 
     pub(super) fn selected_id(&self, drawing: &Drawing) -> Option<String> {
@@ -173,12 +189,31 @@ impl Widget for LayerRow {
     }
 }
 
-fn layer_row(position: usize, name: &str, visible: bool, rgb: u32) -> Element {
-    let swatch = canvas(&format!("Stroke #{rgb:06x}"), move |cx| {
-        let [_, r, g, b] = rgb.to_be_bytes();
-        let center = Point { x: 10., y: 10. };
-        cx.fill_circle(center, 9., cx.skin().colors.foreground);
-        cx.fill_circle(center, 8., Color::from_rgba8(r, g, b, 255));
+fn layer_row(position: usize, name: &str, visible: bool, rgb: Option<u32>) -> Element {
+    let title = match rgb {
+        Some(rgb) => format!("Stroke #{rgb:06x}"),
+        None => "Paint layer".into(),
+    };
+    let swatch = canvas(&title, move |cx| {
+        if let Some(rgb) = rgb {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            let center = Point { x: 10., y: 10. };
+            cx.fill_circle(center, 9., cx.skin().colors.foreground);
+            cx.fill_circle(center, 8., Color::from_rgba8(r, g, b, 255));
+        } else {
+            for row in 0..4 {
+                for col in 0..4 {
+                    let tile = Rect {
+                        x: 2. + col as f32 * 4.,
+                        y: 2. + row as f32 * 4.,
+                        w: 4.,
+                        h: 4.,
+                    };
+                    let level = if (row + col) % 2 == 0 { 216 } else { 124 };
+                    cx.fill_rect(tile, Color::from_rgba8(level, level, level, 255));
+                }
+            }
+        }
     })
     .style(|s| {
         s.size = taffy::Size::length(20.);
@@ -216,12 +251,11 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
                 .map(|i| {
                     let name = d.layer_name(i).expect("layer name");
                     let visible = d.layer_visible(i).expect("layer visibility");
-                    let rgb = d.layer_rgb(i).expect("layer color");
                     (
                         i + 1,
                         name.chars().take(160).collect::<String>(),
                         visible,
-                        rgb,
+                        d.layer_rgb(i).filter(|_| !d.is_raster(i)),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -269,9 +303,19 @@ pub(super) fn panel(editor: Rc<Editor>) -> Element {
             }
         }))
         .live(accesskit::Live::Polite);
+        let style = editor.clone();
+        let inspect = editor.clone();
         vec![
             column((
-                title,
+                row((
+                    title
+                        .single_line(true)
+                        .into_element()
+                        .style(|s| s.flex_grow = 1.),
+                    button("Style")
+                        .disabled(Prop::compute(move || !inspect.can_edit(Action::Visibility)))
+                        .on_click(move || style.tools.set(Some(super::transform::Mode::Style))),
+                )),
                 stack,
                 row((
                     control(Action::Up, "Move up".into(), "Move layer up (Ctrl+Up)"),

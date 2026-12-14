@@ -65,6 +65,13 @@ impl Pen {
                     y: y as f32,
                 })
             }
+            tool::Event::Frame { .. } if !self.down => {
+                let origin = editor.origin.get();
+                editor.paint.hover.set(self.position.map(|p| Point {
+                    x: p.x - origin.x,
+                    y: p.y - origin.y,
+                }));
+            }
             tool::Event::Pressure { pressure } => {
                 // A lift can clear pressure in the same frame as the last motion.
                 if pressure == 0
@@ -116,6 +123,7 @@ impl Pen {
             self.down = false;
             self.starting = false;
             if cancel {
+                editor.paint.hover.set(None);
                 self.position = None;
             }
             if self.pressure.is_some() {
@@ -259,6 +267,12 @@ mod tests {
             Motion { x: 50., y: 122. },
             Pressure { pressure: 0 },
             Frame { time: 1 },
+        ] {
+            pen.handle(&editor, 7, e)
+        }
+        assert_eq!(editor.paint.hover.peek(), Some(Point { x: 50., y: 88. }));
+        assert!(!editor.dirty.get());
+        for e in [
             Down { serial: 2 },
             Frame { time: 2 },
             Pressure { pressure: 8192 },
@@ -288,6 +302,7 @@ mod tests {
         }
         assert_eq!(editor.drawing.borrow().pixels(), expected.pixels());
         assert!(editor.owner.get().is_none());
+        assert!(editor.paint.hover.peek().is_none());
     }
 
     #[test]

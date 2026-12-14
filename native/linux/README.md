@@ -9,15 +9,23 @@ export GRAVITAS_ROOT=/path/to/lykos-d
 ./linux-cargo run --locked -- /absolute/path/to/Drawing.crow
 ```
 
-The app starts with a white 1024 × 768 page. Draw with a pointer or a pressure-sensitive pen on a compositor offering Wayland tablet v2. Toggle Eraser or press E to erase whole strokes. Press B to return to the brush. The eraser tip on a compatible tablet temporarily erases even with the brush selected. Escape cancels a stroke. Ctrl+Z undoes it. Ctrl+Y or Ctrl+Shift+Z redoes it.
+The app starts with a white 1024 × 768 page. Draw with a pointer or a pressure-sensitive pen on a compositor offering Wayland tablet v2. The canvas shows a brush ring on hover. On systems that suppress mouse emulation when an application handles tablet events, use a mouse or keyboard for the controls.
 
-Choose Layers or press L to show the stack. Each stroke has its own layer, numbered from the bottom. New strokes appear at the top. Click a row or use Up and Down to select it. Home and End jump to the top and bottom. With the list focused, press Space to hide or show the stroke, Ctrl+Up or Ctrl+Down to reorder it, or Delete to remove it. Layer changes support undo, redo and crash recovery. Hidden layers stay in the project and are omitted from PNG and SVG exports. Press L again to return to the canvas.
+Enter a six-digit RGB color in Ink, with or without the leading #. The swatch previews it. Set the brush diameter from 1 to 64 px with the slider or [ and ]. E or the eraser tip erases whole strokes in vector mode and pixels on a paint layer. Press B to return to the brush. Escape cancels a stroke. Ctrl+Z undoes an edit. Ctrl+Y or Ctrl+Shift+Z redoes it.
 
-Open and Save Copy require a desktop file chooser portal and a compositor supporting Wayland window export (zxdg_exporter_v2). Ctrl+O opens a drawing. If there are unsaved edits, choose Save Copy, press Escape to keep editing, or choose Discard & Open. Cancelling the chooser or selecting an unreadable project keeps the current drawing and its history.
+Choose Layers or press L to show the stack, numbered from the bottom. New vector strokes appear at the top with color swatches. Paint layers have a checkerboard icon. Click a row or use Up and Down to select it. Home and End jump to the top and bottom. With the list focused, press Space to hide or show a layer, Ctrl+Up or Ctrl+Down to reorder it, or Delete to remove it. Press L again to return to the canvas.
 
-Ctrl+S opens Save Copy. Choose a new filename ending in .crow. The app refuses to replace an existing file and verifies that the saved bytes and reopened drawing match. The shared engine reads its supported single-page ink subset of uncompressed .crow v3, up to 16 MiB.
+Choose + Paint or press Ctrl+Shift+N to add a transparent layer. P selects a visible paint layer. Adjust softness, opacity and Lock alpha to recolor existing pixels. Fill (G) colors the connected region of matching pixels. Choose Use vector ink or press V for new vector strokes.
 
-Enter a six-digit RGB color in Ink, with or without the leading #. The swatch previews it. Set the brush diameter from 1 to 64 px with the slider or [ and ]. Changes apply to new ink. Export PNG (Ctrl+Shift+P) writes a raster image. Export SVG (Ctrl+Shift+V) writes vector outlines. Both use a white background and require a new filename. Exports keep unsaved work and undo history intact.
+Choose Style in Layers to edit opacity and blend mode. Apply style commits both in one edit. Transform shifts a layer in pixels, rotates clockwise in degrees or scales by a percentage about the page center. Off-page raster pixels are cropped. Apply ink changes the selected vector stroke to the current color and size. Points shows the selected sample on the canvas. Use Prev and Next to navigate, edit X, Y and pressure (0 to 1), then choose Move, Insert or Remove. Choose Done to resume drawing.
+
+## Files and export
+
+Open, Save Copy and Export require a desktop file chooser portal and a compositor supporting Wayland window export (zxdg_exporter_v2). Ctrl+O opens a drawing. If there are unsaved edits, choose Save Copy, press Escape to keep editing, or choose Discard & Open. Cancelling the chooser or selecting an unreadable project keeps the current drawing and its history.
+
+Ctrl+S opens Save Copy. Choose a new filename ending in .crow. The app refuses to replace an existing file and verifies that the saved bytes and reopened drawing match. The engine reads single-page uncompressed .crow v3 projects containing supported vector and paint layers. It can also import a subset of 8-bit RGB PSD files with ordinary pixel layers. Masks, groups and unsupported layer properties cause an error. Files are limited to 16 MiB and the decoded raster stack to 8 MiB. Each 1024 × 768 paint layer uses 3 MiB.
+
+Export writes a new file and leaves the draft and history intact. PNG (Ctrl+Shift+P), JPEG and GIF use white paper. Transparent PNG, WebP and TIFF preserve alpha. SVG (Ctrl+Shift+V) and PDF combine vector outlines and embedded raster layers over white. PSD preserves hidden layers, converts vector strokes to pixels and rounds opacity to 8 bits. Its decoded layer budget includes converted strokes. Save a .crow copy to retain editable vector points.
 
 ## Recovery
 
@@ -29,7 +37,7 @@ On restart a recovered draft opens as unsaved, with its history. If a file manag
 
 ## Staging desktop integration
 
-These commands build a private test prefix. They leave the desktop's existing defaults alone. The MIME type is `application/x-crossdraw`. The preview can only open the ink subset described above.
+These commands build a private test prefix. They leave the desktop's existing defaults alone. The MIME type is `application/x-crossdraw`. File manager registration applies to .crow files.
 
 ```sh
 export CARGO_TARGET_DIR="$(mktemp -d)"

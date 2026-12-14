@@ -1,0 +1,108 @@
+use super::{Editor, FileAction};
+use gravitas_ui::{
+    element::{Element, Prop},
+    reactive::signal,
+    widgets::{MenuItem, button, column, menu},
+};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Format {
+    Crow,
+    Png,
+    Svg,
+    TransparentPng,
+    Psd,
+    Pdf,
+    Jpeg,
+    Gif,
+    WebP,
+    Tiff,
+}
+
+impl Format {
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            Self::Crow => "crow",
+            Self::Png | Self::TransparentPng => "png",
+            Self::Svg => "svg",
+            Self::Psd => "psd",
+            Self::Pdf => "pdf",
+            Self::Jpeg => "jpg",
+            Self::Gif => "gif",
+            Self::WebP => "webp",
+            Self::Tiff => "tiff",
+        }
+    }
+    pub(super) fn glob(self) -> String {
+        let mut pattern = String::from("*.");
+        for c in self.extension().chars() {
+            pattern.extend(['[', c, c.to_ascii_uppercase(), ']']);
+        }
+        pattern
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Crow => "Crossdraw",
+            Self::Png => "PNG",
+            Self::Svg => "SVG",
+            Self::TransparentPng => "Transparent PNG",
+            Self::Psd => "PSD",
+            Self::Pdf => "PDF",
+            Self::Jpeg => "JPEG",
+            Self::Gif => "GIF",
+            Self::WebP => "WebP",
+            Self::Tiff => "TIFF",
+        }
+    }
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Crow => "Save a new Crossdraw copy",
+            Self::Png => "Export PNG",
+            Self::Svg => "Export SVG",
+            Self::TransparentPng => "Transparent PNG",
+            Self::Psd => "PSD · Converts vector strokes to pixels",
+            Self::Pdf => "PDF",
+            Self::Jpeg => "JPEG · White background",
+            Self::Gif => "GIF · White background",
+            Self::WebP => "WebP · Transparent",
+            Self::Tiff => "TIFF · Transparent",
+        }
+    }
+}
+
+pub(super) fn exports(
+    editor: Rc<Editor>,
+    choose: Rc<dyn Fn(FileAction)>,
+    disabled: Prop<bool>,
+) -> Element {
+    let open = signal(false);
+    let trigger = open.clone();
+    let entries = [
+        Format::Png,
+        Format::Svg,
+        Format::TransparentPng,
+        Format::Psd,
+        Format::Pdf,
+        Format::Jpeg,
+        Format::Gif,
+        Format::WebP,
+        Format::Tiff,
+    ]
+    .into_iter()
+    .map(|format| {
+        let state = editor.clone();
+        let choose = choose.clone();
+        MenuItem::new(format.title(), move || {
+            state.choose(FileAction::Write(format), true, &*choose)
+        })
+    })
+    .collect();
+    column((
+        button("Export…")
+            .disabled(disabled)
+            .on_click(move || trigger.set(true)),
+        menu(open, entries),
+    ))
+}

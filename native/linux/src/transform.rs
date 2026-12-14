@@ -1,0 +1,255 @@
+use super::{Drawing, Editor, parse_color, toolbar_style};
+use gravitas_ui::{
+    element::{Element, IntoElement, Prop},
+    geometry::{Color, Point, Rect},
+    paint::PaintCx,
+    reactive::{Signal, signal},
+    widgets::{button, dynamic, label, row, text_field},
+};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Layer,
+    Style,
+    Point(usize),
+}
+
+impl Editor {
+    pub(super) fn transform(&self, apply: impl FnOnce(&mut Drawing, usize) -> Result<(), String>) {
+        if self.busy.peek() || self.owner.get().is_some() {
+            return;
+        }
+        let mut d = self.drawing.borrow_mut();
+        let Some(i) = self.layers.index(&d) else {
+            return;
+        };
+        let id = self.layers.selected_id(&d);
+        let revision = d.revision();
+        let result = apply(&mut d, i);
+        let changed = revision != d.revision();
+        drop(d);
+        match result {
+            Err(error) => self.message.set(error),
+            Ok(()) if changed => {
+                self.checkpoint(id);
+                self.refresh();
+                self.focus_paper.set(true);
+            }
+            Ok(()) => {}
+        }
+    }
+
+    pub(super) fn marker(&self, cx: &mut PaintCx<'_>, d: &Drawing, bounds: Rect) {
+        let Some(Mode::Point(n)) = self.tools.get() else {
+            return;
+        };
+        let Some(i) = self.layers.index(d) else {
+            return;
+        };
+        let n = n.min(d.layer_point_count(i).saturating_sub(1));
+        if let Some((x, y, _)) = d.layer_point(i, n) {
+            let at = Point {
+                x: bounds.x + bounds.w * x / d.width() as f32,
+                y: bounds.y + bounds.h * y / d.height() as f32,
+            };
+            cx.fill_circle(at, 6., Color::from_rgba8(0, 0, 0, 255));
+            cx.fill_circle(at, 5., Color::from_rgba8(255, 255, 255, 255));
+            cx.fill_circle(at, 3., cx.skin().colors.accent);
+        }
+    }
+}
+
+fn number(value: &Signal<String>) -> Result<f32, String> {
+    value
+        .peek()
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| "Enter finite numbers in the selected layer fields".to_owned())
+}
+
+fn field(name: &str, value: &Signal<String>) -> Element {
+    text_field(value.clone())
+        .label(name)
+        .into_element()
+        .style(|s| s.size.width = taffy::Dimension::length(76.))
+}
+
+pub(super) fn trigger(state: Rc<Editor>) -> Element {
+    let tools = state.tools.clone();
+    let e = state.clone();
+    button(Prop::compute(move || {
+        if tools.get().is_some() {
+            "Done"
+        } else {
+            "Transform"
+        }
+        .to_owned()
+    }))
+    .disabled(Prop::compute(move || {
+        e.revision.get();
+        e.busy.get() || e.owner.get().is_some() || e.drawing.borrow().layer_count() == 0
+    }))
+    .on_click(move || {
+        state.tools.update(|mode| {
+            if mode.is_none() {
+                Some(Mode::Layer)
+            } else {
+                None
+            }
+        });
+        if state.tools.peek().is_none() {
+            state.focus_paper.set(true);
+        }
+    })
+    .into_element()
+    .tooltip("Edit the selected layer or its vector points")
+}
+
+pub(super) fn controls(editor: Rc<Editor>) -> Element {
+    dynamic(move || {
+        let Some(mode) = editor.tools.get() else {
+            return vec![];
+        };
+        editor.layers.changed.get();
+        let d = editor.drawing.borrow();
+        let Some(i) = editor.layers.index(&d) else {
+            return vec![];
+        };
+        let count = d.layer_point_count(i);
+        let name = label(format!(
+            "{}  {}",
+            i + 1,
+            d.layer_name(i)
+                .expect("selected layer")
+                .chars()
+                .take(30)
+                .collect::<String>()
+        ))
+        .single_line(true)
+        .into_element()
+        .style(|s| s.size.width = taffy::Dimension::length(110.));
+        if mode == Mode::Style {
+            return vec![super::raster::style_controls(
+                editor.clone(),
+                name,
+                d.layer_opacity(i).expect("opacity"),
+                d.layer_blend(i).expect("blend"),
+            )];
+        }
+        let bar = if let Mode::Point(n) = mode
+            && count > 0
+        {
+            let n = n.min(count - 1);
+            let (x, y, p) = d.layer_point(i, n).expect("selected point");
+            let x = signal(x.to_string());
+            let y = signal(y.to_string());
+            let pressure = signal(p.to_string());
+            let update = |insert| {
+                let e = editor.clone();
+                let (x, y, p) = (x.clone(), y.clone(), pressure.clone());
+                move || {
+                    e.transform(|d, i| {
+                        let (x, y, p) = (number(&x)?, number(&y)?, number(&p)?);
+                        if !(0.0..=1.0).contains(&p) {
+                            return Err("Enter a pressure from 0 to 1".into());
+                        }
+                        if insert {
+                            d.insert_point(i, n + 1, x, y, p)
+                        } else {
+                            d.move_point(i, n, x, y, p)
+                        }
+                    })
+                }
+            };
+            let prev = editor.tools.clone();
+            let next = prev.clone();
+            let remove = editor.clone();
+            let back = prev.clone();
+            row((
+                name,
+                button("Layer").on_click(move || back.set(Some(Mode::Layer))),
+                button("Prev")
+                    .disabled(n == 0)
+                    .on_click(move || prev.set(Some(Mode::Point(n - 1)))),
+                label(format!("{} / {count}", n + 1)),
+                button("Next")
+                    .disabled(n + 1 == count)
+                    .on_click(move || next.set(Some(Mode::Point(n + 1)))),
+                row((label("X"), field("Point X", &x))).style(|s| s.gap = taffy::Size::length(4.)),
+                row((label("Y"), field("Point Y", &y))).style(|s| s.gap = taffy::Size::length(4.)),
+                row((label("Pressure"), field("Point pressure", &pressure)))
+                    .style(|s| s.gap = taffy::Size::length(4.)),
+                button("Move").on_click(update(false)),
+                button("Insert")
+                    .on_click(update(true))
+                    .into_element()
+                    .tooltip("Insert after this point"),
+                button("Remove")
+                    .disabled(count == 1)
+                    .on_click(move || remove.transform(|d, i| d.delete_point(i, n))),
+            ))
+        } else {
+            let dx = signal("0".to_owned());
+            let dy = signal("0".to_owned());
+            let angle = signal("15".to_owned());
+            let scale = signal("100".to_owned());
+            let translate = editor.clone();
+            let rotate = editor.clone();
+            let resize = editor.clone();
+            let style = editor.clone();
+            let points = editor.tools.clone();
+            let center = (d.width() as f32 * 0.5, d.height() as f32 * 0.5);
+            row((
+                name,
+                label("X"),
+                field("Horizontal offset", &dx),
+                label("Y"),
+                field("Vertical offset", &dy),
+                button("Shift")
+                    .on_click(move || {
+                        translate.transform(|d, i| d.translate_layer(i, number(&dx)?, number(&dy)?))
+                    })
+                    .into_element()
+                    .tooltip("Move in pixels. Off-page raster pixels are cropped."),
+                field("Clockwise degrees", &angle),
+                button("Rotate °")
+                    .on_click(move || {
+                        rotate.transform(|d, i| {
+                            d.rotate_layer(i, number(&angle)?.to_radians(), center.0, center.1)
+                        })
+                    })
+                    .into_element()
+                    .tooltip("Clockwise around the page center"),
+                field("Scale percent", &scale),
+                button("Scale %")
+                    .on_click(move || {
+                        resize.transform(|d, i| {
+                            d.scale_layer(i, number(&scale)? / 100., center.0, center.1)
+                        })
+                    })
+                    .into_element()
+                    .tooltip("Resize about the page center"),
+                button("Apply ink").disabled(count == 0).on_click(move || {
+                    style.transform(|d, i| {
+                        d.set_layer_brush(
+                            i,
+                            parse_color(&style.color.peek())
+                                .ok_or("Enter a six-digit ink color")?,
+                            style.diameter.peek().round() as f32,
+                        )
+                    })
+                }),
+                button("Points")
+                    .disabled(count == 0)
+                    .on_click(move || points.set(Some(Mode::Point(0)))),
+            ))
+        };
+        vec![
+            bar.style(toolbar_style)
+                .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap),
+        ]
+    })
+}

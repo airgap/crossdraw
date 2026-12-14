@@ -1,5 +1,8 @@
+mod formats;
 mod layers;
+mod raster;
 mod tablet;
+mod transform;
 
 use std::{
     cell::{Cell, RefCell},
@@ -45,22 +48,7 @@ enum FileAction {
     Write(Format),
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Format {
-    Crow,
-    Png,
-    Svg,
-}
-
-impl Format {
-    fn extension(self) -> &'static str {
-        match self {
-            Self::Crow => "crow",
-            Self::Png => "png",
-            Self::Svg => "svg",
-        }
-    }
-}
+use formats::Format;
 
 const APP_ID: &str = "app.crossdraw.inkpreview";
 const APP_NAME: &str = "Crossdraw Ink Preview";
@@ -92,6 +80,7 @@ struct Editor {
     drawing: RefCell<Drawing>,
     recovery: RefCell<Recovery>,
     layers: layers::Layers,
+    tools: Signal<Option<transform::Mode>>,
     requested: Signal<Option<PathBuf>>,
     color: Signal<String>,
     diameter: Signal<f64>,
@@ -104,6 +93,7 @@ struct Editor {
     dirty: Cell<bool>,
     busy: Signal<bool>,
     eraser: Signal<bool>,
+    paint: raster::Paint,
     discard: Signal<Option<Discard>>,
 }
 
@@ -135,6 +125,7 @@ impl Editor {
         let (rgb, diameter) = drawing.brush();
         Rc::new(Self {
             layers: layers::Layers::new(&drawing),
+            tools: signal(None),
             drawing: RefCell::new(drawing),
             recovery: RefCell::new(recovery),
             requested: signal(None),
@@ -149,6 +140,7 @@ impl Editor {
             dirty: Cell::new(false),
             busy: signal(false),
             eraser: signal(false),
+            paint: raster::Paint::new(),
             discard: signal(None),
         })
     }
@@ -168,20 +160,26 @@ impl Editor {
             if self.owner.get().is_some() || !rect.contains(p) {
                 return;
             }
-            if !erase {
-                let Some(rgb) = parse_color(&self.color.peek()) else {
-                    self.message
-                        .set("Enter a six-digit ink color such as #1b273d".into());
-                    return;
-                };
-                if let Err(error) = self
-                    .drawing
-                    .borrow_mut()
-                    .set_brush(rgb, self.diameter.peek().round() as f32)
-                {
-                    self.message.set(error);
-                    return;
-                }
+            if self.tools.peek().is_some() {
+                return;
+            }
+            self.paint.hover.set(None);
+            let rgb = if erase {
+                self.drawing.borrow().brush().0
+            } else if let Some(rgb) = parse_color(&self.color.peek()) {
+                rgb
+            } else {
+                self.message
+                    .set("Enter a six-digit ink color such as #1b273d".into());
+                return;
+            };
+            if let Err(error) = self
+                .drawing
+                .borrow_mut()
+                .set_brush(rgb, self.diameter.peek().round() as f32)
+            {
+                self.message.set(error);
+                return;
             }
             if self.discard.peek().is_some() {
                 self.message.set("Unsaved edits".into());
@@ -201,7 +199,25 @@ impl Editor {
         let x = ((p.x - rect.x) * d.width() as f32 / rect.w).clamp(0., (d.width() - 1) as f32);
         let y = ((p.y - rect.y) * d.height() as f32 / rect.h).clamp(0., (d.height() - 1) as f32);
         if start {
-            if erase {
+            if self.paint.enabled.peek()
+                && let Some(i) = self.layers.index(&d)
+                && d.is_raster(i)
+            {
+                let opts = self.paint.options(erase);
+                if self.paint.fill.peek() && !erase {
+                    self.owner.set(None);
+                    drop(d);
+                    self.transform(|drawing, index| {
+                        drawing.fill_raster(index, x as u32, y as u32, opts)
+                    });
+                    return;
+                }
+                if let Err(error) = d.begin_raster(i, x, y, pressure, opts) {
+                    self.owner.set(None);
+                    self.message.set(error);
+                    return;
+                }
+            } else if erase {
                 d.begin_erase(x, y);
             } else {
                 d.begin(x, y, pressure);
@@ -273,6 +289,9 @@ impl Editor {
         // A signal update can immediately re-read the drawing through the mounted list.
         let drawing = self.drawing.borrow();
         self.layers.sync(&drawing, selected);
+        if drawing.layer_count() == 0 {
+            self.tools.set(None);
+        }
         self.dirty.set(true);
         let status = match self.recovery.borrow_mut().checkpoint(&drawing) {
             Ok(()) => "Unsaved edits".to_owned(),
@@ -296,7 +315,13 @@ impl Editor {
     }
 
     fn may_discard(&self, intent: Discard, button: bool) -> bool {
-        if self.busy.peek() || self.owner.get().is_some() {
+        if self.busy.peek() {
+            self.message.set("Finish the file dialog first".into());
+            return false;
+        }
+        if self.owner.get().is_some() {
+            self.message
+                .set("Finish the stroke or press Escape first".into());
             return false;
         }
         if !self.dirty.get() || (button && self.discard.peek() == Some(intent)) {
@@ -346,6 +371,9 @@ impl Editor {
                     let (rgb, diameter) = drawing.brush();
                     self.color.set(format!("#{rgb:06x}"));
                     self.diameter.set(f64::from(diameter));
+                    self.tools.set(None);
+                    self.paint.fill.set(false);
+                    self.paint.enabled.set(true);
                     self.drawing.replace(drawing);
                     self.layers.sync(&self.drawing.borrow(), None);
                     self.requested.set(None);
@@ -355,9 +383,14 @@ impl Editor {
                     message
                 }
                 FileAction::Write(format) => {
+                    let path = if path.extension().is_none_or(|ext| ext.is_empty()) {
+                        path.with_extension(format.extension())
+                    } else {
+                        path
+                    };
                     write_copy(&path, &self.drawing.borrow(), format)?;
                     if format != Format::Crow {
-                        return Ok(format!("{} exported", format.extension().to_uppercase()));
+                        return Ok(format!("{} exported", format.label()));
                     }
                     self.recovery
                         .borrow_mut()
@@ -394,11 +427,9 @@ impl Widget for Paper {
         self.0.revision.get();
         let d = self.0.drawing.borrow();
         let Size { w, h } = cx.size();
-        let scale = ((w - 16.) / d.width() as f32)
-            .min((h - 16.) / d.height() as f32)
-            .max(0.);
-        let pw = d.width() as f32 * scale;
-        let ph = d.height() as f32 * scale;
+        let aspect = d.width() as f32 / d.height() as f32;
+        let ph = (h - 16.).min((w - 16.) / aspect).max(0.);
+        let pw = ph * aspect;
         let bounds = Rect {
             x: (w - pw) * 0.5,
             y: (h - ph) * 0.5,
@@ -407,10 +438,12 @@ impl Widget for Paper {
         };
         self.0.paper.set(bounds);
         cx.fill_rect(Rect { x: 0., y: 0., w, h }, cx.skin().colors.background);
-        if scale > 0. {
+        if ph > 0. {
             let pixels = PixmapRef::from_bytes(d.pixels(), d.width(), d.height())
                 .expect("engine RGBA dimensions");
             cx.draw_pixmap(pixels, bounds);
+            self.0.marker(cx, &d, bounds);
+            self.0.hover_ring(cx, bounds, ph / d.height() as f32);
         }
     }
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) {
@@ -431,6 +464,9 @@ impl Widget for Paper {
                     cx.capture_pointer();
                 }
             }
+            Event::PointerMove { pos } if self.0.owner.get().is_none() => {
+                self.0.paint.hover.set(Some(pos))
+            }
             Event::PointerMove { pos } => self.0.sample(Input::Pointer, pos, 0.5, false),
             Event::PointerButton {
                 pos,
@@ -442,10 +478,12 @@ impl Widget for Paper {
                 cx.release_pointer();
             }
             Event::PointerLeave => {
+                self.0.paint.hover.set(None);
                 self.0.finish(Input::Pointer, true);
                 cx.release_pointer();
             }
             Event::FocusOut => {
+                self.0.paint.hover.set(None);
                 self.0.focus_paper.set(false);
                 self.0.cancel();
                 cx.release_pointer();
@@ -470,12 +508,14 @@ impl Widget for Shortcuts {
         }
         let m = e.modifiers;
         if e.key == Key::Named(NamedKey::Escape) {
+            let cancelled = self.editor.owner.get().is_some();
             self.editor.cancel();
             if self.editor.discard.peek().is_some() {
                 self.editor.discard.set(None);
                 self.editor.message.set("Unsaved edits".into());
+                return true;
             }
-            return true;
+            return cancelled;
         }
         if self.editor.busy.peek()
             || m.alt
@@ -488,8 +528,17 @@ impl Widget for Shortcuts {
         if !m.ctrl {
             match e.key {
                 Key::Char('l' | 'L') if !e.repeat => self.editor.toggle_layers(),
+                Key::Char('p' | 'P' | 'g' | 'G' | 'v' | 'V') if !e.repeat => {
+                    self.editor.set_paint_tool(
+                        matches!(e.key, Key::Char('p' | 'P' | 'g' | 'G')),
+                        matches!(e.key, Key::Char('g' | 'G')),
+                    );
+                }
                 Key::Char('e' | 'E') => self.editor.eraser.set(true),
-                Key::Char('b' | 'B') => self.editor.eraser.set(false),
+                Key::Char('b' | 'B') => {
+                    self.editor.eraser.set(false);
+                    self.editor.paint.fill.set(false);
+                }
                 Key::Char('[' | ']') => {
                     let step = if e.key == Key::Char('[') { -1. } else { 1. };
                     self.editor
@@ -501,6 +550,7 @@ impl Widget for Shortcuts {
             return true;
         }
         match e.key {
+            Key::Char('n' | 'N') if m.shift && !e.repeat => self.editor.add_paint(),
             Key::Char('z' | 'Z') => self.editor.history(m.shift),
             Key::Char('y' | 'Y') => self.editor.history(true),
             Key::Char('p' | 'P' | 'v' | 'V')
@@ -594,12 +644,15 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         .into_element()
         .style(|s| s.size.width = taffy::Dimension::length(45.)),
         label("Eraser"),
-        toggle("Erase whole strokes", editor.eraser.clone()),
+        toggle("Erase whole strokes", editor.eraser.clone())
+            .into_element()
+            .tooltip("Erase pixels on a paint layer or whole strokes in vector mode (E)"),
         history(false),
         history(true),
     ))
     .style(toolbar_style);
     let requested = editor.clone();
+    let add = editor.clone();
     let layers = editor.clone();
     let expanded = editor.layers.open.clone();
     let toolbar = row((
@@ -616,12 +669,11 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         button("Save Copy…")
             .disabled(disabled())
             .on_click(file_button(FileAction::Write(Format::Crow))),
-        button("Export PNG…")
+        formats::exports(editor.clone(), choose.clone(), disabled()),
+        transform::trigger(editor.clone()),
+        button("+ Paint")
             .disabled(disabled())
-            .on_click(file_button(FileAction::Write(Format::Png))),
-        button("Export SVG…")
-            .disabled(disabled())
-            .on_click(file_button(FileAction::Write(Format::Svg))),
+            .on_click(move || add.add_paint()),
         button(Prop::compute(move || {
             if discard.get() == Some(Discard::Close) {
                 "Discard & Close".to_owned()
@@ -676,10 +728,19 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
     ))
     .style(toolbar_style)
     .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap);
-    let status = label(editor.message.clone())
-        .small()
-        .single_line(true)
-        .live(accesskit::Live::Polite);
+    let status_message = editor.message.clone();
+    let tools = editor.tools.clone();
+    let status = label(Prop::compute(move || {
+        let message = status_message.get();
+        if tools.get().is_some() {
+            format!("{message} · Choose Done to resume drawing")
+        } else {
+            message
+        }
+    }))
+    .small()
+    .single_line(true)
+    .live(accesskit::Live::Polite);
     // Window decorations can change the surface-relative origin at focus time.
     let paper = Element::new(Paper(editor.clone()))
         .autofocus()
@@ -689,8 +750,12 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         s.flex_grow = 1.;
         s.min_size.height = taffy::LengthPercentageAuto::length(0.);
     });
-    Element::new(Shortcuts { editor, choose })
-        .children((column((workspace, brush, toolbar, status)).style(|s| s.flex_grow = 1.),))
+    let raster = raster::controls(editor.clone());
+    let transforms = transform::controls(editor.clone());
+    Element::new(Shortcuts { editor, choose }).children((column((
+        workspace, raster, transforms, brush, toolbar, status,
+    ))
+    .style(|s| s.flex_grow = 1.),))
 }
 
 fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
@@ -698,6 +763,13 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
         Format::Crow => d.encode()?,
         Format::Png => d.png()?,
         Format::Svg => d.svg()?,
+        Format::TransparentPng => d.transparent_png()?,
+        Format::Psd => d.encode_psd()?,
+        Format::Pdf => d.pdf()?,
+        Format::Jpeg => d.jpeg()?,
+        Format::Gif => d.gif()?,
+        Format::WebP => d.webp()?,
+        Format::Tiff => d.tiff()?,
     };
     let parent = path.parent().ok_or("Missing destination folder")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
@@ -711,8 +783,30 @@ fn write_copy(path: &Path, d: &Drawing, format: Format) -> Result<(), String> {
             return Err("Reopened copy did not match the drawing".into());
         }
     }
-    file.persist_noclobber(path)
-        .map_err(|e| e.error.to_string())?;
+    if format == Format::Psd {
+        let saved = open(file.path())?;
+        if saved.width() != d.width()
+            || saved.height() != d.height()
+            || saved.layer_count() != d.layer_count()
+            || (0..d.layer_count()).any(|i| {
+                saved.layer_name(i) != d.layer_name(i)
+                    || saved.layer_visible(i) != d.layer_visible(i)
+                    || saved.layer_blend(i) != d.layer_blend(i)
+                    || saved.layer_opacity(i)
+                        != d.layer_opacity(i).map(|a| (a * 255.).round() / 255.)
+                    || saved.layer_pixels(i) != d.layer_pixels(i)
+            })
+        {
+            return Err("Reopened PSD did not match the exported layers".into());
+        }
+    }
+    file.persist_noclobber(path).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            "File already exists. Choose a new filename.".to_owned()
+        } else {
+            e.error.to_string()
+        }
+    })?;
     let mut saved = regular_file(path)?;
     let mut block = [0; 8192];
     for part in bytes.chunks(block.len()) {
@@ -765,14 +859,19 @@ fn read_project(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn open(path: &Path) -> Result<Drawing, String> {
-    Drawing::decode(&read_project(path)?)
+    let bytes = read_project(path)?;
+    if bytes.starts_with(b"8BPS") {
+        Drawing::decode_psd(&bytes)
+    } else {
+        Drawing::decode(&bytes)
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let requested = args.next();
     if args.next().is_some() {
-        return Err("Usage: crossdraw-linux [drawing.crow]".into());
+        return Err("Usage: crossdraw-linux [drawing.crow | drawing.psd]".into());
     }
     let conn = Connection::connect_to_env()?;
     let mut app = App::with_connection(conn.clone())?;
@@ -816,18 +915,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let window = window.clone();
         move |action| {
             let state = state.clone();
-            let (title, format) = match action {
-                FileAction::Open => ("Open a Crossdraw drawing", Format::Crow),
-                FileAction::Write(Format::Crow) => ("Save a new Crossdraw copy", Format::Crow),
-                FileAction::Write(Format::Png) => ("Export PNG", Format::Png),
-                FileAction::Write(Format::Svg) => ("Export SVG", Format::Svg),
+            let (title, filter) = match action {
+                FileAction::Open => (
+                    "Open a Crossdraw drawing or PSD",
+                    FileFilter {
+                        name: "Crossdraw & Photoshop".into(),
+                        globs: vec![Format::Crow.glob(), Format::Psd.glob()],
+                        ..Default::default()
+                    },
+                ),
+                FileAction::Write(format) => (
+                    format.title(),
+                    FileFilter {
+                        name: format.label().into(),
+                        globs: vec![format.glob()],
+                        ..Default::default()
+                    },
+                ),
             };
-            let extension = format.extension();
-            let filters = vec![FileFilter {
-                name: extension.to_uppercase(),
-                globs: vec![format!("*.{extension}")],
-                ..Default::default()
-            }];
+            let filters = vec![filter];
             let window = window.get().expect("mounted window");
             let portal = FileChooser::session();
             match action {
@@ -850,12 +956,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         )
                     },
                 ),
-                FileAction::Write(_) => portal.save_for_window(
+                FileAction::Write(format) => portal.save_for_window(
                     &ui,
                     window,
                     SaveOptions {
                         title: title.into(),
-                        current_name: Some(format!("Drawing.{extension}")),
+                        current_name: Some(format!("Drawing.{}", format.extension())),
                         filters,
                         ..Default::default()
                     },
@@ -1464,6 +1570,90 @@ mod tests {
         editor.chosen(FileAction::Write(Format::Crow), Ok(Some(copy.clone())));
         assert_eq!(open(&copy).unwrap().pixels(), edited);
         assert!(editor.recovery.borrow().restore().unwrap().is_none());
+        assert!(!editor.dirty.get());
+    }
+
+    #[test]
+    fn mixed_layers_export_and_reopen_without_losing_the_original_ink() {
+        let (dir, editor, mut h) = canvas();
+        h.click(Point { x: 210., y: 180. });
+        editor.add_paint();
+        h.frame();
+        h.click(Point { x: 300., y: 140. });
+        editor.transform(|d, i| d.set_layer_style(i, 0.7, crossdraw_engine::Blend::Screen));
+        let original = editor.drawing.borrow().encode().unwrap();
+        let d = Drawing::decode(&original).unwrap();
+        assert_eq!(d.layer_count(), 2);
+        assert!(!d.is_raster(0) && d.is_raster(1));
+        for format in [
+            Format::TransparentPng,
+            Format::Jpeg,
+            Format::Gif,
+            Format::WebP,
+            Format::Tiff,
+            Format::Pdf,
+            Format::Psd,
+        ] {
+            let base = dir.path().join("Mixed");
+            let path = base.with_extension(format.extension());
+            editor.chosen(FileAction::Write(format), Ok(Some(base)));
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("{e} {}", editor.message.peek()));
+            match format {
+                Format::TransparentPng => {
+                    let image = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+                    assert_eq!(image.data()[3], 0);
+                    assert!(image.data().chunks_exact(4).any(|c| c[3] > 0));
+                }
+                Format::Jpeg => {
+                    assert!(bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]))
+                }
+                Format::Gif => assert!(bytes.starts_with(b"GIF8")),
+                Format::WebP => assert_eq!(&bytes[8..12], b"WEBP"),
+                Format::Tiff => assert!(matches!(&bytes[..4], b"II*\0" | b"MM\0*")),
+                Format::Pdf => {
+                    assert!(bytes.starts_with(b"%PDF-") && bytes.windows(5).any(|s| s == b"%%EOF"))
+                }
+                Format::Psd => {
+                    assert!(format.title().contains("Converts vector strokes to pixels"));
+                    assert_eq!(format.glob(), "*.[pP][sS][dD]");
+                    let reopened = open(&path).unwrap();
+                    assert_eq!(reopened.layer_count(), d.layer_count());
+                    for i in 0..d.layer_count() {
+                        assert!(reopened.is_raster(i));
+                        assert_eq!(reopened.layer_name(i), d.layer_name(i));
+                        assert_eq!(reopened.layer_blend(i), d.layer_blend(i));
+                        assert!(reopened.layer_pixels(i) == d.layer_pixels(i));
+                    }
+                }
+                _ => unreachable!(),
+            }
+            editor.chosen(FileAction::Write(format), Ok(Some(path.clone())));
+            assert!(editor.message.peek().contains("Choose a new filename"));
+            assert!(std::fs::read(path).unwrap() == bytes);
+            assert!(editor.dirty.get());
+            assert!(editor.drawing.borrow().matches_project(&d));
+            assert!(
+                editor
+                    .recovery
+                    .borrow()
+                    .restore()
+                    .unwrap()
+                    .unwrap()
+                    .matches_project(&d)
+            );
+        }
+        editor.chosen(
+            FileAction::Write(Format::Crow),
+            Ok(Some(dir.path().join("Session"))),
+        );
+        assert!(
+            open(&dir.path().join("Session.crow"))
+                .unwrap()
+                .matches_project(&d)
+        );
+        editor.chosen(FileAction::Open, Ok(Some(dir.path().join("Mixed.psd"))));
+        assert!(editor.drawing.borrow().is_raster(0));
         assert!(!editor.dirty.get());
     }
 
