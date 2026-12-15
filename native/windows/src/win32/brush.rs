@@ -102,7 +102,7 @@ pub(super) unsafe fn choose(hwnd: HWND, tool: Tool) -> Result<Option<Dynamics>, 
         WS_TABSTOP,
         tr("Cancel"),
     ));
-    let data = template(tr("Textured paint"), [313, 181], &items);
+    let data = template(hwnd, tr("Textured paint"), [313, 181], &items)?;
     let result = modal(
         hwnd,
         &data,

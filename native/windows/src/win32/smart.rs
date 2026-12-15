@@ -92,6 +92,7 @@ unsafe fn show(hwnd: HWND, copy: Source, rows: Vec<Vec<u16>>) -> Result<(), Stri
     };
     let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
     let controls = template(
+        hwnd,
         tr(title),
         [384, 260],
         &[
@@ -143,7 +144,7 @@ unsafe fn show(hwnd: HWND, copy: Source, rows: Vec<Vec<u16>>) -> Result<(), Stri
                 tr("Cancel"),
             ),
         ],
-    );
+    )?;
     modal(
         hwnd,
         &controls,

@@ -184,7 +184,7 @@ pub(super) unsafe fn edit(
             tr("Cancel"),
         ),
     ]);
-    let editor_template = template(tr("Edit cubic handles"), [420, 247], &items);
+    let editor_template = template(hwnd, tr("Edit cubic handles"), [420, 247], &items)?;
     modal(
         hwnd,
         &editor_template,

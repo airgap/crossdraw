@@ -88,6 +88,7 @@ pub(super) unsafe fn edit(
         | WS_VSCROLL
         | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
     let editor_template = template(
+        hwnd,
         tr("Edit lettering"),
         [420, 250],
         &[
@@ -128,7 +129,7 @@ pub(super) unsafe fn edit(
                 tr("Cancel"),
             ),
         ],
-    );
+    )?;
     modal(
         hwnd,
         &editor_template,
@@ -149,6 +150,7 @@ pub(super) unsafe fn pick(
     let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
     let default = WS_TABSTOP | BS_DEFPUSHBUTTON as u32;
     let picker_template = template(
+        hwnd,
         title,
         [420, 170],
         &[
@@ -169,16 +171,109 @@ pub(super) unsafe fn pick(
                 tr("Cancel"),
             ),
         ],
-    );
+    )?;
     let choices: Choices = (rows, unlisted, unselected);
     let param = std::ptr::from_ref(&choices) as LPARAM;
     let choice = modal(hwnd, &picker_template, Some(picker), param)?;
     Ok((choice != IDCANCEL as isize).then(|| (choice - 3) as usize))
 }
 
+// Windows maps dialog units using the alphabet width of the actual typeface.
+// A substituted font can move Save and Cancel off-screen at high DPI.
+unsafe fn dialog_font(hwnd: HWND, size: [u16; 2], style: u32) -> Result<u16, String> {
+    let dpi = GetDpiForWindow(hwnd);
+    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut area = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut frame = RECT::default();
+    if dpi == 0
+        || GetMonitorInfoW(monitor, &mut area) == 0
+        || AdjustWindowRectExForDpi(&mut frame, style, 0, WS_EX_DLGMODALFRAME, dpi) == 0
+    {
+        return Err(last_error());
+    }
+    let width = area.rcWork.right - area.rcWork.left - (frame.right - frame.left);
+    let height = area.rcWork.bottom - area.rcWork.top - (frame.bottom - frame.top);
+    for pt in (6..=9u16).rev() {
+        let pixels = (u32::from(pt) * dpi + 36) / 72;
+        if pixels < 10 {
+            break;
+        }
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return Err(last_error());
+        }
+        let font = CreateFontW(
+            -(pixels as i32),
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            OUT_DEFAULT_PRECIS.into(),
+            CLIP_DEFAULT_PRECIS.into(),
+            DEFAULT_QUALITY.into(),
+            DEFAULT_PITCH.into(),
+            w!("Segoe UI"),
+        );
+        if font.is_null() {
+            let error = last_error();
+            DeleteDC(dc);
+            return Err(error);
+        }
+        let mut abc = SIZE::default();
+        let old = SelectObject(dc, font);
+        let measured = !old.is_null()
+            && GetTextExtentPoint32W(
+                dc,
+                w!("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"),
+                52,
+                &mut abc,
+            ) != 0;
+        let error = (!measured).then(last_error);
+        DeleteDC(dc);
+        DeleteObject(font);
+        if let Some(message) = error {
+            return Err(message);
+        }
+        if fits(size, abc, width, height) {
+            return Ok(pt);
+        }
+    }
+    Err(tr("This editor needs more screen space. Reduce display scaling or move Crossdraw to a larger screen.").into())
+}
+
+fn fits(size: [u16; 2], abc: SIZE, width: i32, height: i32) -> bool {
+    let unit_x = (abc.cx / 26 + 1) / 2;
+    (i32::from(size[0]) * unit_x + 2) / 4 <= width
+        && (i32::from(size[1]) * abc.cy + 4) / 8 <= height
+}
+
+#[cfg(test)]
+#[test]
+fn modal_actions_fit_even_when_a_large_font_exceeds_the_work_area() {
+    let large = SIZE { cx: 728, cy: 27 };
+    let compact = SIZE { cx: 572, cy: 22 };
+    for size in [[420, 247], [372, 222], [384, 260], [420, 250]] {
+        assert!(fits(size, large, 1904, 1011));
+        assert!(!fits(size, large, 1270, 754));
+        assert!(fits(size, compact, 1270, 754));
+    }
+}
+
 // Templates hold only fixed strings. File-derived names and text reach the
 // controls through messages, where they are never parsed as template data.
-pub(super) fn template(title: &str, size: [u16; 2], items: &[Item]) -> Vec<u32> {
+pub(super) unsafe fn template(
+    hwnd: HWND,
+    title: &str,
+    size: [u16; 2],
+    items: &[Item],
+) -> Result<Vec<u32>, String> {
     let style =
         WS_CAPTION | WS_POPUP | WS_SYSMENU | (DS_MODALFRAME | DS_CENTER | DS_SETFONT) as u32;
     let mut words = vec![
@@ -194,7 +289,11 @@ pub(super) fn template(title: &str, size: [u16; 2], items: &[Item]) -> Vec<u32> 
         0,
         0,
     ];
-    words.extend(title.encode_utf16().chain([0, 9]));
+    words.extend(
+        title
+            .encode_utf16()
+            .chain([0, dialog_font(hwnd, size, style)?]),
+    );
     words.extend("Segoe UI".encode_utf16().chain([0]));
     for &(class, id, rect, extra, text) in items {
         let style = WS_CHILD | WS_VISIBLE | extra;
@@ -207,10 +306,10 @@ pub(super) fn template(title: &str, size: [u16; 2], items: &[Item]) -> Vec<u32> 
     }
     // DLGTEMPLATE and each of its DLGITEMTEMPLATE records need DWORD alignment.
     words.resize(words.len().next_multiple_of(2), 0);
-    words
+    Ok(words
         .chunks_exact(2)
         .map(|pair| u32::from(pair[0]) | (u32::from(pair[1]) << 16))
-        .collect()
+        .collect())
 }
 
 pub(super) unsafe fn modal(

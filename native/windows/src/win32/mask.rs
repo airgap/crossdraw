@@ -53,6 +53,7 @@ pub(super) unsafe fn edit(
         row: row(index, layer),
     };
     let editor_template = template(
+        hwnd,
         tr("Edit mask"),
         [300, 88],
         &[
@@ -100,7 +101,7 @@ pub(super) unsafe fn edit(
                 tr("Cancel"),
             ),
         ],
-    );
+    )?;
     modal(
         hwnd,
         &editor_template,

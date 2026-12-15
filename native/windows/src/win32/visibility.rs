@@ -51,7 +51,7 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
     let mut draft = Draft { copy, layers };
     let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
     let heading = tr("&Layers by board, bottom to top. Indented layers are inside groups.");
-    let controls = template(
+    let controls = template(hwnd,
         tr(TITLE),
         [372, 222],
         &[
@@ -104,7 +104,7 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
                 tr("Cancel"),
             ),
         ],
-    );
+    )?;
     modal(
         hwnd,
         &controls,

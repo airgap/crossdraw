@@ -82,7 +82,7 @@ pub(super) unsafe fn choose(hwnd: HWND, tool: Tool) -> Result<Option<MixerBrush>
         WS_TABSTOP,
         tr("Cancel"),
     ));
-    let data = template(tr("Wet mixer brush"), [313, 160], &items);
+    let data = template(hwnd, tr("Wet mixer brush"), [313, 160], &items)?;
     let result = modal(
         hwnd,
         &data,
