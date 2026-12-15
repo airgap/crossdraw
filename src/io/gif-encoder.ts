@@ -20,8 +20,9 @@ interface QuantResult {
  * pick the 256 most-used buckets, then map each pixel to the nearest palette
  * entry.
  */
-function quantize(imageData: ImageData): QuantResult {
+function quantize(imageData: ImageData, transparent: boolean): QuantResult {
   const { data, width, height } = imageData
+  if (width < 1 || height < 1 || width > 65535 || height > 65535) throw new Error('Invalid GIF dimensions')
   const pixelCount = width * height
 
   // 1. Build a histogram in a reduced 15-bit colour space (5 bits per channel)
@@ -53,7 +54,7 @@ function quantize(imageData: ImageData): QuantResult {
   }
   entries.sort((a, b) => b.count - a.count)
   const paletteSize = 256
-  const chosen = entries.slice(0, paletteSize)
+  const chosen = entries.slice(0, transparent ? 255 : paletteSize)
 
   // Build RGB palette from average colour in each bucket
   const palette = new Uint8Array(paletteSize * 3)
@@ -79,7 +80,7 @@ function quantize(imageData: ImageData): QuantResult {
     const off = i * 4
     const a = data[off + 3]!
     if (a === 0) {
-      indices[i] = 0 // transparent → index 0
+      indices[i] = 255
       continue
     }
     const r = data[off]!
@@ -138,21 +139,16 @@ function lzwCompress(indices: Uint8Array, minCodeSize: number): Uint8Array {
     }
   }
 
-  // Dictionary: key = (prefix << 12) | suffix, value = code
-  let dict = new Map<number, number>()
+  // Literal codes would collide with every pair whose prefix is palette index zero.
+  const dict = new Map<number, number>()
 
   function resetDict() {
-    dict = new Map()
-    for (let i = 0; i < clearCode; i++) {
-      dict.set(i, i) // single-byte entries
-    }
+    dict.clear()
     nextCode = eoiCode + 1
     codeSize = minCodeSize + 1
   }
 
-  // Start
   writeBits(clearCode, codeSize)
-  resetDict()
 
   if (indices.length === 0) {
     writeBits(eoiCode, codeSize)
@@ -185,8 +181,9 @@ function lzwCompress(indices: Uint8Array, minCodeSize: number): Uint8Array {
     }
   }
 
-  // Write the remaining prefix
   writeBits(prefix, codeSize)
+  // The last prefix can move the decoder up a width before the end marker.
+  if (nextCode === 1 << codeSize && codeSize < 12) codeSize++
   writeBits(eoiCode, codeSize)
 
   // Flush remaining bits
@@ -214,20 +211,25 @@ function packSubBlocks(bytes: number[]): Uint8Array {
 
 // ── GIF assembly ──
 
+function hasTransparency({ data }: ImageData): boolean {
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] === 0) return true
+  }
+  return false
+}
+
 /**
  * Encode an ImageData as a single-frame GIF89a image.
  */
 export function encodeGIF(imageData: ImageData): Uint8Array {
   const { width, height } = imageData
-  const { palette, indices } = quantize(imageData)
+  const transparent = hasTransparency(imageData)
+  const { palette, indices } = quantize(imageData, transparent)
 
   const minCodeSize = 8 // 256-colour palette → minCodeSize = 8
   const lzwData = lzwCompress(indices, minCodeSize)
 
-  // Calculate total size
-  // Header (6) + LSD (7) + GCT (768) + Image Descriptor (10)
-  // + minCodeSize byte (1) + lzwData + Trailer (1)
-  const totalSize = 6 + 7 + 768 + 10 + 1 + lzwData.length + 1
+  const totalSize = 6 + 7 + 768 + (transparent ? 8 : 0) + 10 + 1 + lzwData.length + 1
   const buf = new Uint8Array(totalSize)
   const view = new DataView(buf.buffer)
   let offset = 0
@@ -247,12 +249,17 @@ export function encodeGIF(imageData: ImageData): Uint8Array {
   offset += 2
   // Packed field: GCT flag (1), colour resolution (7 = 8 bits), sort (0), GCT size (7 = 256)
   buf[offset++] = 0x80 | (0x07 << 4) | 0x07 // = 0xf7
-  buf[offset++] = 0 // background colour index
+  buf[offset++] = transparent ? 255 : 0
   buf[offset++] = 0 // pixel aspect ratio
 
   // Global Colour Table (256 * 3 = 768 bytes)
   buf.set(palette, offset)
   offset += 768
+
+  if (transparent) {
+    buf.set([0x21, 0xf9, 4, 1, 0, 0, 255, 0], offset)
+    offset += 8
+  }
 
   // Image Descriptor (10 bytes)
   buf[offset++] = 0x2c // Image separator
@@ -298,13 +305,22 @@ export function encodeAnimatedGIF(frames: ImageData[], options: AnimatedGIFOptio
   if (frames.length === 0) throw new Error('At least one frame is required')
 
   const { width, height } = frames[0]!
+  if (frames.some((frame) => frame.width !== width || frame.height !== height)) {
+    throw new Error('GIF frame dimensions must match')
+  }
+  if (!Number.isInteger(options.loopCount) || options.loopCount < 0 || options.loopCount > 65535) {
+    throw new Error('Invalid GIF loop count')
+  }
   const delayCs = Math.max(1, Math.round(options.delayMs / 10)) // GIF uses centiseconds
 
-  // Build all frame data first to compute total size
+  if (!Number.isFinite(delayCs) || options.delayMs < 0 || delayCs > 65535) throw new Error('Invalid GIF delay')
+  // Full-canvas snapshots must clear earlier paint even when only a later frame has holes.
+  const transparent = frames.some(hasTransparency)
+
   const frameChunks: Uint8Array[] = []
 
   for (const frame of frames) {
-    const { palette, indices } = quantize(frame)
+    const { palette, indices } = quantize(frame, transparent)
     const minCodeSize = 8
     const lzwData = lzwCompress(indices, minCodeSize)
 
@@ -313,10 +329,10 @@ export function encodeAnimatedGIF(frames: ImageData[], options: AnimatedGIFOptio
     gce[0] = 0x21 // Extension introducer
     gce[1] = 0xf9 // Graphic Control label
     gce[2] = 0x04 // Block size (always 4)
-    gce[3] = 0x00 // Packed: disposal=none, no user input, no transparent
+    gce[3] = transparent ? 0x09 : 0
     gce[4] = delayCs & 0xff // Delay low byte
     gce[5] = (delayCs >> 8) & 0xff // Delay high byte
-    gce[6] = 0x00 // Transparent colour index (unused)
+    gce[6] = transparent ? 255 : 0
     gce[7] = 0x00 // Block terminator
 
     // Image Descriptor (10 bytes)
@@ -369,11 +385,11 @@ export function encodeAnimatedGIF(frames: ImageData[], options: AnimatedGIFOptio
   view.setUint16(offset, height, true)
   offset += 2
   buf[offset++] = 0xf7 // GCT flag + colour resolution + GCT size
-  buf[offset++] = 0 // background colour index
+  buf[offset++] = transparent ? 255 : 0
   buf[offset++] = 0 // pixel aspect ratio
 
   // Global Colour Table (use first frame's palette as GCT)
-  const firstQuant = quantize(frames[0]!)
+  const firstQuant = quantize(frames[0]!, transparent)
   buf.set(firstQuant.palette, offset)
   offset += 768
 

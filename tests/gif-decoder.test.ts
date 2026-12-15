@@ -43,6 +43,30 @@ describe('gif-decoder', () => {
       expect(b).toBeLessThan(50)
     })
 
+    test('keeps long runs of the most frequent color', () => {
+      const img = makeImageData(512, 2, 42, 105, 230)
+      img.data.set([255, 255, 255, 255], 512 * 4)
+      const { frames } = decodeGIF(encodeGIF(img).buffer as ArrayBuffer)
+      expect(frames[0]!.imageData.data).toEqual(img.data)
+    })
+
+    test('distinguishes transparent pixels from the dominant color', () => {
+      const img = makeImageData(4, 2, 120, 40, 10)
+      img.data.fill(0, 0, 4)
+      const { frames } = decodeGIF(encodeGIF(img).buffer as ArrayBuffer)
+      expect(frames[0]!.imageData.data).toEqual(img.data)
+    })
+
+    test('decodes the end marker when the last pixel changes code width', () => {
+      const img = makeImageData(255, 1, 0, 0, 0)
+      for (let x = 0; x < img.width; x++) {
+        img.data[4 * x] = (x & 31) << 3
+        img.data[4 * x + 1] = (x >> 5) << 3
+      }
+      const { frames } = decodeGIF(encodeGIF(img).buffer as ArrayBuffer)
+      expect(frames[0]!.imageData.data).toEqual(img.data)
+    })
+
     test('isAnimatedGIF returns false', () => {
       const img = makeImageData(4, 4, 0, 0, 255)
       const encoded = encodeGIF(img)
@@ -51,6 +75,40 @@ describe('gif-decoder', () => {
   })
 
   describe('animated GIF', () => {
+    test('keeps palette indices across code width changes and dictionary resets', () => {
+      const img = makeImageData(256, 256, 0, 0, 0)
+      let seed = 42
+      for (let i = 0; i < img.data.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        img.data[i] = (seed >>> 24) & 224
+        img.data[i + 1] = (seed >>> 21) & 224
+        img.data[i + 2] = (seed >>> 18) & 192
+      }
+      const bytes = encodeAnimatedGIF([img, img], { delayMs: 120, loopCount: 0 })
+      const { frames } = decodeGIF(bytes.buffer as ArrayBuffer)
+      expect(frames).toHaveLength(2)
+      for (const frame of frames) expect(frame.imageData.data).toEqual(img.data)
+    })
+
+    test('clears previous paint where the next frame is transparent', () => {
+      const first = makeImageData(4, 2, 200, 10, 4)
+      const second = makeImageData(4, 2, 0, 50, 180)
+      second.data.fill(0, 4)
+      const encoded = encodeAnimatedGIF([first, second], { delayMs: 250, loopCount: 1 })
+      const { frames } = decodeGIF(encoded.buffer as ArrayBuffer)
+      expect(frames[0]!.imageData.data).toEqual(first.data)
+      expect(frames[1]!.imageData.data).toEqual(second.data)
+    })
+
+    test('refuses incompatible frames and values outside GIF fields', () => {
+      const first = makeImageData(4, 2, 200, 10, 4)
+      const other = makeImageData(2, 4, 200, 10, 4)
+      expect(() => encodeAnimatedGIF([first, other], { delayMs: 20, loopCount: 0 })).toThrow('dimensions')
+      expect(() => encodeAnimatedGIF([first], { delayMs: 655360, loopCount: 0 })).toThrow('delay')
+      expect(() => encodeAnimatedGIF([first], { delayMs: 20, loopCount: 65536 })).toThrow('loop')
+      expect(() => encodeGIF(makeImageData(65536, 1, 0, 0, 0))).toThrow('dimensions')
+    })
+
     test('decodes multiple frames', () => {
       const frame1 = makeImageData(8, 8, 255, 0, 0)
       const frame2 = makeImageData(8, 8, 0, 255, 0)
@@ -140,6 +198,18 @@ describe('gif-decoder', () => {
   })
 
   describe('error handling', () => {
+    test('rejects truncated frames instead of filling missing pixels with the first color', () => {
+      const encoded = encodeGIF(makeImageData(80, 100, 0, 0, 140))
+      expect(() => decodeGIF(encoded.slice(0, -10).buffer)).toThrow('Truncated GIF')
+      const invalid = encoded.slice()
+      invalid[791] = 12
+      expect(() => decodeGIF(invalid.buffer)).toThrow('code size')
+      const unfinished = encoded.slice()
+      unfinished[793] = 0xff
+      unfinished[794] = 0xff
+      expect(() => decodeGIF(unfinished.buffer)).toThrow('LZW')
+    })
+
     test('throws on invalid signature', () => {
       const bad = new ArrayBuffer(10)
       expect(() => decodeGIF(bad)).toThrow('Not a GIF')

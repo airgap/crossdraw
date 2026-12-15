@@ -36,17 +36,18 @@ export function decodeGIF(buffer: ArrayBuffer): DecodedGIF {
   let pos = 0
 
   function readByte(): number {
+    if (pos >= data.length) throw new Error('Truncated GIF block')
     return data[pos++]!
   }
 
   function readU16(): number {
-    const lo = data[pos]!
-    const hi = data[pos + 1]!
-    pos += 2
+    const lo = readByte()
+    const hi = readByte()
     return lo | (hi << 8)
   }
 
   function readBytes(n: number): Uint8Array {
+    if (pos + n > data.length) throw new Error('Truncated GIF block')
     const slice = data.subarray(pos, pos + n)
     pos += n
     return slice
@@ -64,6 +65,8 @@ export function decodeGIF(buffer: ArrayBuffer): DecodedGIF {
 
   const width = readU16()
   const height = readU16()
+  const maxPixels = (512 * 1024 * 1024) / 4
+  if (!width || !height || width * height > maxPixels) throw new Error('Invalid GIF canvas dimensions')
   const packed = readByte()
   const gctFlag = (packed >> 7) & 1
   const gctSize = gctFlag ? 1 << ((packed & 0x07) + 1) : 0
@@ -149,6 +152,10 @@ export function decodeGIF(buffer: ArrayBuffer): DecodedGIF {
       const frameTop = readU16()
       const frameWidth = readU16()
       const frameHeight = readU16()
+      if (!frameWidth || !frameHeight || frameWidth * frameHeight > maxPixels) {
+        throw new Error('Invalid GIF frame dimensions')
+      }
+      if ((frames.length + 1) * width * height > maxPixels) throw new Error('Decoded GIF exceeds 512 MiB')
       const imgPacked = readByte()
       const lctFlag = (imgPacked >> 7) & 1
       const interlaced = ((imgPacked >> 6) & 1) === 1
@@ -172,6 +179,7 @@ export function decodeGIF(buffer: ArrayBuffer): DecodedGIF {
 
       // LZW decompress
       const minCodeSize = readByte()
+      if (minCodeSize < 2 || minCodeSize > 8) throw new Error('Invalid GIF code size')
       const compressedData = readSubBlocks()
       const indices = lzwDecompress(compressedData, minCodeSize, frameWidth * frameHeight)
 
@@ -242,8 +250,7 @@ export function decodeGIF(buffer: ArrayBuffer): DecodedGIF {
       continue
     }
 
-    // Unknown block — skip
-    break
+    throw new Error('Unknown GIF block')
   }
 
   return { width, height, frames, loopCount }
@@ -251,22 +258,21 @@ export function decodeGIF(buffer: ArrayBuffer): DecodedGIF {
   // ── Helpers ──────────────────────────────────────────────────
 
   function skipSubBlocks() {
-    while (pos < data.length) {
-      const size = data[pos++]!
+    while (true) {
+      const size = readByte()
       if (size === 0) break
-      pos += size
+      readBytes(size)
     }
   }
 
   function readSubBlocks(): Uint8Array {
     const chunks: Uint8Array[] = []
     let total = 0
-    while (pos < data.length) {
-      const size = data[pos++]!
+    while (true) {
+      const size = readByte()
       if (size === 0) break
-      chunks.push(data.subarray(pos, pos + size))
+      chunks.push(readBytes(size))
       total += size
-      pos += size
     }
     const result = new Uint8Array(total)
     let off = 0
@@ -339,7 +345,7 @@ function lzwDecompress(data: Uint8Array, minCodeSize: number, pixelCount: number
 
   let prevEntry: Uint8Array | null = null
 
-  while (bitPos < data.length * 8) {
+  while (bitPos + codeSize <= data.length * 8) {
     const code = readCode()
 
     if (code === clearCode) {
@@ -348,7 +354,10 @@ function lzwDecompress(data: Uint8Array, minCodeSize: number, pixelCount: number
       continue
     }
 
-    if (code === eoiCode) break
+    if (code === eoiCode) {
+      if (outPos !== pixelCount) throw new Error('Truncated GIF image')
+      return output
+    }
 
     let entry: Uint8Array
 
@@ -360,14 +369,12 @@ function lzwDecompress(data: Uint8Array, minCodeSize: number, pixelCount: number
       entry.set(prevEntry)
       entry[prevEntry.length] = prevEntry[0]!
     } else {
-      // Invalid code — stop gracefully
-      break
+      throw new Error('Invalid GIF LZW code')
     }
 
-    // Output entry
-    for (let i = 0; i < entry.length && outPos < pixelCount; i++) {
-      output[outPos++] = entry[i]!
-    }
+    if (outPos + entry.length > pixelCount) throw new Error('GIF LZW data exceeds frame dimensions')
+    output.set(entry, outPos)
+    outPos += entry.length
 
     // Add to table
     if (prevEntry && nextCode < maxTableSize) {
@@ -376,7 +383,8 @@ function lzwDecompress(data: Uint8Array, minCodeSize: number, pixelCount: number
       newEntry[prevEntry.length] = entry[0]!
       table[nextCode] = newEntry
       nextCode++
-      if (nextCode > 1 << codeSize && codeSize < 12) {
+      // The decoder registers each pair one code later than the encoder.
+      if (nextCode === 1 << codeSize && codeSize < 12) {
         codeSize++
       }
     }
@@ -384,7 +392,7 @@ function lzwDecompress(data: Uint8Array, minCodeSize: number, pixelCount: number
     prevEntry = entry
   }
 
-  return output
+  throw new Error('Truncated GIF LZW stream')
 }
 
 // ── De-interlace ───────────────────────────────────────────────
