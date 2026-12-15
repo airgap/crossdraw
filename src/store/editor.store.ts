@@ -2373,6 +2373,9 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       mutateDocument('Remove guide', (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (!artboard?.guides) return
+        if (!Number.isInteger(index) || index < 0 || index >= artboard.guides[axis].length) {
+          throw new RangeError('Invalid guide index')
+        }
         artboard.guides[axis].splice(index, 1)
       })
     },

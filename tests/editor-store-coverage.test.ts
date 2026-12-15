@@ -814,6 +814,7 @@ describe('Editor Store - Guides', () => {
     }
     for (const index of [-1, 0.5, 1, 10]) {
       expect(() => getState().updateGuide(id, 'vertical', index, 20)).toThrow('Invalid guide index')
+      expect(() => getState().removeGuide(id, 'vertical', index)).toThrow('Invalid guide index')
     }
     expect(getState().document).toBe(saved)
     expect(getState().isDirty).toBe(false)

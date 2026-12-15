@@ -5,7 +5,7 @@ import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 export function GuidesPanel() {
   const tr = useLabel()
   const document = useEditorStore((s) => s.document)
-  const viewport = useEditorStore((s) => s.viewport)
+  const activeArtboardId = useEditorStore((s) => s.viewport.artboardId ?? getActiveArtboard()?.id)
   const addGuide = useEditorStore((s) => s.addGuide)
   const removeGuide = useEditorStore((s) => s.removeGuide)
   const updateGuide = useEditorStore((s) => s.updateGuide)
@@ -16,12 +16,19 @@ export function GuidesPanel() {
   const [editingGuide, setEditingGuide] = useState<{
     axis: 'horizontal' | 'vertical'
     index: number
+    values: number[]
+    artboardId: string
   } | null>(null)
-  const [editValue, setEditValue] = useState('')
 
-  const activeArtboardId = viewport.artboardId ?? getActiveArtboard()?.id
   const artboard = document.artboards.find((a) => a.id === activeArtboardId)
 
+  // An index can identify a different guide after undo, deletion or a tab switch.
+  if (
+    editingGuide &&
+    (editingGuide.artboardId !== activeArtboardId || artboard?.guides?.[editingGuide.axis] !== editingGuide.values)
+  ) {
+    setEditingGuide(null)
+  }
   if (!artboard) {
     return (
       <div
@@ -37,6 +44,7 @@ export function GuidesPanel() {
     )
   }
 
+  const artboardId = artboard.id
   const guides = artboard.guides ?? { horizontal: [], vertical: [] }
   const totalGuides = guides.horizontal.length + guides.vertical.length
 
@@ -55,29 +63,23 @@ export function GuidesPanel() {
     addGuide(activeArtboardId, axis, center)
   }
 
-  function handleStartEdit(axis: 'horizontal' | 'vertical', index: number, currentValue: number) {
-    setEditingGuide({ axis, index })
-    setEditValue(String(currentValue))
-  }
-
-  function handleFinishEdit() {
-    if (!editingGuide || !activeArtboardId) {
-      setEditingGuide(null)
-      return
-    }
-    const value = parseFloat(editValue)
-    if (Number.isFinite(value)) {
-      updateGuide(activeArtboardId, editingGuide.axis, editingGuide.index, value)
-    }
+  function handleFinishEdit(e: React.FocusEvent<HTMLInputElement>) {
     setEditingGuide(null)
+    const value = e.currentTarget.valueAsNumber
+    if (!editingGuide || !Number.isFinite(value)) return
+    const { artboardId, axis, index, values } = editingGuide
+    const state = useEditorStore.getState()
+    if ((state.viewport.artboardId ?? getActiveArtboard()?.id) !== artboardId) return
+    const current = state.document.artboards.find((a) => a.id === artboardId)
+    if (current?.guides?.[axis] === values) updateGuide(artboardId, axis, index, value)
   }
 
-  function handleEditKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Enter') {
-      handleFinishEdit()
-    } else if (e.key === 'Escape') {
-      setEditingGuide(null)
-    }
+  function handleEditKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== 'Enter' && e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.key === 'Escape') e.currentTarget.value = ''
+    e.currentTarget.blur()
   }
 
   const sectionHeaderStyle: React.CSSProperties = {
@@ -169,8 +171,7 @@ export function GuidesPanel() {
             <input
               autoFocus
               type="number"
-              value={editValue}
-              onChange={(e) => setEditValue(e.target.value)}
+              defaultValue={val}
               onBlur={handleFinishEdit}
               onKeyDown={handleEditKeyDown}
               style={{
@@ -181,7 +182,7 @@ export function GuidesPanel() {
             />
           ) : (
             <span
-              onClick={() => handleStartEdit(axis, index, val)}
+              onClick={() => setEditingGuide({ axis, index, values, artboardId })}
               title={tr('Click to edit position')}
               style={{
                 flex: 1,
