@@ -300,7 +300,10 @@ impl Sheet<'_> {
         };
         let instance = layer["type"] == "symbol-instance";
         let group = instance || layer["type"] == "group";
-        if !group && mask.is_none() && run.is_empty() {
+        // Ghostscript can apply a translucent tiling pattern's alpha to both the cell
+        // and the fill. Isolating it keeps the cell opaque and applies alpha only once.
+        let isolate_tone = layer["type"] == "fill" && opacity < 1. && blend.is_none();
+        if !group && mask.is_none() && run.is_empty() && !isolate_tone {
             return self.leaf(book, canvas, layer, origin, opacity, blend);
         }
         // Isolated like the proof's offscreen buffer: children and clipping run composite

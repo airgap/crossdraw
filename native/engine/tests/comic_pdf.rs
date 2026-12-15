@@ -473,6 +473,25 @@ fn lettering_is_written_as_shared_glyph_outlines() -> Result<(), String> {
 }
 
 #[test]
+fn translucent_screentone_applies_opacity_only_to_the_finished_pattern() -> Result<(), String> {
+    let mut tone = tone_layer("tile", 1.);
+    tone["opacity"] = json!(0.55);
+    let (objects, page) = clip_page(vec![tone], &[("tile", &gradient())])?;
+    assert_eq!(
+        alphas(&objects, &page),
+        ["<< /Type /ExtGState /CA 0.55 /ca 0.55 >>"]
+    );
+    let form = only_form(&objects, &page);
+    assert!(form.dict.contains(ISOLATED));
+    let inner = text(form);
+    assert_eq!(alphas(&objects, &inner), [OPAQUE]);
+    let tile = operands(&inner, "/P", "scn");
+    assert_eq!(tile.len(), 1);
+    assert!(objects[tile[0] - 1].dict.contains("/Matrix [1 0 0 1 0 0]"));
+    Ok(())
+}
+
+#[test]
 fn raster_adjustments_do_not_recolor_other_uses_of_the_chunk() -> Result<(), String> {
     let tile = gradient();
     let mut inverted = raster_layer("negative", "tile", 0., 0., 4, 3);
