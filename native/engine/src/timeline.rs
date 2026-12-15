@@ -758,6 +758,7 @@ impl Timeline {
             limit,
         };
         let mut encoder = png::Encoder::new(&mut out, d.width, d.height);
+        encoder.set_pixel_dims(super::export::pixel_dimensions(d.dpi)?);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);

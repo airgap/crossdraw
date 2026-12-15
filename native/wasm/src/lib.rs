@@ -1362,11 +1362,36 @@ pub fn comic_pdf(
     #[wasm_bindgen(unchecked_param_type = "Uint8Array")] regular: &JsValue,
     #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bold: &JsValue,
 ) -> Result<Vec<u8>, String> {
+    export_book(file, boards, regular, bold, false)
+}
+
+#[wasm_bindgen]
+pub fn print_pdf(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] file: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number[]")] boards: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] regular: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bold: &JsValue,
+) -> Result<Vec<u8>, String> {
+    export_book(file, boards, regular, bold, true)
+}
+
+fn export_book(
+    file: &JsValue,
+    boards: &JsValue,
+    regular: &JsValue,
+    bold: &JsValue,
+    print: bool,
+) -> Result<Vec<u8>, String> {
     let boards = board_indices(boards)?;
     let file = file_view(file, "file")?;
     let (regular, bold) = (file_view(regular, "regular")?, file_view(bold, "bold")?);
     let (file, regular, bold) = (file_bytes(file), file_bytes(regular), file_bytes(bold));
-    crossdraw_engine::illustration::pdf::comic_pdf(&file, &boards, &regular, &bold)
+    let export = if print {
+        crossdraw_engine::illustration::pdf::print_pdf
+    } else {
+        crossdraw_engine::illustration::pdf::comic_pdf
+    };
+    export(&file, &boards, &regular, &bold)
 }
 
 // The engine writes UTF-8 text, so it crosses as a string the caller need not decode.

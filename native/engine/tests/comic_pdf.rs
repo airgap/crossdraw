@@ -547,6 +547,28 @@ fn rasters_and_pattern_fills_embed_their_chunks_losslessly() -> Result<(), Strin
         pattern.dict
     );
 
+    doc["metadata"]["dpi"] = json!(144);
+    let printed = parse(&crossdraw_engine::illustration::pdf::print_pdf(
+        &crow_file(&doc, &[("tile", &tile)]),
+        &[0],
+        &[],
+        &[],
+    )?);
+    let top = contents(&printed, pages(&printed)[0]);
+    let outer = &printed[operands(&top, "/P", "scn")[0] - 1];
+    assert!(
+        outer.dict.contains("/Matrix [1 0 0 -1 0 5]"),
+        "{}",
+        outer.dict
+    );
+    let group = text(&printed[operands(&top, "/X", "Do")[1] - 1]);
+    let inner = &printed[operands(&group, "/P", "scn")[0] - 1];
+    assert!(
+        inner.dict.contains("/Matrix [2 0 0 2 3 2]"),
+        "{}",
+        inner.dict
+    );
+
     // Lossless only: no lossy image filters anywhere.
     for o in &objects {
         assert!(!o.dict.contains("/DCTDecode") && !o.dict.contains("/JPXDecode"));
@@ -1239,4 +1261,28 @@ fn unknown_fill_rules_refuse_the_pdf() {
             assert!(!error.contains("Even-odd"), "{target} {rule}: {error}");
         }
     }
+}
+
+#[test]
+fn physical_page_scale_is_applied_once_and_checked_for_every_page() -> Result<(), String> {
+    use crossdraw_engine::illustration::pdf::print_pdf;
+    let mut doc = two_boards(vector_box(6, 5, "#7281c4"));
+    let printed = |document: &Value| print_pdf(&crow_file(document, &[]), &[0, 1], &[], &[]);
+    let objects = parse(&printed(&doc)?);
+    assert!(pages(&objects)[0].dict.contains("/MediaBox [0 0 12 7.5]"));
+    doc["metadata"]["dpi"] = json!(300);
+    doc["artboards"][0]["width"] = json!(1200);
+    doc["artboards"][0]["height"] = json!(1800);
+    assert!(printed(&doc).is_err());
+    doc["artboards"][1]["height"] = json!(100);
+    let objects = parse(&printed(&doc)?);
+    let list = pages(&objects);
+    assert!(list[0].dict.contains("/MediaBox [0 0 288 432]"));
+    assert!(list[1].dict.contains("/MediaBox [0 0 3.84 24]"));
+    assert!(contents(&objects, list[0]).starts_with("q 0.24 0 0 -0.24 0 432 cm"));
+    for value in [json!(0), json!(-1), json!("72"), json!(1), json!(1e8)] {
+        doc["metadata"]["dpi"] = value;
+        assert!(printed(&doc).is_err());
+    }
+    Ok(())
 }

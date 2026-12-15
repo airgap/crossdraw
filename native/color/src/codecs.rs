@@ -175,12 +175,20 @@ impl TiffValue for IccTag<'_> {
 
 impl Image {
     pub fn png(&self) -> Result<Vec<u8>, String> {
+        self.png_with_dimensions(None)
+    }
+
+    pub fn png_with_dimensions(
+        &self,
+        dimensions: Option<png::PixelDimensions>,
+    ) -> Result<Vec<u8>, String> {
         if self.profile.model != Model::Rgb {
             return Err("CMYK output requires TIFF".into());
         }
         let mut info = png::Info::with_size(self.width, self.height);
         info.color_type = png::ColorType::Rgba;
         info.bit_depth = png::BitDepth::Eight;
+        info.pixel_dims = dimensions;
         info.icc_profile = Some(Cow::Borrowed(self.profile.icc()));
         let mut bytes = Vec::new();
         let mut writer = png::Encoder::with_info(&mut bytes, info)

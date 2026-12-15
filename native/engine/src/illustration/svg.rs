@@ -203,6 +203,7 @@ impl Svg<'_> {
                     image.height,
                     png::ColorType::Rgba,
                     &image.bytes,
+                    None,
                 )?;
                 self.line(
                     inner,

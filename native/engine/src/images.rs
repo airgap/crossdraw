@@ -33,8 +33,28 @@ impl Drawing {
             (self.transparent_pixels(), ColorType::Rgba8)
         };
         let mut out = Cursor::new(Vec::new());
-        image::write_buffer_with_format(&mut out, &data, self.width, self.height, color, format)
+        if let (ImageFormat::Jpeg, Some(dpi)) = (format, self.dpi) {
+            use image::codecs::jpeg::{JpegEncoder, PixelDensity};
+            let density = dpi.round();
+            if !(1.0..=f64::from(u16::MAX)).contains(&density) {
+                return Err("Document resolution cannot be represented in JPEG".into());
+            }
+            let mut encoder = JpegEncoder::new(&mut out);
+            encoder.set_pixel_density(PixelDensity::dpi(density as u16));
+            encoder
+                .encode(&data, self.width, self.height, color.into())
+                .map_err(|e| e.to_string())?;
+        } else {
+            image::write_buffer_with_format(
+                &mut out,
+                &data,
+                self.width,
+                self.height,
+                color,
+                format,
+            )
             .map_err(|e| e.to_string())?;
+        }
         Ok(out.into_inner())
     }
 }

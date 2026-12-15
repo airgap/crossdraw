@@ -22,7 +22,13 @@ impl Drawing {
         if self.pending.is_some() {
             return Err("Finish the stroke before exporting".into());
         }
-        encode_png(self.width, self.height, png::ColorType::Rgba, &self.pixels)
+        encode_png(
+            self.width,
+            self.height,
+            png::ColorType::Rgba,
+            &self.pixels,
+            self.dpi,
+        )
     }
 
     pub fn transparent_png(&self) -> Result<Vec<u8>, String> {
@@ -34,6 +40,7 @@ impl Drawing {
             self.height,
             png::ColorType::Rgba,
             &self.transparent_pixels(),
+            self.dpi,
         )
     }
 
@@ -63,7 +70,7 @@ impl Drawing {
                 write!(
                     svg,
                     r#"<image width="{w}" height="{h}" href="data:image/png;base64,{}"/>"#,
-                    STANDARD.encode(encode_png(w, h, png::ColorType::Rgba, raster)?)
+                    STANDARD.encode(encode_png(w, h, png::ColorType::Rgba, raster, None)?)
                 )
                 .unwrap();
                 svg.push_str("</g>");
@@ -300,14 +307,30 @@ impl Drawing {
     }
 }
 
+pub(super) fn pixel_dimensions(dpi: Option<f64>) -> Result<Option<png::PixelDimensions>, String> {
+    let Some(dpi) = dpi else { return Ok(None) };
+    // PNG pHYs stores whole pixels per metre, so round only at the format boundary.
+    let ppm = (dpi / 0.0254).round();
+    if !(1.0..=f64::from(u32::MAX)).contains(&ppm) {
+        return Err("Document resolution cannot be represented in PNG".into());
+    }
+    Ok(Some(png::PixelDimensions {
+        xppu: ppm as u32,
+        yppu: ppm as u32,
+        unit: png::Unit::Meter,
+    }))
+}
+
 pub(super) fn encode_png(
     width: u32,
     height: u32,
     color: png::ColorType,
     pixels: &[u8],
+    dpi: Option<f64>,
 ) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_pixel_dims(pixel_dimensions(dpi)?);
     encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
@@ -339,7 +362,7 @@ fn image(
     dict: &str,
 ) -> Result<Vec<u8>, String> {
     let colors = pixels.len() / (width as usize * height as usize);
-    let encoded = encode_png(width, height, color, pixels)?;
+    let encoded = encode_png(width, height, color, pixels, None)?;
     let mut data = Vec::new();
     let mut chunks = &encoded[8..];
     while !chunks.is_empty() {

@@ -144,3 +144,31 @@ fn reject_utf8_or_duplicate_fields_in_place_of_binary_pixels() {
     duplicate[12..16].copy_from_slice(&payload_len.to_le_bytes());
     assert!(Drawing::decode(&duplicate).is_err());
 }
+
+#[test]
+fn physical_density_survives_paper_and_transparent_exports() {
+    let mut doc = project();
+    let d = Drawing::decode(&file(&doc)).unwrap();
+    for bytes in [d.png().unwrap(), d.transparent_png().unwrap()] {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let dims = reader.info().pixel_dims.unwrap();
+        assert_eq!(dims.unit, png::Unit::Meter);
+        assert_eq!(dims.xppu, dims.yppu);
+        assert!((f64::from(dims.xppu) * 0.0254 - 300.).abs() < 0.013);
+    }
+    let jpeg = d.jpeg().unwrap();
+    assert_eq!(&jpeg[6..11], b"JFIF\0");
+    assert_eq!(jpeg[13], 1);
+    for i in [14, 16] {
+        assert_eq!(u16::from_be_bytes([jpeg[i], jpeg[i + 1]]), 300);
+    }
+    for dpi in [0.001, 1e10] {
+        doc.doc.get_mut("metadata").unwrap()["dpi"] = json!(dpi);
+        let d = Drawing::decode(&file(&doc)).unwrap();
+        assert!(d.jpeg().is_err());
+        assert!(d.png().is_err());
+        assert!(d.transparent_png().is_err());
+    }
+}

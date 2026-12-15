@@ -152,7 +152,12 @@ fn render_page(
             }
         }
     }
-    Image::new(width, height, pixels, profile)?.png()
+    let dpi = match &doc["metadata"]["dpi"] {
+        Value::Null => None,
+        value => Some(value.as_f64().ok_or("Invalid document resolution")?),
+    };
+    Image::new(width, height, pixels, profile)?
+        .png_with_dimensions(crate::export::pixel_dimensions(dpi)?)
 }
 
 struct Proof<'a> {

@@ -45,7 +45,7 @@ impl Drawing {
 
     pub fn copy_selection_png(&self, index: usize, rect: [u32; 4]) -> Result<Vec<u8>, String> {
         let rgba = self.copy_selection(index, rect)?;
-        super::export::encode_png(rect[2], rect[3], png::ColorType::Rgba, &rgba)
+        super::export::encode_png(rect[2], rect[3], png::ColorType::Rgba, &rgba, self.dpi)
     }
 
     /// Returns what `copy_selection` would have, then clears the rectangle to transparent.
@@ -154,7 +154,7 @@ impl Drawing {
 
     pub fn copy_lasso_png(&self, index: usize, points: &[[f32; 2]]) -> Result<Vec<u8>, String> {
         let (rect, rgba) = self.copy_lasso(index, points)?;
-        super::export::encode_png(rect[2], rect[3], png::ColorType::Rgba, &rgba)
+        super::export::encode_png(rect[2], rect[3], png::ColorType::Rgba, &rgba, self.dpi)
     }
 
     /// Returns what `copy_lasso` would have, then clears the enclosed pixels to transparent.

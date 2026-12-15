@@ -10,7 +10,7 @@ use std::path::Path;
 
 const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png \
     | illustration transparent PROJECT.crow PAGE REGULAR.ttf BOLD.ttf NEW.png \
-    | illustration pdf PROJECT.crow PAGE[,PAGE...] REGULAR.ttf BOLD.ttf NEW.pdf \
+    | illustration pdf|print-pdf PROJECT.crow PAGE[,PAGE...] REGULAR.ttf BOLD.ttf NEW.pdf \
     | illustration sketch PROJECT.crow PAGE RRGGBB DIAMETER SAMPLES.json NEW.crow \
     | illustration svg PROJECT.crow PAGE NEW.svg \
     | illustration upgrade PROJECT.crow NEW.crow \
@@ -93,14 +93,19 @@ fn toggle(input: &Path, number: &OsStr, out: &Path, enable: bool) -> Result<(), 
 fn main() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [cmd, input, pages, regular, bold, out] if cmd == "pdf" => {
+        [cmd, input, pages, regular, bold, out] if cmd == "pdf" || cmd == "print-pdf" => {
             let boards = pages
                 .to_str()
                 .ok_or(USAGE)?
                 .split(',')
                 .map(|page| one_based(OsStr::new(page), "Page"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let pdf = comic_pdf(
+            let export = if cmd == "print-pdf" {
+                crossdraw_engine::illustration::pdf::print_pdf
+            } else {
+                comic_pdf
+            };
+            let pdf = export(
                 &read(input.as_ref())?,
                 &boards,
                 &read(regular.as_ref())?,

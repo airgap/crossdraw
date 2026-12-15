@@ -1,7 +1,7 @@
 //! Multipage vector PDF of static comic artboards from a browser .crow file.
 //!
 //! Every chosen artboard becomes one page, in the order given. A page's MediaBox is the board's
-//! size with one PDF point per board pixel, and board coordinates map to the page with y down
+//! size at proof scale or document resolution, and board coordinates map to the page with y down
 //! from its top-left corner. The board's x and y on the infinite canvas are not used.
 //!
 //! The exporter walks layers like the PNG proof in the parent module, with the same checks and
@@ -63,6 +63,26 @@ pub fn comic_pdf(
     regular: &[u8],
     bold: &[u8],
 ) -> Result<Vec<u8>, String> {
+    export_book(bytes, boards, regular, bold, false)
+}
+
+/// Use the web vector export's physical page geometry, including the 96 dpi default.
+pub fn print_pdf(
+    bytes: &[u8],
+    boards: &[usize],
+    regular: &[u8],
+    bold: &[u8],
+) -> Result<Vec<u8>, String> {
+    export_book(bytes, boards, regular, bold, true)
+}
+
+fn export_book(
+    bytes: &[u8],
+    boards: &[usize],
+    regular: &[u8],
+    bold: &[u8],
+    print: bool,
+) -> Result<Vec<u8>, String> {
     let project = super::ink::project(bytes, boards)?;
     let doc = &project.document;
     if !doc["metadata"]["iccProfile"].is_null() {
@@ -88,6 +108,18 @@ pub fn comic_pdf(
     for chunk in project.chunks.values() {
         check_chunk(chunk)?;
     }
+    let scale = if print {
+        let dpi = match &doc["metadata"]["dpi"] {
+            Value::Null => 96.,
+            value => value
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.)
+                .ok_or("Invalid PDF resolution")?,
+        };
+        Some(72. / dpi)
+    } else {
+        None
+    };
     let mut book = Book::new(profile.icc())?;
     let mut pages = Vec::with_capacity(chosen.len());
     for board in chosen {
@@ -98,6 +130,7 @@ pub fn comic_pdf(
             &doc["symbols"],
             regular,
             bold,
+            scale,
         )?);
     }
     book.finish(&pages)
@@ -120,6 +153,7 @@ fn page<'a>(
     symbols: &'a Value,
     regular: &'a [u8],
     bold: &'a [u8],
+    scale: Option<f64>,
 ) -> Result<usize, String> {
     keys(
         board,
@@ -145,12 +179,19 @@ fn page<'a>(
     if width as usize * height as usize > crossdraw_color::MAX_PIXELS {
         return Err(TOO_LARGE.into());
     }
+    let unit = scale.unwrap_or(1.);
+    let w = f64::from(width) * unit;
+    let h = f64::from(height) * unit;
+    if scale.is_some() && [w, h].into_iter().any(|v| !(3.0..=14_400.).contains(&v)) {
+        return Err("Print page must be between 3 and 14400 points on each side".into());
+    }
     let mut canvas = Canvas::new(true);
     // Flip once so every later coordinate is a board pixel with y down.
-    canvas.raw(&format!("q 1 0 0 -1 0 {height} cm\n"));
+    canvas.raw(&format!("q {unit} 0 0 -{unit} 0 {h} cm\n"));
     canvas.fill_rgb(unit_rgb(rgb(&board["backgroundColor"])?))?;
     canvas.raw(&format!("0 0 {width} {height} re f\n"));
     let mut sheet = Sheet {
+        points_per_pixel: unit as f32,
         width,
         height,
         chunks,
@@ -171,7 +212,7 @@ fn page<'a>(
     let space = book.space;
     book.object(
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
              /Group << /Type /Group /S /Transparency /CS {space} 0 R >> \
              /Resources {resources} /Contents {contents} 0 R >>"
         )
@@ -181,6 +222,7 @@ fn page<'a>(
 
 /// One board's walk. Budgets match the proof's per-board limits.
 struct Sheet<'a> {
+    points_per_pixel: f32,
     width: u32,
     height: u32,
     chunks: &'a BTreeMap<&'a str, Chunk<'a>>,
@@ -531,7 +573,7 @@ impl Sheet<'_> {
         // space is y up, so the flip is repeated there. Group forms are drawn under the flip.
         let height = self.height as f32;
         let matrix = if canvas.top {
-            [scale, 0., 0., -scale, origin.0, height - origin.1]
+            [scale, 0., 0., -scale, origin.0, height - origin.1].map(|v| v * self.points_per_pixel)
         } else {
             [scale, 0., 0., scale, origin.0, origin.1]
         };
