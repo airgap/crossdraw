@@ -135,6 +135,86 @@ impl Hover {
     }
 }
 
+pub(super) unsafe fn outline(dc: HDC, points: &mut [POINT]) {
+    // Dark and light passes keep the outline visible over any artwork.
+    let pen = SelectObject(dc, GetStockObject(BLACK_PEN));
+    Polyline(dc, points.as_ptr(), points.len() as i32);
+    for p in points.iter_mut() {
+        p.x += 1;
+        p.y += 1;
+    }
+    SelectObject(dc, GetStockObject(WHITE_PEN));
+    Polyline(dc, points.as_ptr(), points.len() as i32);
+    SelectObject(dc, pen);
+}
+
+pub(super) unsafe fn marker(dc: HDC, POINT { x, y }: POINT, radius: i32) {
+    for (size, brush) in [(radius, BLACK_BRUSH), (radius - 1, WHITE_BRUSH)] {
+        let marker = RECT {
+            left: x - size,
+            top: y - size,
+            right: x + size + 1,
+            bottom: y + size + 1,
+        };
+        FrameRect(dc, &marker, GetStockObject(brush));
+    }
+}
+
+pub(super) unsafe fn point_overlay(
+    dc: HDC,
+    e: &Editor,
+    page: &Page,
+    selected: usize,
+    hover: Option<Hover>,
+) {
+    let layer = e.selected_layer().unwrap();
+    let project = |position| {
+        let [x, y] = e.project_point(page, position);
+        POINT { x, y }
+    };
+    let point = |index| {
+        let (x, y, _) = e.drawing.layer_point(layer, index).unwrap();
+        project([x, y])
+    };
+    let count = e.drawing.layer_point_count(layer);
+    // A dense, freehand path can have a sample per pixel. Do not cover the line
+    // with boxes. All samples stay selectable regardless of marker spacing.
+    let mut last = None;
+    for index in 0..count {
+        let p = point(index);
+        if last.is_some_and(|q: POINT| (q.x - p.x).abs() < 15 && (q.y - p.y).abs() < 15) {
+            continue;
+        }
+        marker(dc, p, 2);
+        last = Some(p);
+    }
+    if let Some(drag) = &e.point_drag {
+        // The original path remains visible until release. A temporary open
+        // outline shows the only two segments affected by this edit.
+        let mut links = Vec::with_capacity(3);
+        if drag.index > 0 {
+            links.push(point(drag.index - 1));
+        }
+        let center = project(drag.position);
+        links.push(center);
+        if drag.index + 1 < count {
+            links.push(point(drag.index + 1));
+        }
+        if links.len() > 1 {
+            outline(dc, &mut links);
+        }
+        marker(dc, center, 6);
+    } else {
+        marker(dc, point(selected), 5);
+        if let Some(hit) = hover
+            .filter(|h| !h.eraser)
+            .and_then(|h| e.pick_point(page, h.x, h.y))
+        {
+            marker(dc, point(hit.index), 9);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

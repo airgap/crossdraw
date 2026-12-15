@@ -1201,6 +1201,9 @@ unsafe fn refresh(hwnd: HWND) {
                 lock,
             ],
         ),
+        None if with_editor(|e| e.selected_point().is_some()) => {
+            tr("Drag a point · Esc cancels a drag · F2 exits").to_owned()
+        }
         None => tool,
     };
     let recovered = if with_session(|s| s.recovered) {
@@ -1890,6 +1893,9 @@ unsafe fn hover(hwnd: HWND, pos: Option<pen::Hover>) {
         if page.width < e.drawing.width() as i32 || page.height < e.drawing.height() as i32 {
             return None;
         }
+        if e.selected_point().is_some() {
+            return Some(10);
+        }
         let scale = page.width as f32 / e.drawing.width() as f32;
         Some((e.drawing.brush().1.max(12.) * 0.5 * scale).round().max(2.) as i32)
     });
@@ -2064,7 +2070,7 @@ struct RgbaBitmap {
     masks: [u32; 3],
 }
 
-unsafe fn blit(dc: HDC, page: Page, drawing: &Drawing, pixels: &[u8]) -> i32 {
+unsafe fn blit(dc: HDC, page: &Page, drawing: &Drawing, pixels: &[u8]) -> i32 {
     // Top-down bitfields let GDI read the engine's RGBA slice without converting each frame to BGRA.
     let bitmap = RgbaBitmap {
         header: BITMAPINFOHEADER {
@@ -2289,7 +2295,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     && with_editor(|e| {
                         !e.in_contact()
                             && e.lasso.is_none()
-                            && !matches!(e.tool, Tool::Fill | Tool::FillVisible)
+                            && (e.selected_point().is_some()
+                                || !matches!(e.tool, Tool::Fill | Tool::FillVisible))
                     })
                 {
                     let mut track = TRACKMOUSEEVENT {
@@ -2629,61 +2636,28 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     if let Some(rendered) = PREVIEW.with_borrow(|preview| {
                         preview
                             .as_ref()
-                            .map(|p| blit(dc, e.page(r.right, r.bottom), &e.drawing, &p.pixels))
+                            .map(|p| blit(dc, &page, &e.drawing, &p.pixels))
                     }) {
                         return rendered;
                     }
-                    let indicator = e.selected_layer().zip(e.selected_point()).map(|(i, p)| {
-                        let (x, y, _) = e.drawing.layer_point(i, p).unwrap();
-                        (
-                            page.x
-                                + (x * page.width as f32 / e.drawing.width() as f32).round() as i32,
-                            page.y
-                                + (y * page.height as f32 / e.drawing.height() as f32).round()
-                                    as i32,
-                        )
-                    });
-                    let outline: Vec<POINT> = e
-                        .lasso_outline()
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|&[x, y]| POINT {
-                            x: page.x
-                                + (x * page.width as f32 / e.drawing.width() as f32).round() as i32,
-                            y: page.y
-                                + (y * page.height as f32 / e.drawing.height() as f32).round()
-                                    as i32,
-                        })
-                        .collect();
-                    let indicator = indicator.or(outline.last().map(|p| (p.x, p.y)));
-                    let rendered = blit(dc, page, &e.drawing, e.drawing.pixels());
-                    if let Some(&first) = outline.first() {
-                        let mut closed = outline;
-                        closed.push(first);
-                        // Dark and light passes keep the outline visible over any artwork.
-                        let pen = SelectObject(dc, GetStockObject(BLACK_PEN));
-                        Polyline(dc, closed.as_ptr(), closed.len() as i32);
-                        for p in &mut closed {
-                            p.x += 1;
-                            p.y += 1;
+                    let rendered = blit(dc, &page, &e.drawing, e.drawing.pixels());
+                    if let Some(selected) = e.selected_point() {
+                        pen::point_overlay(dc, e, &page, selected, HOVER.get());
+                    } else if let Some(lasso) = e.lasso_outline() {
+                        let mut outline: Vec<POINT> = lasso
+                            .iter()
+                            .map(|&point| {
+                                let [x, y] = e.project_point(&page, point);
+                                POINT { x, y }
+                            })
+                            .collect();
+                        if let Some(&last) = outline.last() {
+                            outline.push(outline[0]);
+                            pen::outline(dc, &mut outline);
+                            pen::marker(dc, last, 5);
                         }
-                        SelectObject(dc, GetStockObject(WHITE_PEN));
-                        Polyline(dc, closed.as_ptr(), closed.len() as i32);
-                        SelectObject(dc, pen);
-                    }
-                    if let Some(cursor) = HOVER.get() {
+                    } else if let Some(cursor) = HOVER.get() {
                         cursor.draw(dc, e, bounds);
-                    }
-                    if let Some((x, y)) = indicator {
-                        for (size, brush) in [(5, BLACK_BRUSH), (4, WHITE_BRUSH)] {
-                            let marker = RECT {
-                                left: x - size,
-                                top: y - size,
-                                right: x + size + 1,
-                                bottom: y + size + 1,
-                            };
-                            FrameRect(dc, &marker, GetStockObject(brush));
-                        }
                     }
                     rendered
                 }

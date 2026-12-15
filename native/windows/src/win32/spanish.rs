@@ -327,6 +327,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("&Enlarge to 110%", "&Ampliar al 110%"),
     ("Apply &brush to ink path", "Aplicar &pincel al trazado de tinta"),
     ("Edit ink &points\tF2", "&Editar puntos de tinta\tF2"),
+    ("Drag a point · Esc cancels a drag · F2 exits", "Arrastra un punto · Esc cancela el arrastre · F2 sale"),
     ("Previous point\tCtrl+Left", "Punto anterior\tCtrl+Left"),
     ("Next point\tCtrl+Right", "Punto siguiente\tCtrl+Right"),
     (

@@ -1,4 +1,4 @@
-use crate::editor::Editor;
+use crate::editor::{Editor, Page, Sample};
 
 #[derive(Clone, Copy)]
 pub enum Transform {
@@ -14,7 +14,95 @@ pub enum Transform {
     Pressure(i8),
 }
 
+pub(super) struct PointDrag {
+    layer: usize,
+    pub index: usize,
+    pub page: Page,
+    anchor: [i32; 2],
+    pub position: [f32; 2],
+}
+
 impl Editor {
+    pub fn project_point(&self, page: &Page, [x, y]: [f32; 2]) -> [i32; 2] {
+        [
+            page.x + (x * page.width as f32 / self.drawing.width() as f32).round() as i32,
+            page.y + (y * page.height as f32 / self.drawing.height() as f32).round() as i32,
+        ]
+    }
+
+    pub(super) fn pick_point(&self, page: &Page, x: i32, y: i32) -> Option<PointDrag> {
+        if !(0..page.client[0]).contains(&x) || !(0..page.client[1]).contains(&y) {
+            return None;
+        }
+        let selected = self.selected_point()?;
+        let layer = self.selected_layer()?;
+        let mut nearest = None;
+        let mut best = (10_i64.pow(2) + 1, false);
+        for index in 0..self.drawing.layer_point_count(layer) {
+            let (a, b, _) = self.drawing.layer_point(layer, index)?;
+            let [sx, sy] = self.project_point(page, [a, b]);
+            if !(0..=page.client[0]).contains(&sx) || !(0..=page.client[1]).contains(&sy) {
+                continue;
+            }
+            // A ten-pixel target stays usable at any zoom. Keyboard selection
+            // breaks ties when adjacent samples project to the same pixel.
+            let distance = (
+                i64::from(sx - x).pow(2) + i64::from(sy - y).pow(2),
+                index != selected,
+            );
+            if distance < best {
+                best = distance;
+                nearest = Some(PointDrag {
+                    layer,
+                    index,
+                    page: *page,
+                    anchor: [x, y],
+                    position: [a, b],
+                });
+            }
+        }
+        nearest
+    }
+
+    pub(super) fn drag_point(
+        &mut self,
+        mut drag: PointDrag,
+        page: &Page,
+        sample: &Sample,
+        up: bool,
+    ) -> Result<(), String> {
+        let (x, y) = (sample.x, sample.y);
+        let d = &mut self.drawing;
+        let (a, b, _) = d.layer_point(drag.layer, drag.index).unwrap();
+        // A press off-center must not snap a subpixel point to the cursor.
+        let dx = (x - drag.anchor[0]) as f32;
+        let dy = (y - drag.anchor[1]) as f32;
+        // Ignore pen jitter on a tap, without losing one-pixel mouse moves.
+        let (w, h) = (d.width() as f32, d.height() as f32);
+        drag.position = if sample.pressure.is_some() && dx * dx + dy * dy < 4. {
+            [a, b]
+        } else {
+            [
+                (a + dx * w / page.width as f32).clamp(0., w),
+                (b + dy * h / page.height as f32).clamp(0., h),
+            ]
+        };
+        if up {
+            if !(0..page.client[0]).contains(&x) || !(0..page.client[1]).contains(&y) {
+                return Ok(());
+            }
+            let [x, y] = drag.position;
+            if [a, b] != [x, y] {
+                d.move_point_xy(drag.layer, drag.index, x, y)?;
+                self.dirty = true;
+            }
+            self.point.as_mut().unwrap().1 = drag.index;
+        } else {
+            self.point_drag = Some(drag);
+        }
+        Ok(())
+    }
+
     pub fn selected_point(&self) -> Option<usize> {
         let (id, point) = self.point.as_ref()?;
         let i = self.selected_layer()?;
@@ -64,6 +152,7 @@ impl Editor {
                 d.set_layer_brush(i, rgb, diameter)?;
             }
             Points => {
+                self.lasso = None;
                 self.point = point
                     .is_none()
                     .then(|| (d.layer_id(i).unwrap().to_owned(), 0))
@@ -90,7 +179,7 @@ impl Editor {
                         p.saturating_sub(1)
                     }
                     Nudge(dx, dy) => {
-                        d.move_point(i, p, x + f32::from(dx), y + f32::from(dy), pressure)?;
+                        d.move_point_xy(i, p, x + f32::from(dx), y + f32::from(dy))?;
                         p
                     }
                     Pressure(amount) => {

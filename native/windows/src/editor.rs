@@ -62,6 +62,7 @@ pub fn parse_black_white(input: &str) -> Result<Adjustment, String> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Page {
     pub client: [i32; 2],
     pub x: i32,
@@ -326,6 +327,7 @@ pub struct Editor {
     pub(super) point: Option<(String, usize)>,
     // Kept apart from `tool` so lasso picking never reaches saved brush presets.
     pub(super) lasso: Option<Lasso>,
+    pub(super) point_drag: Option<crate::transform::PointDrag>,
     active: Option<u32>,
     started: bool,
 }
@@ -349,6 +351,7 @@ impl Editor {
             tolerance: 0,
             gap: 0,
             expand: 0,
+            point_drag: None,
             active: None,
             started: false,
         }
@@ -705,6 +708,7 @@ impl Editor {
     pub fn cancel(&mut self) {
         self.active = None;
         self.started = false;
+        self.point_drag = None;
         self.drawing.cancel();
     }
     pub fn pointer(
@@ -716,7 +720,19 @@ impl Editor {
         newest_first: &[Sample],
     ) -> Result<(), String> {
         if self.active.is_none() && down {
-            self.point = None;
+            if self.selected_point().is_some() {
+                // Missing a handle must never start a new brush or eraser stroke.
+                self.point_drag = newest_first
+                    .iter()
+                    .rev()
+                    .find(|p| p.contact)
+                    .and_then(|p| self.pick_point(page, p.x, p.y));
+                if self.point_drag.is_none() {
+                    return Ok(());
+                }
+            } else {
+                self.point = None;
+            }
             self.active = Some(id);
         }
         if !self.owns(id) {
@@ -725,6 +741,25 @@ impl Editor {
         if newest_first.iter().any(|p| p.canceled) {
             self.cancel();
             return Ok(());
+        }
+        if let Some(drag) = self.point_drag.take() {
+            // Release packets can carry zero pressure and no contact. Only the
+            // location belongs to the edit. Width belongs to the original path.
+            let Some(p) = newest_first.first() else {
+                self.cancel();
+                return Ok(());
+            };
+            if drag.page != *page
+                || (!up && !p.contact)
+                || newest_first.iter().any(|p| p.pen_eraser)
+            {
+                self.cancel();
+                return Ok(());
+            }
+            if up {
+                self.active = None;
+            }
+            return self.drag_point(drag, page, p, up);
         }
         // Windows coalesces pen updates in reverse time order and includes the latest sample.
         for p in newest_first.iter().rev() {
@@ -818,6 +853,8 @@ impl Editor {
         Ok(())
     }
     pub fn finish(&mut self) -> Result<(), String> {
+        // Only the owning pointer's release may commit a dragged handle.
+        self.point_drag = None;
         self.active = None;
         if self.started {
             self.started = false;
@@ -3132,6 +3169,179 @@ mod tests {
         }
         assert_eq!(restored.editor.drawing.layer_count(), 1);
         assert_eq!(restored.editor.drawing.pixels(), blue_only.drawing.pixels());
+    }
+
+    #[test]
+    fn dragging_a_point_previews_then_checkpoints_one_exact_edit() -> Result<(), String> {
+        use crate::transform::Transform::Points;
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let e = &mut s.editor;
+        e.drawing.begin(3., 12., 1.);
+        e.drawing.push(31.25, 16., 0.35);
+        e.drawing.push(63., 29., 0.);
+        assert!(e.drawing.end());
+        e.transform(Points)?;
+        e.zoom([128, 80], 2., None);
+        e.pan([128, 80], 12, 8);
+        let page = e.page(128, 80);
+        assert_eq!(
+            (page.x, page.y, page.width, page.height),
+            (-52, -16, 256, 128)
+        );
+        let old = e.drawing.layer_point(0, 1).unwrap();
+        let before = e.drawing.pixels().to_vec();
+        let history = e.drawing.undo_len();
+        let view = e.view;
+        let pen = |x, y, pressure| Sample {
+            y,
+            ..sample(x, pressure)
+        };
+        assert!(e.pick_point(&page, 84, 48).is_none());
+        s.edit(|e| e.pointer(5, true, false, &page, &[pen(76, 46, 0)]))?;
+        s.edit(|e| {
+            e.pointer(
+                5,
+                false,
+                false,
+                &page,
+                &[pen(100, 30, 1024), pen(92, 38, 302)],
+            )
+        })?;
+        assert_eq!(s.editor.point_drag.as_ref().unwrap().position, [37.25, 12.]);
+        s.edit(|e| e.pointer(4, false, true, &page, &[pen(82, 48, 20)]))?;
+        s.editor.pan(page.client, 10, 20);
+        s.editor.zoom(page.client, 0.5, None);
+        assert_eq!(s.editor.view, view);
+        assert!(s.editor.owns(5));
+        assert_eq!(s.editor.drawing.layer_point(0, 1), Some(old));
+        assert_eq!(s.editor.drawing.pixels(), before);
+        assert!(!s.editor.dirty);
+        assert!(s.recovery.restore()?.is_none());
+        s.edit(|e| {
+            e.pointer(
+                5,
+                false,
+                true,
+                &page,
+                &[Sample {
+                    contact: false,
+                    ..pen(104, 26, 0)
+                }],
+            )
+        })?;
+        assert_eq!(s.editor.selected_point(), Some(1));
+        assert!(!s.editor.in_contact());
+        assert!(s.editor.dirty);
+        assert_eq!(s.editor.drawing.undo_len(), history + 1);
+        let after = s.editor.drawing.pixels().to_vec();
+        assert_ne!(after, before);
+        let mut saved = s.recovery.restore()?.unwrap();
+        assert_eq!(saved.layer_point(0, 1), Some((38.25, 11., old.2)));
+        assert_eq!(saved.pixels(), after);
+        assert!(saved.undo());
+        assert_eq!(saved.layer_point(0, 1), Some(old));
+        assert_eq!(saved.pixels(), before);
+        assert!(saved.redo());
+        assert_eq!(saved.pixels(), after);
+        let copy = dir.0.join("points.crow");
+        s.save_copy(&copy)?;
+        assert!(saved.matches_project(&Editor::read(&copy)?.drawing));
+        Ok(())
+    }
+
+    #[test]
+    fn point_drag_misses_cancellation_and_rejections_preserve_redo() -> Result<(), String> {
+        use crate::transform::Transform::*;
+        let mut e = editor();
+        e.drawing.begin(8., 16., 1.);
+        e.drawing.push(36., 16., 0.35);
+        assert!(e.drawing.end());
+        e.transform(Points)?;
+        e.transform(Nudge(1, 0))?;
+        e.history(false);
+        e.dirty = false;
+        let rev = e.drawing.revision();
+        let page = e.page(64, 80);
+        e.pointer(1, true, true, &page, &[sample(60, 1024)])?;
+        assert_eq!(e.selected_point(), Some(0));
+        e.pointer(1, true, false, &page, &[sample(36, 512)])?;
+        e.pointer(1, false, true, &page, &[sample(37, 0)])?;
+        assert_eq!(e.selected_point(), Some(1));
+        for action in 0..7 {
+            e.pointer(1, true, false, &page, &[sample(8, 512)])?;
+            e.pointer(1, false, false, &page, &[sample(18, 1)])?;
+            match action {
+                0 => e.cancel(),
+                1 => e.history(false),
+                2 => e.finish()?,
+                3 => e.pointer(1, false, true, &page, &[sample(64, 512)])?,
+                6 => e.pointer(1, false, true, &e.page(64, 90), &[sample(20, 512)])?,
+                4 => e.pointer(
+                    1,
+                    false,
+                    true,
+                    &page,
+                    &[Sample {
+                        pen_eraser: true,
+                        ..sample(21, 512)
+                    }],
+                )?,
+                _ => e.pointer(
+                    1,
+                    false,
+                    true,
+                    &page,
+                    &[
+                        sample(21, 512),
+                        Sample {
+                            canceled: true,
+                            ..sample(20, 512)
+                        },
+                    ],
+                )?,
+            }
+            assert!(!e.in_contact() && e.point_drag.is_none());
+            e.pointer(1, false, true, &page, &[sample(21, 512)])?;
+            assert_eq!(e.selected_point(), Some(1));
+        }
+        e.pointer(1, true, false, &page, &[sample(8, 512)])?;
+        assert!(e
+            .pointer(1, false, true, &page, &[sample(36, 512)])
+            .is_err());
+        assert!(!e.in_contact() && e.point_drag.is_none() && !e.dirty);
+        assert_eq!(e.drawing.revision(), rev);
+        assert_eq!(e.drawing.layer_count(), 1);
+        e.history(true);
+        assert_eq!(e.drawing.layer_point(0, 0).unwrap().0, 9.);
+        Ok(())
+    }
+
+    #[test]
+    fn zoomed_out_point_ties_follow_keyboard_selection_and_exclude_lasso() -> Result<(), String> {
+        use crate::transform::Transform::*;
+        let mut e = editor();
+        e.drawing.begin(8., 16., 1.);
+        e.drawing.push(9., 16., 0.1);
+        assert!(e.drawing.end());
+        e.new_raster()?;
+        e.toggle_lasso()?;
+        e.layer(LayerAction::Pick(0))?;
+        e.transform(Points)?;
+        assert!(e.lasso.is_none());
+        e.transform(Next)?;
+        let page = e.page(16, 80);
+        let mouse = |x| Sample {
+            pressure: None,
+            ..sample(x, 0)
+        };
+        e.pointer(1, true, false, &page, &[mouse(2)])?;
+        e.pointer(1, false, true, &page, &[mouse(3)])?;
+        assert_eq!(e.drawing.layer_point(0, 0).unwrap().0, 8.);
+        assert_eq!(e.drawing.layer_point(0, 1).unwrap().0, 13.);
+        e.layer(LayerAction::Toggle)?;
+        assert!(e.pick_point(&page, 3, 40).is_none());
+        Ok(())
     }
 
     #[test]
