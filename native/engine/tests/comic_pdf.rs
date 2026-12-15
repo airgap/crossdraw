@@ -606,7 +606,7 @@ fn unsupported_content_refuses_the_whole_export() {
         ("/artboards/0/height", json!(0)),
         ("/artboards/0/layers/0/transform/rotation", json!(30)),
         ("/artboards/0/layers/0/transform/scaleX", json!(2)),
-        ("/artboards/0/layers/0/blendMode", json!("multiply")),
+        ("/artboards/0/layers/0/blendMode", json!("overlay")),
         ("/artboards/0/layers/0/effects", json!([{"type":"shadow"}])),
         // A lone `true` is an orphan run the proof skips; only non-boolean flags refuse.
         ("/artboards/0/layers/0/clipToBelow", json!("yes")),
@@ -922,6 +922,164 @@ fn clipped_layers_are_checked_like_the_proof() {
         );
         assert!(!page.contains("Do"), "{page}");
     }
+}
+
+// The proof's blend tests in tests/clipping.rs, on the same page and layers.
+#[test]
+fn blend_modes_follow_the_proofs_paints_and_groups() -> Result<(), String> {
+    const INK: &str = "2 2 m\n12 2 l\n12 8 l\n2 8 l\nh\n";
+    let opaque = |name: &str| format!("<< /Type /ExtGState /CA 1 /ca 1 /BM /{name} >>");
+    for (mode, name) in [
+        ("multiply", "Multiply"),
+        ("screen", "Screen"),
+        ("darken", "Darken"),
+        ("lighten", "Lighten"),
+    ] {
+        // An unclipped vector blends each fill and stroke on the page, so its stroke blends over
+        // its own fill. The saved state ends the mode before the next layer.
+        let mut ink = rect("ink", (2, 2), (10, 6), "#0000ff");
+        ink["blendMode"] = json!(mode);
+        ink["opacity"] = json!(0.5);
+        ink["stroke"] = json!({"color":"#ff0000","width":4,"opacity":1,"position":"center",
+            "linecap":"butt","linejoin":"round"});
+        let after = rect("after", (12, 7), (2, 2), "#000000");
+        let (objects, page) = clip_page(vec![panel(), ink, after], &[])?;
+        let state = format!("<< /Type /ExtGState /CA 0.5 /ca 0.5 /BM /{name} >>");
+        assert_eq!(
+            alphas(&objects, &page),
+            [OPAQUE.into(), state.clone(), state, OPAQUE.to_string()]
+        );
+        let gs = operands(&page, "/G", "gs");
+        let painted = format!(
+            "{PANEL}q\n/G{0} gs\n/CS0 cs 0 0 1 sc\n{INK}f\n/G{0} gs\n/CS0 CS 1 0 0 SC\n\
+             4 w 0 J 1 j 10 M\n{INK}S\nQ\n/G{1} gs\n/CS0 cs 0 0 0 sc\n12 7 m\n",
+            gs[1], gs[3]
+        );
+        assert!(page.contains(&painted), "{page}");
+        assert!(operands(&page, "/X", "Do").is_empty(), "{page}");
+
+        // The real files' panel: a masked normal group isolates a translucent blended child,
+        // which blends with the group's empty backdrop, then the group composites normally.
+        let mut blended_child = rect("blended_child", (0, 0), (16, 10), "#0000ff");
+        blended_child["blendMode"] = json!(mode);
+        blended_child["opacity"] = json!(0.6);
+        let frame = masked(group("frame", (0, 0), vec![blended_child]), (2, 2), (4, 4));
+        let (objects, page) = clip_page(vec![panel(), frame], &[])?;
+        assert_eq!(alphas(&objects, &page), [OPAQUE, OPAQUE]);
+        assert!(
+            page.contains("q\n2 2 m\n6 2 l\n6 6 l\n2 6 l\nh\nW n\n/G"),
+            "{page}"
+        );
+        let form = only_form(&objects, &page);
+        assert!(form.dict.contains(ISOLATED), "{}", form.dict);
+        let inner = text(form);
+        let g = operands(&inner, "/G", "gs")[0];
+        assert_eq!(inner, format!("q\n/G{g} gs\n/CS0 cs 0 0 1 sc\n{TONE}Q\n"));
+        assert_eq!(
+            alphas(&objects, &inner),
+            [format!(
+                "<< /Type /ExtGState /CA 0.6 /ca 0.6 /BM /{name} >>"
+            )]
+        );
+
+        // A blended group or mask blends once, as its isolated result, inside the clip's state.
+        let mut blended = masked(group("frame", (0, 0), vec![tone_rect()]), (2, 2), (4, 4));
+        blended["blendMode"] = json!(mode);
+        blended["opacity"] = json!(0.5);
+        let (objects, page) = clip_page(vec![panel(), blended], &[])?;
+        let gs = operands(&page, "/G", "gs");
+        assert_eq!(
+            alphas(&objects, &page),
+            [
+                OPAQUE.into(),
+                format!("<< /Type /ExtGState /CA 0.5 /ca 0.5 /BM /{name} >>")
+            ]
+        );
+        let form = only_form(&objects, &page);
+        let drawn = operands(&page, "/X", "Do")[0];
+        assert!(
+            page.contains(&format!("h\nW n\n/G{} gs\n/X{drawn} Do\nQ\n", gs[1])),
+            "{page}"
+        );
+        for state in alphas(&objects, &text(form)) {
+            assert_eq!(state, OPAQUE);
+        }
+        let tile = gradient();
+        let mut paint = masked(
+            raster_layer("paint", "tile", 2., 1., 4, 3),
+            (0, 0),
+            (16, 10),
+        );
+        paint["blendMode"] = json!(mode);
+        let (objects, page) = clip_page(vec![paint], &[("tile", &tile)])?;
+        assert_eq!(alphas(&objects, &page), [opaque(name)]);
+
+        // A blended clipping base blends its clipped result, which itself stays normal.
+        let mut base = panel();
+        base["blendMode"] = json!(mode);
+        let (objects, page) = clip_page(vec![base, tone()], &[])?;
+        assert_eq!(alphas(&objects, &page), [opaque(name)]);
+        let (shape, run) = solid_atop(&objects, only_form(&objects, &page));
+        assert!(text(shape).contains(PANEL) && text(run).contains(TONE));
+
+        // A normal clipped group isolates its blended child, as in the proof.
+        let mut child = tone_rect();
+        child["blendMode"] = json!(mode);
+        let wrapped = clipped(group("ink", (0, 0), vec![child]));
+        assert!(clip_pdf(vec![panel(), wrapped], &[]).is_ok());
+    }
+    Ok(())
+}
+
+// A blue layer over the whole page that clips to nothing.
+fn tone_rect() -> Value {
+    rect("tone", (0, 0), (16, 10), "#0000ff")
+}
+
+#[test]
+fn blend_modes_the_pdf_cannot_place_refuse_the_export() {
+    let refused = |layers: Vec<Value>, message: &str| {
+        let error = clip_pdf(layers, &[("tile", &gradient())]).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    };
+    // The proof's own refusal for every mode it does not composite.
+    for mode in [
+        json!("overlay"),
+        json!("color-burn"),
+        json!("hue"),
+        json!("Multiply"),
+        json!(" multiply"),
+        json!(""),
+        json!(1),
+        Value::Null,
+    ] {
+        let mut odd = tone_rect();
+        odd["blendMode"] = mode.clone();
+        refused(vec![odd.clone()], "Unsupported blend mode");
+        refused(
+            vec![group("g", (0, 0), vec![odd])],
+            "Unsupported blend mode",
+        );
+    }
+    // A clipped layer here blends over an empty run, not over its base as in the proof.
+    let mut screen = tone();
+    screen["blendMode"] = json!("screen");
+    refused(vec![panel(), screen], "clipping runs");
+    let mut wrapped = clipped(group("ink", (0, 0), vec![tone_rect()]));
+    wrapped["blendMode"] = json!("multiply");
+    refused(vec![panel(), wrapped], "clipping runs");
+    // Unmasked images and tones would blend as one image, not as the proof's pixels.
+    let mut paint = raster_layer("paint", "tile", 2., 1., 4, 3);
+    paint["blendMode"] = json!("multiply");
+    let mut toned = tone_layer("tile", 1.);
+    toned["blendMode"] = json!("darken");
+    for layer in [paint, toned] {
+        refused(vec![layer], "unmasked raster, pattern and text");
+    }
+    // Text refuses every blend mode, as in the proof.
+    let mut words = words_layer("H");
+    words["blendMode"] = json!("multiply");
+    assert!(lettered(&words).is_err());
 }
 
 #[test]

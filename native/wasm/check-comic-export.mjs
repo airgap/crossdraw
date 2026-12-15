@@ -398,6 +398,17 @@ console.log('Artboard SVG: paths, cubic, stroke, panel clip and exact pattern ru
   assert.deepEqual(smooth.data, rgb)
 
   // A hidden layer is skipped by the PDF but stays in an SVG, so it must be exportable there.
+  for (const mode of ['Multiply', 'Screen', 'Lighten', 'Darken']) {
+    const visible = design()
+    visible.artboards[0].layers[0].blendMode = mode.toLowerCase()
+    const bytes = encode(visible)
+    fails(() => export_svg(bytes, 0), 'Blend modes and layer effects are not supported')
+    const objects = parse(pdf(bytes, [0]))
+    const states = alphas(objects, contents(objects, pages(objects)[0]))
+    const state = `<< /Type /ExtGState /CA 1 /ca 1 /BM /${mode} >>`
+    assert.deepEqual(states, [state, state, '<< /Type /ExtGState /CA 0.5 /ca 0.5 >>'])
+  }
+
   const blended = design()
   Object.assign(blended.artboards[0].layers[0], { visible: false, blendMode: 'multiply' })
   const kept = encode(blended)
@@ -570,7 +581,7 @@ console.log('Per-path nonzero and even-odd fills and clips passed; unknown rules
 
   // Each mutation breaks board 0 only; [PDF message, SVG message].
   const refused = [
-    ['blend mode', (d) => (ink(d).blendMode = 'multiply'), both('Blend modes and layer effects are not supported')],
+    ['blend mode', (d) => (ink(d).blendMode = 'overlay'), ['Unsupported blend mode', 'Blend modes and layer effects are not supported']],
     ['effects', (d) => (ink(d).effects = [{ type: 'shadow' }]), both('Blend modes and layer effects are not supported')],
     ['rotation', (d) => (ink(d).transform.rotation = 30), both('Scaled, rotated or skewed layers are not supported')],
     ['scale', (d) => (ink(d).transform.scaleX = 2), both('Scaled, rotated or skewed layers are not supported')],

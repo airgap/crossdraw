@@ -26,6 +26,12 @@
 //!   of itself, masked once by its alpha, which needs the copy to have the base's straight colors.
 //!   That holds for a single raster, unscaled pattern or text layer, or a vector layer whose fill
 //!   and stroke share one color. Other partly transparent bases, such as groups, are refused.
+//! - Multiply, screen, darken and lighten use the PDF blend modes of the same name, whose
+//!   separable formulas are the proof's. An unclipped vector layer sets the mode on each fill and
+//!   stroke, so later paints blend over earlier ones as on the proof's canvas. Groups, masked
+//!   layers and clipping bases blend once as their isolated group. The mode is scoped by `q`/`Q`
+//!   so it never reaches later paints. A clipped layer cannot blend here, since its run is drawn
+//!   over nothing rather than over the base, and neither can an unmasked raster or pattern.
 //! - Colors are the document's nominal RGB in its sRGB or Display P3 ICC profile.
 //!
 //! Anything else refuses the whole export before any byte is returned. Pages are never
@@ -53,6 +59,9 @@ const MIXED_BASE: &str =
     "Clipping onto a partly transparent group or multicolored layer is not supported in PDFs";
 const SCALED_BASE: &str =
     "Clipping onto a scaled pattern with transparency is not supported in PDFs";
+const BLENDED_RUN: &str = "Blend modes inside clipping runs are not supported in PDFs";
+const BLENDED_LEAF: &str =
+    "Blend modes on unmasked raster, pattern and text layers are not supported in PDFs";
 
 /// A PDF with one page per entry of `boards`, each an index into the document's artboards.
 /// `regular` and `bold` are the TrueType or OpenType faces used for sans-serif lettering, as in
@@ -272,7 +281,11 @@ impl Sheet<'_> {
         if !visible || opacity == 0. {
             return Ok(());
         }
-        if layer["blendMode"] != "normal" || !empty(&layer["effects"]) {
+        let blend = blend_mode(&layer["blendMode"])?;
+        if blend.is_some() && canvas.run {
+            return Err(BLENDED_RUN.into());
+        }
+        if !empty(&layer["effects"]) {
             return Err("Blend modes and layer effects are not supported".into());
         }
         if !layer["maskDefault"].is_null()
@@ -287,11 +300,11 @@ impl Sheet<'_> {
         let instance = layer["type"] == "symbol-instance";
         let group = instance || layer["type"] == "group";
         if !group && mask.is_none() && run.is_empty() {
-            return self.leaf(book, canvas, layer, origin, opacity);
+            return self.leaf(book, canvas, layer, origin, opacity, blend);
         }
         // Isolated like the proof's offscreen buffer: children and clipping run composite
-        // first, then the result takes the opacity and mask once. A clipping run isolates its
-        // base even when every clipped layer is hidden.
+        // first, then the result takes the opacity, blend and mask once. A clipping run
+        // isolates its base even when every clipped layer is hidden.
         if depth == MAX_DEPTH {
             return Err(COMPLEX.into());
         }
@@ -317,7 +330,7 @@ impl Sheet<'_> {
                 _ => return Err(UNSUPPORTED.into()),
             }
         } else {
-            self.leaf(book, &mut inner, layer, origin, 1.)?;
+            self.leaf(book, &mut inner, layer, origin, 1., None)?;
         }
         // Clipped layers sit in the base's parent, not inside a group base.
         let clipped = match run {
@@ -339,7 +352,7 @@ impl Sheet<'_> {
         let form = book.group(&inner, self.width, self.height)?;
         canvas.raw("q\n");
         canvas.ops.extend_from_slice(&clip);
-        canvas.alpha(book, opacity)?;
+        canvas.blend(book, opacity, blend)?;
         canvas.xobject(form);
         canvas.translucent |= inner.translucent;
         canvas.raw("Q\n");
@@ -360,6 +373,7 @@ impl Sheet<'_> {
         // The proof's pass for keeping the base's coverage.
         spend(&mut self.passes, 1)?;
         let mut over = Canvas::new(false);
+        over.run = true;
         for clipped in run {
             self.layer(book, &mut over, clipped, &[], origin, depth)?;
         }
@@ -390,7 +404,7 @@ impl Sheet<'_> {
         );
         let mut matte = Canvas::new(false);
         matte.matte = true;
-        let drawn = self.leaf(book, &mut matte, layer, origin, 1.);
+        let drawn = self.leaf(book, &mut matte, layer, origin, 1., None);
         (
             self.segments,
             self.passes,
@@ -408,9 +422,13 @@ impl Sheet<'_> {
         layer: &Value,
         origin: Origin,
         alpha: f32,
+        blend: Option<&'static str>,
     ) -> Result<(), String> {
+        if blend.is_some() && layer["type"] != "vector" {
+            return Err(BLENDED_LEAF.into());
+        }
         match layer["type"].as_str() {
-            Some("vector") => self.vector(book, canvas, layer, origin, alpha),
+            Some("vector") => self.vector(book, canvas, layer, origin, alpha, blend),
             Some("fill") => self.pattern(book, canvas, layer, origin, alpha),
             Some("raster" | "smart-object") => self.raster(book, canvas, layer, origin, alpha),
             Some("text") => {
@@ -447,6 +465,7 @@ impl Sheet<'_> {
         layer: &Value,
         origin: Origin,
         alpha: f32,
+        blend: Option<&'static str>,
     ) -> Result<(), String> {
         fields(layer, &["paths", "fill", "stroke"])?;
         let (x, y) = offset(layer)?;
@@ -469,6 +488,11 @@ impl Sheet<'_> {
                 Some((rgb(&s["color"])?, alpha * unit(&s["opacity"])?, style))
             }
         };
+        // Like the proof, each fill and stroke blends with what is already painted, including
+        // this layer's earlier paints. The saved state keeps the mode from later layers.
+        if blend.is_some() {
+            canvas.raw("q\n");
+        }
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
             let Some((path, odd)) = self.outline(path, false)? else {
                 continue;
@@ -479,13 +503,13 @@ impl Sheet<'_> {
             let h = (bounds.height() + pad).ceil().min(self.height as f32) as usize;
             spend(&mut self.vector_area, w * h)?;
             if let Some((color, a)) = fill {
-                canvas.alpha(book, a)?;
+                canvas.blend(book, a, blend)?;
                 canvas.fill_rgb(unit_rgb(color))?;
                 canvas.shape(&path, at)?;
                 canvas.raw(if odd { "f*\n" } else { "f\n" });
             }
             if let Some((color, a, style)) = &stroke {
-                canvas.alpha(book, *a)?;
+                canvas.blend(book, *a, blend)?;
                 canvas.stroke_rgb(unit_rgb(*color))?;
                 let cap = match style.line_cap {
                     LineCap::Butt => 0,
@@ -507,6 +531,9 @@ impl Sheet<'_> {
                 canvas.shape(&path, at)?;
                 canvas.raw("S\n");
             }
+        }
+        if blend.is_some() {
+            canvas.raw("Q\n");
         }
         Ok(())
     }
@@ -754,6 +781,8 @@ struct Canvas {
     top: bool,
     /// An opaque copy of a clipping base: every alpha is 1 and images drop their soft masks.
     matte: bool,
+    /// A clipping run. The proof paints it over its base, but here it starts empty.
+    run: bool,
     /// Whether anything may be partly transparent where it is painted, rather than leaving
     /// each point either opaque or untouched, ignoring antialiased edges.
     translucent: bool,
@@ -766,6 +795,7 @@ impl Canvas {
             used: BTreeSet::new(),
             top,
             matte: false,
+            run: false,
             translucent: false,
         }
     }
@@ -787,9 +817,20 @@ impl Canvas {
 
     /// Sets both alpha constants. Every painting operator is preceded by one.
     fn alpha(&mut self, book: &mut Book, alpha: f32) -> Result<(), String> {
+        self.blend(book, alpha, None)
+    }
+
+    /// Sets both alpha constants and, unless `None`, a blend mode that the caller must scope
+    /// with `q`/`Q`. Separable modes keep alpha a union, so coverage is unchanged.
+    fn blend(
+        &mut self,
+        book: &mut Book,
+        alpha: f32,
+        mode: Option<&'static str>,
+    ) -> Result<(), String> {
         let alpha = if self.matte { 1. } else { alpha };
         self.translucent |= alpha < 1.;
-        let id = book.state(alpha)?;
+        let id = book.state(alpha, mode)?;
         self.state(id);
         Ok(())
     }
@@ -865,6 +906,19 @@ fn atop(
         }
     }
     Ok(out)
+}
+
+/// The proof's blend modes as PDF names, with `None` for normal. Like the proof, anything else
+/// is refused.
+fn blend_mode(mode: &Value) -> Result<Option<&'static str>, String> {
+    match mode.as_str() {
+        Some("normal") => Ok(None),
+        Some("multiply") => Ok(Some("Multiply")),
+        Some("screen") => Ok(Some("Screen")),
+        Some("darken") => Ok(Some("Darken")),
+        Some("lighten") => Ok(Some("Lighten")),
+        _ => Err("Unsupported blend mode".into()),
+    }
 }
 
 /// Whether a chunk drawn with or without smoothing leaves partial alpha, beyond edges.
@@ -973,7 +1027,8 @@ struct Book {
     objects: Vec<Vec<u8>>,
     /// Keyed by chunk id, smoothing and opaque copy.
     images: BTreeMap<(String, bool, bool), usize>,
-    states: BTreeMap<u32, usize>,
+    /// Keyed by alpha bits and blend mode.
+    states: BTreeMap<(u32, Option<&'static str>), usize>,
     /// The ICC-based RGB color space every color and image uses.
     space: usize,
     size: usize,
@@ -1032,13 +1087,15 @@ impl Book {
         dict + " >>"
     }
 
-    fn state(&mut self, alpha: f32) -> Result<usize, String> {
-        if let Some(&id) = self.states.get(&alpha.to_bits()) {
+    fn state(&mut self, alpha: f32, mode: Option<&'static str>) -> Result<usize, String> {
+        let key = (alpha.to_bits(), mode);
+        if let Some(&id) = self.states.get(&key) {
             return Ok(id);
         }
         let a = real_text(alpha)?;
-        let id = self.object(format!("<< /Type /ExtGState /CA {a} /ca {a} >>").into_bytes())?;
-        self.states.insert(alpha.to_bits(), id);
+        let bm = mode.map_or(String::new(), |m| format!(" /BM /{m}"));
+        let id = self.object(format!("<< /Type /ExtGState /CA {a} /ca {a}{bm} >>").into_bytes())?;
+        self.states.insert(key, id);
         Ok(id)
     }
 
