@@ -15,6 +15,19 @@ fn layer_index(value: &JsValue) -> Result<usize, String> {
         .ok_or_else(|| "Expected a non-negative integer layer index".to_owned())
 }
 
+fn point_index(value: &JsValue) -> Result<usize, String> {
+    layer_index(value).map_err(|_| "Expected a non-negative integer point index".to_owned())
+}
+
+// Reject off-canvas coordinates before rounding them to the engine's f32 precision.
+fn point_coordinate(value: &JsValue, limit: u32) -> Result<f32, String> {
+    value
+        .as_f64()
+        .filter(|n| (0.0..=f64::from(limit)).contains(n))
+        .map(|n| n as f32)
+        .ok_or_else(|| "Keep every ink point on the canvas".to_owned())
+}
+
 // Same coercion hazard as layer_index: -1 would wrap to the far canvas edge.
 fn pixel_coordinate(value: &JsValue) -> Result<u32, String> {
     value
@@ -805,6 +818,74 @@ impl Ink {
     }
     pub fn png(&self) -> Result<Vec<u8>, String> {
         self.0.png()
+    }
+
+    pub fn layer_point_count(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Option<usize> {
+        let index = layer_index(index)
+            .ok()
+            .filter(|&i| i < self.0.layer_count())?;
+        Some(self.0.layer_point_count(index))
+    }
+
+    pub fn layer_point(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] point: &JsValue,
+    ) -> Option<Vec<f32>> {
+        let (x, y, pressure) = self
+            .0
+            .layer_point(layer_index(index).ok()?, point_index(point).ok()?)?;
+        Some(vec![x, y, pressure])
+    }
+
+    pub fn move_point(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] point: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] pressure: &JsValue,
+    ) -> Result<(), String> {
+        let x = point_coordinate(x, self.0.width())?;
+        let y = point_coordinate(y, self.0.height())?;
+        self.0.move_point(
+            layer_index(index)?,
+            point_index(point)?,
+            x,
+            y,
+            unit(pressure, "pressure")?,
+        )
+    }
+
+    pub fn insert_point(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] point: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] pressure: &JsValue,
+    ) -> Result<(), String> {
+        let x = point_coordinate(x, self.0.width())?;
+        let y = point_coordinate(y, self.0.height())?;
+        self.0.insert_point(
+            layer_index(index)?,
+            point_index(point)?,
+            x,
+            y,
+            unit(pressure, "pressure")?,
+        )
+    }
+
+    pub fn delete_point(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] point: &JsValue,
+    ) -> Result<(), String> {
+        self.0
+            .delete_point(layer_index(index)?, point_index(point)?)
     }
 
     pub fn translate_layer(
