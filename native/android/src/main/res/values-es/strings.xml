@@ -231,8 +231,7 @@
     <string name="frame_position">Vista previa %1$d de %2$d · Dibujo %3$d</string>
     <string name="edit_frame">Editar cuadro</string>
     <string name="copy_frame">Copia independiente</string>
-    <string name="frame_help">Capturar guarda la visibilidad y la opacidad actuales de las capas. Los cuadros con el mismo dibujo comparten los cambios. Crea una copia independiente para dibujar por separado. Al editar se abren las capas originales.</string>
-    <string name="frame_raster_help">Capturar comparte los cambios y guarda la visibilidad y opacidad de las capas. Una copia independiente duplica el dibujo y la pintura. Todos los dibujos comparten un límite de 8 MiB para los píxeles de pintura.</string>
+    <string name="frame_help">Capturar comparte las capas y guarda su visibilidad y opacidad. Editar cuadro abre las capas originales. Copia independiente duplica la tinta y la pintura. Todas las capas de pintura del proyecto comparten 8 MiB.</string>
     <string name="clear_frames_prompt">¿Borrar la animación? Solo quedará el dibujo original del cuadro %1$d. Se eliminarán los otros dibujos y los ajustes de los cuadros.</string>
     <string name="frame_earlier">Adelantar</string>
     <string name="frame_later">Retrasar</string>

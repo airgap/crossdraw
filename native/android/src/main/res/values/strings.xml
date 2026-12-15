@@ -231,8 +231,7 @@
     <string name="frame_position">Preview %1$d of %2$d · Drawing %3$d</string>
     <string name="edit_frame">Edit frame</string>
     <string name="copy_frame">Independent copy</string>
-    <string name="frame_help">Capture saves the current layer visibility and opacity. Frames with the same drawing share edits. Make an independent copy to draw separately. Editing opens the source layers.</string>
-    <string name="frame_raster_help">Capture shares edits and saves layer visibility and opacity. An independent copy duplicates the drawing, including paint. All drawings share an 8 MiB limit for paint pixels.</string>
+    <string name="frame_help">Capture shares layers and saves their visibility and opacity. Edit frame opens the source layers. Independent copy duplicates both ink and paint. All paint layers in the project share 8 MiB.</string>
     <string name="clear_frames_prompt">Clear the animation? Keep only the source drawing of frame %1$d. Other drawings and frame settings will be removed.</string>
     <string name="frame_earlier">Move earlier</string>
     <string name="frame_later">Move later</string>

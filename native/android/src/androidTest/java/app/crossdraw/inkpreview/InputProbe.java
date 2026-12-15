@@ -149,6 +149,9 @@ public final class InputProbe extends Instrumentation {
                 && es.getString(R.string.drag_points_done).equals("Listo"), "Missing Spanish drag labels");
             check(es.getString(R.string.replace_png).equals("Reemplazar con PNG…")
                 && es.getString(R.string.change_image).equals("Cambiar de imagen…"), "Missing Spanish image labels");
+            check(es.getString(R.string.frame_help).contains("8 MiB")
+                && es.getString(R.string.frame_help).contains(es.getString(R.string.edit_frame)),
+                "Missing Spanish frame budget or source guidance");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -801,6 +804,38 @@ public final class InputProbe extends Instrumentation {
             check(control(root, R.id.add_paint).isEnabled()
                 && activity.getString(R.string.frame_label, 2).contentEquals(control(root, R.id.frames).getText()),
                 "Cel copy Redo did not select its drawing");
+            control(root, R.id.add_paint).performClick();
+            check(layers.getCount() == 3 && activity.getString(R.string.paint)
+                .contentEquals(control(root, R.id.drawing_tool).getText()), "No paint on the second frame");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View window = frameWindow();
+            ((SeekBar) window.findViewById(R.id.scrub)).setProgress(0);
+            control(window, R.id.edit_frame).performClick();
+        });
+        onUi(() -> {
+            check(find(root, ListView.class).getCount() == 2, "Expected original ink layers");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View window = frameWindow();
+            SeekBar scrub = window.findViewById(R.id.scrub);
+            check(scrub.getProgress() == 0, "Expected the ink frame to be active");
+            scrub.setProgress(1);
+            java.util.ArrayList<View> hints = new java.util.ArrayList<>();
+            window.findViewsWithText(hints, "8 MiB", View.FIND_VIEWS_WITH_TEXT);
+            check(hints.size() == 1 && hints.get(0).isShown() && control(window, R.id.copy_frame).isEnabled(),
+                "Scrubbing from ink to paint hid the shared budget");
+            control(window, android.R.id.button2).performClick();
+        });
+        onUi(() -> {
+            ListView layers = find(root, ListView.class);
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(layers.getCount() == 3, "Undo of selection lost the paint layer");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(layers.getCount() == 2 && changed() == 0, "Paint layer Undo changed the ink");
+            report.putString("frameHelp", "PASS ink frame active, scrubbed to paint, shared 8 MiB guidance visible");
             send(pen(MotionEvent.ACTION_DOWN, -200, 240, .65f, 0));
             send(pen(MotionEvent.ACTION_MOVE, 200, 240, .95f, 0));
             send(pen(MotionEvent.ACTION_UP, 200, 240, 0, 0));

@@ -30,13 +30,12 @@ final class FrameDialog {
     static AlertDialog show(MainActivity activity, InkEngine engine, Runnable changed) {
         int count = engine.frameCount();
         int current = engine.currentFrame();
-        boolean raster = engine.hasRaster();
         int margin = Math.round(20 * activity.getResources().getDisplayMetrics().density);
         LinearLayout form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(margin, margin / 2, margin, 0);
         TextView help = new TextView(activity);
-        help.setText(raster ? R.string.frame_raster_help : R.string.frame_help);
+        help.setText(R.string.frame_help);
         form.addView(help);
         SeekBar scrub = new SeekBar(activity);
         TextView label = new TextView(activity);
