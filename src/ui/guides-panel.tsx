@@ -43,7 +43,7 @@ export function GuidesPanel() {
   function handleAddGuide(axis: 'horizontal' | 'vertical') {
     const input = axis === 'horizontal' ? hInput : vInput
     const value = parseFloat(input)
-    if (isNaN(value) || !activeArtboardId) return
+    if (!Number.isFinite(value) || !activeArtboardId) return
     addGuide(activeArtboardId, axis, value)
     if (axis === 'horizontal') setHInput('')
     else setVInput('')
@@ -66,7 +66,7 @@ export function GuidesPanel() {
       return
     }
     const value = parseFloat(editValue)
-    if (!isNaN(value)) {
+    if (Number.isFinite(value)) {
       updateGuide(activeArtboardId, editingGuide.axis, editingGuide.index, value)
     }
     setEditingGuide(null)

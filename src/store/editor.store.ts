@@ -2360,6 +2360,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     addGuide(artboardId, axis, position) {
+      if (!Number.isFinite(position)) throw new Error('Guide position must be finite')
       mutateDocument('Add guide', (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (!artboard) return
@@ -2377,9 +2378,13 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     },
 
     updateGuide(artboardId, axis, index, position) {
+      if (!Number.isFinite(position)) throw new Error('Guide position must be finite')
       mutateDocument('Move guide', (draft) => {
         const artboard = findArtboard(draft, artboardId)
         if (!artboard?.guides) return
+        if (!Number.isInteger(index) || index < 0 || index >= artboard.guides[axis].length) {
+          throw new RangeError('Invalid guide index')
+        }
         artboard.guides[axis][index] = position
       })
     },

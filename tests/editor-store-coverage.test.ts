@@ -801,6 +801,27 @@ describe('Editor Store - Guides', () => {
     expect(getState().document.artboards[0]!.guides!.horizontal[0]).toBe(150)
   })
 
+  test('invalid guide edits preserve the saved document and redo history', () => {
+    const id = getFirstArtboardId()
+    getState().addGuide(id, 'vertical', 10)
+    getState().updateGuide(id, 'vertical', 0, 15)
+    getState().undo()
+    getState().setDirty(false)
+    const saved = getState().document
+    for (const value of [NaN, Infinity, -Infinity]) {
+      expect(() => getState().addGuide(id, 'vertical', value)).toThrow('Guide position must be finite')
+      expect(() => getState().updateGuide(id, 'vertical', 0, value)).toThrow('Guide position must be finite')
+    }
+    for (const index of [-1, 0.5, 1, 10]) {
+      expect(() => getState().updateGuide(id, 'vertical', index, 20)).toThrow('Invalid guide index')
+    }
+    expect(getState().document).toBe(saved)
+    expect(getState().isDirty).toBe(false)
+    expect(getState().document.artboards[0]!.guides!.vertical).toEqual([10])
+    getState().redo()
+    expect(getState().document.artboards[0]!.guides!.vertical).toEqual([15])
+  })
+
   test('clearGuides removes all guides', () => {
     const artboardId = getFirstArtboardId()
     getState().addGuide(artboardId, 'horizontal', 50)
