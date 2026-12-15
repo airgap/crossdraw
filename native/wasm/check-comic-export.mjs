@@ -398,17 +398,6 @@ console.log('Artboard SVG: paths, cubic, stroke, panel clip and exact pattern ru
   assert.deepEqual(smooth.data, rgb)
 
   // A hidden layer is skipped by the PDF but stays in an SVG, so it must be exportable there.
-  for (const mode of ['Multiply', 'Screen', 'Lighten', 'Darken']) {
-    const visible = design()
-    visible.artboards[0].layers[0].blendMode = mode.toLowerCase()
-    const bytes = encode(visible)
-    fails(() => export_svg(bytes, 0), 'Blend modes and layer effects are not supported')
-    const objects = parse(pdf(bytes, [0]))
-    const states = alphas(objects, contents(objects, pages(objects)[0]))
-    const state = `<< /Type /ExtGState /CA 1 /ca 1 /BM /${mode} >>`
-    assert.deepEqual(states, [state, state, '<< /Type /ExtGState /CA 0.5 /ca 0.5 >>'])
-  }
-
   const blended = design()
   Object.assign(blended.artboards[0].layers[0], { visible: false, blendMode: 'multiply' })
   const kept = encode(blended)
@@ -559,6 +548,111 @@ console.log('Mask paths, hidden masks, empty clips, scaled tones and hidden laye
   assert.equal(export_svg(source, 0), reference.svg)
 }
 console.log('Per-path nonzero and even-odd fills and clips passed; unknown rules are refused')
+
+{
+  const doc = design()
+  const paint = doc.artboards[2].layers[0]
+  paint.effects = [{
+    id: '1b4e28ba-2fa1-11d2-883f-0016d3cca427', type: 'color-adjust', enabled: true, opacity: 1,
+    params: { kind: 'color-adjust', adjustType: 'invert' },
+  }]
+  doc.artboards[1].layers[0].opacity = 0.55
+  const objects = parse(pdf(encode(doc), [1, 2]))
+  const [tones, adjusted] = pages(objects)
+  const page = contents(objects, tones)
+  assert.deepEqual(alphas(objects, page), ['<< /Type /ExtGState /CA 0.55 /ca 0.55 >>'])
+  const inner = text(objects[operands(page, '/X', 'Do')[0] - 1])
+  assert.deepEqual(alphas(objects, inner), ['<< /Type /ExtGState /CA 1 /ca 1 >>'])
+  const cell = objects[operands(inner, '/P', 'scn')[0] - 1]
+  const original = objects[operands(text(cell), '/X', 'Do')[0] - 1]
+  const inverted = objects[operands(contents(objects, adjusted), '/X', 'Do')[0] - 1]
+  assert.deepEqual(original.data, rgb)
+  assert.deepEqual(inverted.data, rgb.map((v, i) => alpha[Math.floor(i / 3)] === 0 ? 0 : 255 - v))
+  for (const image of [original, inverted]) assert.deepEqual(objects[ref(image.dict, '/SMask') - 1].data, alpha)
+  paint.effects[0].type = 'blur'
+  fails(() => pdf(encode(doc), [1, 2]), 'Unsupported layer effects')
+}
+console.log('Shared original and adjusted image, soft masks and isolated screentone opacity passed')
+
+// Blend modes, as in the proof: an unclipped vector blends each fill and stroke on the page
+// inside a saved state, and a group blends once as its isolated form. SVG refuses them all.
+{
+  const svgRefusal = 'Blend modes and layer effects are not supported'
+  const edge = '3 5 m\n13 5 l\n15 5 17 7 17 10 c\nh\n'
+  const normal = (alpha) => `<< /Type /ExtGState /CA ${alpha} /ca ${alpha} >>`
+  for (const [mode, name] of [['multiply', 'Multiply'], ['screen', 'Screen'], ['darken', 'Darken'], ['lighten', 'Lighten']]) {
+    const state = (alpha) => `<< /Type /ExtGState /CA ${alpha} /ca ${alpha} /BM /${name} >>`
+
+    // The stroke blends over the vector's own fill, then the mode ends before the panel.
+    const direct = design()
+    Object.assign(direct.artboards[0].layers[0], { blendMode: mode, opacity: 0.5 })
+    const directFile = encode(direct)
+    fails(() => export_svg(directFile, 0), svgRefusal)
+    const objects = parse(pdf(directFile, [0]))
+    const page = contents(objects, pages(objects)[0])
+    const [g] = operands(page, '/G', 'gs')
+    const strokes = `/G${g} gs\n/CS0 CS 0 0 0 SC\n2 w 1 J 0 j 10 M\n${edge}S\n`
+    assert.ok(page.includes(`q\n/G${g} gs\n/CS0 cs 0.2 0.4 0.6 sc\n${edge}f\n${strokes}Q\nq\n21 5 m\n`), page)
+    assert.deepEqual(alphas(objects, page), [state(0.5), state(0.5), normal(0.5)])
+
+    // The real files' panel: a masked normal group with one translucent blended child keeps its
+    // clip and opacity, while the child blends inside it with the group's empty backdrop.
+    const child = design()
+    Object.assign(child.artboards[0].layers[1].children[0], { blendMode: mode, opacity: 0.75 })
+    const childFile = encode(child)
+    fails(() => export_svg(childFile, 0), svgRefusal)
+    const panelled = parse(pdf(childFile, [0]))
+    const panelPage = contents(panelled, pages(panelled)[0])
+    assert.ok(panelPage.includes('q\n21 5 m\n31 5 l\n31 13 l\n21 13 l\nh\nW n\n/G'), panelPage)
+    assert.equal(alphas(panelled, panelPage).at(-1), normal(0.5))
+    const drawn = operands(panelPage, '/X', 'Do')
+    assert.equal(drawn.length, 1, panelPage)
+    const inner = text(panelled[drawn[0] - 1])
+    const [h] = operands(inner, '/G', 'gs')
+    assert.equal(inner, `q\n/G${h} gs\n/CS0 cs 1 0 0 sc\n20 4 m\n32 4 l\n32 16 l\n20 16 l\nh\nf\nQ\n`)
+    assert.deepEqual(alphas(panelled, inner), [state(0.75)])
+
+    // A blended panel blends once, with its opacity; its content stays at full strength.
+    const grouped = design()
+    grouped.artboards[0].layers[1].blendMode = mode
+    const groupFile = encode(grouped)
+    fails(() => export_svg(groupFile, 0), svgRefusal)
+    const blended = parse(pdf(groupFile, [0]))
+    const groupPage = contents(blended, pages(blended)[0])
+    assert.equal(alphas(blended, groupPage).at(-1), state(0.5))
+    const [form] = operands(groupPage, '/X', 'Do')
+    for (const s of alphas(blended, text(blended[form - 1]))) assert.equal(s, normal(1))
+    assert.deepEqual(pdf(groupFile, [1, 2]), pdf(source, [1, 2]))
+  }
+
+  // Modes the proof does not composite refuse, as in the proof.
+  for (const mode of ['overlay', 'color-dodge', 'hue', 'Multiply', 'multiply ', '']) {
+    const odd = design()
+    odd.artboards[0].layers[1].children[0].blendMode = mode
+    const file = encode(odd)
+    fails(() => pdf(file, [0]), 'Unsupported blend mode')
+    fails(() => export_svg(file, 0), svgRefusal)
+  }
+  // A clipped layer would blend over its empty run instead of over its base.
+  const clipped = design()
+  clipped.artboards[0].layers.reverse()
+  Object.assign(clipped.artboards[0].layers[1], { clipToBelow: true, blendMode: 'multiply' })
+  const clippedFile = encode(clipped)
+  fails(() => pdf(clippedFile, [0]), 'Blend modes inside clipping runs are not supported in PDFs')
+  fails(() => export_svg(clippedFile, 0), 'Clipping groups are not supported')
+  // Unmasked tones and rasters do not blend straight onto the page.
+  const images = design()
+  images.artboards[1].layers[0].blendMode = 'darken'
+  images.artboards[2].layers[0].blendMode = 'multiply'
+  const imageFile = encode(images)
+  for (const board of [1, 2]) {
+    fails(() => pdf(imageFile, [board]), 'Blend modes on unmasked raster, pattern and text layers are not supported in PDFs')
+  }
+  fails(() => export_svg(imageFile, 1), svgRefusal)
+  assert.deepEqual(pdf(source, [0, 1, 2]), reference.pdf)
+  assert.equal(export_svg(source, 0), reference.svg)
+}
+console.log('Multiply, screen, darken and lighten blend per paint and per group; other blends are refused')
 
 {
   const ink = (d) => d.artboards[0].layers[0]
