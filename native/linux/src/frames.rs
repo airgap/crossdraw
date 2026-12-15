@@ -122,7 +122,7 @@ impl Editor {
                 "Obra compartida por {count} cuadros"
             )
         } else if cel.is_some() {
-            tr!("Independent ink").into()
+            tr!("Independent artwork").into()
         } else {
             tr!("Shared artwork").into()
         };
@@ -199,14 +199,13 @@ pub(super) fn controls(
         .style(toolbar_style)
         .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap);
     }
-    let has_paint = (0..d.layer_count()).any(|i| d.is_raster(i));
     let copy = editor.clone();
     let copy_index = preview
         .as_ref()
         .map(|f| f.frame.peek().index)
         .or_else(|| d.animation().map(|t| t.current()));
-    let duplicate = button(tr!("Copy ink"))
-        .disabled(disabled(copy_index.is_none() || has_paint))
+    let duplicate = button(tr!("Copy frame"))
+        .disabled(disabled(copy_index.is_none()))
         .on_click(move || {
             if let Some(i) = copy_index {
                 copy.edit_frame(i, true);
@@ -214,7 +213,7 @@ pub(super) fn controls(
         })
         .into_element()
         .tooltip(tr!(
-            "Edit a new, independent copy of this frame. Requires vector layers only."
+            "Copy ink and paint independently. All paint layers together must fit in 8 MiB."
         ));
     let pages = editor.clone();
     let save_pages = choose.clone();
@@ -421,8 +420,8 @@ pub(super) fn confirm(editor: Rc<Editor>, index: Option<usize>) -> Element {
     let (warning, action) = match index {
         Some(i) => (
             translated!(
-                "Delete frame {} and any ink used only by it?",
-                "¿Eliminar el cuadro {} y la tinta que solo usa este?",
+                "Delete frame {} and any artwork used only by it?",
+                "¿Eliminar el cuadro {} y el dibujo exclusivo de este?",
                 i + 1
             ),
             tr!("Confirm delete"),

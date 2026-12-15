@@ -52,6 +52,12 @@ pub(super) fn edit_error(message: &str) -> &str {
         return message;
     }
     match message {
+        "Copying this cel would exceed the 8 MiB pixel budget" => {
+            "Copiar este cuadro superaría el límite de 8 MiB de píxeles"
+        }
+        "Copying this cel would exceed the document layer or point limit" => {
+            "Copiar este cuadro superaría el límite de capas o puntos del documento"
+        }
         "Frame duration must be 0 to 600000 ms" => {
             "La duración del cuadro debe ser de 0 a 600000 ms"
         }
@@ -281,7 +287,7 @@ macro_rules! es {
     ("Copy PNG") => {"Copiar PNG"};
     ("Copy and clear the enclosed pixels (Ctrl+X)") => {"Copiar y borrar los píxeles encerrados (Ctrl+X)"};
     ("Copy area") => {"Copiar área"};
-    ("Copy ink") => {"Copiar tinta"};
+    ("Copy frame") => {"Copiar cuadro"};
     ("Copy lasso") => {"Copiar lazo"};
     ("Copy saved and verified") => {"Copia guardada y verificada"};
     ("Copy the enclosed pixels (Ctrl+C)") => {"Copiar los píxeles encerrados (Ctrl+C)"};
@@ -315,7 +321,7 @@ macro_rules! es {
     ("Duplicate layer") => {"Duplicar capa"};
     ("Duration (ms)") => {"Duración (ms)"};
     ("Earlier") => {"Adelantar"};
-    ("Edit a new, independent copy of this frame. Requires vector layers only.") => {"Editar una copia nueva e independiente de este cuadro. Requiere solo capas vectoriales."};
+    ("Copy ink and paint independently. All paint layers together must fit in 8 MiB.") => {"Copiar tinta y pintura de forma independiente. El límite total de pintura es de 8 MiB."};
     ("Edit frame") => {"Editar cuadro"};
     ("Edit lettering in copy…") => {"Editar rotulación en copia…"};
     ("Edit mask in copy…") => {"Editar máscara en copia…"};
@@ -407,7 +413,7 @@ macro_rules! es {
     ("History shortcuts must use uppercase letters and optional SHIFT+") => {"Los atajos del historial deben usar letras mayúsculas y SHIFT+ opcional"};
     ("History shortcuts saved") => {"Atajos del historial guardados"};
     ("Horizontal offset") => {"Desplazamiento horizontal"};
-    ("Independent ink") => {"Tinta independiente"};
+    ("Independent artwork") => {"Obra independiente"};
     ("Ink") => {"Tinta"};
     ("Ink color preview") => {"Vista previa del color de tinta"};
     ("Ink hex color") => {"Color hexadecimal de tinta"};
