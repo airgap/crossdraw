@@ -13,8 +13,9 @@
 //! - A group or masked layer becomes an isolated transparency group, drawn once with its opacity
 //!   and clipped by the intersection of its vector mask paths, each with its own rule.
 //! - Pattern fills are tiling patterns over a lossless image of their raster chunk. Raster layers
-//!   are lossless images placed on whole pixels. Both keep the chunk's straight RGBA exactly,
-//!   with alpha as a soft mask.
+//!   are lossless images placed on whole pixels. The source RGBA is preserved unless a raster layer
+//!   has color adjustments, in which case RGB follows the same steps as the PNG proof. Alpha
+//!   remains a soft mask.
 //! - Lettering is shaped once by the proof's own text layout and written as glyph outlines, one
 //!   form per distinct glyph in a layer. No font is embedded and no text is selectable.
 //! - Clipping runs (`clipToBelow`) are skipped where the proof skips them: with no base below
@@ -285,7 +286,7 @@ impl Sheet<'_> {
         if blend.is_some() && canvas.run {
             return Err(BLENDED_RUN.into());
         }
-        if !empty(&layer["effects"]) {
+        if layer["type"] != "raster" && !empty(&layer["effects"]) {
             return Err("Blend modes and layer effects are not supported".into());
         }
         if !layer["maskDefault"].is_null()
@@ -580,7 +581,7 @@ impl Sheet<'_> {
         if canvas.matte && smooth && partial(chunk, true) {
             return Err(SCALED_BASE.into());
         }
-        let image = book.image(Some(id), chunk, smooth, canvas.matte)?;
+        let image = book.image(Some(id), chunk, smooth, canvas.matte, &[])?;
         if !canvas.matte && partial(chunk, smooth) {
             canvas.translucent = true;
         }
@@ -635,6 +636,7 @@ impl Sheet<'_> {
             }
             (Some(id), chunk)
         };
+        let effects = super::adjustments(&layer["effects"])?;
         let (left, top) = (x as i64, y as i64);
         let visible = |at: i64, len: u32, side: u32| {
             (at + i64::from(len)).clamp(0, side.into()) - at.clamp(0, side.into())
@@ -646,7 +648,10 @@ impl Sheet<'_> {
             return Ok(());
         }
         spend(&mut self.vector_area, (w * h) as usize)?;
-        let image = book.image(id, chunk, false, canvas.matte)?;
+        spend(&mut self.passes, effects.len())?;
+        let area = chunk.width as usize * chunk.height as usize;
+        spend(&mut self.vector_area, area * effects.len())?;
+        let image = book.image(id, chunk, false, canvas.matte, &effects)?;
         if !canvas.matte && partial(chunk, false) {
             canvas.translucent = true;
         }
@@ -1107,9 +1112,12 @@ impl Book {
         chunk: &Chunk,
         smooth: bool,
         matte: bool,
+        effects: &[super::Effect],
     ) -> Result<usize, String> {
-        // Only chunk IDs are unique and safe to share across pages.
-        let key = id.map(|s| (s.to_owned(), smooth, matte));
+        // A shared chunk can be adjusted differently in each layer.
+        let key = id
+            .filter(|_| effects.is_empty())
+            .map(|s| (s.to_owned(), smooth, matte));
         if let Some(&object) = key.as_ref().and_then(|k| self.images.get(k)) {
             return Ok(object);
         }
@@ -1117,7 +1125,16 @@ impl Book {
         let mut color = Vec::with_capacity(pixels * 3);
         let mut alpha = Vec::with_capacity(pixels);
         for p in chunk.data.chunks_exact(4) {
-            color.extend_from_slice(&p[..3]);
+            if effects.is_empty() {
+                color.extend_from_slice(&p[..3]);
+            } else if p[3] == 0 {
+                color.extend_from_slice(&[0; 3]);
+            } else {
+                let mut pixel = tiny_skia::ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
+                super::adjust_pixel(&mut pixel, effects);
+                let rgb = pixel.demultiply();
+                color.extend_from_slice(&[rgb.red(), rgb.green(), rgb.blue()]);
+            }
             alpha.push(p[3]);
         }
         let (w, h) = (chunk.width, chunk.height);

@@ -473,6 +473,46 @@ fn lettering_is_written_as_shared_glyph_outlines() -> Result<(), String> {
 }
 
 #[test]
+fn raster_adjustments_do_not_recolor_other_uses_of_the_chunk() -> Result<(), String> {
+    let tile = gradient();
+    let mut inverted = raster_layer("negative", "tile", 0., 0., 4, 3);
+    inverted["effects"] = json!([{
+        "type":"color-adjust", "id":"1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+        "params":{"kind":"color-adjust","adjustType":"invert"},
+        "enabled":true, "opacity":1
+    }]);
+    let mut doc = two_boards(inverted);
+    let layers = doc["artboards"][0]["layers"].as_array_mut().unwrap();
+    layers.push(raster_layer("original", "tile", 4., 0., 4, 3));
+    let encode = |doc: &Value| crow_file(doc, &[("tile", &tile)]);
+    let objects = parse(&comic_pdf(&encode(&doc), &[0], &[], &[])?);
+    let drawn = operands(&contents(&objects, pages(&objects)[0]), "/X", "Do");
+    assert_eq!(drawn.len(), 2);
+    assert_ne!(drawn[0], drawn[1]);
+    for (i, id) in drawn.iter().enumerate() {
+        let image = &objects[*id - 1];
+        let at = image.dict.find("/SMask ").unwrap() + 7;
+        let alpha = &objects[number_at(&image.dict.as_bytes()[at..]) - 1].data;
+        assert_eq!(alpha.len() * 3, image.data.len());
+        assert_eq!(alpha.len() * 4, tile.data.len());
+        for (j, rgba) in tile.data.chunks_exact(4).enumerate() {
+            assert_eq!(alpha[j], rgba[3]);
+            let rgb = &image.data[3 * j..3 * j + 3];
+            if i == 1 {
+                assert_eq!(rgb, &rgba[..3]);
+            } else if rgba[3] == 0 {
+                assert_eq!(rgb, &[0; 3]);
+            } else {
+                assert_eq!(rgb, &[255 - rgba[0], 255 - rgba[1], 255 - rgba[2]]);
+            }
+        }
+    }
+    doc["artboards"][0]["layers"][0]["effects"][0]["type"] = json!("blur");
+    assert!(comic_pdf(&encode(&doc), &[0], &[], &[]).is_err());
+    Ok(())
+}
+
+#[test]
 fn rasters_and_pattern_fills_embed_their_chunks_losslessly() -> Result<(), String> {
     let tile = gradient();
     let mut faded = raster_layer("paint", "tile", 2., 1., 4, 3);

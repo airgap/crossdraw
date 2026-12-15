@@ -877,18 +877,22 @@ fn adjustments(value: &Value) -> Result<Vec<Effect>, String> {
 fn adjust(tile: &Pixmap, effects: &[Effect]) -> Pixmap {
     let mut out = tile.clone();
     for pixel in out.pixels_mut() {
-        if pixel.alpha() == 0 {
-            continue;
-        }
-        for effect in effects {
-            let c = pixel.demultiply();
-            let [_, r, g, b] = effect
-                .apply(u32::from_be_bytes([0, c.red(), c.green(), c.blue()]))
-                .to_be_bytes();
-            *pixel = ColorU8::from_rgba(r, g, b, c.alpha()).premultiply();
-        }
+        adjust_pixel(pixel, effects);
     }
     out
+}
+
+fn adjust_pixel(pixel: &mut tiny_skia::PremultipliedColorU8, effects: &[Effect]) {
+    if pixel.alpha() == 0 {
+        return;
+    }
+    for effect in effects {
+        let c = pixel.demultiply();
+        let [_, r, g, b] = effect
+            .apply(u32::from_be_bytes([0, c.red(), c.green(), c.blue()]))
+            .to_be_bytes();
+        *pixel = ColorU8::from_rgba(r, g, b, c.alpha()).premultiply();
+    }
 }
 
 fn solid([r, g, b]: [u8; 3], alpha: f32) -> Paint<'static> {
