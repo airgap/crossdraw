@@ -22,6 +22,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <layout
+                android:defaultWidth="1024dp"
+                android:defaultHeight="720dp"
+                android:minWidth="320dp"
+                android:minHeight="320dp" />
+
         </activity>
 
         <provider
