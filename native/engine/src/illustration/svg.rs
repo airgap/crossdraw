@@ -256,7 +256,7 @@ impl Svg<'_> {
         spend(&mut self.passes, paths.len())?;
         let mut ids = Vec::new();
         for path in paths {
-            let (d, evenodd) = self.path(path)?;
+            let (d, evenodd) = self.path(path, true)?;
             let id = self.id("clip");
             let rule = if evenodd {
                 " clip-rule=\"evenodd\""
@@ -313,7 +313,7 @@ impl Svg<'_> {
             }
         };
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
-            let (d, evenodd) = self.path(path)?;
+            let (d, evenodd) = self.path(path, false)?;
             let rule = if evenodd {
                 " fill-rule=\"evenodd\""
             } else {
@@ -427,7 +427,7 @@ impl Svg<'_> {
     }
 
     // Path data keeps every coordinate and handle exactly as saved.
-    fn path(&mut self, path: &Value) -> Result<(String, bool), String> {
+    fn path(&mut self, path: &Value, mask: bool) -> Result<(String, bool), String> {
         keys(path, &["id", "segments", "closed", "fillRule"])?;
         let evenodd = super::even_odd(path)?;
         let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
@@ -473,10 +473,8 @@ impl Svg<'_> {
                 }
             });
         }
-        // Either reading of `closed` gives the same outline only when it agrees with the segments.
-        let closed = segments.last().is_some_and(|s| s["type"] == "close");
-        if path["closed"].as_bool() != Some(closed) {
-            return Err("A path's closed flag must match its last segment".into());
+        if super::implicit_mask_close(path, segments, mask)? {
+            d.push("Z".into());
         }
         Ok((d.join(" "), evenodd))
     }

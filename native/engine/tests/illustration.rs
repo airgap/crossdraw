@@ -126,6 +126,49 @@ fn the_snap_fixture_exports_as_curves_and_pressure_outlines() -> Result<(), Stri
 }
 
 #[test]
+fn implicit_mask_edges_clip_identically_at_every_export() -> Result<(), String> {
+    let mut layer = rectangle(12, 9, "#007f89");
+    let mut mask = rectangle(5, 4, "#ffffff");
+    mask["id"] = json!("mask");
+    mask["paths"][0]["id"] = json!("clip");
+    layer["maskType"] = json!("vector");
+    layer["mask"] = mask;
+    let mut doc = document(layer);
+    doc["metadata"]["colorspace"] = json!("srgb");
+    let explicit = file(&doc);
+    doc["artboards"][0]["layers"][0]["mask"]["paths"][0]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let implicit = file(&doc);
+    assert_eq!(export_svg(&implicit, 0)?, export_svg(&explicit, 0)?);
+    assert_eq!(
+        comic_pdf(&implicit, &[0], &[], &[])?,
+        comic_pdf(&explicit, &[0], &[], &[])?
+    );
+    let mut broken = doc.clone();
+    broken["artboards"][0]["layers"][0]["paths"][0]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let broken = file(&broken);
+    for error in [
+        render(&broken, 0, &[], &[]).unwrap_err(),
+        comic_pdf(&broken, &[0], &[], &[]).unwrap_err(),
+        export_svg(&broken, 0).unwrap_err(),
+    ] {
+        assert!(error.contains("closed flag"), "{error}");
+    }
+    let image = render(&implicit, 0, &[], &[])?;
+    assert_eq!(image, render(&explicit, 0, &[], &[])?);
+    let pixels = Image::decode(&image)?;
+    assert_eq!(pixels.sample(4, 3), Some(&[0, 127, 137, 255][..]));
+    assert_eq!(pixels.sample(5, 3), Some(&[255, 255, 255, 255][..]));
+    assert_eq!(pixels.sample(4, 4), Some(&[255, 255, 255, 255][..]));
+    Ok(())
+}
+
+#[test]
 fn translated_panel_mask_clips_the_group_before_opacity() -> Result<(), String> {
     let mut mask = rectangle(5, 3, "#ffffff");
     mask["id"] = json!("clip");

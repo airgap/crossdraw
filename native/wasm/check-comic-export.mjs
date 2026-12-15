@@ -364,6 +364,12 @@ console.log('Artboard SVG: paths, cubic, stroke, panel clip and exact pattern ru
   assert.equal(clipPage.replace('W* n', 'W n'), contents(plain, pages(plain)[0]))
   for (const inner of forms(clipped)) assert.ok(!inner.includes('f*'), inner)
 
+  const implicit = design()
+  assert.equal(implicit.artboards[0].layers[1].mask.paths[0].segments.pop().type, 'close')
+  const implicitFile = encode(implicit)
+  assert.equal(export_svg(implicitFile, 0), reference.svg)
+  assert.deepEqual(pdf(implicitFile, [0]), pdf(source, [0]))
+
   const hidden = design()
   hidden.artboards[0].layers[1].mask.visible = false
   const unmasked = encode(hidden)
@@ -583,7 +589,12 @@ console.log('Per-path nonzero and even-odd fills and clips passed; unknown rules
     [
       'closed flag',
       (d) => (ink(d).paths[0].closed = false),
-      ['This proof supports', "A path's closed flag must match its last segment"],
+      both("A path's closed flag must match its last segment"),
+    ],
+    [
+      'visible path missing close',
+      (d) => assert.equal(ink(d).paths[0].segments.pop().type, 'close'),
+      both("A path's closed flag must match its last segment"),
     ],
     ['gradient fill', (d) => (ink(d).fill.type = 'gradient'), both('Only solid vector fills are supported')],
     ['dashed stroke', (d) => (ink(d).stroke.dasharray = [2, 2]), both('Only plain centered strokes are supported')],

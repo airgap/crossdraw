@@ -470,7 +470,7 @@ impl Sheet<'_> {
             }
         };
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
-            let Some((path, odd)) = self.outline(path)? else {
+            let Some((path, odd)) = self.outline(path, false)? else {
                 continue;
             };
             let pad = 2. + stroke.as_ref().map_or(0., |(_, _, style)| style.width);
@@ -647,7 +647,7 @@ impl Sheet<'_> {
         spend(&mut self.passes, paths.len().max(1))?;
         let paths = paths
             .iter()
-            .map(|p| self.outline(p))
+            .map(|p| self.outline(p, true))
             .collect::<Result<Vec<_>, _>>()?;
         // Each path narrows the clip, with its own nonzero or even-odd rule.
         let mut clip = Vec::new();
@@ -662,7 +662,7 @@ impl Sheet<'_> {
     }
 
     /// The proof's path reading, kept identical so both outputs trace the same outline.
-    fn outline(&mut self, path: &Value) -> Result<Option<(Path, bool)>, String> {
+    fn outline(&mut self, path: &Value, mask: bool) -> Result<Option<(Path, bool)>, String> {
         keys(path, &["id", "segments", "closed", "fillRule"])?;
         let odd = super::even_odd(path)?;
         let segments = path["segments"].as_array().ok_or(UNSUPPORTED)?;
@@ -702,9 +702,8 @@ impl Sheet<'_> {
                 }
             }
         }
-        let closed = segments.last().is_some_and(|s| s["type"] == "close");
-        if path["closed"].as_bool() != Some(closed) {
-            return Err(UNSUPPORTED.into());
+        if super::implicit_mask_close(path, segments, mask)? {
+            builder.close();
         }
         Ok(builder.finish().map(|p| (p, odd)))
     }

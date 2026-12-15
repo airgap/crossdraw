@@ -425,7 +425,7 @@ impl Proof<'_> {
             paint.blend_mode = blend_mode;
         }
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
-            let Some((path, rule)) = self.path(path)? else {
+            let Some((path, rule)) = self.path(path, false)? else {
                 continue;
             };
             // Repeated full-page fills can exhaust the renderer with very few segments.
@@ -587,7 +587,7 @@ impl Proof<'_> {
         spend(&mut self.passes, paths.len().max(1))?;
         let paths = paths
             .iter()
-            .map(|p| self.path(p))
+            .map(|p| self.path(p, true))
             .collect::<Result<Vec<_>, _>>()?;
         let mut clip = Mask::new(self.width, self.height).ok_or(TOO_LARGE)?;
         // Each path narrows the clip. An empty path clips everything away.
@@ -600,7 +600,7 @@ impl Proof<'_> {
         Ok(clip)
     }
 
-    fn path(&mut self, path: &Value) -> Result<Option<(Path, FillRule)>, String> {
+    fn path(&mut self, path: &Value, mask: bool) -> Result<Option<(Path, FillRule)>, String> {
         keys(path, &["id", "segments", "closed", "fillRule"])?;
         let rule = if even_odd(path)? {
             FillRule::EvenOdd
@@ -644,12 +644,21 @@ impl Proof<'_> {
                 }
             }
         }
-        // Either reading of `closed` gives the same outline only when it agrees with the segments.
-        let closed = segments.last().is_some_and(|s| s["type"] == "close");
-        if path["closed"].as_bool() != Some(closed) {
-            return Err(UNSUPPORTED.into());
+        if implicit_mask_close(path, segments, mask)? {
+            builder.close();
         }
         Ok(builder.finish().map(|path| (path, rule)))
+    }
+}
+
+// A clip path always encloses its final contour. For visible strokes an extra
+// closing edge would change the artwork, so the flag and segments must agree.
+fn implicit_mask_close(path: &Value, segments: &[Value], mask: bool) -> Result<bool, String> {
+    let closed = segments.last().is_some_and(|s| s["type"] == "close");
+    match path["closed"].as_bool() {
+        Some(flag) if flag == closed => Ok(false),
+        Some(true) if mask => Ok(true),
+        _ => Err("A path's closed flag must match its last segment".into()),
     }
 }
 
