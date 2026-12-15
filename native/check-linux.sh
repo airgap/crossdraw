@@ -41,6 +41,7 @@ done
     bun check-boolean.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-fill.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-dynamics.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-mixer-brush.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-lasso.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-photo.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-mixer.mjs "$output/pkg/crossdraw_wasm.js"

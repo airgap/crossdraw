@@ -28,6 +28,8 @@ mod migrate;
 pub use migrate::upgrade_project;
 mod pages;
 pub use pages::Pages;
+mod mixer_brush;
+pub use mixer_brush::MixerBrush;
 mod paint;
 mod psd;
 pub use paint::{FloodOptions, PaintOptions};
@@ -322,6 +324,7 @@ enum RasterTip {
     Paint(Vec<u8>),
     Preset(Vec<u8>, dynamics::Stamps),
     Smudge(paint::Smudge),
+    Mixer(mixer_brush::Reservoir),
 }
 
 enum Gesture {
@@ -595,6 +598,35 @@ impl Drawing {
         Ok(())
     }
 
+    pub fn begin_mixer(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        alpha_lock: bool,
+        settings: MixerBrush,
+    ) -> Result<(), String> {
+        let options = PaintOptions {
+            alpha_lock,
+            ..PaintOptions::default()
+        };
+        self.check_paint(index, options)?;
+        settings.validate()?;
+        if !x.is_finite() || !y.is_finite() {
+            return Err("Invalid mixer brush sample".into());
+        }
+        self.pending = Some(Gesture::Raster {
+            index,
+            original: Box::new(self.strokes[index].clone()),
+            tip: RasterTip::Mixer(mixer_brush::Reservoir::new(self.brush, settings)),
+            last: None,
+            options,
+            brush: self.brush,
+        });
+        self.push(x, y, 1.);
+        Ok(())
+    }
+
     pub fn begin_smudge(
         &mut self,
         index: usize,
@@ -857,6 +889,11 @@ impl Drawing {
                                 grain,
                             );
                         }) {
+                            return;
+                        }
+                    }
+                    RasterTip::Mixer(reservoir) => {
+                        if !reservoir.drag(pixels, self.width, *last, point, options.alpha_lock) {
                             return;
                         }
                     }

@@ -402,6 +402,10 @@ impl Ink {
         self.0.push(x, y, pressure);
     }
 
+    pub fn revision(&self) -> u64 {
+        self.0.revision()
+    }
+
     pub fn end(&mut self) -> bool {
         self.0.end()
     }
@@ -626,6 +630,23 @@ impl Ink {
             [x, y, pressure, tilt_x, tilt_y],
             paint_options(erase, softness, opacity, alpha_lock)?,
             crossdraw_engine::Dynamics::parse(dynamics)?,
+        )
+    }
+
+    pub fn begin_mixer(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        x: f32,
+        y: f32,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+        settings: &str,
+    ) -> Result<(), String> {
+        self.0.begin_mixer(
+            layer_index(index)?,
+            x,
+            y,
+            alpha_lock.as_bool().ok_or("Expected a boolean")?,
+            crossdraw_engine::MixerBrush::parse(settings)?,
         )
     }
 
