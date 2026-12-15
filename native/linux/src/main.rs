@@ -141,6 +141,8 @@ struct Editor {
     requested: Signal<Option<PathBuf>>,
     color: Signal<String>,
     diameter: Signal<f64>,
+    // Live vector ink smoothing, 0–90%. Session only: never saved or recovered.
+    smoothing: Signal<f64>,
     owner: Cell<Option<Input>>,
     point_drag: Signal<Option<point_drag::Drag>>,
     focus_paper: Signal<bool>,
@@ -218,6 +220,7 @@ impl Editor {
             requested: signal(None),
             color: signal(format!("#{rgb:06x}")),
             diameter: signal(f64::from(diameter)),
+            smoothing: signal(0.),
             owner: Cell::new(None),
             point_drag: signal(None),
             focus_paper: signal(false),
@@ -420,7 +423,8 @@ impl Editor {
             } else if erase {
                 d.begin_erase(x, y);
             } else {
-                d.begin(x, y, pressure);
+                let smoothing = self.smoothing.peek().round().clamp(0., 90.) as u8;
+                d.begin_smoothed(x, y, pressure, smoothing);
             }
         } else {
             d.push_pen(x, y, pressure, tilt.x, tilt.y);
@@ -1273,14 +1277,61 @@ fn history_button(editor: &Rc<Editor>, redo: bool) -> Element {
         .into_element()
 }
 
+// Tracked. Mirrors the choice between raster and vector ink when a stroke begins.
+fn vector_ink(editor: &Editor) -> bool {
+    editor.layers.changed.get();
+    let tool = editor.paint.tool.get();
+    let d = editor.drawing.borrow();
+    tool == Tool::Vector || !editor.layers.index(&d).is_some_and(|i| d.is_raster(i))
+}
+
+fn smoothing_control(editor: &Rc<Editor>) -> Element {
+    // Rebuild only when the answer changes so keyboard focus survives each stroke.
+    let vector = {
+        let editor = editor.clone();
+        gravitas_ui::reactive::derived(move || vector_ink(&editor))
+    };
+    let editor = editor.clone();
+    dynamic(move || {
+        if !vector.get() {
+            return vec![];
+        }
+        vec![
+            row((
+                label(tr!("Smooth")).small(),
+                slider(
+                    tr!("Vector ink smoothing"),
+                    editor.smoothing.clone(),
+                    0.0..=90.0,
+                )
+                .step(1.)
+                .reset_to(0.)
+                .value_text(|v| format!("{}%", v.round() as u32))
+                .into_element()
+                .style(|s| {
+                    s.size.width = taffy::Dimension::length(56.);
+                    s.min_size.width = taffy::LengthPercentageAuto::length(28.);
+                })
+                .tooltip(tr!(
+                    "Steady new vector ink strokes while drawing. 0% draws unsmoothed. Not saved."
+                )),
+            ))
+            .style(|s| {
+                s.align_items = taffy::AlignItems::CENTER;
+                s.gap = taffy::Size::length(3.);
+                s.padding.left = taffy::LengthPercentage::length(3.);
+            }),
+        ]
+    })
+}
+
 fn brush_controls(editor: &Rc<Editor>) -> Element {
     let color = editor.color.clone();
     let diameter = editor.diameter.clone();
     row((
-        label(tr!("Ink")),
         SpokenField(text_field(editor.color.clone()).label(tr!("Ink hex color")))
             .into_element()
-            .style(|s| s.size.width = taffy::Dimension::length(104.)),
+            .style(|s| s.size.width = taffy::Dimension::length(88.)),
         swatch(tr!("Ink color preview"), move |cx| {
             let Some(rgb) = parse_color(&color.get()) else {
                 return;
@@ -1296,21 +1347,26 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
             s.size = taffy::Size::length(24.);
             s.flex_shrink = 0.;
         }),
-        label(tr!("Size")),
         slider(tr!("Brush diameter"), editor.diameter.clone(), 1.0..=64.0)
             .step(1.)
             .reset_to(12.)
             .value_text(|v| format!("{} px", v.round() as u32))
             .into_element()
             .style(|s| {
-                s.size.width = taffy::Dimension::length(115.);
-                s.min_size.width = taffy::LengthPercentageAuto::length(54.);
+                s.size.width = taffy::Dimension::length(76.);
+                s.min_size.width = taffy::LengthPercentageAuto::length(46.);
             }),
-        label(Prop::compute(move || {
-            format!("{} px", diameter.get().round() as u32)
-        }))
-        .into_element()
-        .style(|s| s.size.width = taffy::Dimension::length(45.)),
+        // Grouped so the hidden control adds no gap on paint layers.
+        row((
+            label(Prop::compute(move || {
+                format!("{} px", diameter.get().round() as u32)
+            }))
+            .small()
+            .into_element()
+            .style(|s| s.size.width = taffy::Dimension::length(40.)),
+            smoothing_control(editor),
+        ))
+        .style(|s| s.align_items = taffy::AlignItems::CENTER),
         label(tr!("Eraser")),
         toggle(tr!("Erase whole strokes"), editor.eraser.clone())
             .into_element()
@@ -1321,7 +1377,9 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
         history_button(editor, true),
     ))
     .style(toolbar_style)
-    .style(|s| s.gap.width = taffy::LengthPercentage::percent(8. / 1024.))
+    .style(|s| {
+        s.gap.width = taffy::LengthPercentage::percent(4. / 1024.);
+    })
 }
 
 fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 'static) -> Element {
@@ -1409,7 +1467,8 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
             if area.get() {
                 vec![]
             } else {
-                vec![brush_controls(&editor)]
+                // Layer and tool changes update the row in place instead of rebuilding it.
+                vec![gravitas_ui::reactive::untrack(|| brush_controls(&editor))]
             }
         })
     };
@@ -2564,6 +2623,161 @@ mod tests {
         assert_ne!(editor.drawing.borrow().pixels(), before);
         editor.history(false);
         assert_eq!(editor.drawing.borrow().pixels(), before);
+    }
+
+    fn stroke(editor: &Editor, points: &[(f32, f32)]) {
+        let d = editor.drawing.borrow();
+        let (w, h) = (d.width() as f32, d.height() as f32);
+        drop(d);
+        // Paper pixels map one to one onto drawing coordinates.
+        editor.paper.set(Rect { x: 0., y: 0., w, h });
+        for (n, &(x, y)) in points.iter().enumerate() {
+            editor.sample(Input::Pointer, Point { x, y }, 0.8, n == 0);
+        }
+        editor.finish(Input::Pointer, false);
+    }
+
+    fn shown(h: &mut Harness, name: &str) -> bool {
+        h.frame();
+        h.access_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(name))
+    }
+
+    const ZIGZAG: [(f32, f32); 6] = [
+        (30., 40.),
+        (70., 110.),
+        (110., 40.),
+        (150., 110.),
+        (190., 40.),
+        (230., 110.),
+    ];
+
+    #[test]
+    fn vector_smoothing_slider_reaches_new_vector_ink_by_keyboard_and_stays_session_only() {
+        let (dir, editor, mut h) = canvas();
+        assert_eq!(editor.smoothing.peek(), 0.);
+        let r = h.find("Vector ink smoothing");
+        assert!(r.w > 0. && r.x >= 0. && r.x + r.w <= h.size().w, "{r:?}");
+        let field = h.find("Ink hex color");
+        h.click(Point {
+            x: field.x + 16.,
+            y: field.y + 12.,
+        });
+        for name in ["Brush diameter", "Vector ink smoothing"] {
+            h.key(Key::Named(NamedKey::Tab), Modifiers::default());
+            assert_eq!(h.focused_name().as_deref(), Some(name));
+        }
+        let rgb = parse_color(&editor.color.peek()).unwrap();
+        let size = editor.diameter.peek().round() as f32;
+        let mut plain = Drawing::new(320, 240).unwrap();
+        let mut smooth = Drawing::new(320, 240).unwrap();
+        plain.set_brush(rgb, size).unwrap();
+        smooth.set_brush(rgb, size).unwrap();
+        let lower: Vec<_> = ZIGZAG.iter().map(|&(x, y)| (x, y + 110.)).collect();
+        // The default draws exactly as before.
+        stroke(&editor, &ZIGZAG);
+        for d in [&mut plain, &mut smooth] {
+            d.begin(ZIGZAG[0].0, ZIGZAG[0].1, 0.8);
+            for &(x, y) in &ZIGZAG[1..] {
+                d.push_pen(x, y, 0.8, 0., 0.);
+            }
+            assert!(d.end());
+        }
+        assert_eq!(editor.drawing.borrow().pixels(), plain.pixels());
+        h.frame();
+        assert_eq!(h.focused_name().as_deref(), Some("Vector ink smoothing"));
+        h.key(Key::Named(NamedKey::End), Modifiers::default());
+        assert_eq!(editor.smoothing.peek(), 90.);
+        stroke(&editor, &lower);
+        plain.begin(lower[0].0, lower[0].1, 0.8);
+        smooth.begin_smoothed(lower[0].0, lower[0].1, 0.8, 90);
+        for d in [&mut plain, &mut smooth] {
+            for &(x, y) in &lower[1..] {
+                d.push_pen(x, y, 0.8, 0., 0.);
+            }
+            assert!(d.end());
+        }
+        assert_eq!(editor.drawing.borrow().pixels(), smooth.pixels());
+        assert_ne!(smooth.pixels(), plain.pixels());
+        // Undo removes the smoothed stroke like any other.
+        editor.history(false);
+        assert_eq!(editor.drawing.borrow().layer_count(), 1);
+        editor.history(true);
+        assert_eq!(editor.drawing.borrow().pixels(), smooth.pixels());
+        drop(h);
+        drop(editor);
+        let recovered = Editor::launch(dir.path(), None).unwrap();
+        assert_eq!(recovered.drawing.borrow().pixels(), smooth.pixels());
+        assert_eq!(recovered.smoothing.peek(), 0.);
+    }
+
+    #[test]
+    fn vector_smoothing_leaves_paint_and_eraser_contacts_unchanged() {
+        let (_dir, editor, mut h) = canvas();
+        editor.smoothing.set(90.);
+        editor.add_paint();
+        assert!(!shown(&mut h, "Vector ink smoothing"));
+        let mut expected = Drawing::new(320, 240).unwrap();
+        expected.new_raster().unwrap();
+        let rgb = parse_color(&editor.color.peek()).unwrap();
+        expected
+            .set_brush(rgb, editor.diameter.peek().round() as f32)
+            .unwrap();
+        stroke(&editor, &ZIGZAG);
+        let opts = editor.paint.options(false);
+        expected
+            .begin_raster(0, ZIGZAG[0].0, ZIGZAG[0].1, 0.8, opts)
+            .unwrap();
+        for &(x, y) in &ZIGZAG[1..] {
+            expected.push_pen(x, y, 0.8, 0., 0.);
+        }
+        assert!(expected.end());
+        assert_eq!(editor.drawing.borrow().pixels(), expected.pixels());
+        editor.set_paint_tool(Tool::Vector);
+        assert!(shown(&mut h, "Vector ink smoothing"));
+        assert_eq!(editor.smoothing.peek(), 90.);
+        // Whole-stroke erasing ignores smoothing.
+        editor.eraser.set(true);
+        let before = editor.drawing.borrow().pixels().to_vec();
+        stroke(&editor, &[(10., 220.), (300., 220.)]);
+        assert_eq!(editor.drawing.borrow().pixels(), before);
+        assert_eq!(editor.drawing.borrow().layer_count(), 1);
+    }
+
+    #[test]
+    fn vector_smoothing_keeps_the_brush_row_reachable_in_the_smallest_window() {
+        let (_dir, editor) = test_editor(Drawing::new(320, 240).unwrap());
+        let mounted = editor.clone();
+        let mut h = Harness::new(MIN_WINDOW, 2., move || {
+            view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
+                panic!("unexpected close")
+            })
+        });
+        h.frame();
+        for name in [
+            "Ink hex color",
+            "Brush diameter",
+            "Vector ink smoothing",
+            "Erase whole strokes",
+            "Undo",
+            "Redo",
+            "Tools",
+            "Drawing",
+        ] {
+            let r = h.find(name);
+            assert!(
+                r.w > 0.
+                    && r.h > 0.
+                    && r.x >= 0.
+                    && r.y >= 0.
+                    && r.x + r.w <= h.size().w
+                    && r.y + r.h <= h.size().h,
+                "{name} {r:?}"
+            );
+        }
+        assert!(editor.paper.get().w > 40., "{:?}", editor.paper.get());
     }
 
     #[test]

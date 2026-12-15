@@ -663,6 +663,7 @@ macro_rules! es {
     ("Show a paint layer or create one with + Paint") => {"Muestra una capa de pintura o crea una con + Pintura"};
     ("Show or hide layers (L)") => {"Mostrar u ocultar capas (L)"};
     ("Size") => {"Grosor"};
+    ("Smooth") => {"Suavizar"};
     ("Smudge") => {"Difuminar"};
     ("Smudge strength") => {"Intensidad de difuminado"};
     ("Softness") => {"Suavidad"};
@@ -706,6 +707,8 @@ macro_rules! es {
     ("Use two different history shortcuts") => {"Usa dos atajos de historial distintos"};
     ("Use whole pixel coordinates within the canvas") => {"Usa coordenadas en píxeles enteros dentro del lienzo"};
     ("Vector ink") => {"Tinta vectorial"};
+    ("Vector ink smoothing") => {"Suavizado de tinta vectorial"};
+    ("Steady new vector ink strokes while drawing. 0% draws unsmoothed. Not saved.") => {"Estabiliza los nuevos trazos de tinta vectorial al dibujar. 0 % dibuja sin suavizar. No se guarda."};
     ("Verifying cut · Escape cancels") => {"Verificando corte · Escape cancela"};
     ("Vertex X") => {"X del vértice"};
     ("Vertex Y") => {"Y del vértice"};
@@ -876,6 +879,43 @@ mod tests {
             h.find("Dibujo")
         );
         assert!(!e.dirty.get());
+        SPANISH.set(false);
+    }
+
+    #[test]
+    fn spanish_vector_smoothing_fits_beside_the_brush_controls() {
+        use crate::{Drawing, MIN_WINDOW, test_editor, view};
+        use gravitas_ui::testing::Harness;
+        use std::rc::Rc;
+        SPANISH.set(true);
+        let (_dir, e) = test_editor(Drawing::new(320, 240).unwrap());
+        let mounted = e.clone();
+        let mut h = Harness::new(MIN_WINDOW, 2., move || {
+            view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
+                panic!("unexpected close")
+            })
+        });
+        h.frame();
+        for name in [
+            "Suavizado de tinta vectorial",
+            "Diámetro del pincel",
+            "Borrar trazos completos",
+            "Deshacer",
+            "Rehacer",
+            "Dibujo",
+        ] {
+            let r = h.find(name);
+            assert!(
+                r.w > 0.
+                    && r.h > 0.
+                    && r.x >= 0.
+                    && r.y >= 0.
+                    && r.x + r.w <= MIN_WINDOW.w
+                    && r.y + r.h <= MIN_WINDOW.h,
+                "{name} {r:?}"
+            );
+        }
+        assert!(e.paper.get().w > 40., "{:?}", e.paper.get());
         SPANISH.set(false);
     }
 
