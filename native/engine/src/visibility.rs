@@ -126,6 +126,14 @@ impl LayerVisibility {
                 payload(&self.source)?,
                 &steps(entry.board, &entry.indices, "opacity"),
             )?;
+            let bytes = &self.source[16 + span.start..16 + span.end];
+            if rmp_serde::from_slice::<Value>(bytes)
+                .map_err(|_| MALFORMED)?
+                .as_f64()
+                != Some(old)
+            {
+                return Err(MALFORMED.into());
+            }
             entry.opacity_at = Some(16 + span.start..16 + span.end);
         }
         if self.saved_size(index, Some(value), None)? > crate::crow::MAX_BYTES {
@@ -508,7 +516,9 @@ impl<'v> Scan<'v> {
                 .as_f64()
                 .filter(|n| (0.0..=1.0).contains(n));
             // The same parse `Drawing` applies to web layers; web-only modes stay None.
-            let blend = serde_json::from_value::<Blend>(layer["blendMode"].clone()).ok();
+            let blend = layer["blendMode"]
+                .as_str()
+                .and_then(|name| serde_json::from_value::<Blend>(name.into()).ok());
             self.entries.push(Entry {
                 info,
                 board: self.board,
@@ -1223,6 +1233,7 @@ mod tests {
             |d| leaf(d)["blendMode"] = json!(true),
             |d| leaf(d)["blendMode"] = json!(["multiply"]),
             |d| leaf(d)["blendMode"] = json!({"mode":"multiply"}),
+            |d| leaf(d)["blendMode"] = json!({"screen":null}),
         ];
         for mutate in cases {
             let mut d = blended();

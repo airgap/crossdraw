@@ -595,6 +595,14 @@ fn pointer_preview_agrees_with_release_without_changing_the_undo_branch() {
     assert_eq!(edit(&list[1]).start().unwrap(), h.point(Handle::Anchor));
     assert_eq!(h.origin().unwrap(), [120., 70.]);
     assert_eq!(h.grid_origin().unwrap(), [-20., -20.]);
+    assert_eq!(
+        h.snap_lines(true).unwrap(),
+        [vec![240., 480., 720.], vec![160., 380.]]
+    );
+    assert_eq!(
+        h.snap_lines(false).unwrap(),
+        [vec![-20., 492., 1004.], vec![-20., 364., 748.]]
+    );
     assert!(h.set(Handle::Anchor, 650., 372.).unwrap());
     assert!(h.undo());
     let (target, lines) = h.preview_snap(242., 157., &on()).unwrap();

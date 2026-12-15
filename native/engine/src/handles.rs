@@ -225,6 +225,24 @@ impl CubicHandles {
         Ok([f.board[0] - f.origin[0], f.board[1] - f.origin[1]])
     }
 
+    /// Vertical and horizontal guide or artboard targets in layer coordinates.
+    pub fn snap_lines(&self, guides: bool) -> Result<[Vec<f64>; 2], String> {
+        let frame = self.frame.as_ref().map_err(|e| e.to_string())?;
+        let offsets = self.grid_origin()?;
+        let guides = guides
+            .then(|| frame.guides.as_ref().map_err(|e| e.to_string()))
+            .transpose()?;
+        Ok(std::array::from_fn(|axis| {
+            let offset = offsets[axis];
+            if let Some(lines) = guides {
+                lines[axis].iter().map(|line| line + offset).collect()
+            } else {
+                let length = frame.board[axis + 2];
+                vec![offset, offset + length / 2., offset + length]
+            }
+        }))
+    }
+
     pub fn point(&self, handle: Handle) -> [f64; 2] {
         self.points[handle as usize]
     }

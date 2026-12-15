@@ -143,6 +143,25 @@ pub fn list_linked_pngs(bytes: &[u8]) -> Result<Vec<(SmartObjectInfo, String)>, 
         .collect()
 }
 
+fn linked_source<'a>(root: &'a Node<'a>, layer_id: &str) -> Result<Found<'a>, String> {
+    let hit = scan(root, true)?
+        .into_iter()
+        .find(|hit| hit.info.layer_id == layer_id)
+        .ok_or(NOT_FOUND)?;
+    if let Some(reason) = hit.refusal {
+        return Err(reason.into());
+    }
+    Ok(hit)
+}
+
+/// Preview the project's straight RGBA cache without opening the linked file.
+pub fn linked_png_rgba(bytes: &[u8], layer_id: &str) -> Result<Vec<u8>, String> {
+    let root = parse(payload(bytes)?)?;
+    let hit = linked_source(&root, layer_id)?;
+    let text = hit.data.and_then(Node::str).ok_or(MALFORMED)?;
+    STANDARD.decode(text).map_err(|_| MALFORMED.into())
+}
+
 /// Refresh one cache from a user-selected file. The digest covers the PNG file;
 /// the base64 cache covers the decoded straight RGBA. Neither includes a grant.
 pub fn refresh_linked_png(
@@ -153,13 +172,7 @@ pub fn refresh_linked_png(
 ) -> Result<Vec<u8>, String> {
     use sha2::{Digest, Sha256};
     let root = parse(payload(bytes)?)?;
-    let hit = scan(&root, true)?
-        .into_iter()
-        .find(|hit| hit.info.layer_id == layer_id)
-        .ok_or(NOT_FOUND)?;
-    if let Some(reason) = hit.refusal {
-        return Err(reason.into());
-    }
+    let hit = linked_source(&root, layer_id)?;
     if hit.layer.get("linkedPath").and_then(Node::str) != Some(name) {
         return Err("Select the named PNG source".into());
     }
@@ -1159,6 +1172,9 @@ mod tests {
         assert!(refresh(&bytes, "ocean.png", &rgba_png(1, 2, &NEW)).is_err());
         assert!(refresh(&bytes, "ocean.png", &png[..20]).is_err());
         let copy = refresh(&bytes, "ocean.png", &png).unwrap();
+        assert_eq!(linked_png_rgba(&bytes, "so").unwrap(), OLD);
+        assert_eq!(linked_png_rgba(&copy, "so").unwrap(), NEW);
+        assert!(linked_png_rgba(&copy, "missing").is_err());
         assert_eq!(copy, refresh(&copy, "ocean.png", &png).unwrap());
         assert_eq!(file(doc.clone()), bytes);
         so(&mut doc)["linkedHash"] = json!(format!("{:x}", Sha256::digest(&png)));

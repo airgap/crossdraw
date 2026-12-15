@@ -39,8 +39,8 @@ mod recovery;
 mod selection;
 mod smart;
 pub use smart::{
-    linked_assets, list_linked_pngs, list_smart_objects, refresh_linked_png, SmartObjectInfo,
-    SmartPng,
+    linked_assets, linked_png_rgba, list_linked_pngs, list_smart_objects, refresh_linked_png,
+    SmartObjectInfo, SmartPng,
 };
 mod symbol;
 mod timeline;
