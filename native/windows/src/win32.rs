@@ -7,6 +7,7 @@ mod mask;
 mod panel;
 mod pen;
 mod presets;
+mod smart;
 mod spanish;
 mod visibility;
 mod wet;
@@ -16,7 +17,9 @@ use crate::editor::{
     Shape, Tool, BLACK_WHITE_DEFAULTS, SHADOW_HIGHLIGHT, WARM_PHOTO_FILTER,
 };
 use crate::transform::Transform;
-use crossdraw_engine::{Adjustment, Blend, Drawing, SelectionTransform};
+#[cfg(test)]
+use crossdraw_engine::Drawing;
+use crossdraw_engine::{Adjustment, Blend, SelectionTransform};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::OsString,
@@ -152,6 +155,8 @@ const EXPANSIONS: [(usize, u8, &str); 3] = [
 ];
 const HANDLES: usize = 66;
 const VISIBILITY_COPY: usize = 67;
+const SMART_COPY: usize = 71;
+const SMART_PNG: usize = 72;
 const LASSO: usize = 60;
 const LASSO_COPY: usize = 61;
 const LASSO_CUT: usize = 62;
@@ -604,6 +609,12 @@ pub fn run() -> Result<(), String> {
             VISIBILITY_COPY,
             tr("Edit layer visi&bility and opacity in copy…"),
         )?;
+        menu_text(
+            file,
+            MF_STRING,
+            SMART_COPY,
+            tr("Replace embedded PNG so&urces in copy…"),
+        )?;
         for (id, _, label, _, _) in EXPORTS {
             menu_text(file, MF_STRING, id, tr(label))?;
         }
@@ -780,7 +791,7 @@ pub fn run() -> Result<(), String> {
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
     let save = !matches!(
         action,
-        OPEN | PLACE | LETTERING | MASK | HANDLES | VISIBILITY_COPY
+        OPEN | PLACE | LETTERING | MASK | HANDLES | VISIBILITY_COPY | SMART_COPY | SMART_PNG
     );
     // Only the description before each NUL is translated; the patterns after it
     // are what the dialog matches against.
@@ -799,6 +810,16 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
             "Choose a drawing to edit lettering",
+        ),
+        SMART_COPY => (
+            format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
+            "crow",
+            "Choose a drawing with embedded PNG sources",
+        ),
+        SMART_PNG => (
+            format!("{}\0*.png", tr("PNG image (*.png)")),
+            "png",
+            "Choose a matching PNG source",
         ),
         VISIBILITY_COPY => (
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
@@ -1516,7 +1537,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,LETTERING|MASK|HANDLES|VISIBILITY_COPY|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT|BLACK_WHITE)
+    if matches!(id,LETTERING|MASK|HANDLES|VISIBILITY_COPY|SMART_COPY|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT|BLACK_WHITE)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1572,6 +1593,11 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                     return Err(tr("No editable text layers. Choose an uncompressed .crow v3 drawing with unlocked text.").into());
                 }
                 lettering::edit(hwnd, &source, &layers)?;
+            }
+        }
+        SMART_COPY => {
+            if let Some(path) = choose(hwnd, SMART_COPY)? {
+                smart::edit(hwnd, &Editor::read_input(&path)?)?;
             }
         }
         VISIBILITY_COPY => {
@@ -2070,13 +2096,19 @@ struct RgbaBitmap {
     masks: [u32; 3],
 }
 
-unsafe fn blit(dc: HDC, page: &Page, drawing: &Drawing, pixels: &[u8]) -> i32 {
+unsafe fn blit(dc: HDC, bounds: RECT, (width, height): (u32, u32), pixels: &[u8]) -> i32 {
+    let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+    // UI previews can redraw during control updates. Never hand the driver
+    // pixels belonging to the previous selection with the new dimensions.
+    if u64::from(width) * u64::from(height) != (pixels.len() / 4) as u64 {
+        return GDI_ERROR;
+    }
     // Top-down bitfields let GDI read the engine's RGBA slice without converting each frame to BGRA.
     let bitmap = RgbaBitmap {
         header: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: drawing.width() as i32,
-            biHeight: -(drawing.height() as i32),
+            biWidth: width as i32,
+            biHeight: -(height as i32),
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_BITFIELDS,
@@ -2085,17 +2117,17 @@ unsafe fn blit(dc: HDC, page: &Page, drawing: &Drawing, pixels: &[u8]) -> i32 {
         masks: [0xff, 0xff00, 0xff0000],
     };
     // The default monochrome stretch mode ANDs the colors of dropped samples.
-    if (page.width < drawing.width() as i32 || page.height < drawing.height() as i32)
+    if (w < width as i32 || h < height as i32)
         && (SetStretchBltMode(dc, HALFTONE) == 0 || SetBrushOrgEx(dc, 0, 0, null_mut()) == 0)
     {
         return GDI_ERROR;
     }
     StretchDIBits(
         dc,
-        page.x,
-        page.y,
-        page.width,
-        page.height,
+        bounds.left,
+        bounds.top,
+        w,
+        h,
         0,
         0,
         bitmap.header.biWidth,
@@ -2633,14 +2665,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 if RectVisible(dc, &bounds) == 0 {
                     1
                 } else {
+                    let size = (e.drawing.width(), e.drawing.height());
                     if let Some(rendered) = PREVIEW.with_borrow(|preview| {
-                        preview
-                            .as_ref()
-                            .map(|p| blit(dc, &page, &e.drawing, &p.pixels))
+                        preview.as_ref().map(|p| blit(dc, bounds, size, &p.pixels))
                     }) {
                         return rendered;
                     }
-                    let rendered = blit(dc, &page, &e.drawing, e.drawing.pixels());
+                    let rendered = blit(dc, bounds, size, e.drawing.pixels());
                     if let Some(selected) = e.selected_point() {
                         pen::point_overlay(dc, e, &page, selected, HOVER.get());
                     } else if let Some(lasso) = e.lasso_outline() {

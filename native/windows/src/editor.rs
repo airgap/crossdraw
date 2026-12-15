@@ -1014,6 +1014,12 @@ impl Editor {
         Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
     }
 
+    pub fn smart_copy(path: &Path, copy: &crossdraw_engine::SmartPng) -> Result<(), String> {
+        Self::crow_path(path, "embedded PNG")?;
+        let data = copy.export()?;
+        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+    }
+
     pub fn visibility_copy(
         path: &Path,
         copy: &crossdraw_engine::LayerVisibility,
@@ -1166,6 +1172,55 @@ mod tests {
     }
     fn editor() -> Editor {
         Editor::new(Drawing::new(64, 32).unwrap())
+    }
+
+    #[test]
+    fn embedded_png_copy_saves_both_boards_without_changing_the_session() -> Result<(), String> {
+        use crossdraw_engine::{list_smart_objects, SmartPng};
+        let dir = Sandbox::new();
+        let mut session = dir.session();
+        session.edit(|e| e.pointer(1, true, true, &e.page(64, 64), &[sample(8, 400)]))?;
+        let active = session.editor.drawing.pixels().to_vec();
+        let source = include_bytes!("../../fixtures/embedded.crow");
+        let layers = list_smart_objects(source)?;
+        assert_eq!(layers.len(), 2);
+        assert_ne!(layers[0].board_id, layers[1].board_id);
+        assert_eq!(layers[0].name, layers[1].name);
+        let mut copy = SmartPng::open(source, &layers[0].layer_id)?;
+        let first = Drawing::new(2, 2)?.png()?;
+        let second = Drawing::new(2, 2)?.transparent_png()?;
+        assert!(copy.replace_png(&first)?);
+        let white = copy.rgba()?;
+        copy.select(1)?;
+        assert!(copy.replace_png(&second)?);
+        let clear = copy.rgba()?;
+        assert_ne!(white, clear);
+        copy.select(0)?;
+        assert!(copy.undo());
+        assert!(copy.replace_png(&Drawing::new(3, 2)?.png()?).is_err());
+        copy.select(1)?;
+        assert!(copy.undo());
+        assert_eq!(copy.export()?, source);
+        for index in [1, 0] {
+            copy.select(index)?;
+            assert!(copy.redo());
+        }
+        let file = dir.0.join("source.crow");
+        std::fs::write(&file, source).unwrap();
+        assert!(Editor::smart_copy(&file, &copy).is_err());
+        assert_eq!(Editor::read_input(&file)?, source);
+        assert!(Editor::smart_copy(&file.with_extension("png"), &copy).is_err());
+        let saved = dir.0.join("edited.crow");
+        Editor::smart_copy(&saved, &copy)?;
+        let bytes = Editor::read_input(&saved)?;
+        let mut reopened = SmartPng::open(&bytes, &layers[1].layer_id)?;
+        assert_eq!(reopened.rgba()?, clear);
+        reopened.select(0)?;
+        assert_eq!(reopened.rgba()?, white);
+        assert!(!reopened.can_undo() && !reopened.can_redo());
+        assert!(session.editor.dirty);
+        assert_eq!(session.recovery.restore()?.unwrap().pixels(), active);
+        Ok(())
     }
 
     #[test]
