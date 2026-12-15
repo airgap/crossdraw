@@ -1,11 +1,42 @@
 import assert from 'node:assert/strict'
+import { encodeDocument, parseDocument } from '../../src/io/file-format.ts'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const url = pathToFileURL(process.argv[2])
 const { default: init, Ink } = await import(url)
 await init({ module_or_path: readFileSync(new URL('crossdraw_wasm_bg.wasm', url)) })
-const ink = new Ink(readFileSync(new URL('../fixtures/pressure.crow', import.meta.url)))
+const fixture = readFileSync(new URL('../fixtures/pressure.crow', import.meta.url))
+const { document, chunks } = parseDocument(Uint8Array.from(fixture).buffer)
+const importedWidth = Math.fround(0.363)
+const path = document.artboards[0].layers[0]
+path.stroke.widthProfile[1][1] = importedWidth
+const dragged = new Ink(new Uint8Array(encodeDocument(document, (id) => chunks[id])))
+const start = dragged.revision()
+const firstPixels = dragged.pixels()
+const [x, y] = dragged.layer_point(0, 1)
+dragged.move_point_xy(0, 1, x, y)
+assert.equal(dragged.revision(), start)
+dragged.move_point_xy(0, 1, x, 300.75)
+const edited = parseDocument(dragged.save().buffer).document.artboards[0].layers[0]
+assert.equal(edited.stroke.widthProfile[1][1], importedWidth)
+assert.deepEqual(edited.paths[0].segments[1], { type: 'line', x, y: 300.75 })
+const afterMove = dragged.revision()
+assert.ok(afterMove > start)
+assert.ok(dragged.undo())
+const afterUndo = dragged.revision()
+assert.ok(afterUndo > afterMove)
+assert.deepEqual(dragged.pixels(), firstPixels)
+assert.deepEqual(parseDocument(dragged.save().buffer).document.artboards[0].layers[0], path)
+for (const bad of [undefined, null, '0', NaN, Infinity, -1, 2 ** 32]) {
+  assert.throws(() => dragged.move_point_xy(0, 1, bad, 0))
+  assert.throws(() => dragged.move_point_xy(0, bad, 0, 0))
+}
+assert.equal(dragged.revision(), afterUndo)
+assert.ok(dragged.redo())
+assert.deepEqual(parseDocument(dragged.save().buffer).document.artboards[0].layers[0], edited)
+dragged.free()
+const ink = new Ink(fixture)
 const layer = ink.layer_count()
 ink.begin(2, 4, 0.2)
 ink.push(9, 11, 0.75)

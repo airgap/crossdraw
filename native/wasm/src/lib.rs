@@ -841,6 +841,19 @@ impl Ink {
         Some(vec![x, y, pressure])
     }
 
+    pub fn move_point_xy(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] point: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
+    ) -> Result<(), String> {
+        let x = point_coordinate(x, self.0.width())?;
+        let y = point_coordinate(y, self.0.height())?;
+        self.0
+            .move_point_xy(layer_index(index)?, point_index(point)?, x, y)
+    }
+
     pub fn move_point(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
