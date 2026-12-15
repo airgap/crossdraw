@@ -1,47 +1,137 @@
+// The runtime worker must be a freshly provisioned, single-executor disposable
+// Windows 10 1809+ x64 desktop with an unlocked interactive session. Synthetic
+// pen and keyboard events share its input desktop. Never use a personal machine.
 pipeline {
-    agent { label 'windows-x64-interactive' }
+    agent none
     options {
+        skipDefaultCheckout()
         disableConcurrentBuilds()
-        timeout(time: 30, unit: 'MINUTES')
-    }
-    environment {
-        CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
-        CARGO_TARGET_DIR = "${WORKSPACE}\\native\\windows\\target"
     }
     stages {
-        stage('Locked inputs') {
-            steps {
-                dir('native/windows') {
-                    bat 'cargo fmt --check'
-                    bat 'cargo fetch --locked --target %CARGO_BUILD_TARGET%'
-                    bat 'cargo clippy --frozen --all-targets -- -D warnings'
-                    bat 'python -B -m unittest discover -s installer'
+        stage('MSVC x64') {
+            agent { label 'windows-x64-interactive' }
+            options { timeout(time: 30, unit: 'MINUTES') }
+            environment {
+                CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
+                CARGO_TARGET_DIR = "${WORKSPACE}\\native\\windows\\target\\ci-${BUILD_NUMBER}"
+                // The clean image must not need a developer runtime installed.
+                CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+            }
+            stages {
+                stage('Locked inputs') {
+                    steps {
+                        checkout scm
+                        powershell '''
+                            $ErrorActionPreference = 'Stop'
+                            if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+                                throw 'Start the builder on an interactive Windows desktop'
+                            }
+                            Get-Command cl.exe,dumpbin.exe,cargo.exe | Select-Object Name,Version
+                        '''
+                        dir('native/windows') {
+                            bat 'if exist "%CARGO_TARGET_DIR%" exit /b 1'
+                            bat 'rustc -Vv'
+                            bat 'cargo -Vv'
+                            bat 'cargo fmt --check'
+                            bat 'cargo fetch --locked --target %CARGO_BUILD_TARGET%'
+                            bat 'cargo clippy --frozen --all-targets -- -D warnings'
+                            bat 'python -B -m unittest discover -s installer'
+                        }
+                    }
+                }
+                stage('Windows tests') {
+                    steps {
+                        dir('native/windows') {
+                            bat 'cargo test --release --frozen'
+                            bat 'cargo build --release --frozen --bin crossdraw-windows --example desktop_smoke'
+                        }
+                    }
+                }
+                stage('Desktop and recovery') {
+                    steps {
+                        dir('native/windows') {
+                            bat '"%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\examples\\desktop_smoke.exe"'
+                            bat 'certutil -hashfile "%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\crossdraw-windows.exe" SHA256'
+                        }
+                    }
+                }
+                stage('Preview package readback') {
+                    steps {
+                        dir("native/windows/target/ci-msi-${env.BUILD_NUMBER}") {
+                            bat 'cl /nologo /std:c17 /W4 /WX /O2 ..\\..\\installer\\mkdb.c msi.lib'
+                            bat 'cl /nologo /std:c17 /W4 /WX /O2 /LD ..\\..\\installer\\guard.c msi.lib'
+                            bat 'python -B ..\\..\\installer\\package.py --exe "%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\crossdraw-windows.exe" --builder mkdb.exe --version 0.1.1 --previous-version 0.1.0 --output check.msi'
+                            bat 'del /q mkdb.obj mkdb.exe guard.obj guard.lib guard.exp guard.dll check.msi'
+                        }
+                    }
+                }
+                stage('Release identity') {
+                    steps {
+                        dir("${env.CARGO_TARGET_DIR}/${env.CARGO_BUILD_TARGET}/release") {
+                            bat 'dumpbin /nologo /dependents crossdraw-windows.exe > dependencies.txt'
+                            powershell '''
+                                $ErrorActionPreference = 'Stop'
+                                $imports = Get-Content dependencies.txt -Raw
+                                if ($imports -notmatch '(?i)kernel32[.]dll' -or
+                                    $imports -match '(?i)webview|electron|libcef|webkit|vcruntime|msvcp[0-9]') {
+                                    throw 'Unexpected or missing Windows runtime imports'
+                                }
+                                $files = 'crossdraw-windows.exe','examples/desktop_smoke.exe'
+                                $files | ForEach-Object {
+                                    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+                                } | Set-Content hashes.txt -Encoding Ascii
+                            '''
+                            archiveArtifacts artifacts: 'dependencies.txt,hashes.txt', fingerprint: true
+                            script { env.BUILD_HOST = bat(returnStdout: true, script: '@echo %COMPUTERNAME%').trim() }
+                            stash name: 'windows-release', includes: 'crossdraw-windows.exe,examples/desktop_smoke.exe,hashes.txt'
+                        }
+                    }
                 }
             }
         }
-        stage('Windows tests') {
+        stage('Clean Windows runtime') {
+            agent { label 'windows-x64-clean-interactive' }
+            options { timeout(time: 15, unit: 'MINUTES') }
             steps {
-                dir('native/windows') {
-                    bat 'cargo test --release --frozen'
-                    bat 'cargo build --release --frozen --bin crossdraw-windows --example desktop_smoke'
-                }
-            }
-        }
-        stage('Desktop and recovery') {
-            steps {
-                dir('native/windows') {
-                    bat '"%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\examples\\desktop_smoke.exe"'
-                    bat 'certutil -hashfile "%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\crossdraw-windows.exe" SHA256'
-                }
-            }
-        }
-        stage('Preview package readback') {
-            steps {
-                dir("native/windows/target/ci-msi-${env.BUILD_NUMBER}") {
-                    bat 'cl /nologo /std:c17 /W4 /WX /O2 ..\\..\\installer\\mkdb.c msi.lib'
-                    bat 'cl /nologo /std:c17 /W4 /WX /O2 /LD ..\\..\\installer\\guard.c msi.lib'
-                    bat 'python -B ..\\..\\installer\\package.py --exe "%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\crossdraw-windows.exe" --builder mkdb.exe --version 0.1.1 --previous-version 0.1.0 --output check.msi'
-                    bat 'del /q mkdb.obj mkdb.exe guard.obj guard.lib guard.exp guard.dll check.msi'
+                dir("runtime-${env.BUILD_NUMBER}") {
+                    powershell '''
+                        $ErrorActionPreference = 'Stop'
+                        if ((Get-ChildItem -Force) -or !$env:BUILD_HOST -or $env:COMPUTERNAME -eq $env:BUILD_HOST) {
+                            throw 'A separate disposable clean agent and empty directory are required'
+                        }
+                        $os = Get-ItemProperty 'HKLM:/SOFTWARE/Microsoft/Windows NT/CurrentVersion'
+                        if ([int]$os.CurrentBuildNumber -lt 17763 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or
+                            ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+                            throw 'An interactive Windows 10 1809+ x64 desktop is required'
+                        }
+                        if ((Test-Path "$env:LOCALAPPDATA/Crossdraw/InkPreview") -or
+                            (Test-Path "$env:LOCALAPPDATA/Programs/Crossdraw Ink Preview") -or
+                            (Test-Path 'HKCU:/Software/Crossdraw/Ink Preview') -or
+                            (Get-Command cl.exe,cargo.exe -ErrorAction SilentlyContinue)) {
+                            throw 'Clean image required without Crossdraw state or build tools'
+                        }
+                        "Windows build $($os.CurrentBuildNumber).$($os.UBR) AMD64" | Set-Content runtime.txt
+                    '''
+                    unstash 'windows-release'
+                    powershell '''
+                        $ErrorActionPreference = 'Stop'
+                        $expected = @(Get-Content hashes.txt)
+                        $files = 'crossdraw-windows.exe','examples/desktop_smoke.exe'
+                        if ($expected.Count -ne $files.Count) { throw 'Missing SHA-256' }
+                        for ($i=0; $i -lt $files.Count; $i++) {
+                            $hash = (Get-FileHash -LiteralPath $files[$i] -Algorithm SHA256).Hash
+                            if ($hash -ne $expected[$i]) { throw "Digest mismatch for $($files[$i])" }
+                            "$hash $($files[$i])" | Add-Content runtime.txt
+                        }
+                    '''
+                    script {
+                        def result = bat(returnStatus: true, script: 'examples\\desktop_smoke.exe --qualify-windows > smoke.txt 2>&1')
+                        archiveArtifacts artifacts: 'runtime.txt,smoke.txt', fingerprint: true
+                        bat 'type smoke.txt'
+                        if (result != 0) {
+                            error("Clean Windows smoke failed with exit code ${result}")
+                        }
+                    }
                 }
             }
         }

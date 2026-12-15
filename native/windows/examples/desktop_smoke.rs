@@ -13,6 +13,7 @@ fn main() {
 
 #[cfg(windows)]
 mod windows {
+    mod qualification;
     use crossdraw_engine::{Drawing, Recovery};
     use std::{
         env, fs,
@@ -56,6 +57,15 @@ mod windows {
 
     impl Editor {
         fn wait(&mut self, expected: &str, pixel: u32) -> (HWND, i32, i32) {
+            self.wait_for(expected, pixel, |title| title.contains(expected))
+        }
+
+        fn wait_for(
+            &mut self,
+            expected: &str,
+            pixel: u32,
+            matches: impl Fn(&str) -> bool,
+        ) -> (HWND, i32, i32) {
             let deadline = Instant::now() + Duration::from_secs(15);
             while Instant::now() < deadline {
                 assert_eq!(self.0.try_wait().unwrap(), None, "editor exited");
@@ -74,7 +84,7 @@ mod windows {
                         }
                         let mut title = [0; 512];
                         let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
-                        if !String::from_utf16_lossy(&title[..n as usize]).contains(expected) {
+                        if !matches(&String::from_utf16_lossy(&title[..n as usize])) {
                             break;
                         }
                         let mut rect = RECT::default();
@@ -180,6 +190,7 @@ mod windows {
                 0
             );
         }
+        let qualification = qualification::requested();
         let root = env::temp_dir().join(format!("crossdraw-desktop-{}", process::id()));
         fs::create_dir(&root).unwrap();
         let sandbox = Sandbox(root);
@@ -215,6 +226,26 @@ mod windows {
         let (hwnd, x, y) = editor.wait("No ink layers", 0xffffff);
         assert!(recovery.join("session.lock").is_file());
         assert!(Recovery::open(&recovery).is_err());
+        let [_, r, g, b] = blank.brush().0.to_be_bytes();
+        let ink = u32::from_le_bytes([r, g, b, 0]);
+        if let Some(pen) = qualification {
+            unsafe { qualification::stroke(hwnd, x, y, pen) }
+            let copy = sandbox.0.join("筆 copia ó.crow");
+            unsafe { qualification::save(&mut editor, hwnd, ink, &copy, pen) }
+            drop(editor);
+            assert!(Recovery::open(&recovery)
+                .unwrap()
+                .restore()
+                .unwrap()
+                .is_none());
+            let mut cold = start(None);
+            let (hwnd, _, _) = cold.wait("No ink layers", 0xffffff);
+            unsafe { qualification::open(&mut cold, hwnd, ink, &copy) }
+            drop(cold);
+            assert_eq!(fs::read(project).unwrap(), source);
+            println!("PASS cold Ctrl+O Open, copy screen pixel {ink:#08x}, original bytes and clean recovery");
+            return;
+        }
         // Target only the process we spawned. Global input could hit another desktop app.
         let send = |msg, w, x: i32| unsafe {
             let coords = ((y as isize) << 16) | x as isize;
@@ -228,8 +259,6 @@ mod windows {
         send(WM_POINTERUPDATE, 1234, x);
         send(WM_MOUSEMOVE, 1, x);
         send(WM_LBUTTONUP, 0, x + 45);
-        let [_, r, g, b] = blank.brush().0.to_be_bytes();
-        let ink = u32::from_le_bytes([r, g, b, 0]);
         editor.wait("* Crossdraw — Layer 1 of 1", ink);
         // Undo and Redo share command IDs with the native panel buttons.
         let history = |command| unsafe {
