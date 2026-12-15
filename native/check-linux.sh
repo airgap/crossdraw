@@ -14,6 +14,7 @@ for crate in engine color text gpu windows android; do
         cargo test --frozen
     )
 done
+cargo test --manifest-path gpu/Cargo.toml --frozen --example large
 cargo test --manifest-path engine/Cargo.toml --frozen --example import_copies --example import_settings --example reconcile
 cargo clippy --manifest-path engine/Cargo.toml --frozen --all-targets --features illustration -- -D warnings
 cargo test --manifest-path engine/Cargo.toml --frozen --features illustration --test color --test illustration --test typography --test clipping --test comic_pdf --test panel

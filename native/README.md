@@ -68,7 +68,7 @@ cargo run --manifest-path native/engine/Cargo.toml --frozen --release --features
 
 In WASM, `proof_artboard(file, index, regular, bold)` takes three byte arrays and a zero-based index. It returns an opaque, full-size PNG tagged with the project's sRGB or Display P3 profile. Compare nominal pixel values separately from monitor rendering. Use the same fonts for comparisons. Font metrics, shaping, wrapping and antialiasing can differ from a browser export.
 
-The renderer handles translated groups, panel masks made from vector paths, solid vector fills and strokes, pressure outlines, shared symbols, embedded pattern tiles and translated raster layers. Horizontal sans-serif text supports letter spacing and justification. Vertical text keeps East Asian characters upright and rotates other characters clockwise using the browser's column placement. Vertical type requires default features and supports the weight axis. Standalone, full-strength levels, curves, hue and saturation, and color balance adjustments can use luminosity or hue masks. Custom profiles, visible effects, non-normal blends, rotated layers and unsupported content can prevent proofing. An artboard is limited to 8,192 pixels per side and 8,388,608 pixels in total. Complex paths, many isolated groups or large text runs can exhaust the drawing budget. This read-only path leaves the project unchanged.
+The renderer handles translated groups, panel masks made from vector paths, solid vector fills and strokes, pressure outlines, shared symbols, embedded pattern tiles and translated raster layers. Horizontal sans-serif text supports letter spacing and justification. Vertical text keeps East Asian characters upright and rotates other characters clockwise using the browser's column placement. Vertical type requires default features and supports the weight axis. Standalone, full-strength levels, curves, hue and saturation, and color balance adjustments can use luminosity or hue masks. PNG proofs accept Normal, Multiply, Screen, Darken and Lighten. SVG and PDF still require Normal. Custom profiles, visible effects, rotated layers and unsupported content can prevent proofing. An artboard is limited to 8,192 pixels per side and 8,388,608 pixels in total. Complex paths, many isolated groups or large text runs can exhaust the drawing budget. This read-only path leaves the project unchanged.
 
 Use `illustration transparent book.crow 2 Regular.ttf Bold.ttf page-2.png` or `transparent_artboard` to omit the artboard paper. Painted backgrounds remain. A linked PNG renders from its saved cache without reading the source file. Use `illustration links book.crow` to find its number, then `illustration refresh book.crow 1 sky.png refreshed.crow` to refresh that copy from a selected file of the same name and dimensions. The file digest changes with the pixels. This operation requires untagged, 8-bit sRGB PNG data in an sRGB document. Keep the original project and image together for rollback.
 
@@ -82,13 +82,19 @@ The `illustration` command can also list, enable or disable existing vector mask
 
 The Rust and WASM `MaskCopy` editors use the same layer order. In WASM use the zero-based index from `MaskCopy.layers(file)`. Rust takes the board and layer IDs from `list_mask_layers`. In-memory Undo and Redo track each change. Edits require a static board, unambiguous IDs and unlocked ancestors, layer and mask. Only masks on groups and vector layers are listed.
 
-Use `VisibilityCopy.layers(file)` to list supported layers and groups on static boards. Open `new VisibilityCopy(file)` and call `set_visible(index, value)` using the zero-based list index. Undo and redo retain the other visibility flags, including those of children. Saving changes only the corresponding boolean bytes. Locked layers, ambiguous paths and animated boards are excluded.
+Use `VisibilityCopy.layers(file)` to list supported layers and groups on static boards. Open `new VisibilityCopy(file)` and call `set_visible(index, value)` using the zero-based list index. Undo and redo retain the other visibility flags, including those of children. Use `set_opacity(index, value)` and `set_blend_mode(index, mode)` for opacity and the five supported blend modes. All three edits share history. Undoing all edits restores the original bytes. Locked layers, ambiguous paths and animated boards are excluded.
+
+Use **Save panel copy** on the selected layer’s artboard to add a masked group, border, dot tone and empty text layer. Open the copy in the lettering editor to add a caption. Further panels use the next quarter of the page and share the tile. The fifth panel overlaps the first. The command-line equivalent is `illustration panel book.crow 1 new.crow`. Use `bare-panel` to omit lettering for a font-free PNG, PDF or SVG.
+
+Try [curves.crow](fixtures/curves.crow) to move controls and anchors on the canvas. Drag the first handle near the first crossing of the guides. Undo and redo affect one completed drag at a time. **Save split copy** subdivides the selected cubic at its midpoint, including current changes, while leaving the open curve and its history intact.
 
 Use `CubicHandles.layers(file)` in WASM to find editable cubic segments. Open a segment by its list index and adjust either control point or the end anchor. Saving retains the surrounding project bytes. The host mask tools operate separately on existing vector masks in static projects. Try [the mask sample](fixtures/masks.crow) and save a new copy.
 
 ## Offline comparison
 
 Run `cargo run --manifest-path native/engine/Cargo.toml --frozen --example reconcile -- base.crow local.crow remote.crow` with copies of the same drawing. The result is `same`, `keep-local`, `take-remote` or `conflict`. The WASM equivalent is `ink.reconcile(base, remote)`. Both compare saved drawing state, ignoring the modification timestamp. Switching the active frame can count as an edit. Neither operation transfers data or replaces files.
+
+To preserve conflicting versions, run `reconcile --keep-both new-folder base.crow local.crow remote.crow`. Use a fresh destination on a filesystem with hard links. This command checks both copies against their inputs and prints their SHA-256 digests. It refuses unrelated drawings and nonconflicting versions.
 
 ## Text and color tools
 
@@ -178,6 +184,10 @@ python3 native/verify-artifacts.py preview.apk crossdraw-ink-preview-linux-x86_6
 ```
 
 The import list and runtime marker checks cover known dependencies. Dynamically loaded or embedded runtimes can escape those checks. Production signing and redistribution require separate review.
+
+### Check large drawings
+
+Run `cargo run --manifest-path native/gpu/Cargo.toml --frozen --release --example large` to compare GPU readback and reopened drawings with the immediate CPU image. This exercises sparse ink crossing tile boundaries on 4096 × 4096, 8192 × 2048 and 2048 × 8192 canvases. Larger probes report the 16 Mi pixel limit. Set `CROSSDRAW_REQUIRE_HARDWARE=1` to reject software rendering and CPU fallback. Linux reports the process peak resident set across all runs. It excludes dedicated GPU memory.
 
 ### Compare CPU and browser editing
 
