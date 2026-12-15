@@ -1,11 +1,13 @@
 use crossdraw_engine::{
-    list_mask_layers, list_smart_objects, list_text_layers, list_visibility_layers, Adjustment,
-    Blend, Drawing, Dynamics, FloodOptions, LayerVisibility, Lettering, MaskCopy, MixerBrush,
-    PaintOptions, Recovery, SelectionTransform, SmartPng, VisibilityLayerInfo,
+    linked_png_rgba, list_cubic_segments, list_linked_pngs, list_mask_layers, list_smart_objects,
+    list_text_layers, list_visibility_layers, refresh_linked_png, Adjustment, Blend, CubicHandles,
+    Drawing, Dynamics, FloodOptions, Handle, LayerVisibility, Lettering, MaskCopy, MixerBrush,
+    PaintOptions, Recovery, SelectionTransform, SmartPng, SnapOptions, VisibilityLayerInfo,
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
 use jni::sys::{
-    jboolean, jbyteArray, jdouble, jfloat, jfloatArray, jint, jlong, jobjectArray, jsize, jstring,
+    jboolean, jbyteArray, jdouble, jdoubleArray, jfloat, jfloatArray, jint, jlong, jobjectArray,
+    jsize, jstring,
 };
 use jni::JNIEnv;
 use std::error::Error;
@@ -1612,10 +1614,12 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_im
     owner: JObject,
 ) -> jbyteArray {
     with_layer_edit(&env, owner, |edit| {
-        let LayerEdit::Image(doc) = edit else {
-            return Err("Choose an embedded image first".into());
+        let rgba = match edit {
+            LayerEdit::Link(doc) => linked_png_rgba(doc.project()?, &doc.layer)?,
+            LayerEdit::Image(doc) => doc.rgba()?,
+            _ => return Err("Choose an image first".into()),
         };
-        Ok(env.byte_array_from_slice(&doc.rgba()?)?)
+        Ok(env.byte_array_from_slice(&rgba)?)
     })
 }
 
@@ -1626,14 +1630,273 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_re
     png: jbyteArray,
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
-        let LayerEdit::Image(doc) = edit else {
-            return Err("Choose an embedded image first".into());
-        };
-        Ok(doc.replace_png(&env.convert_byte_array(png)?)?.into())
+        let png = env.convert_byte_array(png)?;
+        match edit {
+            LayerEdit::Link(doc) => {
+                if doc.active {
+                    return Err("Undo the current refresh first".into());
+                }
+                let bytes = refresh_linked_png(&doc.source, &doc.layer, &doc.name, &png)?;
+                if bytes == doc.source {
+                    return Ok(false.into());
+                }
+                doc.replacement = Some(bytes);
+                doc.active = true;
+                Ok(true.into())
+            }
+            LayerEdit::Image(doc) => Ok(doc.replace_png(&png)?.into()),
+            _ => Err("Choose an image first".into()),
+        }
     })
 }
 
+const CURVE_POINTS: [Handle; 3] = [Handle::Control1, Handle::Control2, Handle::Anchor];
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_curveLayers(
+    env: JNIEnv,
+    _owner: JClass,
+    source: jbyteArray,
+) -> jobjectArray {
+    let collect = || -> Result<jobjectArray> {
+        let curves = list_cubic_segments(&env.convert_byte_array(source)?)?;
+        let ids: Vec<_> = curves.iter().map(|c| (c.segment + 1).to_string()).collect();
+        layer_fields(
+            &env,
+            curves.iter().zip(&ids).map(|(c, id)| {
+                [
+                    c.board_id.as_str(),
+                    c.path_id.as_str(),
+                    c.board_name.as_str(),
+                    c.name.as_str(),
+                    id.as_str(),
+                ]
+            }),
+        )
+    };
+    report(&env, collect())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openCurve(
+    env: JNIEnv,
+    _owner: JClass,
+    target: JObject,
+    source: jbyteArray,
+    index: jint,
+) {
+    let open = || -> Result<()> {
+        let source = env.convert_byte_array(source)?;
+        let list = list_cubic_segments(&source)?;
+        let c = list
+            .get(usize::try_from(index)?)
+            .ok_or("Unknown cubic segment")?;
+        let doc = CubicHandles::open(&source, &c.board_id, &c.layer_id, &c.path_id, c.segment)?;
+        let start = doc.start()?;
+        Ok(env.set_rust_field(target, "handle", LayerEdit::Curve(Box::new(doc), start))?)
+    };
+    report(&env, open());
+}
+
+fn doubles(env: &JNIEnv, values: &[f64]) -> Result<jdoubleArray> {
+    let array = env.new_double_array(jsize::try_from(values.len())?)?;
+    env.set_double_array_region(array, 0, values)?;
+    Ok(array)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_curvePoints(
+    env: JNIEnv,
+    owner: JObject,
+) -> jdoubleArray {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Curve(doc, start) = edit else {
+            return Err("Choose a cubic segment first".into());
+        };
+        let [a, b, c] = CURVE_POINTS.map(|h| doc.point(h));
+        doubles(
+            &env,
+            &[a[0], a[1], b[0], b[1], c[0], c[1], start[0], start[1]],
+        )
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_curveMove(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jdouble,
+    y: jdouble,
+) {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Curve(doc, _) = edit else {
+            return Err("Choose a cubic segment first".into());
+        };
+        let handle = CURVE_POINTS
+            .get(usize::try_from(index)?)
+            .ok_or("Unknown control point")?;
+        doc.set(*handle, x, y)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_snapLines(
+    env: JNIEnv,
+    owner: JObject,
+    guides: jboolean,
+) -> jdoubleArray {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Curve(doc, _) = edit else {
+            return Err("Choose a cubic segment first".into());
+        };
+        let [vertical, horizontal] = doc.snap_lines(guides != 0)?;
+        let mut lines = Vec::with_capacity(1 + vertical.len() + horizontal.len());
+        lines.push(vertical.len() as f64);
+        lines.extend(vertical);
+        lines.extend(horizontal);
+        doubles(&env, &lines)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_curveSnap(
+    env: JNIEnv,
+    owner: JObject,
+    x: jdouble,
+    y: jdouble,
+    flags: jint,
+    zoom: jdouble,
+    threshold: jdouble,
+    grid_size: jdouble,
+) -> jdoubleArray {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Curve(doc, _) = edit else {
+            return Err("Choose a cubic segment first".into());
+        };
+        let grid = flags & 4 != 0;
+        let options = SnapOptions {
+            enabled: flags != 0,
+            guides: flags & 1 != 0,
+            artboard: flags & 2 != 0,
+            grid,
+            show_grid: grid,
+            pixel: flags & 8 != 0,
+            grid_size,
+            threshold,
+            zoom,
+        };
+        let (pos, lines) = doc.preview_snap(x, y, &options)?;
+        let origin = if grid { doc.grid_origin()? } else { [0.; 2] };
+        doubles(
+            &env,
+            &[
+                pos[0],
+                pos[1],
+                f64::from(lines[0].is_some()),
+                f64::from(lines[1].is_some()),
+                origin[0],
+                origin[1],
+            ],
+        )
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_splitCurve(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Curve(doc, _) = edit else {
+            return Err("Choose a cubic segment first".into());
+        };
+        Ok(env.byte_array_from_slice(&doc.subdivide()?)?)
+    })
+}
+
+struct LinkedImage {
+    source: Vec<u8>,
+    layer: String,
+    name: String,
+    replacement: Option<Vec<u8>>,
+    active: bool,
+}
+
+impl LinkedImage {
+    fn project(&self) -> Result<&[u8]> {
+        if self.active {
+            self.replacement
+                .as_deref()
+                .ok_or_else(|| "Missing linked refresh".into())
+        } else {
+            Ok(&self.source)
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_linkedLayers(
+    env: JNIEnv,
+    _owner: JClass,
+    source: jbyteArray,
+) -> jobjectArray {
+    let collect = || -> Result<jobjectArray> {
+        let layers = list_linked_pngs(&env.convert_byte_array(source)?)?;
+        let sizes: Vec<_> = layers
+            .iter()
+            .map(|(c, _)| (c.width.to_string(), c.height.to_string()))
+            .collect();
+        layer_fields(
+            &env,
+            layers.iter().zip(&sizes).map(|((c, name), (w, h))| {
+                [
+                    w.as_str(),
+                    h.as_str(),
+                    c.board_name.as_str(),
+                    c.name.as_str(),
+                    name.as_str(),
+                ]
+            }),
+        )
+    };
+    report(&env, collect())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openLinked(
+    env: JNIEnv,
+    _owner: JClass,
+    target: JObject,
+    source: jbyteArray,
+    index: jint,
+    expected: JString,
+) {
+    let open = || -> Result<()> {
+        let source = env.convert_byte_array(source)?;
+        let (c, name) = list_linked_pngs(&source)?
+            .into_iter()
+            .nth(usize::try_from(index)?)
+            .ok_or("Unknown linked source")?;
+        if name != String::from(env.get_string(expected)?) {
+            return Err("Linked source name changed".into());
+        }
+        let doc = LinkedImage {
+            source,
+            layer: c.layer_id,
+            name,
+            replacement: None,
+            active: false,
+        };
+        Ok(env.set_rust_field(target, "handle", LayerEdit::Link(doc))?)
+    };
+    report(&env, open());
+}
+
 enum LayerEdit {
+    Link(LinkedImage),
+    Curve(Box<CubicHandles>, [f64; 2]),
     Image(SmartPng),
     Mask(MaskCopy),
     Layer(LayerVisibility, Vec<VisibilityLayerInfo>, usize),
@@ -1730,7 +1993,10 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_en
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
-            LayerEdit::Image(_) => return Err("Image has no visibility control".into()),
+            LayerEdit::Curve(_, _) => return Err("Curve has no visibility control".into()),
+            LayerEdit::Link(_) | LayerEdit::Image(_) => {
+                return Err("Image has no visibility control".into())
+            }
             LayerEdit::Mask(mask) => mask.enabled(),
             LayerEdit::Layer(doc, layers, index) => {
                 let target = &layers[*index];
@@ -1748,7 +2014,9 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_mo
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
+            LayerEdit::Link(doc) => doc.active,
             LayerEdit::Image(doc) => doc.is_modified(),
+            LayerEdit::Curve(doc, _) => doc.is_modified(),
             LayerEdit::Mask(mask) => mask.is_modified(),
             LayerEdit::Layer(doc, _, _) => doc.is_modified(),
         }
@@ -1763,7 +2031,9 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_ca
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
+            LayerEdit::Link(doc) => doc.active,
             LayerEdit::Image(doc) => doc.can_undo(),
+            LayerEdit::Curve(doc, _) => doc.can_undo(),
             LayerEdit::Mask(mask) => mask.can_undo(),
             LayerEdit::Layer(doc, _, _) => doc.can_undo(),
         }
@@ -1778,7 +2048,9 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_ca
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
+            LayerEdit::Link(doc) => !doc.active && doc.replacement.is_some(),
             LayerEdit::Image(doc) => doc.can_redo(),
+            LayerEdit::Curve(doc, _) => doc.can_redo(),
             LayerEdit::Mask(mask) => mask.can_redo(),
             LayerEdit::Layer(doc, _, _) => doc.can_redo(),
         }
@@ -1817,6 +2089,24 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_st
     with_layer_edit(&env, owner, |edit| {
         let redo = forward != 0;
         match edit {
+            LayerEdit::Curve(doc, _) => {
+                let before = CURVE_POINTS.map(|h| doc.point(h));
+                if redo {
+                    doc.redo();
+                } else {
+                    doc.undo();
+                }
+                for (index, handle) in CURVE_POINTS.iter().enumerate() {
+                    if doc.point(*handle) != before[index] {
+                        return Ok(jint::try_from(index)?);
+                    }
+                }
+                Ok(-1)
+            }
+            LayerEdit::Link(doc) => {
+                doc.active = redo && doc.replacement.is_some();
+                Ok(-1)
+            }
             LayerEdit::Image(doc) => {
                 if redo {
                     doc.redo();
@@ -1861,7 +2151,10 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_se
 ) {
     with_layer_edit(&env, owner, |edit| {
         match edit {
-            LayerEdit::Image(_) => return Err("Image has no visibility control".into()),
+            LayerEdit::Curve(_, _) => return Err("Curve has no visibility control".into()),
+            LayerEdit::Link(_) | LayerEdit::Image(_) => {
+                return Err("Image has no visibility control".into())
+            }
             LayerEdit::Mask(mask) => mask.set_enabled(enabled != 0),
             LayerEdit::Layer(doc, layers, index) => {
                 let target = &layers[*index];
@@ -1873,12 +2166,53 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_se
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_blendMode(
+    env: JNIEnv,
+    owner: JObject,
+) -> jint {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(doc, layers, index) = edit else {
+            return Err("Choose a layer first".into());
+        };
+        let target = &layers[*index];
+        let Some(mode) = doc.blend_mode(&target.board_id, &target.path)? else {
+            return Ok(-1);
+        };
+        Ok(BLENDS
+            .iter()
+            .position(|&b| b == mode)
+            .ok_or("Unsupported blend mode")? as jint)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_setBlendMode(
+    env: JNIEnv,
+    owner: JObject,
+    mode: jint,
+) {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(doc, layers, index) = edit else {
+            return Err("Choose a layer first".into());
+        };
+        let target = &layers[*index];
+        let blend = BLENDS
+            .get(usize::try_from(mode)?)
+            .ok_or("Unsupported blend mode")?;
+        doc.set_blend_mode(&target.board_id, &target.path, *blend)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_opacity(
     env: JNIEnv,
     owner: JObject,
 ) -> f64 {
     with_layer_edit(&env, owner, |edit| match edit {
-        LayerEdit::Image(_) | LayerEdit::Mask(_) => Err("Choose a layer first".into()),
+        LayerEdit::Curve(_, _) | LayerEdit::Link(_) | LayerEdit::Image(_) | LayerEdit::Mask(_) => {
+            Err("Choose a layer first".into())
+        }
         LayerEdit::Layer(doc, layers, index) => {
             let target = &layers[*index];
             Ok(doc.opacity(&target.board_id, &target.path)?.unwrap_or(-1.))
@@ -1903,13 +2237,29 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_se
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_panelCopy(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(doc, layers, index) = edit else {
+            return Err("Choose a layer first".into());
+        };
+        let bytes = doc.panel_copy(&layers[*index].board_id)?;
+        Ok(env.byte_array_from_slice(&bytes)?)
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_save(
     env: JNIEnv,
     owner: JObject,
 ) -> jbyteArray {
     with_layer_edit(&env, owner, |edit| {
         let bytes = match edit {
+            LayerEdit::Link(doc) => doc.project()?.to_vec(),
             LayerEdit::Image(doc) => doc.export()?,
+            LayerEdit::Curve(doc, _) => doc.save()?,
             LayerEdit::Mask(mask) => mask.save()?,
             LayerEdit::Layer(doc, _, _) => doc.save()?,
         };

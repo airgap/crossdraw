@@ -152,6 +152,12 @@ public final class InputProbe extends Instrumentation {
             check(es.getString(R.string.frame_help).contains("8 MiB")
                 && es.getString(R.string.frame_help).contains(es.getString(R.string.edit_frame)),
                 "Missing Spanish frame budget or source guidance");
+            check(es.getString(R.string.curve_anchor).equals("Ancla final")
+                && es.getString(R.string.curve_guides).equals("Guías"), "Missing Spanish curve tools");
+            check(es.getString(R.string.link_pick, "harbor.png").equals("Elegir harbor.png…")
+                && es.getString(R.string.blend_screen).equals("Trama"), "Missing Spanish link or blend controls");
+            check(es.getString(R.string.save_panel).equals("Guardar copia con viñeta…")
+                && es.getString(R.string.panel_note).contains("Editar texto"), "Missing Spanish panel action");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -171,7 +177,9 @@ public final class InputProbe extends Instrumentation {
             report.putString("frames", "PASS nine adjustments, mid-gray shadow/highlight, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
             report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
-                LayerProbe.fixture(ProjectFiles.read(input));
+                byte[] layers = ProjectFiles.read(input);
+                LayerProbe.fixture(layers);
+                Files.write(new File(scratch, "multiply.crow").toPath(), LayerEditProbe.blends(layers));
             }
             report.putString("layerDraft", "PASS crossing order, fixture, RGB, hidden ink, draft restore and history");
             File privateCopy = new File(scratch, "preview.crow");
@@ -229,7 +237,10 @@ public final class InputProbe extends Instrumentation {
                 editLettering();
                 editMask();
                 editLayers();
+                editPanel();
                 editImages();
+                editCurves();
+                editLink();
             }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
@@ -3073,6 +3084,15 @@ public final class InputProbe extends Instrumentation {
             check(opacity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
                 && opacity.getProgress() == 37, "Keyboard layer opacity failed");
             opacity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT));
+            Button blend = original.findViewById(R.id.copy_blend);
+            check(blend.isShown() && blend.requestFocus(), "Blend inaccessible");
+            check(blend.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                && blend.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)), "Blend Enter");
+        });
+        onUi(() -> choose(activity.getString(R.string.blend_screen)));
+        onUi(() -> {
+            Button blend = original.findViewById(R.id.copy_blend);
+            check(blend.getText().toString().contains(original.getString(R.string.blend_screen)), "Screen missing");
             original.findViewById(R.id.change_layer).performClick();
         });
         chooseLayer(page);
@@ -3090,17 +3110,51 @@ public final class InputProbe extends Instrumentation {
             SeekBar opacity = current.findViewById(R.id.copy_opacity);
             View save = current.findViewById(R.id.save);
             check(page.contentEquals(title.getText()) && !box.isChecked() && save.isEnabled(), "Rotation lost edits");
-            for (String row : new String[]{page, child, group, group}) {
+            boolean undoBlend = true;
+            for (String row : new String[]{page, child, child, group, group}) {
                 ctrl(current, KeyEvent.KEYCODE_Z, 0);
                 check(row.contentEquals(title.getText()), "Wrong Undo row");
-                if (row.equals(child)) check(opacity.getProgress() == 38, "Child Undo lost opacity");
+                if (row.equals(child)) {
+                    Button blend = current.findViewById(R.id.copy_blend);
+                    check(blend.getText().toString().contains(current.getString(R.string.blend_normal)),
+                        "Blend did not undo on child");
+                    check(opacity.getProgress() == (undoBlend ? 37 : 38), "Child Undo lost opacity");
+                    undoBlend = false;
+                }
             }
             check(!save.isEnabled() && !current.findViewById(R.id.undo).isEnabled(), "Undo left edits");
-            for (String row : new String[]{group, group, child, page}) {
+            for (String row : new String[]{group, group, child, child, page}) {
                 ctrl(current, KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON);
                 check(row.contentEquals(title.getText()), "Wrong Redo row");
             }
             check(save.isEnabled() && !current.findViewById(R.id.redo).isEnabled(), "Redo lost edits");
+            check(current.findViewById(R.id.copy_blend).requestFocusFromTouch(), "Blend focus lost");
+        });
+        File normal = letters.target;
+        letters.target = new File(scratch, "panel.crow");
+        Files.createFile(letters.target.toPath());
+        sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+        waitForIdleSync();
+        onUi(() -> check(current.findViewById(R.id.save_panel).hasFocus(), "Tab skipped Panel"));
+        sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+        for (int i = 0; i < 120 && letters.target.length() == 0; i++) SystemClock.sleep(50);
+        waitForIdleSync();
+        byte[] panel = Files.readAllBytes(letters.target.toPath());
+        check(InkEngine.textLayers(panel).length == 5 && !current.isFinishing(), "Missing panel lettering");
+        try (InkEngine.LayerEdit checkLayer = new InkEngine.LayerEdit(panel, 0)) {
+            check(!checkLayer.enabled() && checkLayer.opacity() == .67, "Panel lost group");
+            checkLayer.select(1);
+            check(checkLayer.blendMode() == 2 && checkLayer.opacity() == .37, "Panel lost child");
+            checkLayer.select(2);
+            check(!checkLayer.enabled(), "Panel lost page");
+        }
+        letters.target = normal;
+        onUi(() -> {
+            CheckBox box = current.findViewById(R.id.mask_enabled);
+            ctrl(current, KeyEvent.KEYCODE_Z, 0);
+            check(box.isChecked(), "Panel changed history");
+            ctrl(current, KeyEvent.KEYCODE_Y, 0);
+            check(!box.isChecked(), "Panel consumed Redo");
             ctrl(current, KeyEvent.KEYCODE_S, 0);
         });
         for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
@@ -3110,7 +3164,37 @@ public final class InputProbe extends Instrumentation {
         for (java.util.Map.Entry<File,byte[]> entry : prior.entrySet()) {
             check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Private files changed");
         }
+        report.putString("blendCopy", "PASS all modes, unsupported mode preserved, nested Screen, keyboard, mixed Undo/Redo, exact reopen");
         report.putString("layerCopy", "PASS group, child, second board, fractional opacity, cancellation, keyboard, rotation, mixed Undo/Redo and exact copy");
+    }
+
+    private void editPanel() throws Throwable {
+        letters.original = new File(scratch, "panel.crow");
+        letters.target = new File(scratch, "captioned.crow");
+        Files.createFile(letters.target.toPath());
+        byte[] source = Files.readAllBytes(letters.original.toPath());
+        String[] text = InkEngine.textLayers(source);
+        check(text[2].equals("Page") && text[3].equals("Lettering") && text[4].isEmpty(), "Wrong panel destination");
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_lettering)));
+        chooseLayer(activity.getString(R.string.lettering_layer, 1, "Page", "Lettering"), 1);
+        Activity current = letters.current;
+        onUi(() -> {
+            EditText field = current.findViewById(R.id.lettering);
+            field.setText("¡Hola, mar!");
+            ctrl(current, KeyEvent.KEYCODE_Z, 0);
+            check(field.length() == 0, "Caption Undo");
+            ctrl(current, KeyEvent.KEYCODE_Y, 0);
+            check("¡Hola, mar!".contentEquals(field.getText()), "Caption Redo");
+            ctrl(current, KeyEvent.KEYCODE_S, 0);
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Panel caption did not close");
+        byte[] saved = Files.readAllBytes(letters.target.toPath());
+        check(InkEngine.textLayers(saved)[4].equals("¡Hola, mar!"), "Caption not saved");
+        check(Arrays.equals(source, InkEngine.editLettering(saved, text[0], text[1], ""))
+            && Arrays.equals(source, Files.readAllBytes(letters.original.toPath())), "Caption changed panel or original");
+        report.putString("panel", "PASS Tab and Enter, Page panel copy with group, nested blend and opacity, original history, reopened Lettering, caption Undo, Redo and Save Copy");
     }
 
     private Bitmap sourcePreview() {
@@ -3128,6 +3212,264 @@ public final class InputProbe extends Instrumentation {
             onUi(() -> ready[0] = sourcePreview().sameAs(expected));
         }
         check(ready[0], "Replacement was not displayed");
+    }
+
+    private static Bitmap plotImage(CurveView plot) {
+        Bitmap pixels = Bitmap.createBitmap(plot.getWidth(), plot.getHeight(), Bitmap.Config.ARGB_8888);
+        plot.draw(new Canvas(pixels));
+        return pixels;
+    }
+
+    private void curvePen(CurveView plot, int action, int x, int y) {
+        MotionEvent event = pen(action, 0, 0, .5f, 0);
+        event.setLocation(plot.screenX(x), plot.screenY(y));
+        try {
+            if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_EXIT)
+                plot.dispatchGenericMotionEvent(event);
+            else check(plot.dispatchTouchEvent(event), "Curve drag ignored");
+        } finally { event.recycle(); }
+    }
+
+    private void editCurves() throws Throwable {
+        byte[] source;
+        try (InputStream input = getContext().getAssets().open("curves.crow")) {
+            source = ProjectFiles.read(input);
+        }
+        double[] expected = {240,160,540,100,660,380,80,380};
+        String[] layers = InkEngine.curveLayers(source);
+        check(layers.length == 10 && layers[3].equals("Swell"), "Curve chooser labels");
+        try (InkEngine.LayerEdit segment = new InkEngine.LayerEdit(0, source)) {
+            check(Arrays.equals(segment.curvePoints(), new double[]{200,100,540,100,660,380,80,380}),
+                "Wrong curve or control order");
+            check(Arrays.equals(segment.curveSnap(233,232,4,1,8,16), new double[]{236,236,1,1,-20,-20}),
+                "Grid ignored layer translation");
+            check(Arrays.equals(segment.curveSnap(-19,-16,2,1,8,16), new double[]{-20,-20,1,1,0,0}),
+                "Board snap missed edges");
+            check(Arrays.equals(segment.curveSnap(2.25,1.5,8,1,8,16), new double[]{2,2,1,1,0,0}),
+                "Pixel rounding drift");
+            segment.curveMove(0, 200, 100);
+            try {
+                segment.curveMove(2, Double.NaN, 10);
+                throw new AssertionError("Nonfinite anchor accepted");
+            } catch (IOException refused) {
+                check(!segment.canUndo() && segment.step(false) == -1 && !segment.modified() && Arrays.equals(segment.save(), source),
+                    "Preview, no-op or invalid control changed source");
+            }
+        }
+        letters.original = new File(scratch, "curves.crow");
+        letters.target = new File(scratch, "split.crow");
+        Files.write(letters.original.toPath(), source);
+        Files.createFile(letters.target.toPath());
+        File project = new File(scratch, "preview.crow");
+        byte[] prior = Files.readAllBytes(project.toPath());
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_curve_copy)));
+        chooseLayer(activity.getString(R.string.curve_choice, 1, layers[2], layers[3], layers[4]), 2);
+        Activity original = letters.current;
+        onUi(() -> {
+            CurveView plot = original.findViewById(R.id.curve_plot);
+            check(plot.isShown() && plot.getWidth() > 100 && plot.getHeight() > 100, "Missing segment preview");
+            Bitmap plain = plotImage(plot);
+            original.findViewById(R.id.curve_guides).performClick();
+            check(!plotImage(plot).sameAs(plain), "Guides not visible");
+            check(plot.snapFlags() == 1, "Guide toggle");
+            check(plot.requestFocusFromTouch(), "Curve focus");
+            check(plot.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+                && original.findViewById(R.id.curve_select).hasFocus(), "Center cannot leave plot");
+            check(plot.requestFocus() && original.findViewById(R.id.curve_position).getAccessibilityLiveRegion()
+                == View.ACCESSIBILITY_LIVE_REGION_POLITE, "Coordinate changes are silent");
+            AccessibilityNodeInfo info = plot.createAccessibilityNodeInfo();
+            check(info.getActionList().stream().anyMatch(a -> a.getId() == R.string.curve_left)
+                && plot.performAccessibilityAction(R.string.curve_left, null), "Curve accessibility");
+            ctrl(original, KeyEvent.KEYCODE_Z, 0);
+            Bitmap initial = plotImage(plot);
+            curvePen(plot, MotionEvent.ACTION_HOVER_ENTER, 540, 100);
+            check(!plotImage(plot).sameAs(initial), "Hover failed to highlight control");
+            curvePen(plot, MotionEvent.ACTION_HOVER_EXIT, 540, 100);
+            check(plotImage(plot).sameAs(initial), "Hover ring persisted");
+            curvePen(plot, MotionEvent.ACTION_DOWN, 200, 100);
+            curvePen(plot, MotionEvent.ACTION_MOVE, 239, 159);
+            check(!plotImage(plot).sameAs(initial) && !original.findViewById(R.id.save).isEnabled()
+                && !original.findViewById(R.id.curve_split).isEnabled(), "Preview published prematurely");
+            ctrl(original, KeyEvent.KEYCODE_S, 0);
+            curvePen(plot, MotionEvent.ACTION_CANCEL, 239, 159);
+            check(letters.target.length() == 0 && !original.findViewById(R.id.undo).isEnabled()
+                && plotImage(plot).sameAs(initial), "Cancelled curve committed");
+            curvePen(plot, MotionEvent.ACTION_DOWN, 200, 100);
+            curvePen(plot, MotionEvent.ACTION_MOVE, 226, 145);
+            curvePen(plot, MotionEvent.ACTION_UP, 239, 159);
+            check(original.findViewById(R.id.save).isEnabled(), "Curve commit missed");
+            ctrl(original, KeyEvent.KEYCODE_Z, 0);
+            check(!original.findViewById(R.id.undo).isEnabled() && plotImage(plot).sameAs(initial),
+                "Drag did not undo atomically");
+            original.recreate();
+        });
+        for (int i = 0; i < 120 && letters.current == original; i++) SystemClock.sleep(50);
+        check(letters.current != original, "Curve editor was not recreated");
+        waitForIdleSync();
+        Activity current = letters.current;
+        onUi(() -> {
+            CurveView plot = current.findViewById(R.id.curve_plot);
+            check(plot.snapFlags() == 1 && current.findViewById(R.id.redo).isEnabled(), "Lost snap or Redo");
+            ctrl(current, KeyEvent.KEYCODE_Y, 0);
+            plot.requestFocus();
+            for (int code : new int[]{KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_3,
+                    KeyEvent.KEYCODE_DPAD_UP}) {
+                check(plot.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code)), "Curve key ignored");
+                plot.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+            }
+            String anchor = current.getString(R.string.curve_point, current.getString(R.string.curve_anchor), 660., 379.);
+            check(anchor.contentEquals(plot.getContentDescription()), "Keyboard anchor lost exact pixel");
+            ctrl(current, KeyEvent.KEYCODE_Z, 0);
+            ctrl(current, KeyEvent.KEYCODE_Z, 0);
+            check(plot.selected() == 1 && current.findViewById(R.id.save).isEnabled(), "Wrong history handle");
+            current.findViewById(R.id.curve_split).performClick();
+        });
+        for (int i = 0; i < 120 && letters.target.length() == 0; i++) SystemClock.sleep(50);
+        waitForIdleSync();
+        byte[] split = Files.readAllBytes(letters.target.toPath());
+        check(InkEngine.curveLayers(split).length == 15 && !current.isFinishing(), "Split copy lost history or segment");
+        try (InkEngine.LayerEdit first = new InkEngine.LayerEdit(0, split)) {
+            check(first.curvePoints()[0] == 160 && first.curvePoints()[1] == 270, "Split discarded pending edit");
+        }
+        letters.target = new File(scratch, "edited-curves.crow");
+        Files.createFile(letters.target.toPath());
+        onUi(() -> {
+            check(current.findViewById(R.id.redo).isEnabled(), "Split consumed Redo");
+            ctrl(current, KeyEvent.KEYCODE_S, 0);
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Curve editor did not return to drawing");
+        byte[] copy = Files.readAllBytes(letters.target.toPath());
+        check(Arrays.equals(layers, InkEngine.curveLayers(copy)), "Curve inventory changed");
+        try (InkEngine.LayerEdit reopened = new InkEngine.LayerEdit(0, copy)) {
+            check(Arrays.equals(reopened.curvePoints(), expected) && !reopened.modified() && !reopened.canUndo(),
+                "Guide snap lost precision on reopen");
+            reopened.curveMove(0, 200, 100);
+            check(Arrays.equals(reopened.save(), source), "Unrelated project bytes changed");
+        }
+        check(Arrays.equals(source, Files.readAllBytes(letters.original.toPath()))
+            && Arrays.equals(prior, Files.readAllBytes(project.toPath())), "Source or drawing changed");
+        report.putString("curves", "PASS cubic stylus preview, hover, cancellation, guides, grid, board, pixel, keyboard, Undo/Redo, rotation, split, Save Copy, exact reopen");
+    }
+
+    private void rejectedLink(File input, Bitmap prior, String expected) throws Throwable {
+        letters.replacement = input;
+        onUi(() -> letters.current.findViewById(R.id.replace_png).performClick());
+        boolean[] refused = {false};
+        for (int i = 0; i < 120 && !refused[0]; i++) {
+            SystemClock.sleep(50);
+            onUi(() -> {
+                for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    TextView message = window.findViewById(android.R.id.message);
+                    Button close = window.findViewById(android.R.id.button1);
+                    if (message == null || close == null || !close.isShown()) continue;
+                    check(message.getText().toString().contains(expected), "Wrong link refusal " + message.getText());
+                    close.performClick();
+                    refused[0] = true;
+                }
+            });
+        }
+        check(refused[0], "Link refresh should have been refused");
+        onUi(() -> check(sourcePreview().sameAs(prior) && !letters.current.findViewById(R.id.save).isEnabled()
+            && !letters.current.findViewById(R.id.undo).isEnabled(), "Bad link changed the drawing"));
+    }
+
+    private void editLink() throws Throwable {
+        byte[] source, png;
+        try (InputStream input = getContext().getAssets().open("linked.crow");
+             InputStream linked = getContext().getAssets().open("harbor.png")) {
+            source = ProjectFiles.read(input);
+            png = ProjectFiles.read(linked);
+        }
+        String[] layers = InkEngine.linkedLayers(source);
+        check(layers.length == 5 && layers[4].equals("harbor.png")
+            && layers[0].equals("128") && layers[1].equals("64"), "Wrong link inventory");
+        letters.original = new File(scratch, "linked.crow");
+        letters.target = new File(scratch, "linked-copy.crow");
+        Files.write(letters.original.toPath(), source);
+        Files.createFile(letters.target.toPath());
+        File project = new File(scratch, "preview.crow");
+        byte[] before = Files.readAllBytes(project.toPath());
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_link_copy)));
+        chooseLayer(activity.getString(R.string.link_choice, 1, layers[2], layers[3], layers[4], layers[0], layers[1]), 1);
+        Activity original = letters.current;
+        Bitmap[] cached = new Bitmap[1];
+        onUi(() -> {
+            cached[0] = sourcePreview();
+            check(cached[0].getWidth() == 128 && cached[0].getHeight() == 64
+                && !original.findViewById(R.id.save).isEnabled(), "Cached linked pixels missing");
+        });
+        File replacement = new File(scratch, "harbor.png");
+        Files.write(replacement.toPath(), png);
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        letters.beforeQuery = () -> {
+            entered.countDown();
+            try {
+                check(release.await(10, java.util.concurrent.TimeUnit.SECONDS), "Read cancellation timed out");
+            } catch (InterruptedException failure) {
+                throw new AssertionError(failure);
+            }
+        };
+        letters.replacement = replacement;
+        try {
+            onUi(() -> original.findViewById(R.id.replace_png).performClick());
+            check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "Refresh did not request the name");
+            onUi(() -> {
+                View progress = dialogWith(android.R.id.button2);
+                check(progress.findViewById(android.R.id.button2).performClick(), "Cannot cancel slow image read");
+            });
+        } finally {
+            letters.beforeQuery = null;
+            release.countDown();
+        }
+        waitForIdleSync();
+        onUi(() -> check(sourcePreview().sameAs(cached[0]) && !original.findViewById(R.id.undo).isEnabled()
+            && !original.isFinishing(), "Cancelled read changed linked pixels or closed editor"));
+        File wrong = new File(scratch, "wrong-name.png");
+        Files.write(wrong.toPath(), png);
+        rejectedLink(wrong, cached[0], activity.getString(R.string.wrong_link_name));
+        Bitmap small = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+        try (java.io.OutputStream stream = Files.newOutputStream(replacement.toPath())) {
+            check(small.compress(Bitmap.CompressFormat.PNG, 100, stream), "Invalid probe PNG");
+        }
+        rejectedLink(replacement, cached[0], "128×64");
+        Files.write(replacement.toPath(), png);
+        Bitmap refreshed = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+        check(!cached[0].sameAs(refreshed), "Fixture was already current");
+        replaceImage(replacement, refreshed);
+        onUi(() -> {
+            check(original.findViewById(R.id.save).isEnabled() && !original.findViewById(R.id.replace_png).isEnabled(),
+                "Refresh did not stage exactly one copy");
+            ctrl(original, KeyEvent.KEYCODE_Z, 0);
+            check(sourcePreview().sameAs(cached[0]) && !original.findViewById(R.id.save).isEnabled()
+                && original.findViewById(R.id.replace_png).isEnabled(), "Undo lost cached image");
+            original.recreate();
+        });
+        for (int i = 0; i < 120 && letters.current == original; i++) SystemClock.sleep(50);
+        check(letters.current != original, "Linked image window was not recreated");
+        waitForIdleSync();
+        Activity current = letters.current;
+        onUi(() -> {
+            ctrl(current, KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON);
+            check(sourcePreview().sameAs(refreshed), "Redo lost selected PNG");
+            ctrl(current, KeyEvent.KEYCODE_S, 0);
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Linked refresh did not return to drawing");
+        byte[] saved = Files.readAllBytes(letters.target.toPath());
+        check(Arrays.equals(layers, InkEngine.linkedLayers(saved)), "Link inventory changed");
+        check(Arrays.equals(InkEngine.imageLayers(source), InkEngine.imageLayers(saved)), "Embedded inventory changed");
+        try (InkEngine.LayerEdit reopened = new InkEngine.LayerEdit(saved, 0, "harbor.png")) {
+            check(!reopened.replacePng(png) && !reopened.modified() && !reopened.canUndo()
+                && Arrays.equals(saved, reopened.save()), "Reopened cache or digest differs");
+        }
+        check(Arrays.equals(source, Files.readAllBytes(letters.original.toPath()))
+            && Arrays.equals(png, Files.readAllBytes(replacement.toPath()))
+            && Arrays.equals(before, Files.readAllBytes(project.toPath())), "Source, PNG or private drawing changed");
+        report.putString("linked", "PASS cached preview, cancelled slow read, explicit provider name, wrong filename and size refused, refresh, rotation, Undo/Redo, Save Copy, reopen");
     }
 
     private void editImages() throws Throwable {

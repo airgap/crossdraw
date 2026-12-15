@@ -11,6 +11,10 @@ final class InkEngine implements AutoCloseable {
     static native String[] textLayers(byte[] source) throws IOException;
     static native byte[] editLettering(byte[] source, String board, String layer, String text) throws IOException;
 
+    static native String[] curveLayers(byte[] source) throws IOException;
+    private static native void openCurve(LayerEdit owner, byte[] source, int index) throws IOException;
+    static native String[] linkedLayers(byte[] source) throws IOException;
+    private static native void openLinked(LayerEdit owner, byte[] source, int index, String expected) throws IOException;
     static native String[] imageLayers(byte[] source) throws IOException;
     private static native void openImage(LayerEdit owner, byte[] source, String layer) throws IOException;
     static native String[] maskLayers(byte[] source) throws IOException;
@@ -33,16 +37,32 @@ final class InkEngine implements AutoCloseable {
             openImage(this, source, layer);
         }
 
+        LayerEdit(byte[] source, int index, String expected) throws IOException {
+            openLinked(this, source, index, expected);
+        }
+
+        LayerEdit(int segment, byte[] source) throws IOException {
+            openCurve(this, source, segment);
+        }
+
+        native double[] curvePoints() throws IOException;
+        native void curveMove(int point, double x, double y) throws IOException;
+        native double[] snapLines(boolean guides) throws IOException;
+        native double[] curveSnap(double x, double y, int flags, double zoom, double threshold, double gridSize) throws IOException;
+        native byte[] panelCopy() throws IOException;
+        native byte[] splitCurve() throws IOException;
         native byte[] imageRgba() throws IOException;
         native boolean replacePng(byte[] png) throws IOException;
-        native boolean enabled();
-        native boolean modified();
-        native boolean canUndo();
-        native boolean canRedo();
+        native boolean enabled() throws IOException;
+        native boolean modified() throws IOException;
+        native boolean canUndo() throws IOException;
+        native boolean canRedo() throws IOException;
         native void select(int row) throws IOException;
-        native int step(boolean redo);
+        native int step(boolean redo) throws IOException;
         native void setEnabled(boolean enabled) throws IOException;
-        native double opacity();
+        native int blendMode() throws IOException;
+        native void setBlendMode(int mode) throws IOException;
+        native double opacity() throws IOException;
         native void setOpacity(double opacity) throws IOException;
         native byte[] save() throws IOException;
         private native void release();

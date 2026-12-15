@@ -40,6 +40,7 @@ final class ProviderProbe extends ContentProvider {
     private volatile boolean quotaReached;
     private Handler handler;
     private final File file;
+    Runnable beforeQuery;
 
     ProviderProbe(File file) {
         this.file = file;
@@ -48,7 +49,12 @@ final class ProviderProbe extends ContentProvider {
     @Override public boolean onCreate() { return true; }
     @Override public String getType(Uri uri) { return "application/octet-stream"; }
     @Override public Cursor query(Uri uri, String[] p, String s, String[] a, String o) {
-        throw new UnsupportedOperationException();
+        if (!Arrays.equals(p, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}))
+            throw new UnsupportedOperationException();
+        if (beforeQuery != null) beforeQuery.run();
+        android.database.MatrixCursor rows = new android.database.MatrixCursor(p);
+        rows.addRow(new Object[]{file.getName()});
+        return rows;
     }
     @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException(); }
     @Override public int update(Uri uri, ContentValues values, String where, String[] args) {

@@ -7,6 +7,40 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 final class LayerEditProbe {
+    static byte[] blends(byte[] source) throws IOException {
+        String[] fields = InkEngine.visibilityLayers(source);
+        check(fields.length == 15, "Unexpected layer inventory");
+        int row = -1;
+        for (int i = 3; i < fields.length; i += 5) if (fields[i].equals("Ink 2")) row = i / 5;
+        check(row >= 0, "Layer not found");
+        byte[] copy;
+        try (InkEngine.LayerEdit edit = new InkEngine.LayerEdit(source, row)) {
+            check(edit.blendMode() == 0, "Unexpected original mode");
+            edit.setBlendMode(0);
+            check(!edit.canUndo() && !edit.modified(), "Unchanged blend created an edit");
+            for (int mode = 1; mode <= 4; mode++) {
+                edit.setBlendMode(mode);
+                check(edit.blendMode() == mode && edit.modified(), "Blend edit missed");
+                check(edit.step(false) == row && !edit.modified() && !edit.canUndo()
+                    && Arrays.equals(edit.save(), source), "Undo lost exact project");
+            }
+            try {
+                edit.setBlendMode(5);
+                throw new AssertionError("Unknown blend accepted");
+            } catch (IOException refused) {
+                check(edit.canRedo() && !edit.modified(), "Bad mode consumed history");
+            }
+            edit.setBlendMode(1);
+            copy = edit.save();
+        }
+        try (InkEngine.LayerEdit edit = new InkEngine.LayerEdit(copy, row)) {
+            check(edit.blendMode() == 1 && !edit.modified(), "Multiply lost on reopen");
+            edit.setBlendMode(0);
+            check(Arrays.equals(source, edit.save()), "Blend changed unrelated bytes");
+        }
+        return copy;
+    }
+
     static byte[] run(byte[] fixture) throws IOException {
         String[] fields = {"group", "top", "Cover", "Panel", "true", "layer", "nested", "Cover", "Ink 2", "true",
             "layer", "top", "Page", "Ink", "true"};
@@ -47,6 +81,17 @@ final class LayerEditProbe {
                 check(edit.enabled() && !edit.canUndo(), "Bad selection changed the edit");
             }
         }
+        byte[] unknown = fixture.clone();
+        System.arraycopy("custom".getBytes(StandardCharsets.US_ASCII), 0, unknown, field(unknown, "blendMode", 3)+1, 6);
+        try (InkEngine.LayerEdit edit = new InkEngine.LayerEdit(unknown, 1)) {
+            check(edit.blendMode() == -1, "Unsupported mode offered for editing");
+            try {
+                edit.setBlendMode(0);
+                throw new AssertionError("Unsupported mode replaced");
+            } catch (IOException refused) {
+                check(!edit.modified() && Arrays.equals(edit.save(), unknown), "Unsupported mode lost");
+            }
+        }
         return source;
     }
 
@@ -72,6 +117,10 @@ final class LayerEditProbe {
             && source[child] == (byte) 0xcb && fields.getDouble(child + 1) == .375, "Unexpected fixture encoding");
         expected[group] = expected[page] = (byte) 0xc2;
         fields.putDouble(child + 1, .37);
+        int mode = field(source, "blendMode", 3);
+        check(source[mode] == (byte) 0xa6
+            && new String(source, mode + 1, 6, StandardCharsets.US_ASCII).equals("normal"), "Wrong source blend");
+        System.arraycopy("screen".getBytes(StandardCharsets.US_ASCII), 0, expected, mode + 1, 6);
         fields.order(ByteOrder.LITTLE_ENDIAN).putInt(12, source.length + 8 - 16);
         byte[] copy = ByteBuffer.allocate(source.length + 8)
             .put(expected, 0, opacity).put((byte) 0xcb).putDouble(.67)
@@ -81,7 +130,7 @@ final class LayerEditProbe {
         try (InkEngine.LayerEdit reopened = new InkEngine.LayerEdit(edited, 0)) {
             check(!reopened.enabled() && reopened.opacity() == .67 && !reopened.modified(), "Group lost edits");
             reopened.select(1);
-            check(reopened.enabled() && reopened.opacity() == .37, "Child lost edits");
+            check(reopened.enabled() && reopened.opacity() == .37 && reopened.blendMode() == 2, "Child lost edits");
             reopened.select(2);
             check(!reopened.enabled() && reopened.opacity() == 1, "Other board lost edits");
         }

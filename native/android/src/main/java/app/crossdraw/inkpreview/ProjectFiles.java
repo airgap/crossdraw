@@ -1,7 +1,11 @@
 package app.crossdraw.inkpreview;
 
 import android.content.ContentResolver;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import java.io.ByteArrayOutputStream;
 import java.io.FileNotFoundException;
@@ -48,6 +52,33 @@ final class ProjectFiles {
             InputStream input = resolver.openInputStream(document);
             if (input == null) throw new Problem(R.string.provider_open);
             return input;
+        } catch (SecurityException denied) {
+            throw new Problem(R.string.provider_denied, denied);
+        }
+    }
+
+    static byte[] openSelection(ContentResolver resolver, Uri source, String expected,
+                                CancellationSignal signal) throws IOException {
+        if (!ContentResolver.SCHEME_CONTENT.equals(source.getScheme())) throw new Problem(R.string.choose_provider);
+        // Only the current picker result grants access. Never resolve project metadata as a path.
+        if (expected != null) {
+            String name = OpenableColumns.DISPLAY_NAME;
+            try (Cursor rows = resolver.query(source, new String[]{name}, null, null, null, signal)) {
+                if (rows == null || !rows.moveToFirst() || rows.getColumnIndex(name) < 0
+                    || !expected.equals(rows.getString(rows.getColumnIndexOrThrow(name))) || rows.moveToNext())
+                    throw new Problem(R.string.wrong_link_name);
+            } catch (SecurityException denied) {
+                throw new Problem(R.string.provider_denied, denied);
+            } catch (UnsupportedOperationException | IllegalArgumentException unsupported) {
+                throw new Problem(R.string.wrong_link_name, unsupported);
+            }
+        }
+        signal.throwIfCanceled();
+        try (AssetFileDescriptor file = resolver.openAssetFileDescriptor(source, "r", signal)) {
+            if (file == null) throw new Problem(R.string.provider_open);
+            try (InputStream input = file.createInputStream()) {
+                return read(input);
+            }
         } catch (SecurityException denied) {
             throw new Problem(R.string.provider_denied, denied);
         }

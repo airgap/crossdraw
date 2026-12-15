@@ -363,8 +363,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (surface.hasInput() || session.request != 0) return;
-        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.edit_image_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
-            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.texture_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.web_smudge_selected), getString(R.string.mixer_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.edit_image_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
+        String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.edit_image_copy), getString(R.string.edit_link_copy), getString(R.string.edit_curve_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.texture_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.web_smudge_selected), getString(R.string.mixer_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.edit_image_copy), getString(R.string.edit_link_copy), getString(R.string.edit_curve_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
         ArrayList<String> options = new ArrayList<>(java.util.Arrays.asList(tools));
         int lassoChoice = engine.paintLayer >= 0 && engine.layerVisible(engine.paintLayer) ? options.size() : -1;
         if (lassoChoice >= 0) options.add(getString(R.string.lasso));
@@ -401,12 +401,14 @@ public class MainActivity extends Activity {
                 shapeDialog();
                 return;
             }
-            if (choice >= tools.length - 8 && choice <= tools.length - 5) {
+            if (choice >= tools.length - 10 && choice <= tools.length - 5) {
                 LetteringActivity.Kind kind = switch (tools.length - choice) {
-                    case 8 -> LetteringActivity.Kind.LETTERING;
-                    case 7 -> LetteringActivity.Kind.MASK;
-                    case 6 -> LetteringActivity.Kind.LAYER;
-                    case 5 -> LetteringActivity.Kind.IMAGE;
+                    case 10 -> LetteringActivity.Kind.LETTERING;
+                    case 9 -> LetteringActivity.Kind.MASK;
+                    case 8 -> LetteringActivity.Kind.LAYER;
+                    case 7 -> LetteringActivity.Kind.IMAGE;
+                    case 6 -> LetteringActivity.Kind.LINK;
+                    case 5 -> LetteringActivity.Kind.CURVE;
                     default -> throw new IllegalArgumentException("Unknown copy editor");
                 };
                 startActivity(new Intent(this, LetteringActivity.class)

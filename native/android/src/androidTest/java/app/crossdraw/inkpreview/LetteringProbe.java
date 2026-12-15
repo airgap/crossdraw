@@ -20,6 +20,7 @@ final class LetteringProbe {
     volatile LetteringActivity current;
     File original, target, replacement;
     boolean cancel;
+    Runnable beforeQuery;
 
     Activity create() {
         return new LetteringActivity() {
@@ -43,12 +44,15 @@ final class LetteringProbe {
                             && "application/octet-stream".equals(intent.getType())
                             && getString(switch (Kind.valueOf(getIntent().getStringExtra(EXTRA_KIND))) {
                                 case IMAGE -> R.string.image_copy;
+                                case LINK -> R.string.link_copy;
+                                case CURVE -> request == SPLIT ? R.string.curve_split_copy : R.string.curve_copy;
                                 case MASK -> R.string.mask_copy;
-                                case LAYER -> R.string.layer_copy;
+                                case LAYER -> request == PANEL ? R.string.panel_copy : R.string.layer_copy;
                                 case LETTERING -> R.string.lettering_copy;
                             }).equals(intent.getStringExtra(Intent.EXTRA_TITLE))),
                     "Invalid copy picker request");
                 ProviderProbe provider = new ProviderProbe(png ? replacement : open ? original : target);
+                if (png) provider.beforeQuery = beforeQuery;
                 ProviderInfo info = new ProviderInfo();
                 info.authority = "app.crossdraw.inkpreview.probe";
                 provider.attachInfo(getApplicationContext(), info);
