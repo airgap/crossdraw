@@ -158,7 +158,7 @@ impl Drawing {
         // a file that decode would refuse.
         self.check_cels()?;
         let mut chunks = BTreeMap::new();
-        for layer in &self.strokes {
+        for layer in self.strokes.iter().chain(self.cels.values().flatten()) {
             if let Some(data) = &layer.raster {
                 *remaining = remaining
                     .checked_sub(data.len())
@@ -406,7 +406,6 @@ fn unique(ids: &mut HashSet<String>, v: &Value) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::timeline::fixtures::{animated, line, select};
-    use crate::timeline::RASTER;
 
     const MODIFIED: &str = "2026-12-13T00:00:00Z";
 
@@ -497,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn raster_layers_are_rejected_with_cels() {
+    fn raster_chunks_follow_their_cel_and_cannot_alias() {
         let rgba = [0, 0, 0, 255].repeat(256);
         let mut paint = Drawing::new(16, 16).unwrap();
         let index = paint.add_raster("Paint".into(), rgba.clone()).unwrap();
@@ -521,18 +520,38 @@ mod tests {
                 data: &rgba,
             };
             let bytes = file(doc, BTreeMap::from([(chunk, data)]));
-            assert_eq!(Drawing::decode(&bytes).err().as_deref(), Some(RASTER));
+            let decoded = Drawing::decode(&bytes).unwrap();
+            let mut reopened = Drawing::decode(&decoded.encode().unwrap()).unwrap();
+            assert!(decoded.matches_project(&reopened));
+            for frame in 0..2 {
+                reopened.select_frame(frame).unwrap();
+                let pixels = reopened.strokes.iter().find_map(|s| s.raster.as_ref());
+                assert_eq!(pixels, ((frame == 0) == on_board).then_some(&rgba));
+            }
         }
 
         let mut d = animated();
-        assert_eq!(
-            d.add_raster("Paint".into(), rgba).err().as_deref(),
-            Some(RASTER)
-        );
-        d.strokes.push(paint.strokes.remove(index));
-        assert_eq!(d.encode().err().as_deref(), Some(RASTER));
+        d.add_raster("Paint".into(), rgba.clone()).unwrap();
         let mut t = d.animation().unwrap().clone();
         t.set_current(1).unwrap();
-        assert_eq!(d.set_animation(Some(t)).err().as_deref(), Some(RASTER));
+        d.set_animation(Some(t)).unwrap();
+        assert!(d.strokes.iter().all(|s| s.raster.is_none()));
+        let repeated = d.cels.values().next().unwrap().last().unwrap().clone();
+        let shared = repeated.path_id.clone();
+        d.strokes.push(repeated);
+        assert_eq!(d.encode().unwrap_err(), "Repeated raster chunk ID");
+        let data = Chunk {
+            width: 16,
+            height: 16,
+            data: &rgba,
+        };
+        let invalid = file(
+            d.document(MODIFIED),
+            BTreeMap::from([(shared.as_str(), data)]),
+        );
+        assert_eq!(
+            Drawing::decode(&invalid).err().as_deref(),
+            Some("Missing raster data")
+        );
     }
 }

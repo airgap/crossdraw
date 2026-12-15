@@ -214,3 +214,35 @@ test('native independent drawings retain frame-specific edits through web select
   selectCel(saved, 0)
   expect(saved.layers[3]!.name).toBe('Web cel edit')
 })
+
+test('native raster cels keep independent pixel chunks when a browser edit changes frames and saves', async () => {
+  const file = Bun.file(new URL('../native/fixtures/raster-cels.crow', import.meta.url))
+  const { document, chunks } = parseDocument(await file.arrayBuffer())
+  const board = document.artboards[0]!
+  const first = frameLayers(board, 0)[0]!
+  const second = frameLayers(board, 1)[0]!
+  if (first.type !== 'raster' || second.type !== 'raster') throw new Error('Expected raster cels')
+  expect(first.id).toBe(second.id)
+  expect(first.imageChunkId).not.toBe(second.imageChunkId)
+  expect(board.animation!.currentFrame).toBe(1)
+  expect(board.animation!.frames.map((frame) => frame.duration)).toEqual([120, 240])
+  const pixels = new Map<string, ImageData>()
+  for (const [id, chunk] of Object.entries(chunks)) {
+    const { width, height } = chunk
+    const image = createCanvas(width, height).getContext('2d').createImageData(width, height) as ImageData
+    image.data.set(chunk.data)
+    pixels.set(id, image)
+  }
+  expect(pixels.size).toBe(2)
+  const sky = pixels.get(first.imageChunkId)!
+  expect([...sky.data.slice(0, 4)]).toEqual([24, 52, 74, 255])
+  expect([...pixels.get(second.imageChunkId)!.data.slice(0, 4)]).toEqual([243, 146, 50, 255])
+  selectCel(board, 0)
+  sky.data.set([41, 72, 185, 255])
+  const saved = parseDocument(encodeDocument(document, (id) => pixels.get(id)))
+  expect(saved.document).toEqual(document)
+  expect(saved.chunks[first.imageChunkId]!.data).toEqual(new Uint8Array(sky.data))
+  expect(saved.chunks[second.imageChunkId]!.data).toEqual(chunks[second.imageChunkId]!.data)
+  selectCel(saved.document.artboards[0]!, 1)
+  expect(saved.document.artboards[0]!.layers[0]).toEqual(second)
+})

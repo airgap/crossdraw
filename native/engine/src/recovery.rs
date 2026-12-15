@@ -547,6 +547,65 @@ mod tests {
     }
 
     #[test]
+    fn raster_cels_recover_independent_pixels_and_history() {
+        let mut d = Drawing::new(16, 16).unwrap();
+        let paint = d
+            .add_raster("Sky".into(), [20, 30, 80, 255].repeat(256))
+            .unwrap();
+        d.capture_frame(120).unwrap();
+        let original = d.frame_pixels(0).unwrap();
+        let id = d.layer_id(paint).unwrap().to_owned();
+        assert_eq!(d.copy_frame(0).unwrap(), 1);
+        assert_eq!(d.layer_id(paint), Some(id.as_str()));
+        d.set_brush(0xee8800, 2.).unwrap();
+        d.fill_raster(paint, 0, 0, Default::default()).unwrap();
+        let sunset = d.frame_pixels(1).unwrap();
+        assert_ne!(original, sunset);
+        assert_eq!(original, d.frame_pixels(0).unwrap());
+        let mut r = reopen(&draft(&d, 1).unwrap()).unwrap();
+        assert!(r.matches_project(&d));
+        assert!(r.undo());
+        assert_eq!(r.frame_pixels(1).unwrap(), original);
+        assert!(r.undo());
+        assert_eq!(r.frame_count(), 1);
+        assert_eq!(r.frame_pixels(0).unwrap(), original);
+        assert!(r.redo() && r.redo());
+        assert!(r.matches_project(&d));
+        assert_eq!(r.copy_frame(0).unwrap(), 1);
+        assert_eq!(r.frame_pixels(1).unwrap(), original);
+        assert_eq!(r.frame_pixels(2).unwrap(), sunset);
+        r.select_frame(2).unwrap();
+        let mut reopened = Drawing::decode(&r.encode().unwrap()).unwrap();
+        assert!(reopened.matches_project(&r));
+        for (i, color) in [&original, &original, &sunset].into_iter().enumerate() {
+            reopened.select_frame(i).unwrap();
+            assert_eq!(reopened.pixels(), color);
+        }
+    }
+
+    #[test]
+    fn inactive_raster_cels_count_toward_every_pixel_limit() {
+        let mut d = Drawing::new(1024, 1024).unwrap();
+        d.new_raster().unwrap();
+        d.capture_frame(100).unwrap();
+        d.copy_frame(0).unwrap();
+        let revision = d.revision();
+        assert!(d.new_raster().is_err());
+        assert!(d.duplicate_layer(0).is_err());
+        assert!(d.copy_frame(0).is_err());
+        assert_eq!(d.revision(), revision);
+        assert!(Drawing::decode(&d.encode().unwrap())
+            .unwrap()
+            .matches_project(&d));
+        assert!(d.undo());
+        assert_eq!(d.frame_count(), 1);
+        d.new_raster().unwrap();
+        assert!(d.copy_frame(0).is_err());
+        assert!(d.animation().unwrap().cel_id(0).is_none());
+        assert_eq!(d.frame_count(), 1);
+    }
+
+    #[test]
     fn drafts_with_inconsistent_cels_are_rejected() {
         let cases: &[fn(&mut Drawing)] = &[
             |d| {
@@ -563,7 +622,9 @@ mod tests {
             |d| {
                 let mut paint = Drawing::new(16, 16).unwrap();
                 let index = paint.add_raster("Paint".into(), vec![0; 1024]).unwrap();
-                d.strokes.push(paint.strokes.remove(index));
+                let layer = paint.strokes.remove(index);
+                d.cels.values_mut().next().unwrap().push(layer.clone());
+                d.strokes.push(layer);
             },
             |d| {
                 let Some(Edit::Animation(t)) = d.undo.pop_back() else {

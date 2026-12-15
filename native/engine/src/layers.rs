@@ -229,12 +229,17 @@ impl Drawing {
         rgba
     }
 
+    pub(super) fn raster_bytes(&self) -> usize {
+        self.strokes
+            .iter()
+            .chain(self.cels.values().flatten())
+            .map(Stroke::raster_bytes)
+            .sum()
+    }
+
     pub fn add_raster(&mut self, name: String, rgba: Vec<u8>) -> Result<usize, String> {
-        if self.animation().and_then(|t| t.cel_id(0)).is_some() {
-            return Err(super::timeline::RASTER.into());
-        }
         if self.has_pending()
-            || self.layer_count() >= MAX_STROKES
+            || self.layer_count() + self.cels.values().map(Vec::len).sum::<usize>() >= MAX_STROKES
             || !valid_new_name(&name)
             || rgba.len() != self.pixels.len()
         {
@@ -243,7 +248,7 @@ impl Drawing {
                     .into(),
             );
         }
-        if self.strokes.iter().map(Stroke::raster_bytes).sum::<usize>() + rgba.len() > MAX_RASTER {
+        if self.raster_bytes() + rgba.len() > MAX_RASTER {
             return Err("Raster layers exceed the 8 MiB pixel budget".into());
         }
         let index = self.layer_count();
@@ -295,8 +300,7 @@ impl Drawing {
                 .chain(self.cels.values().flatten()),
         );
         if count > MAX_STROKES
-            || self.strokes.iter().map(Stroke::raster_bytes).sum::<usize>() + source.raster_bytes()
-                > MAX_RASTER
+            || self.raster_bytes() + source.raster_bytes() > MAX_RASTER
             || points > MAX_POINTS
             || travel > MAX_TRAVEL
         {

@@ -25,7 +25,6 @@ const MAX_TEXT: usize = 128;
 const INVALID: &str = "Invalid animation timeline";
 pub(super) const MISSING: &str = "Select an existing frame";
 const PENDING: &str = "Finish painting before rendering frames";
-pub(super) const RASTER: &str = "Raster layers are not supported in cel animations";
 
 // The document's `cels` table holds layers, so Drawing owns it and the .crow
 // reader removes it before this type sees the timeline.
@@ -176,6 +175,10 @@ impl Drawing {
         if count > MAX_STROKES || points > MAX_POINTS || travel > MAX_TRAVEL {
             return Err("Copying this cel would exceed the document layer or point limit".into());
         }
+        if self.raster_bytes() + source.iter().map(Stroke::raster_bytes).sum::<usize>() > MAX_RASTER
+        {
+            return Err("Copying this cel would exceed the 8 MiB pixel budget".into());
+        }
         let cel = Uuid::new_v4().to_string();
         let stored = if current.cel_id(0).is_none() {
             let original = Uuid::new_v4().to_string();
@@ -187,7 +190,15 @@ impl Drawing {
             cel.clone()
         };
         next.frames[copy].cel_id = Some(cel);
-        self.change_timeline(Some(next), vec![(stored, source.to_vec())])?;
+        // The web editor keys overrides by layer ID but stores pixels in a
+        // document-wide table. Sharing a chunk would make painting leak across cels.
+        let mut layers = source.to_vec();
+        for layer in &mut layers {
+            if layer.raster.is_some() {
+                layer.path_id = Uuid::new_v4().to_string();
+            }
+        }
+        self.change_timeline(Some(next), vec![(stored, layers)])?;
         Ok(copy)
     }
 
@@ -230,9 +241,6 @@ impl Drawing {
             let provided: BTreeSet<&str> = cels.iter().map(|(id, _)| id.as_str()).collect();
             if provided.len() != cels.len() || provided != r.added {
                 return Err("Every frame must show an existing cel".into());
-            }
-            if self.strokes.iter().any(|s| s.raster.is_some()) {
-                return Err(RASTER.into());
             }
         } else if !cels.is_empty() {
             return Err(INVALID.into());
@@ -362,8 +370,9 @@ pub(super) fn check_state(
         None if !cels.is_empty() => return Err(INVALID.into()),
         None => {}
         Some((active, shown)) => {
-            if all().any(|s| s.raster.is_some()) {
-                return Err(RASTER.into());
+            let mut chunks = HashSet::new();
+            if all().any(|s| s.raster.is_some() && !chunks.insert(s.path_id.as_str())) {
+                return Err("Repeated raster chunk ID".into());
             }
             if cels.contains_key(active)
                 || shown.len() != cels.len() + 1
@@ -1365,8 +1374,14 @@ mod tests {
         let mut paint = Drawing::new(4, 4).unwrap();
         black(&mut paint);
         paint.capture_frame(100).unwrap();
-        assert_eq!(paint.enable_cels().err().as_deref(), Some(RASTER));
+        paint.enable_cels().unwrap();
+        assert!(paint.animation().unwrap().cel_id(0).is_some());
+        assert!(paint.undo());
         assert_eq!(paint.animation().unwrap().cel_id(0), None);
+        assert_eq!(
+            paint.strokes[0].raster.as_deref(),
+            Some([0, 0, 0, 255].repeat(16).as_slice())
+        );
     }
 
     #[test]
