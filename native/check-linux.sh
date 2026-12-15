@@ -14,9 +14,9 @@ for crate in engine color text gpu windows android; do
         cargo test --frozen
     )
 done
-cargo test --manifest-path engine/Cargo.toml --frozen --example import_copies --example import_settings
+cargo test --manifest-path engine/Cargo.toml --frozen --example import_copies --example import_settings --example reconcile
 cargo clippy --manifest-path engine/Cargo.toml --frozen --all-targets --features illustration -- -D warnings
-cargo test --manifest-path engine/Cargo.toml --frozen --features illustration --test color --test illustration --test typography --test clipping --test comic_pdf
+cargo test --manifest-path engine/Cargo.toml --frozen --features illustration --test color --test illustration --test typography --test clipping --test comic_pdf --test panel
 ./linux/linux-cargo clippy --frozen --all-targets -- -D warnings
 ./linux/linux-cargo test --frozen
 cargo clippy --manifest-path windows/Cargo.toml --target x86_64-pc-windows-msvc --all-targets --frozen -- -D warnings
@@ -35,6 +35,7 @@ done
     bun check-effects.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-lettering.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-pages.mjs "$output/pkg/crossdraw_wasm.js"
+    bun check-panel.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-illustration.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-apng.mjs "$output/pkg/crossdraw_wasm.js"
     bun check-points.mjs "$output/pkg/crossdraw_wasm.js"
