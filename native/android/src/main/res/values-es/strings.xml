@@ -356,10 +356,10 @@
     <string name="curve_split_copy">Dividida.crow</string>
     <string name="curve_split_ready">Copia dividida guardada con los cambios. Sigue editando el segmento sin dividir.</string>
     <string name="curve_next">Punto siguiente</string>
-    <string name="curve_left">Reducir X en 1 px del contenedor</string>
-    <string name="curve_right">Aumentar X en 1 px del contenedor</string>
-    <string name="curve_up">Reducir Y en 1 px del contenedor</string>
-    <string name="curve_down">Aumentar Y en 1 px del contenedor</string>
+    <string name="curve_left">Mover 1 px a la izquierda</string>
+    <string name="curve_right">Mover 1 px a la derecha</string>
+    <string name="curve_up">Mover 1 px hacia arriba</string>
+    <string name="curve_down">Mover 1 px hacia abajo</string>
     <string name="edit_link_copy">Actualizar PNG vinculado en una copia…</string>
     <string name="link_copy">Copia vinculada.crow</string>
     <string name="link_choose">Elige un PNG vinculado</string>

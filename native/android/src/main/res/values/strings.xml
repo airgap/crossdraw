@@ -360,10 +360,10 @@
     <string name="curve_split_copy">Split.crow</string>
     <string name="curve_split_ready">Split saved with your edits. Continue editing the unsplit segment.</string>
     <string name="curve_next">Next point</string>
-    <string name="curve_left">Decrease X by 1 parent pixel</string>
-    <string name="curve_right">Increase X by 1 parent pixel</string>
-    <string name="curve_up">Decrease Y by 1 parent pixel</string>
-    <string name="curve_down">Increase Y by 1 parent pixel</string>
+    <string name="curve_left">Move left 1 px</string>
+    <string name="curve_right">Move right 1 px</string>
+    <string name="curve_up">Move up 1 px</string>
+    <string name="curve_down">Move down 1 px</string>
     <string name="edit_link_copy">Refresh linked PNG in a copy…</string>
     <string name="link_copy">Linked copy.crow</string>
     <string name="link_choose">Choose a linked PNG</string>
