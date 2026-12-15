@@ -261,6 +261,7 @@ pub enum Tool {
     PixelEraser,
     Fill,
     Smudge,
+    WebSmudge,
     FillVisible,
 }
 
@@ -788,6 +789,9 @@ impl Editor {
                             }
                             Tool::Smudge if !p.pen_eraser => {
                                 self.drawing.begin_smudge(i, x, y, pressure, options)
+                            }
+                            Tool::WebSmudge if !p.pen_eraser => {
+                                self.drawing.begin_web_smudge(i, x, y, options, 0.25)
                             }
                             Tool::DynamicPaint(dynamics) if !p.pen_eraser => {
                                 self.drawing.begin_preset(
@@ -1877,6 +1881,7 @@ mod tests {
             Tool::PixelEraser,
             Tool::StrokeEraser,
             Tool::Smudge,
+            Tool::WebSmudge,
             Tool::FillVisible,
         ] {
             e.tool = tool;
@@ -1895,7 +1900,7 @@ mod tests {
             let color = target.drawing.brush().0;
             preset.apply(&mut target)?;
             let mut expected = preset.clone();
-            if preset.tool == Tool::Smudge {
+            if matches!(preset.tool, Tool::Smudge | Tool::WebSmudge) {
                 expected.rgb = color;
             }
             assert_eq!(Preset::capture(preset.name.clone(), &target), expected);
@@ -2045,6 +2050,7 @@ mod tests {
             (Tool::Paint, 24, 0, 0),
             (Tool::Brush, 0, 1, 0),
             (Tool::Smudge, 0, 0, 1),
+            (Tool::WebSmudge, 0, 0, 1),
         ] {
             prefs.presets[0] = valid.clone();
             prefs.save(&path)?;
@@ -3991,6 +3997,106 @@ mod tests {
         assert_eq!(copy.tool, Tool::Mixer(settings));
         copy.history(false);
         assert_eq!(copy.drawing.layer_pixels(0), mixed);
+        Ok(())
+    }
+
+    #[test]
+    fn web_smudge_picks_up_once_and_ignores_pressure() -> Result<(), String> {
+        use crate::preferences::Preset;
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let e = &mut s.editor;
+        e.tool = Tool::WebSmudge;
+        e.brush(0x00ff00, 16.)?;
+        e.options = PaintOptions {
+            opacity: 0.75,
+            softness: 0.5,
+            alpha_lock: true,
+            erase: false,
+        };
+        let preset = Preset::capture("Blur edge".into(), e);
+        assert!(preset.apply(e).is_err());
+        let source: Vec<_> = (0..64 * 32)
+            .flat_map(|i| match i % 64 {
+                0..=26 => [255, 0, 0, 255],
+                27..=40 => [0, 0, 255, 96],
+                _ => [0; 4],
+            })
+            .collect();
+        e.drawing.add_raster("Edge".into(), source.clone())?;
+        let page = e.page(64, 64);
+        e.layer(LayerAction::Toggle)?;
+        assert!(!preset.available(e));
+        assert!(e.pointer(1, true, true, &page, &[sample(15, 200)]).is_err());
+        assert!(!e.in_contact());
+        e.layer(LayerAction::Toggle)?;
+        e.save_copy(&dir.0.join("original.crow"))?;
+
+        let stroke = |pressure| {
+            [
+                sample(48, pressure),
+                sample(34, pressure),
+                sample(15, pressure),
+            ]
+        };
+        let revision = e.drawing.revision();
+        e.pointer(2, true, true, &page, &[sample(15, 512)])?;
+        assert_eq!(e.drawing.revision(), revision);
+        assert!(!e.dirty);
+        e.pointer(3, true, false, &page, &stroke(128))?;
+        assert_ne!(e.drawing.layer_pixels(0), source);
+        e.cancel();
+        assert_eq!(e.drawing.layer_pixels(0), source);
+        assert!(!e.dirty);
+
+        let before = e.drawing.undo_len();
+        e.pointer(4, true, true, &page, &stroke(128))?;
+        let pixels = e.drawing.layer_pixels(0);
+        assert_eq!(e.drawing.undo_len(), before + 1);
+        assert!(pixels.chunks_exact(4).any(|p| p[0] > 0 && p[2] > 0));
+        for (a, b) in pixels.chunks_exact(4).zip(source.chunks_exact(4)) {
+            assert_eq!(a[3], b[3]);
+            assert_eq!(a[1], 0);
+            if b[3] == 0 {
+                assert_eq!(a, b);
+            }
+        }
+        e.history(false);
+        assert_eq!(e.drawing.layer_pixels(0), source);
+        e.history(true);
+        assert_eq!(e.drawing.layer_pixels(0), pixels);
+        e.history(false);
+        e.pointer(5, true, true, &page, &stroke(1024))?;
+        assert_eq!(e.drawing.layer_pixels(0), pixels);
+        e.history(false);
+        e.options.alpha_lock = false;
+        e.pointer(6, true, true, &page, &stroke(128))?;
+        assert!(e
+            .drawing
+            .layer_pixels(0)
+            .chunks_exact(4)
+            .enumerate()
+            .any(|(i, p)| i % 64 > 40 && p[3] > 0));
+        e.history(false);
+        e.pointer(
+            7,
+            true,
+            true,
+            &page,
+            &[Sample {
+                pen_eraser: true,
+                ..sample(15, 1024)
+            }],
+        )?;
+        assert!(e
+            .drawing
+            .layer_pixels(0)
+            .chunks_exact(4)
+            .enumerate()
+            .any(|(i, p)| i % 64 <= 26 && p[3] < 255));
+        assert_eq!(e.tool, Tool::WebSmudge);
+        e.history(false);
+        assert_eq!(e.drawing.layer_pixels(0), source);
         Ok(())
     }
 

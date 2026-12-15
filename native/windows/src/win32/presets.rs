@@ -137,11 +137,13 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
                 ),
             )?;
         } else {
-            let (label, amount) = if preset.tool == Tool::Smudge {
-                (
-                    trf("Smudge · {0} px", &[&diameter]),
-                    "Strength {0}% · softness {1}%{2}",
-                )
+            let (label, amount) = if matches!(preset.tool, Tool::Smudge | Tool::WebSmudge) {
+                let name = if preset.tool == Tool::WebSmudge {
+                    "Web smudge · {0} px"
+                } else {
+                    "Smudge · {0} px"
+                };
+                (trf(name, &[&diameter]), "Strength {0}% · softness {1}%{2}")
             } else {
                 // Other tools are named by `Debug`, which doubles as the table key.
                 let tool = match preset.tool {

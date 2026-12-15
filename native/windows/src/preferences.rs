@@ -84,6 +84,7 @@ impl Preset {
                 | Tool::Mixer(_)
                 | Tool::PixelEraser
                 | Tool::Smudge
+                | Tool::WebSmudge
                 | Tool::Fill
                 | Tool::FillVisible
         ) || editor.paint_target().is_some()
@@ -101,7 +102,7 @@ impl Preset {
             );
         }
         // Smudge picks up the layer's pixels. Keep the artist's current ink color.
-        let rgb = if self.tool == Tool::Smudge {
+        let rgb = if matches!(self.tool, Tool::Smudge | Tool::WebSmudge) {
             editor.drawing.brush().0
         } else {
             self.rgb

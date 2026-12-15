@@ -113,12 +113,14 @@ const FILL_VISIBLE: usize = 49;
 const MASK: usize = 50;
 const DYNAMICS: usize = 68;
 const WET: usize = 69;
-const PAINT_TOOLS: [(usize, &str); 12] = [
+const WEB_SMUDGE: usize = 70;
+const PAINT_TOOLS: [(usize, &str); 13] = [
     (PAINT, "&Paint pixels\tP"),
     (DYNAMICS, "Text&ured paint…"),
     (WET, "&Wet mixer brush…"),
     (PIXEL_ERASE, "Erase pi&xels\tX"),
     (SMUDGE, "S&mudge pixels\tM"),
+    (WEB_SMUDGE, "Web smudge (&no pressure)\tShift+M"),
     (FILL, "&Fill selected layer\tF"),
     (FILL_VISIBLE, "Fill using &visible layers\tShift+F"),
     (LOCK_ALPHA, "Lock &alpha\tA"),
@@ -1150,6 +1152,10 @@ unsafe fn refresh(hwnd: HWND) {
             wet::status(d, lock)
         ),
         Tool::PixelEraser => trf("Pixel Eraser · {0}", &[&paint]),
+        Tool::WebSmudge => trf(
+            "Web smudge {0} px · strength {1}% · softness {2}%{3}",
+            &[&px, &opacity, &softness, lock],
+        ),
         Tool::Smudge => trf(
             "Smudge {0} px · strength {1}% · softness {2}%{3}",
             &[&px, &opacity, &softness, lock],
@@ -1259,6 +1265,7 @@ unsafe fn refresh(hwnd: HWND) {
         ),
         (PIXEL_ERASE, active(Tool::PixelEraser)),
         (SMUDGE, active(Tool::Smudge)),
+        (WEB_SMUDGE, active(Tool::WebSmudge)),
         (WET, picking.is_none() && matches!(mode, Tool::Mixer(_))),
         (FILL, active(Tool::Fill)),
         (FILL_VISIBLE, active(Tool::FillVisible)),
@@ -1284,6 +1291,7 @@ unsafe fn refresh(hwnd: HWND) {
         (WET, raster),
         (PIXEL_ERASE, raster),
         (SMUDGE, raster),
+        (WEB_SMUDGE, raster),
         (FILL, raster),
         (FILL_VISIBLE, raster),
         (SOFTEN, ordinary_paint && options.softness < 1.),
@@ -1703,28 +1711,33 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
             let step = if id == SMALLER { -1. } else { 1. };
             e.brush(rgb, (size + step).clamp(1., 64.))
         })?,
-        BRUSH | ERASER | PAINT | PIXEL_ERASE | SMUDGE | FILL | FILL_VISIBLE => with_editor(|e| {
-            if e.in_contact() {
-                return Ok::<(), String>(());
-            }
-            if matches!(id, PAINT | PIXEL_ERASE | SMUDGE | FILL | FILL_VISIBLE)
-                && e.paint_target().is_none()
-            {
-                return Err(tr("Select a visible raster layer or add one with Ctrl+N.").into());
-            }
-            e.point = None;
-            e.lasso = None;
-            e.tool = match id {
-                BRUSH => Tool::Brush,
-                ERASER => Tool::StrokeEraser,
-                PAINT => Tool::Paint,
-                PIXEL_ERASE => Tool::PixelEraser,
-                SMUDGE => Tool::Smudge,
-                FILL_VISIBLE => Tool::FillVisible,
-                _ => Tool::Fill,
-            };
-            Ok(())
-        })?,
+        BRUSH | ERASER | PAINT | PIXEL_ERASE | SMUDGE | WEB_SMUDGE | FILL | FILL_VISIBLE => {
+            with_editor(|e| {
+                if e.in_contact() {
+                    return Ok::<(), String>(());
+                }
+                if matches!(
+                    id,
+                    PAINT | PIXEL_ERASE | SMUDGE | WEB_SMUDGE | FILL | FILL_VISIBLE
+                ) && e.paint_target().is_none()
+                {
+                    return Err(tr("Select a visible raster layer or add one with Ctrl+N.").into());
+                }
+                e.point = None;
+                e.lasso = None;
+                e.tool = match id {
+                    BRUSH => Tool::Brush,
+                    ERASER => Tool::StrokeEraser,
+                    PAINT => Tool::Paint,
+                    PIXEL_ERASE => Tool::PixelEraser,
+                    SMUDGE => Tool::Smudge,
+                    WEB_SMUDGE => Tool::WebSmudge,
+                    FILL_VISIBLE => Tool::FillVisible,
+                    _ => Tool::Fill,
+                };
+                Ok(())
+            })?
+        }
         NEW_RASTER => edit(Editor::new_raster)?,
         DUPLICATE => edit(|e| e.layer(LayerAction::Duplicate))?,
         REGION_FIRST..=REGION_LAST => {
@@ -2151,6 +2164,7 @@ fn shortcut(message: u32, key: u16, control: bool, shift: bool, alt: bool) -> Op
         (true, VK_N) => Some(NEW_RASTER),
         (false, VK_P) => Some(PAINT),
         (false, VK_X) => Some(PIXEL_ERASE),
+        (false, VK_M) if shift => Some(WEB_SMUDGE),
         (false, VK_M) => Some(SMUDGE),
         (false, VK_F) if shift => Some(FILL_VISIBLE),
         (false, VK_F) => Some(FILL),
@@ -2736,6 +2750,11 @@ mod tests {
             shortcut(WM_KEYDOWN, VK_F, false, true, false),
             Some(FILL_VISIBLE)
         );
+        assert_eq!(
+            shortcut(WM_KEYDOWN, VK_M, false, true, false),
+            Some(WEB_SMUDGE)
+        );
+        assert_eq!(shortcut(WM_KEYDOWN, VK_M, false, true, true), None);
         assert_eq!(shortcut(WM_KEYDOWN, VK_DELETE, false, true, false), None);
         assert_eq!(shortcut(WM_KEYDOWN, VK_O, true, true, false), Some(PLACE));
         assert_eq!(shortcut(WM_KEYDOWN, VK_V, true, true, false), Some(SVG));

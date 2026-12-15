@@ -206,6 +206,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("&Paint pixels\tP", "Pi&ntar píxeles\tP"),
     ("Erase pi&xels\tX", "Borrar pí&xeles\tX"),
     ("S&mudge pixels\tM", "&Difuminar píxeles\tM"),
+    ("Web smudge (&no pressure)\tShift+M", "Difuminado &web (sin presión)\tShift+M"),
     ("&Fill selected layer\tF", "&Rellenar la capa seleccionada\tF"),
     (
         "Fill using &visible layers\tShift+F",
@@ -485,6 +486,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Smudge {0} px · strength {1}% · softness {2}%{3}",
         "Difuminado {0} px · intensidad {1}% · suavidad {2}%{3}",
     ),
+    (
+        "Web smudge {0} px · strength {1}% · softness {2}%{3}",
+        "Difuminado web {0} px · intensidad {1}% · suavidad {2}%{3}",
+    ),
     ("Fill visible (white paper)", "Relleno visible (papel blanco)"),
     (
         "Fill visible (transparent board)",
@@ -635,6 +640,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "&Guardar la herramienta actual como preajuste…\tCtrl+Shift+B",
     ),
     ("Smudge · {0} px", "Difuminado · {0} px"),
+    ("Web smudge · {0} px", "Difuminado web · {0} px"),
     ("Fill visible · #{0}", "Relleno visible · #{0}"),
     ("Fill · #{0}", "Relleno · #{0}"),
     (
