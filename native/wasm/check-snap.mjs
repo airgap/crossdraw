@@ -88,6 +88,9 @@ const unchanged = (editor, bytes = source) => {
 const OPTIONS = 'Snapping needs a positive finite zoom and threshold, and a grid size of at least 1'
 
 const editor = new CubicHandles(source, 0)
+assert.deepEqual([...editor.start()], [4, 40])
+assert.deepEqual([...editor.origin()], [110, 70])
+assert.deepEqual([...editor.grid_origin()], [-10, -20])
 for (const [which, x, y, options, expected] of [
   // Document (143, 83) is 2.5 and 3 from the guides.
   ['control1', 33, 13, store, result([30.5, 10], [140.5], [80])],

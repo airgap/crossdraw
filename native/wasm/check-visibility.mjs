@@ -43,6 +43,34 @@ assert.deepEqual(VisibilityCopy.layers(native), ['Panel · Cover', 'Panel / Ink 
 
 {
   const copy = new VisibilityCopy(native)
+  const expected = decode(native)
+  const group = expected.artboards[0].layers[0]
+  assert.equal(copy.blend_mode(1), group.children[0].blendMode)
+  for (const mode of ['multiply', 'screen', 'darken', 'lighten', 'normal']) {
+    assert.equal(copy.set_blend_mode(1, mode), true)
+    group.children[0].blendMode = mode
+    assert.deepEqual(decode(copy.save()), expected)
+  }
+  copy.set_opacity(1, 0.375)
+  group.children[0].opacity = 0.375
+  copy.set_blend_mode(0, 'multiply')
+  assert.equal(copy.undo(), true)
+  fails(() => copy.set_blend_mode(1, 'overlay'), 'Expected blend')
+  assert.equal(copy.set_blend_mode(1, 'normal'), false)
+  assert.equal(copy.redo(), true)
+  group.blendMode = 'multiply'
+  assert.deepEqual(decode(copy.save()), expected)
+  const reopened = new VisibilityCopy(copy.save())
+  assert.equal(reopened.blend_mode(0), 'multiply')
+  assert.equal(reopened.opacity(1), 0.375)
+  while (copy.undo()) {}
+  assert.deepEqual(copy.save(), native)
+  reopened.free()
+  copy.free()
+}
+
+{
+  const copy = new VisibilityCopy(native)
   assert.deepEqual(states(copy, 3), [true, true, true])
   assert.equal(copy.modified, false)
   assert.deepEqual(copy.save(), native)

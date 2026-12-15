@@ -88,6 +88,17 @@ fn paint_options(
     })
 }
 
+fn blend_name(mode: Blend) -> String {
+    match mode {
+        Blend::Normal => "normal",
+        Blend::Multiply => "multiply",
+        Blend::Screen => "screen",
+        Blend::Darken => "darken",
+        Blend::Lighten => "lighten",
+    }
+    .to_owned()
+}
+
 fn blend(value: &JsValue) -> Result<Blend, String> {
     match value.as_string().as_deref() {
         Some("normal") => Ok(Blend::Normal),
@@ -583,14 +594,7 @@ impl Ink {
         &self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
     ) -> Option<String> {
-        let name = match self.0.layer_blend(layer_index(index).ok()?)? {
-            Blend::Normal => "normal",
-            Blend::Multiply => "multiply",
-            Blend::Screen => "screen",
-            Blend::Darken => "darken",
-            Blend::Lighten => "lighten",
-        };
-        Some(name.to_owned())
+        self.0.layer_blend(layer_index(index).ok()?).map(blend_name)
     }
 
     pub fn set_layer_style(
@@ -1720,6 +1724,23 @@ impl VisibilityCopy {
         self.edit.visible(board, path)
     }
 
+    pub fn blend_mode(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<Option<String>, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        Ok(self.edit.blend_mode(board, path)?.map(blend_name))
+    }
+
+    pub fn set_blend_mode(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] mode: &JsValue,
+    ) -> Result<bool, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        self.edit.set_blend_mode(board, path, blend(mode)?)
+    }
+
     pub fn opacity(
         &self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
@@ -2018,13 +2039,8 @@ fn snap_options(options: &JsValue) -> Result<SnapOptions, String> {
     })
 }
 
-// The second editor only ever runs previews: `snap` records history, so it cannot run
-// on the first. Edits never move the layer, guides or artboard, so both snap alike.
 #[wasm_bindgen]
-pub struct CubicHandles(
-    crossdraw_engine::CubicHandles,
-    crossdraw_engine::CubicHandles,
-);
+pub struct CubicHandles(crossdraw_engine::CubicHandles);
 
 #[wasm_bindgen]
 impl CubicHandles {
@@ -2050,16 +2066,25 @@ impl CubicHandles {
         let target = segments
             .get(layer_index(index)?)
             .ok_or("Choose an editable cubic segment")?;
-        let open = || {
-            crossdraw_engine::CubicHandles::open(
-                file,
-                &target.board_id,
-                &target.layer_id,
-                &target.path_id,
-                target.segment,
-            )
-        };
-        Ok(CubicHandles(open()?, open()?))
+        Ok(CubicHandles(crossdraw_engine::CubicHandles::open(
+            file,
+            &target.board_id,
+            &target.layer_id,
+            &target.path_id,
+            target.segment,
+        )?))
+    }
+
+    pub fn start(&self) -> Result<Vec<f64>, String> {
+        Ok(self.0.start()?.to_vec())
+    }
+
+    pub fn origin(&self) -> Result<Vec<f64>, String> {
+        Ok(self.0.origin()?.to_vec())
+    }
+
+    pub fn grid_origin(&self) -> Result<Vec<f64>, String> {
+        Ok(self.0.grid_origin()?.to_vec())
     }
 
     pub fn subdivide(&self) -> Result<Vec<u8>, String> {
@@ -2095,7 +2120,7 @@ impl CubicHandles {
         unchecked_return_type = "{ point: Float64Array; snapLinesH: number[]; snapLinesV: number[] }"
     )]
     pub fn snap_preview(
-        &mut self,
+        &self,
         #[wasm_bindgen(unchecked_param_type = "string")] which: &JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] x: &JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] y: &JsValue,
@@ -2104,18 +2129,15 @@ impl CubicHandles {
         )]
         options: &JsValue,
     ) -> Result<JsValue, String> {
-        let which = handle(which)?;
+        handle(which)?;
         let (x, y) = (coordinate(x, "x")?, coordinate(y, "y")?);
-        let snapped = self.1.snap(which, x, y, &snap_options(options)?)?;
+        let (point, [vertical, horizontal]) = self.0.preview_snap(x, y, &snap_options(options)?)?;
         let lines = |line: Option<f64>| line.into_iter().map(JsValue::from).collect::<Array>();
         let result = Object::new();
         for (key, value) in [
-            (
-                "point",
-                JsValue::from(Float64Array::from(&self.1.point(which)[..])),
-            ),
-            ("snapLinesH", lines(snapped.horizontal).into()),
-            ("snapLinesV", lines(snapped.vertical).into()),
+            ("point", JsValue::from(Float64Array::from(&point[..]))),
+            ("snapLinesH", lines(horizontal).into()),
+            ("snapLinesV", lines(vertical).into()),
         ] {
             Reflect::set(&result, &JsValue::from_str(key), &value)
                 .map_err(|_| "Could not build the snap preview")?;
