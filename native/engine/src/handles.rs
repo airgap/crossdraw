@@ -347,9 +347,9 @@ impl CubicHandles {
                 // The browser derives fill and pivot bounds from endpoints only. Even a
                 // geometrically exact split can move the whole layer or stretch a fill.
                 let t = &value["transform"];
-                let pivot = ["anchorX", "anchorY"]
-                    .iter()
-                    .any(|k| !t[*k].is_null() && t[*k].as_f64() != Some(0.));
+                let pivot = ["anchorX", "anchorY"].iter().any(|k| {
+                    !t[*k].is_null() && t[*k].as_f64().is_none_or(|v| (v - 0.5).abs() > 0.001)
+                });
                 if (pivot && translation(t).is_err())
                     || matches!(value["fill"]["type"].as_str(), Some("gradient" | "noise"))
                     || !value["extrude3d"].is_null()
@@ -852,6 +852,10 @@ mod tests {
             (
                 "transform",
                 json!({"x":0,"y":0,"scaleX":2,"scaleY":1,"rotation":0,"anchorX":1}),
+            ),
+            (
+                "transform",
+                json!({"x":0,"y":0,"scaleX":1,"scaleY":2,"rotation":0,"anchorX":0}),
             ),
             ("envelope", json!({"preset":"arc"})),
             ("extrude3d", json!({"depth":1})),
