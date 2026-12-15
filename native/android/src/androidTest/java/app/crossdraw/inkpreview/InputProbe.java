@@ -147,6 +147,8 @@ public final class InputProbe extends Instrumentation {
                 && es.getString(R.string.point_number, 2, 3).equals("Punto 2 de 3"), "Missing Spanish point labels");
             check(es.getString(R.string.drag_points).equals("Arrastrar puntos de tinta")
                 && es.getString(R.string.drag_points_done).equals("Listo"), "Missing Spanish drag labels");
+            check(es.getString(R.string.replace_png).equals("Reemplazar con PNG…")
+                && es.getString(R.string.change_image).equals("Cambiar de imagen…"), "Missing Spanish image labels");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -220,6 +222,7 @@ public final class InputProbe extends Instrumentation {
                 editLettering();
                 editMask();
                 editLayers();
+                editImages();
             }
             check(Arrays.equals(prior, savedProject()), "Private file changed during input or provider probe");
             report.putString("private", prior == null ? "PASS no file created" : "PASS unchanged saved drawing");
@@ -2874,13 +2877,17 @@ public final class InputProbe extends Instrumentation {
     }
 
     private void chooseLayer(String name) throws Throwable {
+        chooseLayer(name, 3);
+    }
+
+    private void chooseLayer(String name, int rows) throws Throwable {
         boolean[] selected = {false};
         for (int i = 0; i < 120 && !selected[0]; i++) {
             SystemClock.sleep(50);
             onUi(() -> {
                 for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
                     ListView menu = find(window, ListView.class);
-                    if (menu != null && menu.getCount() == 3) {
+                    if (menu != null && menu.getCount() == rows) {
                         choose(name);
                         selected[0] = true;
                         return;
@@ -3018,6 +3025,126 @@ public final class InputProbe extends Instrumentation {
             check(Arrays.equals(entry.getValue(), Files.readAllBytes(entry.getKey().toPath())), "Private files changed");
         }
         report.putString("layerCopy", "PASS group, child, second board, fractional opacity, cancellation, keyboard, rotation, mixed Undo/Redo and exact copy");
+    }
+
+    private Bitmap sourcePreview() {
+        android.widget.ImageView view = letters.current.findViewById(R.id.image_preview);
+        check(view.isShown(), "No embedded PNG preview");
+        return ((android.graphics.drawable.BitmapDrawable) view.getDrawable()).getBitmap();
+    }
+
+    private void replaceImage(File png, Bitmap expected) throws Throwable {
+        letters.replacement = png;
+        onUi(() -> letters.current.findViewById(R.id.replace_png).performClick());
+        boolean[] ready = {false};
+        for (int i = 0; i < 120 && !ready[0]; i++) {
+            SystemClock.sleep(50);
+            onUi(() -> ready[0] = sourcePreview().sameAs(expected));
+        }
+        check(ready[0], "Replacement was not displayed");
+    }
+
+    private void editImages() throws Throwable {
+        byte[] source;
+        try (InputStream input = getContext().getAssets().open("embedded.crow")) {
+            source = ProjectFiles.read(input);
+        }
+        letters.original = new File(scratch, "embedded.crow");
+        letters.target = new File(scratch, "image-copy.crow");
+        Files.write(letters.original.toPath(), source);
+        Files.createFile(letters.target.toPath());
+        File[] pngs = { new File(scratch, "dawn.png"), new File(scratch, "beacons.png") };
+        Bitmap[] images = new Bitmap[2];
+        int[] colors = {0xff426b8e, 0xffea9532};
+        for (int i = 0; i < 2; i++) {
+            images[i] = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+            images[i].eraseColor(colors[i]);
+            try (java.io.OutputStream stream = Files.newOutputStream(pngs[i].toPath())) {
+                check(images[i].compress(Bitmap.CompressFormat.PNG, 100, stream), "Cannot encode test PNG");
+            }
+        }
+        String[] rows = InkEngine.imageLayers(source);
+        check(rows.length == 10 && !rows[4].equals(rows[9]), "Missing distinct images");
+        try (InkEngine.LayerEdit test = new InkEngine.LayerEdit(source, rows[4])) {
+            byte[] first = Files.readAllBytes(pngs[0].toPath());
+            check(test.replacePng(first) && !test.replacePng(first), "Same PNG entered history");
+            test.step(false);
+            try {
+                test.replacePng(source);
+                throw new AssertionError("Project accepted as PNG");
+            } catch (IOException refused) {
+                check(test.canRedo() && !test.canUndo() && Arrays.equals(test.save(), source),
+                    "Failed replacement damaged source or history");
+            }
+        }
+        File project = new File(scratch, "preview.crow");
+        byte[] before = Files.readAllBytes(project.toPath());
+        String dawn = activity.getString(R.string.image_choice, 1, "Dawn", "Bay", "2", "2");
+        String beacons = activity.getString(R.string.image_choice, 2, "Beacons", "Bay", "2", "2");
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_image_copy)));
+        chooseLayer(dawn, 2);
+        Activity original = letters.current;
+        onUi(() -> {
+            check(sourcePreview().getPixel(0, 0) == 0xffc8051e && !original.findViewById(R.id.save).isEnabled(),
+                "Wrong original pixels or dirty state");
+            Button replace = original.findViewById(R.id.replace_png);
+            for (int action : new int[]{MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT}) {
+                MotionEvent hover = pen(action, 0, 0, 0, 0);
+                hover.setLocation(replace.getWidth()/2f, replace.getHeight()/2f);
+                try { replace.dispatchGenericMotionEvent(hover); }
+                finally { hover.recycle(); }
+                check(replace.isHovered() == (action == MotionEvent.ACTION_HOVER_ENTER), "PNG button hover");
+            }
+        });
+        replaceImage(pngs[0], images[0]);
+        onUi(() -> original.findViewById(R.id.change_layer).performClick());
+        chooseLayer(beacons, 2);
+        onUi(() -> check(!original.findViewById(R.id.undo).isEnabled()
+            && original.findViewById(R.id.save).isEnabled(), "Second image inherited the first history"));
+        replaceImage(pngs[1], images[1]);
+        onUi(() -> {
+            ctrl(original, KeyEvent.KEYCODE_Z, 0);
+            check(sourcePreview().getPixel(0, 0) == 0xffc8051e && original.findViewById(R.id.save).isEnabled(),
+                "Undo on second image affected first");
+            original.findViewById(R.id.change_layer).performClick();
+        });
+        chooseLayer(dawn, 2);
+        onUi(() -> {
+            check(sourcePreview().sameAs(images[0]) && !original.findViewById(R.id.redo).isEnabled(), "Wrong history");
+            ctrl(original, KeyEvent.KEYCODE_Z, 0);
+            check(!original.findViewById(R.id.save).isEnabled(), "Both images undone but copy dirty");
+            original.recreate();
+        });
+        for (int i = 0; i < 120 && letters.current == original; i++) SystemClock.sleep(50);
+        check(letters.current != original, "Image editor was not recreated");
+        waitForIdleSync();
+        Activity current = letters.current;
+        onUi(() -> {
+            ctrl(current, KeyEvent.KEYCODE_Y, 0);
+            check(sourcePreview().sameAs(images[0]), "Dawn Redo lost after rotation");
+            current.findViewById(R.id.change_layer).performClick();
+        });
+        chooseLayer(beacons, 2);
+        onUi(() -> {
+            ctrl(current, KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON);
+            check(sourcePreview().sameAs(images[1]), "Beacons Redo lost after rotation");
+            ctrl(current, KeyEvent.KEYCODE_S, 0);
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Image editor did not return to drawing");
+        byte[] copy = Files.readAllBytes(letters.target.toPath());
+        check(Arrays.equals(rows, InkEngine.imageLayers(copy)), "Image inventory changed");
+        try (InkEngine.LayerEdit reopened = new InkEngine.LayerEdit(copy, rows[4])) {
+            for (int i = 0; i < 2; i++) {
+                reopened.select(i);
+                check(!reopened.replacePng(Files.readAllBytes(pngs[i].toPath()))
+                    && !reopened.modified() && !reopened.canUndo(), "Wrong pixels in saved copy");
+            }
+        }
+        check(Arrays.equals(source, Files.readAllBytes(letters.original.toPath())), "Original image project changed");
+        check(Arrays.equals(before, Files.readAllBytes(project.toPath())), "Private drawing changed");
+        report.putString("images", "PASS two same-name images, hover, no-op, invalid PNG, independent keyboard Undo/Redo, rotation, Save Copy, reopen, original preserved");
     }
 
     private void shortWindowLayers() throws Throwable {

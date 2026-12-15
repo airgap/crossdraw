@@ -271,6 +271,17 @@
     <string name="change_layer">Choose another layer…</string>
     <string name="no_opacity">Opacity unavailable</string>
     <string name="layer_note">Hidden groups hide their children. Save a new copy to keep changes from all layers.</string>
+    <string name="edit_image_copy">Replace embedded images in a copy…</string>
+    <string name="image_copy">Image copy.crow</string>
+    <string name="image_choose">Choose an embedded image</string>
+    <string name="image_none">Choose an uncompressed sRGB v3 .crow project with unlocked, embedded PNG layers on a static artboard.</string>
+    <string name="change_image">Switch image…</string>
+    <string name="replace_png">Replace with PNG…</string>
+    <string name="opening_png">Opening PNG…</string>
+    <string name="image_failure">The image is unchanged.\n%1$s</string>
+    <string name="same_image">The selected PNG has identical pixels.</string>
+    <string name="image_note">Preview shows source pixels before effects or transforms. Choose a static 8-bit sRGB PNG of the same dimensions without a color profile or orientation metadata. Undo and Redo apply to this image. Save Copy includes changes to all images.</string>
+    <string name="image_choice">%1$d. %2$s · %3$s (%4$s × %5$s)</string>
     <string name="edit_layer_copy">Edit layer visibility and opacity in a copy…</string>
     <string name="layer_copy">Layer copy.crow</string>
     <string name="layer_choose">Choose a group or layer</string>

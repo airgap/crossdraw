@@ -18,7 +18,7 @@ final class LetteringProbe {
     private static final String LAYER = "57f6a0fc-91f5-4a53-bba0-d105aec5bf7e";
 
     volatile LetteringActivity current;
-    File original, target;
+    File original, target, replacement;
     boolean cancel;
 
     Activity create() {
@@ -36,17 +36,19 @@ final class LetteringProbe {
 
             @Override public void startActivityForResult(Intent intent, int request) {
                 boolean open = Intent.ACTION_OPEN_DOCUMENT.equals(intent.getAction());
+                boolean png = open && "image/png".equals(intent.getType());
                 check(intent.hasCategory(Intent.CATEGORY_OPENABLE)
-                    && (open ? "*/*".equals(intent.getType())
+                    && (open ? (png || "*/*".equals(intent.getType()))
                         : Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
                             && "application/octet-stream".equals(intent.getType())
                             && getString(switch (Kind.valueOf(getIntent().getStringExtra(EXTRA_KIND))) {
+                                case IMAGE -> R.string.image_copy;
                                 case MASK -> R.string.mask_copy;
                                 case LAYER -> R.string.layer_copy;
                                 case LETTERING -> R.string.lettering_copy;
                             }).equals(intent.getStringExtra(Intent.EXTRA_TITLE))),
                     "Invalid copy picker request");
-                ProviderProbe provider = new ProviderProbe(open ? original : target);
+                ProviderProbe provider = new ProviderProbe(png ? replacement : open ? original : target);
                 ProviderInfo info = new ProviderInfo();
                 info.authority = "app.crossdraw.inkpreview.probe";
                 provider.attachInfo(getApplicationContext(), info);
@@ -54,7 +56,7 @@ final class LetteringProbe {
                 documents = new ContextWrapper(super.getApplicationContext()) {
                     @Override public ContentResolver getContentResolver() { return resolver; }
                 };
-                Uri uri = Uri.parse("content://" + info.authority + (open ? "/source" : "/copy"));
+                Uri uri = Uri.parse("content://" + info.authority + (png ? "/png" : open ? "/source" : "/copy"));
                 getWindow().getDecorView().post(() ->
                     onActivityResult(request, cancel ? RESULT_CANCELED : RESULT_OK, new Intent().setData(uri)));
             }

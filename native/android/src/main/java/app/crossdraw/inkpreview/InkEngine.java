@@ -11,6 +11,8 @@ final class InkEngine implements AutoCloseable {
     static native String[] textLayers(byte[] source) throws IOException;
     static native byte[] editLettering(byte[] source, String board, String layer, String text) throws IOException;
 
+    static native String[] imageLayers(byte[] source) throws IOException;
+    private static native void openImage(LayerEdit owner, byte[] source, String layer) throws IOException;
     static native String[] maskLayers(byte[] source) throws IOException;
     static native String[] visibilityLayers(byte[] source) throws IOException;
     private static native void openLayer(LayerEdit owner, byte[] source, int index) throws IOException;
@@ -27,6 +29,12 @@ final class InkEngine implements AutoCloseable {
             openMask(this, source, board, layer);
         }
 
+        LayerEdit(byte[] source, String layer) throws IOException {
+            openImage(this, source, layer);
+        }
+
+        native byte[] imageRgba() throws IOException;
+        native boolean replacePng(byte[] png) throws IOException;
         native boolean enabled();
         native boolean modified();
         native boolean canUndo();

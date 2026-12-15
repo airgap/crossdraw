@@ -1,7 +1,7 @@
 use crossdraw_engine::{
-    list_mask_layers, list_text_layers, list_visibility_layers, Adjustment, Blend, Drawing,
-    Dynamics, FloodOptions, LayerVisibility, Lettering, MaskCopy, MixerBrush, PaintOptions,
-    Recovery, SelectionTransform, VisibilityLayerInfo,
+    list_mask_layers, list_smart_objects, list_text_layers, list_visibility_layers, Adjustment,
+    Blend, Drawing, Dynamics, FloodOptions, LayerVisibility, Lettering, MaskCopy, MixerBrush,
+    PaintOptions, Recovery, SelectionTransform, SmartPng, VisibilityLayerInfo,
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
 use jni::sys::{
@@ -1562,7 +1562,79 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_maskLayers(
     report(&env, mask_layers(&env, source))
 }
 
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_imageLayers(
+    env: JNIEnv,
+    _owner: JClass,
+    source: jbyteArray,
+) -> jobjectArray {
+    let collect = || -> Result<jobjectArray> {
+        let layers = list_smart_objects(&env.convert_byte_array(source)?)?;
+        let sizes: Vec<_> = layers
+            .iter()
+            .map(|layer| (layer.width.to_string(), layer.height.to_string()))
+            .collect();
+        layer_fields(
+            &env,
+            layers.iter().zip(&sizes).map(|(layer, (w, h))| {
+                [
+                    w.as_str(),
+                    h.as_str(),
+                    layer.board_name.as_str(),
+                    layer.name.as_str(),
+                    layer.layer_id.as_str(),
+                ]
+            }),
+        )
+    };
+    report(&env, collect())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_openImage(
+    env: JNIEnv,
+    _owner: JClass,
+    target: JObject,
+    source: jbyteArray,
+    layer: JString,
+) {
+    let open = || -> Result<()> {
+        let id = String::from(env.get_string(layer)?);
+        let doc = SmartPng::open(&env.convert_byte_array(source)?, &id)?;
+        Ok(env.set_rust_field(target, "handle", LayerEdit::Image(doc))?)
+    };
+    report(&env, open());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_imageRgba(
+    env: JNIEnv,
+    owner: JObject,
+) -> jbyteArray {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Image(doc) = edit else {
+            return Err("Choose an embedded image first".into());
+        };
+        Ok(env.byte_array_from_slice(&doc.rgba()?)?)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_replacePng(
+    env: JNIEnv,
+    owner: JObject,
+    png: jbyteArray,
+) -> jboolean {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Image(doc) = edit else {
+            return Err("Choose an embedded image first".into());
+        };
+        Ok(doc.replace_png(&env.convert_byte_array(png)?)?.into())
+    })
+}
+
 enum LayerEdit {
+    Image(SmartPng),
     Mask(MaskCopy),
     Layer(LayerVisibility, Vec<VisibilityLayerInfo>, usize),
 }
@@ -1658,6 +1730,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_en
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
+            LayerEdit::Image(_) => return Err("Image has no visibility control".into()),
             LayerEdit::Mask(mask) => mask.enabled(),
             LayerEdit::Layer(doc, layers, index) => {
                 let target = &layers[*index];
@@ -1675,6 +1748,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_mo
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
+            LayerEdit::Image(doc) => doc.is_modified(),
             LayerEdit::Mask(mask) => mask.is_modified(),
             LayerEdit::Layer(doc, _, _) => doc.is_modified(),
         }
@@ -1689,6 +1763,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_ca
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
+            LayerEdit::Image(doc) => doc.can_undo(),
             LayerEdit::Mask(mask) => mask.can_undo(),
             LayerEdit::Layer(doc, _, _) => doc.can_undo(),
         }
@@ -1703,6 +1778,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_ca
 ) -> jboolean {
     with_layer_edit(&env, owner, |edit| {
         Ok(match edit {
+            LayerEdit::Image(doc) => doc.can_redo(),
             LayerEdit::Mask(mask) => mask.can_redo(),
             LayerEdit::Layer(doc, _, _) => doc.can_redo(),
         }
@@ -1717,6 +1793,9 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_se
     row: jint,
 ) {
     with_layer_edit(&env, owner, |edit| {
+        if let LayerEdit::Image(doc) = edit {
+            return Ok(doc.select(usize::try_from(row)?)?);
+        }
         let LayerEdit::Layer(_, layers, index) = edit else {
             return Err("Choose a layer first".into());
         };
@@ -1738,6 +1817,14 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_st
     with_layer_edit(&env, owner, |edit| {
         let redo = forward != 0;
         match edit {
+            LayerEdit::Image(doc) => {
+                if redo {
+                    doc.redo();
+                } else {
+                    doc.undo();
+                }
+                Ok(-1)
+            }
             LayerEdit::Mask(mask) => {
                 if redo {
                     mask.redo();
@@ -1774,6 +1861,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_se
 ) {
     with_layer_edit(&env, owner, |edit| {
         match edit {
+            LayerEdit::Image(_) => return Err("Image has no visibility control".into()),
             LayerEdit::Mask(mask) => mask.set_enabled(enabled != 0),
             LayerEdit::Layer(doc, layers, index) => {
                 let target = &layers[*index];
@@ -1790,7 +1878,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_op
     owner: JObject,
 ) -> f64 {
     with_layer_edit(&env, owner, |edit| match edit {
-        LayerEdit::Mask(_) => Err("Mask has no layer opacity".into()),
+        LayerEdit::Image(_) | LayerEdit::Mask(_) => Err("Choose a layer first".into()),
         LayerEdit::Layer(doc, layers, index) => {
             let target = &layers[*index];
             Ok(doc.opacity(&target.board_id, &target.path)?.unwrap_or(-1.))
@@ -1806,7 +1894,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_se
 ) {
     with_layer_edit(&env, owner, |edit| {
         let LayerEdit::Layer(doc, layers, index) = edit else {
-            return Err("Mask has no layer opacity".into());
+            return Err("Choose a layer first".into());
         };
         let target = &layers[*index];
         doc.set_opacity(&target.board_id, &target.path, opacity)?;
@@ -1821,6 +1909,7 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_sa
 ) -> jbyteArray {
     with_layer_edit(&env, owner, |edit| {
         let bytes = match edit {
+            LayerEdit::Image(doc) => doc.export()?,
             LayerEdit::Mask(mask) => mask.save()?,
             LayerEdit::Layer(doc, _, _) => doc.save()?,
         };

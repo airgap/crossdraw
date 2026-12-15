@@ -35,6 +35,17 @@
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:minHeight="48dp" android:visibility="gone"
                 android:foreground="@drawable/command_feedback"/>
+            <Button android:id="@+id/replace_png" android:text="@string/replace_png"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:visibility="gone"
+                android:foreground="@drawable/command_feedback"/>
+            <ImageView android:id="@+id/image_preview" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:adjustViewBounds="true" android:maxHeight="360dp" android:scaleType="fitCenter"
+                android:background="#545454" android:contentDescription="@string/image_choose"/>
+            <TextView android:id="@+id/image_note" android:text="@string/image_note"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:visibility="gone"/>
             <CheckBox android:id="@+id/mask_enabled" android:text="@string/mask_enabled"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:minHeight="48dp" android:saveEnabled="false"

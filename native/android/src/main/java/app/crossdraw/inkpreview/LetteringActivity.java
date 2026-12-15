@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +18,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -35,6 +37,7 @@ public class LetteringActivity extends Activity {
     enum Kind {
         LETTERING(R.string.edit_lettering, R.string.lettering_copy, R.string.lettering_choose, R.string.lettering_none),
         MASK(R.string.edit_mask, R.string.mask_copy, R.string.mask_choose, R.string.mask_none),
+        IMAGE(R.string.edit_image_copy, R.string.image_copy, R.string.image_choose, R.string.image_none),
         LAYER(R.string.edit_layer_copy, R.string.layer_copy, R.string.layer_choose, R.string.layer_none);
 
         final int title, copy, choose, none;
@@ -46,7 +49,7 @@ public class LetteringActivity extends Activity {
         }
     }
 
-    private static final int OPEN = 1, SAVE = 2;
+    private static final int OPEN = 1, SAVE = 2, REPLACE = 3;
     private static final int MAX_BYTES = 64 * 1024;
     private record Project(byte[] bytes, String[] layers) {}
 
@@ -56,7 +59,7 @@ public class LetteringActivity extends Activity {
         Project project;
         int request;
         CompletableFuture<Project> transfer;
-        boolean selecting, confirmLeave, switching;
+        boolean selecting, confirmLeave, switching, replacing;
         int offset = -1;
         String text, error;
         int start, end;
@@ -136,8 +139,9 @@ public class LetteringActivity extends Activity {
 
     private void pick(int request) {
         if (session.request != 0 || session.transfer != null) return;
-        Intent intent = new Intent(request == OPEN ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE).setType(request == OPEN ? "*/*" : "application/octet-stream");
+        Intent intent = new Intent(request == SAVE ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(request == SAVE ? "application/octet-stream" : request == REPLACE ? "image/png" : "*/*");
         if (request == SAVE) {
             intent.putExtra(Intent.EXTRA_TITLE, getString(kind.copy));
         }
@@ -152,7 +156,7 @@ public class LetteringActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != session.request || (request != OPEN && request != SAVE)) return;
+        if (request != session.request || (request != OPEN && request != SAVE && request != REPLACE)) return;
         session.request = 0;
         if (result != RESULT_OK) {
             if (request == OPEN) finish();
@@ -171,15 +175,20 @@ public class LetteringActivity extends Activity {
         String text = session.text;
         Kind mode = kind;
         InkEngine.LayerEdit edit = session.attributes;
+        session.replacing = request == REPLACE;
         session.transfer = CompletableFuture.supplyAsync(() -> {
             try {
                 if (request == OPEN) {
                     byte[] bytes = ProjectFiles.open(resolver, source);
                     return new Project(bytes, switch (mode) {
+                        case IMAGE -> InkEngine.imageLayers(bytes);
                         case MASK -> InkEngine.maskLayers(bytes);
                         case LAYER -> InkEngine.visibilityLayers(bytes);
                         case LETTERING -> InkEngine.textLayers(bytes);
                     });
+                }
+                if (request == REPLACE) {
+                    return edit.replacePng(ProjectFiles.open(resolver, target)) ? project : null;
                 }
                 byte[] bytes = mode != Kind.LETTERING
                     ? edit.save()
@@ -196,14 +205,17 @@ public class LetteringActivity extends Activity {
     private void select(int offset) {
         Session state = session;
         Project project = session.project;
-        boolean layer = kind == Kind.LAYER;
+        Kind mode = kind;
         session.offset = offset;
         session.selecting = true;
         session.transfer = CompletableFuture.supplyAsync(() -> {
             try {
-                state.attributes = layer
-                    ? new InkEngine.LayerEdit(project.bytes(), offset / 5)
-                    : new InkEngine.LayerEdit(project.bytes(), project.layers()[offset], project.layers()[offset + 1]);
+                state.attributes = switch (mode) {
+                    case IMAGE -> new InkEngine.LayerEdit(project.bytes(), project.layers()[offset + 4]);
+                    case LAYER -> new InkEngine.LayerEdit(project.bytes(), offset / 5);
+                    case MASK -> new InkEngine.LayerEdit(project.bytes(), project.layers()[offset], project.layers()[offset + 1]);
+                    case LETTERING -> throw new IllegalStateException("Text uses a separate editor");
+                };
                 return project;
             } catch (IOException failure) {
                 throw new CompletionException(failure);
@@ -214,7 +226,8 @@ public class LetteringActivity extends Activity {
 
     private void observe() {
         dialog = new AlertDialog.Builder(this)
-            .setMessage(session.project == null || session.selecting ? R.string.opening : R.string.saving_copy)
+            .setMessage(session.replacing ? R.string.opening_png
+                : session.project == null || session.selecting ? R.string.opening : R.string.saving_copy)
             .setCancelable(false).show();
         WeakReference<LetteringActivity> owner = new WeakReference<>(this);
         session.transfer.whenComplete((project, error) -> {
@@ -229,6 +242,8 @@ public class LetteringActivity extends Activity {
         session.transfer = null;
         boolean selected = session.selecting;
         session.selecting = false;
+        boolean replaced = session.replacing;
+        session.replacing = false;
         if (failure != null) {
             Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
             String detail = cause instanceof ProjectFiles.Problem problem ? getString(problem.reason) : cause.getLocalizedMessage();
@@ -238,7 +253,12 @@ public class LetteringActivity extends Activity {
                 return;
             }
             if (session.project != null && save == null) edit();
-            error(session.project == null ? detail : getString(R.string.copy_failure, detail));
+            if (replaced) error(getString(R.string.image_failure, detail));
+            else error(session.project == null ? detail : getString(R.string.copy_failure, detail));
+        } else if (replaced) {
+            if (save == null) edit();
+            else restoreImage();
+            if (project == null) Toast.makeText(this, R.string.same_image, Toast.LENGTH_LONG).show();
         } else if (selected) edit();
         else if (project != null) {
             session.project = project;
@@ -264,6 +284,10 @@ public class LetteringActivity extends Activity {
 
     private String label(int offset) {
         String[] fields = session.project.layers();
+        if (kind == Kind.IMAGE) {
+            return getString(R.string.image_choice, offset / 5 + 1, fields[offset + 2], fields[offset + 3],
+                fields[offset], fields[offset + 1]);
+        }
         if (kind == Kind.LAYER) {
             boolean group = fields[offset].equals("group");
             boolean nested = fields[offset + 1].equals("nested");
@@ -295,8 +319,13 @@ public class LetteringActivity extends Activity {
                     try {
                         session.attributes.select(which);
                         session.offset = which * 5;
-                        restoreControls();
-                        enabled.requestFocus();
+                        if (kind == Kind.IMAGE) {
+                            restoreImage();
+                            findViewById(R.id.replace_png).requestFocus();
+                        } else {
+                            restoreControls();
+                            enabled.requestFocus();
+                        }
                     } catch (IOException problem) {
                         error(problem.getMessage());
                     }
@@ -333,14 +362,27 @@ public class LetteringActivity extends Activity {
             findViewById(R.id.lettering).setVisibility(View.GONE);
             enabled = findViewById(R.id.mask_enabled);
             findViewById(R.id.attributes).setVisibility(View.VISIBLE);
-            title.setLabelFor(R.id.mask_enabled);
-            if (kind == Kind.LAYER) {
+            if (kind == Kind.LAYER || kind == Kind.IMAGE) {
                 Button change = findViewById(R.id.change_layer);
                 change.setVisibility(View.VISIBLE);
                 change.setOnClickListener(v -> choose());
+                if (kind == Kind.IMAGE) {
+                    enabled.setVisibility(View.GONE);
+                    title.setLabelFor(R.id.replace_png);
+                    change.setText(R.string.change_image);
+                    findViewById(R.id.image_note).setVisibility(View.VISIBLE);
+                    findViewById(R.id.image_preview).setVisibility(View.VISIBLE);
+                    Button replace = findViewById(R.id.replace_png);
+                    replace.setVisibility(View.VISIBLE);
+                    replace.setOnClickListener(v -> pick(REPLACE));
+                    restoreImage();
+                    replace.requestFocus();
+                    return;
+                }
                 findViewById(R.id.layer_note).setVisibility(View.VISIBLE);
                 setupOpacity();
             }
+            title.setLabelFor(R.id.mask_enabled);
             enabled.setOnCheckedChangeListener((v, checked) -> {
                 if (restoring) return;
                 try {
@@ -429,6 +471,35 @@ public class LetteringActivity extends Activity {
         }
     }
 
+    private void restoreImage() {
+        String[] fields = session.project.layers();
+        TextView title = findViewById(R.id.lettering_title);
+        title.setText(label(session.offset));
+        ImageView preview = findViewById(R.id.image_preview);
+        preview.setContentDescription(title.getText());
+        int width = Integer.parseInt(fields[session.offset]);
+        int height = Integer.parseInt(fields[session.offset + 1]);
+        // Bound the preview texture even for very wide sources. Keep full straight RGBA in the editor.
+        int step = (Math.max(width, height) + 1023) / 1024;
+        int w = (width + step - 1) / step, h = (height + step - 1) / step;
+        try {
+            byte[] pixels = session.attributes.imageRgba();
+            int[] colors = new int[w * h];
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int i = (y * width + x) * step * 4;
+                    colors[y * w + x] = (pixels[i + 3] << 24) | ((pixels[i] & 255) << 16)
+                        | ((pixels[i + 1] & 255) << 8) | (pixels[i + 2] & 255);
+                }
+            }
+            preview.setImageBitmap(Bitmap.createBitmap(colors, w, h, Bitmap.Config.ARGB_8888));
+        } catch (IOException failure) {
+            preview.setImageDrawable(null);
+            error(failure.getMessage());
+        }
+        update();
+    }
+
     private void restoreControls() {
         restoring = true;
         enabled.setChecked(session.attributes.enabled());
@@ -481,7 +552,8 @@ public class LetteringActivity extends Activity {
         if (kind != Kind.LETTERING) {
             int row = session.attributes.step(forward);
             if (kind == Kind.LAYER) session.offset = row * 5;
-            restoreControls();
+            if (kind == Kind.IMAGE) restoreImage();
+            else restoreControls();
         } else {
             restoring = true;
             (forward ? session.undo : session.redo).addLast(session.text);

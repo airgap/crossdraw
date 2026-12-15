@@ -271,6 +271,17 @@
     <string name="change_layer">Elegir otra capa…</string>
     <string name="no_opacity">Opacidad no disponible</string>
     <string name="layer_note">Los grupos ocultos ocultan su contenido. Guarda una nueva copia para conservar los cambios en todas las capas.</string>
+    <string name="edit_image_copy">Reemplazar imágenes incrustadas en una copia…</string>
+    <string name="image_copy">Copia de imágenes.crow</string>
+    <string name="image_choose">Elige una imagen incrustada</string>
+    <string name="image_none">Elige un proyecto .crow v3 sRGB sin comprimir con capas PNG incrustadas y desbloqueadas en una mesa de trabajo sin animación.</string>
+    <string name="change_image">Cambiar de imagen…</string>
+    <string name="replace_png">Reemplazar con PNG…</string>
+    <string name="opening_png">Abriendo PNG…</string>
+    <string name="image_failure">La imagen no ha cambiado.\n%1$s</string>
+    <string name="same_image">El PNG elegido tiene píxeles idénticos.</string>
+    <string name="image_note">La vista previa muestra los píxeles originales sin efectos ni transformaciones. Elige un PNG sRGB estático de 8 bits del mismo tamaño sin perfil de color ni metadatos de orientación. Deshacer y Rehacer solo afectan a esta imagen. Guardar copia incluye los cambios de todas las imágenes.</string>
+    <string name="image_choice">%1$d. %2$s · %3$s (%4$s × %5$s)</string>
     <string name="edit_layer_copy">Editar la visibilidad y la opacidad de una capa en una copia…</string>
     <string name="layer_copy">Copia de capa.crow</string>
     <string name="layer_choose">Elige un grupo o una capa</string>
