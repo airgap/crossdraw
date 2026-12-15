@@ -348,7 +348,22 @@ unsafe fn command(hwnd: HWND, id: i32, code: u32) -> Result<(), String> {
             };
             identical = !with(hwnd, |d| match &mut d.copy {
                 Source::Embedded(copy) => copy.replace_png(&Editor::read_input(&path)?),
-                Source::Linked(copy) => copy.replace(&path),
+                Source::Linked(copy) => copy.replace(&path).map_err(|e| {
+                    if e == "Select the named PNG source" {
+                        // Quote invisible or directional characters instead of letting a name alter the message.
+                        let name = &copy.layers[copy.selected].1;
+                        if name.encode_utf16().count() > 255 {
+                            tr("The linked filename exceeds 255 UTF-16 units.").to_owned()
+                        } else {
+                            trf(
+                                "Select the named PNG source {0}. Capitalization must match.",
+                                &[&format!("{name:?}")],
+                            )
+                        }
+                    } else {
+                        e
+                    }
+                }),
             })?;
         }
         (UNDO | REDO, BN_CLICKED) => {

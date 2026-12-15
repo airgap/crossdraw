@@ -893,10 +893,14 @@ impl Editor {
         }
     }
     pub fn read_input(path: &Path) -> Result<Vec<u8>, String> {
+        const LIMIT: u64 = 16 * 1024 * 1024;
         let mut data = Vec::new();
         File::open(path)
-            .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut data))
+            .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut data))
             .map_err(|e| format!("Cannot open {}. {e}", path.display()))?;
+        if data.len() as u64 > LIMIT {
+            return Err("Choose a file no larger than 16 MiB.".into());
+        }
         Ok(data)
     }
     fn read(path: &Path) -> Result<Self, String> {
@@ -2088,6 +2092,10 @@ mod tests {
             file.write_all(magic).unwrap();
             file.set_len(16 * 1024 * 1024 + 1).unwrap();
             drop(file);
+            assert_eq!(
+                Editor::read_input(&path).unwrap_err(),
+                "Choose a file no larger than 16 MiB."
+            );
             assert!(s.open(&path).unwrap_err().contains("16 MiB"));
             assert!(s.editor.dirty);
             assert!(s
