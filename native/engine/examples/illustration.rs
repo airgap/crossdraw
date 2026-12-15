@@ -15,6 +15,7 @@ const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf 
     | illustration svg PROJECT.crow PAGE NEW.svg \
     | illustration upgrade PROJECT.crow NEW.crow \
     | illustration links PROJECT.crow | illustration refresh PROJECT.crow NUMBER SOURCE.png NEW.crow \
+    | illustration curves PROJECT.crow | illustration subdivide PROJECT.crow NUMBER NEW.crow \
     | illustration masks PROJECT.crow \
     | illustration enable-mask|disable-mask PROJECT.crow NUMBER NEW.crow";
 
@@ -128,6 +129,38 @@ fn main() -> Result<(), String> {
                 &samples,
             )?;
             write_new(out.as_ref(), &copy)
+        }
+        [cmd, input] if cmd == "curves" => {
+            let bytes = read(input.as_ref())?;
+            for (i, curve) in crossdraw_engine::list_cubic_segments(&bytes)?
+                .iter()
+                .enumerate()
+            {
+                println!(
+                    "{} · {} · {} · {} segment {}",
+                    i + 1,
+                    curve.name,
+                    curve.board_name,
+                    curve.path_id,
+                    curve.segment
+                );
+            }
+            Ok(())
+        }
+        [cmd, input, number, out] if cmd == "subdivide" => {
+            let bytes = read(input.as_ref())?;
+            let list = crossdraw_engine::list_cubic_segments(&bytes)?;
+            let target = list
+                .get(one_based(number, "Curve")?)
+                .ok_or("Choose a curve listed by illustration curves")?;
+            let curve = crossdraw_engine::CubicHandles::open(
+                &bytes,
+                &target.board_id,
+                &target.layer_id,
+                &target.path_id,
+                target.segment,
+            )?;
+            write_new(out.as_ref(), &curve.subdivide()?)
         }
         [cmd, input, page, out] if cmd == "svg" => {
             let svg = export_svg(&read(input.as_ref())?, one_based(page, "Page")?)?;

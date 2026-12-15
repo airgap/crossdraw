@@ -1,3 +1,5 @@
+import { useEditorStore } from '../../src/store/editor.store.ts'
+import { subdivideSegment } from '../../src/tools/path-ops.ts'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -186,3 +188,36 @@ for (const [change, remaining] of [
 console.log(
   'Cubic handle splices kept other bytes, chunks and paths, followed anchor-first key order, reopened in browser format, restored exact bytes on undo and refused invalid, locked or unsafe targets',
 )
+
+// The web path command addresses top-level layers. Retain the rest of the fixture,
+// including its mask and binary chunks, and compare the whole edited project.
+for (const count of [3, 15, 16, 23]) {
+  const doc = structuredClone(document)
+  const page = doc.artboards[0]
+  const ink = page.layers[at].children[0]
+  page.layers[at] = ink
+  const segments = ink.paths[0].segments
+  segments[1].cp1x = -9.45
+  while (segments.length < count) segments.push({ type: 'line', x: segments.length, y: 20 })
+  const input = encode(doc)
+  const handles = new CubicHandles(input, 0)
+  const split = handles.subdivide()
+  assert.deepEqual(handles.save(), input)
+  assert.equal(CubicHandles.layers(split).length, 3)
+  const read = parse(split)
+  assert.deepEqual(read.chunks, chunks)
+  useEditorStore.setState({ document: doc, activeTabId: page.id })
+  subdivideSegment(page.id, ink.id, ink.paths[0].id, 1)
+  const expected = useEditorStore.getState().document
+  assert.deepEqual(read.document.artboards[0].layers[at].paths, expected.artboards[0].layers[at].paths)
+  const original = parse(input).document
+  original.artboards[0].layers[at].paths = expected.artboards[0].layers[at].paths
+  assert.deepEqual(read.document, original)
+  const right = new CubicHandles(encode(read.document), 1)
+  assert(right.set('control2', 3.5, 4.25))
+  assert(right.undo())
+  assert.deepEqual(right.save(), encode(read.document))
+  handles.free()
+  right.free()
+}
+console.log('Cubic subdivision matches the web path command across MessagePack array sizes')

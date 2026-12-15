@@ -334,6 +334,78 @@ impl CubicHandles {
 
     /// A new file. Unchanged coordinates keep their source bytes, so the original
     /// points return the source exactly.
+    /// Split a saved cubic at its midpoint. The caller keeps both copies for history.
+    pub fn subdivide(&self) -> Result<Vec<u8>, String> {
+        let source = self.save()?;
+        let raw = payload(&source)?;
+        let (Step::Index(index), path) = self.steps.split_last().ok_or(MALFORMED)? else {
+            return Err(MALFORMED.into());
+        };
+        let index = *index;
+        let mut project = checked::read(raw)?;
+        let mut value = &mut project.document;
+        for step in path {
+            value = match *step {
+                Step::Key(key) => value.get_mut(key),
+                Step::Index(i) => value.get_mut(i),
+            }
+            .ok_or(MALFORMED)?;
+        }
+        let segments = value.as_array_mut().ok_or(MALFORMED)?;
+        // There is no lossless rule for assigning per-segment extensions to the two halves.
+        if segments[index].as_object().ok_or(MALFORMED)?.len() != KEYS.len() + 1 {
+            return Err("Cannot split a curve with extra segment data".into());
+        }
+        let start = segments[..index]
+            .last()
+            .ok_or("The curve needs a start anchor")?;
+        if !matches!(
+            start["type"].as_str(),
+            Some("move" | "line" | "quadratic" | "cubic" | "arc")
+        ) {
+            return Err("The curve needs a preceding anchor".into());
+        }
+        let coordinate = |key: &str| start[key].as_f64().filter(|&v| in_range(v)).ok_or(RANGE);
+        let p = [coordinate("x")?, coordinate("y")?];
+        let [a, b, q] = self.points;
+        let half =
+            |l: [f64; 2], r: [f64; 2]| [l[0] + (r[0] - l[0]) * 0.5, l[1] + (r[1] - l[1]) * 0.5];
+        let ab = half(a, b);
+        let left = half(p, a);
+        let right = half(b, q);
+        let l = half(left, ab);
+        let r = half(ab, right);
+        let segment = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| {
+            serde_json::json!({
+                "type":"cubic","cp1x":a[0],"cp1y":a[1],"cp2x":b[0],"cp2y":b[1],"x":q[0],"y":q[1]
+            })
+        };
+        let halves = [segment(left, l, half(l, r)), segment(r, right, q)];
+        let span = locate(raw, path)?;
+        let target = locate(raw, &self.steps)?;
+        let mut body = &raw[span.clone()];
+        let count = rmp::decode::read_array_len(&mut body).map_err(|_| MALFORMED)?;
+        let first = span.end - body.len();
+        if count as usize != segments.len() || target.start < first || target.end > span.end {
+            return Err(MALFORMED.into());
+        }
+        let mut out = source[..16 + span.start].to_vec();
+        rmp::encode::write_array_len(&mut out, count + 1).map_err(|_| MALFORMED)?;
+        out.extend_from_slice(&raw[first..target.start]);
+        for cubic in &halves {
+            rmp_serde::encode::write_named(&mut out, cubic).map_err(|e| e.to_string())?;
+        }
+        out.extend_from_slice(&raw[target.end..]);
+        if out.len() > MAX_BYTES {
+            return Err("Project exceeds 16 MiB".into());
+        }
+        let length = (out.len() - 16) as u32;
+        out[12..16].copy_from_slice(&length.to_le_bytes());
+        segments.splice(index..=index, halves);
+        verify(&source, &out, path, value.take())?;
+        Ok(out)
+    }
+
     pub fn save(&self) -> Result<Vec<u8>, String> {
         let coordinate = |points: &[[f64; 2]; 3], i: usize| points[i / 2][i % 2];
         let mut changed: Vec<usize> = (0..KEYS.len())
@@ -704,6 +776,49 @@ mod tests {
         v2[6] = 2;
         assert!(list_cubic_segments(&v2).is_err());
         assert!(CubicHandles::open(&v2, "board", "v", "p", 1).is_err());
+    }
+
+    #[test]
+    fn subdivision_preserves_the_original_curve_and_unrelated_project_bytes() {
+        let mut doc = base();
+        assert!(open(&file(doc.clone())).subdivide().is_err());
+        cubic(&mut doc).as_object_mut().unwrap().remove("unknown");
+        let original = file(doc);
+        let mut editor = open(&original);
+        editor.set(Handle::Anchor, 14., 8.).unwrap();
+        let source = editor.save().unwrap();
+        let divided = editor.subdivide().unwrap();
+        assert_eq!(editor.save().unwrap(), source);
+        let first = open(&divided);
+        let second = CubicHandles::open(&divided, "board", "v", "p", 2).unwrap();
+        let at = |a: [f64; 2], p: [[f64; 2]; 3], t: f64| {
+            let u = 1. - t;
+            [0, 1].map(|i| {
+                u * u * u * a[i]
+                    + 3. * u * u * t * p[0][i]
+                    + 3. * u * t * t * p[1][i]
+                    + t * t * t * p[2][i]
+            })
+        };
+        for i in 0..=64 {
+            let t = i as f64 / 64.;
+            let expected = at([0., 0.], editor.points, t);
+            let actual = if t <= 0.5 {
+                at([0., 0.], first.points, t * 2.)
+            } else {
+                at(first.points[2], second.points, t * 2. - 1.)
+            };
+            assert_eq!(actual, expected);
+        }
+        let original_end = locate(payload(&source).unwrap(), &editor.steps)
+            .unwrap()
+            .end;
+        let new_end = locate(payload(&divided).unwrap(), &second.steps)
+            .unwrap()
+            .end;
+        assert_eq!(&source[16 + original_end..], &divided[16 + new_end..]);
+        assert!(editor.undo());
+        assert_eq!(editor.save().unwrap(), original);
     }
 
     #[test]

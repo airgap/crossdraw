@@ -1905,6 +1905,10 @@ impl CubicHandles {
         Ok(CubicHandles(open()?, open()?))
     }
 
+    pub fn subdivide(&self) -> Result<Vec<u8>, String> {
+        self.0.subdivide()
+    }
+
     pub fn point(
         &self,
         #[wasm_bindgen(unchecked_param_type = "string")] which: &JsValue,
