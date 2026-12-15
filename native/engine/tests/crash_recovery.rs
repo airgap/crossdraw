@@ -163,15 +163,23 @@ fn damaged_newer_slot_falls_back_without_touching_the_older_one() {
 #[test]
 fn unknown_draft_version_in_either_slot_blocks_open_and_changes_nothing() {
     let path = directory();
-    let (_, newer) = two_generations(&path);
+    let mut newer = Drawing::new(16, 16).unwrap();
+    newer.new_raster().unwrap();
+    newer.capture_frame(120).unwrap();
+    checkpoint(&path, &newer);
+    newer.copy_frame(0).unwrap();
+    checkpoint(&path, &newer);
+    // The shared drawing still writes 07. The independent copy uses the newest format.
+    let latest = fs::read(path.join("draft-a")).unwrap();
+    let version: u8 = std::str::from_utf8(&latest[6..8]).unwrap().parse().unwrap();
+    assert!(latest.starts_with(b"CROWDR08"));
+    assert!(fs::read(path.join("draft-b"))
+        .unwrap()
+        .starts_with(b"CROWDR07"));
     for (slot, other) in [("draft-a", "draft-b"), ("draft-b", "draft-a")] {
         let original = fs::read(path.join(slot)).unwrap();
         let kept = fs::read(path.join(other)).unwrap();
         let mut future = original.clone();
-        let version: u8 = std::str::from_utf8(&original[6..8])
-            .unwrap()
-            .parse()
-            .unwrap();
         future[6..8].copy_from_slice(format!("{:02}", version + 1).as_bytes());
         let future = reseal(&future, 9);
         fs::write(path.join(slot), &future).unwrap();
