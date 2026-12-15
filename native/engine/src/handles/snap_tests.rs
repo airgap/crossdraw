@@ -572,3 +572,62 @@ fn snapped_edits_save_reopen_undo_and_redo_exactly() {
     assert_eq!(h.point(Handle::Control2), [85., 0.]);
     assert_eq!(h.point(Handle::Anchor), [10., 12.]);
 }
+
+#[test]
+fn pointer_preview_agrees_with_release_without_changing_the_undo_branch() {
+    let bytes = include_bytes!("../../../fixtures/curves.crow");
+    let list = list_cubic_segments(bytes).unwrap();
+    assert_eq!(list.len(), 2);
+    let edit = |info: &CubicSegmentInfo| {
+        CubicHandles::open(
+            bytes,
+            &info.board_id,
+            &info.layer_id,
+            &info.path_id,
+            info.segment,
+        )
+        .unwrap()
+    };
+    let mut h = edit(&list[0]);
+    assert_eq!(h.start().unwrap(), [80., 380.]);
+    assert_eq!(edit(&list[1]).start().unwrap(), h.point(Handle::Anchor));
+    assert_eq!(h.origin().unwrap(), [120., 70.]);
+    assert_eq!(h.grid_origin().unwrap(), [-20., -20.]);
+    assert!(h.set(Handle::Anchor, 650., 372.).unwrap());
+    assert!(h.undo());
+    let (target, lines) = h.preview_snap(242., 157., &on()).unwrap();
+    assert_eq!(target, [240., 160.]);
+    assert_eq!(lines, [Some(360.), Some(230.)]);
+    assert!(h.preview_snap(f64::NAN, 157., &on()).is_err());
+    assert!(h.can_redo() && !h.can_undo());
+    assert_eq!(h.save().unwrap(), bytes);
+    let committed = h.snap(Handle::Control1, 242., 157., &on()).unwrap();
+    assert_eq!([committed.vertical, committed.horizontal], lines);
+    assert_eq!(h.point(Handle::Control1), target);
+    assert!(!h.can_redo());
+    let changed = h.save().unwrap();
+    let saved = list_cubic_segments(&changed).unwrap();
+    assert_eq!(saved[0].points[0], target);
+    assert_eq!(saved[1], list[1]);
+    assert!(h.undo());
+    assert_eq!(h.save().unwrap(), bytes);
+    assert!(h.redo());
+    assert_eq!(h.save().unwrap(), changed);
+}
+
+#[test]
+fn subdivision_uses_integer_markers_for_integral_geometry() {
+    let mut d = doc();
+    *cubic(&mut d) = json!({"type":"cubic","cp1x":8,"cp1y":16,"cp2x":24,"cp2y":16,"x":32,"y":0});
+    let bytes = open(&file(d)).subdivide().unwrap();
+    let first = open(&bytes);
+    let second = CubicHandles::open(&bytes, "board", "v", "p", 2).unwrap();
+    assert_eq!(first.point(Handle::Anchor), second.start().unwrap());
+    for part in [first, second] {
+        for (i, span) in part.spans.iter().enumerate() {
+            let number = part.points[i / 2][i % 2];
+            assert_eq!(number.fract(), 0.);
+            assert_eq!(&bytes[16 + span.start..16 + span.end], &[number as u8]);
+        }
+    }
+}

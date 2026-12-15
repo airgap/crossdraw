@@ -123,6 +123,7 @@ pub struct CubicHandles {
     spans: Vec<Range<usize>>,
     steps: Vec<Step>,
     segment: Value,
+    start: Result<[f64; 2], &'static str>,
     original: [[f64; 2]; 3],
     points: [[f64; 2]; 3],
     // Each entry holds the point a handle had before the edit it reverses.
@@ -172,12 +173,15 @@ impl CubicHandles {
             at
         };
         let mut value = &project.document;
-        for step in &address() {
+        let steps = address();
+        for step in &steps[..steps.len() - 1] {
             value = match *step {
                 Step::Key(key) => &value[key],
                 Step::Index(index) => &value[index],
             };
         }
+        let start = segment_start(value.as_array().ok_or(MALFORMED)?, segment);
+        let value = &value[segment];
         let mut spans = Vec::with_capacity(KEYS.len());
         for key in KEYS {
             let mut at = address();
@@ -193,7 +197,8 @@ impl CubicHandles {
         Ok(Self {
             source: bytes.to_vec(),
             spans,
-            steps: address(),
+            steps,
+            start,
             segment: value.clone(),
             original: points,
             points,
@@ -201,6 +206,23 @@ impl CubicHandles {
             redo: Vec::new(),
             frame: frame(&project.document, board, &layer),
         })
+    }
+
+    pub fn start(&self) -> Result<[f64; 2], String> {
+        self.start.map_err(str::to_owned)
+    }
+
+    pub fn origin(&self) -> Result<[f64; 2], String> {
+        self.frame
+            .as_ref()
+            .map(|f| f.origin)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Artboard grid lines are offset by the layer's translation.
+    pub fn grid_origin(&self) -> Result<[f64; 2], String> {
+        let f = self.frame.as_ref().map_err(|e| e.to_string())?;
+        Ok([f.board[0] - f.origin[0], f.board[1] - f.origin[1]])
     }
 
     pub fn point(&self, handle: Handle) -> [f64; 2] {
@@ -241,6 +263,21 @@ impl CubicHandles {
         y: f64,
         options: &SnapOptions,
     ) -> Result<Snapped, String> {
+        let ([x, y], [vertical, horizontal]) = self.preview_snap(x, y, options)?;
+        Ok(Snapped {
+            moved: self.set(handle, x, y)?,
+            vertical,
+            horizontal,
+        })
+    }
+
+    /// The target is layer-local. Its guide lines are in document coordinates.
+    pub fn preview_snap(
+        &self,
+        x: f64,
+        y: f64,
+        options: &SnapOptions,
+    ) -> Result<([f64; 2], [Option<f64>; 2]), String> {
         if !in_range(x) || !in_range(y) {
             return Err(RANGE.into());
         }
@@ -297,12 +334,10 @@ impl CubicHandles {
                 lines[axis] = best;
             }
         }
-        let moved = self.set(handle, target[0], target[1])?;
-        Ok(Snapped {
-            moved,
-            vertical: lines[0],
-            horizontal: lines[1],
-        })
+        if !target.iter().all(|&v| in_range(v)) {
+            return Err(RANGE.into());
+        }
+        Ok((target, lines))
     }
 
     pub fn can_undo(&self) -> bool {
@@ -377,17 +412,7 @@ impl CubicHandles {
         if segments[index].as_object().ok_or(MALFORMED)?.len() != KEYS.len() + 1 {
             return Err("Cannot split a curve with extra segment data".into());
         }
-        let start = segments[..index]
-            .last()
-            .ok_or("The curve needs a start anchor")?;
-        if !matches!(
-            start["type"].as_str(),
-            Some("move" | "line" | "quadratic" | "cubic" | "arc")
-        ) {
-            return Err("The curve needs a preceding anchor".into());
-        }
-        let coordinate = |key: &str| start[key].as_f64().filter(|&v| in_range(v)).ok_or(RANGE);
-        let p = [coordinate("x")?, coordinate("y")?];
+        let p = self.start()?;
         let [a, b, q] = self.points;
         let half =
             |l: [f64; 2], r: [f64; 2]| [l[0] + (r[0] - l[0]) * 0.5, l[1] + (r[1] - l[1]) * 0.5];
@@ -397,9 +422,15 @@ impl CubicHandles {
         let l = half(left, ab);
         let r = half(ab, right);
         let segment = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| {
-            serde_json::json!({
-                "type":"cubic","cp1x":a[0],"cp1y":a[1],"cp2x":b[0],"cp2y":b[1],"x":q[0],"y":q[1]
-            })
+            let mut cubic = serde_json::json!({"type":"cubic"});
+            for (key, n) in KEYS.iter().zip([a, b, q].into_iter().flatten()) {
+                cubic[*key] = if n.fract() == 0. {
+                    (n as i64).into()
+                } else {
+                    n.into()
+                };
+            }
+            cubic
         };
         let halves = [segment(left, l, half(l, r)), segment(r, right, q)];
         let span = locate(raw, path)?;
@@ -456,6 +487,20 @@ impl CubicHandles {
         verify(&self.source, &out, &self.steps, expected)?;
         Ok(out)
     }
+}
+
+fn segment_start(segments: &[Value], index: usize) -> Result<[f64; 2], &'static str> {
+    let start = segments[..index]
+        .last()
+        .ok_or("The curve needs a start anchor")?;
+    if !matches!(
+        start["type"].as_str(),
+        Some("move" | "line" | "quadratic" | "cubic" | "arc")
+    ) {
+        return Err("The curve needs a preceding anchor");
+    }
+    let coordinate = |key: &str| start[key].as_f64().filter(|&v| in_range(v)).ok_or(RANGE);
+    Ok([coordinate("x")?, coordinate("y")?])
 }
 
 fn in_range(value: f64) -> bool {
