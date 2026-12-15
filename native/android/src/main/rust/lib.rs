@@ -5,7 +5,7 @@ use crossdraw_engine::{
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
 use jni::sys::{
-    jboolean, jbyteArray, jfloat, jfloatArray, jint, jlong, jobjectArray, jsize, jstring,
+    jboolean, jbyteArray, jdouble, jfloat, jfloatArray, jint, jlong, jobjectArray, jsize, jstring,
 };
 use jni::JNIEnv;
 use std::error::Error;
@@ -750,6 +750,35 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginSmudge(
                 opacity: strength,
                 alpha_lock: alpha_lock != 0,
             },
+        )?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginWebSmudge(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jfloat,
+    y: jfloat,
+    softness: jfloat,
+    strength: jfloat,
+    alpha_lock: jboolean,
+    spacing: jdouble,
+) {
+    with_drawing(&env, owner, |d| {
+        d.begin_web_smudge(
+            index.try_into()?,
+            x,
+            y,
+            PaintOptions {
+                erase: false,
+                softness,
+                opacity: strength,
+                alpha_lock: alpha_lock != 0,
+            },
+            spacing,
         )?;
         Ok(())
     });

@@ -103,6 +103,7 @@ public final class InputProbe extends Instrumentation {
                 "Missing Spanish fill preset details");
             check(es.getString(R.string.texture_brush).equals("Textura"), "Missing Spanish texture");
             check(es.getString(R.string.mixer_brush).equals("Pincel mezclador"), "Missing Spanish mixer label");
+            check(es.getString(R.string.web_smudge).equals("Difuminado web"), "Missing Spanish Web smudge label");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
             check(es.getString(R.string.rotate_counterclockwise).equals("Girar región 90° a la izquierda")
                 && es.getString(R.string.copy_region).equals("Copiar región a una capa nueva"), "Missing Spanish region labels");
@@ -167,6 +168,7 @@ public final class InputProbe extends Instrumentation {
                 smudgeTools();
                 canvasBrush();
                 mixerBrush();
+                webSmudge();
                 lightAndColor();
                 animationTools();
                 brushPresets();
@@ -1617,6 +1619,122 @@ public final class InputProbe extends Instrumentation {
         onUi(() -> mode.performClick());
         onUi(() -> choose(activity.getString(R.string.paint_selected)));
         report.putString("mixer", "PASS wet paint, cancellation, pressure-independent coalesced motion, named preset, Undo/Redo and exact reopened PNG");
+    }
+
+    private void webSmudge() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        Button mode = control(root, R.id.drawing_tool);
+        File file = new File(scratch, "preview.crow");
+        byte[] prior = Files.readAllBytes(file.toPath());
+        onUi(() -> {
+            check(mode.requestFocusFromTouch(), "Web smudge menu cannot take focus");
+            mode.performClick();
+        });
+        onUi(() -> choose(activity.getString(R.string.web_smudge_selected)));
+        onUi(() -> {
+            check(mode.hasFocus() && activity.getString(R.string.web_smudge).contentEquals(mode.getText()),
+                "Web smudge selection lost focus or label");
+            blank = draw();
+            send(pen(MotionEvent.ACTION_HOVER_MOVE, -192, 150, 0, 0));
+            check(changed() > 0, "Web smudge hover missing");
+            send(pen(MotionEvent.ACTION_HOVER_EXIT, -192, 150, 0, 0));
+            check(changed() == 0, "Web smudge hover left paint");
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            SeekBar strength = dialog.findViewById(R.id.web_smudge_strength);
+            SeekBar softness = dialog.findViewById(R.id.web_smudge_softness);
+            android.widget.CheckBox lock = dialog.findViewById(R.id.web_smudge_alpha);
+            check(strength.isShown() && strength.getProgress() == 60 && softness.getProgress() == 50
+                && !lock.isChecked() && !dialog.findViewById(R.id.smudge_strength).isShown()
+                && !dialog.findViewById(R.id.preset_color).isShown(), "Wrong Web smudge controls or defaults");
+            ((EditText) dialog.findViewById(R.id.preset_name)).setText("Pickup");
+            ((SeekBar) dialog.findViewById(R.id.preset_size)).setProgress(30);
+            strength.setProgress(75);
+            softness.setProgress(25);
+            control(dialog, android.R.id.button3).performClick();
+        });
+        ToolSettings.Preset saved = new ToolSettings(scratch).preset(0);
+        check(saved.tool == InkEngine.Tool.WEB_SMUDGE && saved.opacity == 75 && saved.softness == 25
+            && saved.diameter == 30 && !saved.alphaLock, "Lost Web smudge preset");
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.smudge_selected)));
+        selectBrush(root, "Pickup");
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> {
+            check(activity.getString(R.string.web_smudge).contentEquals(mode.getText()), "Preset selected pressure smudge");
+            send(pen(MotionEvent.ACTION_DOWN, -192, 150, .2f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, -154, 135, .4f, 0));
+            check(changed() > 0, "No live Web smudge");
+            send(pen(MotionEvent.ACTION_CANCEL, -154, 135, 0, 0));
+            check(changed() == 0, "Canceled Web smudge left paint");
+            send(pen(MotionEvent.ACTION_DOWN, -192, 150, .2f, 0));
+            MotionEvent move = pen(MotionEvent.ACTION_MOVE, -154, 135, .4f, 0);
+            move.addBatch(down + 2, new PointerCoords[]{point(-133, 115, .9f)}, 0);
+            send(move);
+            send(pen(MotionEvent.ACTION_UP, -133, 115, 0, 0));
+            check(changed() > 0, "Web smudge failed to transfer paint");
+            int[] moved = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Web smudge Undo left paint");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(moved, draw()), "Web smudge Redo changed paint");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(Arrays.equals(moved, draw()), "Web smudge reopen changed paint");
+        });
+        String draft = Files.createTempDirectory(scratch.toPath(), "web-smudge-").toString();
+        try (InkEngine expected = new InkEngine(); InkEngine actual = new InkEngine()) {
+            check(!expected.openRecovery(draft), "Unexpected Web smudge recovery");
+            expected.decode(prior);
+            actual.decode(Files.readAllBytes(file.toPath()));
+            expected.setBrush(0x00ff00, 30);
+            expected.beginWebSmudge(expected.layerCount() - 1, 320, 534, .25f, .75f, false, .25);
+            expected.push(358, 519, 1);
+            expected.push(379, 499, 1);
+            check(expected.end() && Arrays.equals(expected.png(), actual.png()),
+                "Web smudge picked up brush color, followed pressure or lost samples");
+            expected.checkpoint();
+        }
+        // The private draft retains stroke history. A portable project reconstructs a step per layer.
+        try (InkEngine restored = new InkEngine(); InkEngine source = new InkEngine()) {
+            source.decode(prior);
+            check(restored.openRecovery(draft) && restored.canUndo(), "Web smudge lost Undo on draft reopen");
+            byte[] moved = restored.png();
+            restored.undo();
+            check(Arrays.equals(restored.png(), source.png()), "Recovered Web smudge Undo lost original paint");
+            restored.redo();
+            check(Arrays.equals(restored.png(), moved), "Recovered Web smudge Redo drifted");
+            restored.clearRecovery();
+        }
+        onUi(() -> {
+            int[] loaded = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(!Arrays.equals(draw(), loaded), "Reopened project did not undo the top layer");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(draw(), loaded), "Reopened project lost Web smudge on layer Redo");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(Arrays.equals(draw(), loaded) && activity.getString(R.string.paint).contentEquals(mode.getText()),
+                "Reopening did not activate the restored top paint layer");
+        });
+        selectBrush(root, "Pickup");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button2).performClick());
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.smudge_selected)));
+        onUi(() -> control(root, R.id.brush).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(((SeekBar) dialog.findViewById(R.id.smudge_strength)).getProgress() == 63
+                    && ((android.widget.CheckBox) dialog.findViewById(R.id.smudge_alpha)).isChecked(),
+                "Web smudge altered pressure smudge settings");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.paint_selected)));
+        report.putString("webSmudge", "PASS separate pressure tool, preset, coalesced samples, cancel, Undo/Redo and exact reopened PNG");
     }
 
     private static View frameWindow() {

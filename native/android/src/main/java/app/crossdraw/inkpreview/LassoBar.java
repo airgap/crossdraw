@@ -151,7 +151,7 @@ final class LassoBar {
     }
 
     private boolean alphaLock() {
-        return engine.tool == InkEngine.Tool.SMUDGE ? engine.smudgeAlphaLock : engine.alphaLock;
+        return engine.tool.isSmudge() ? engine.smudge().alphaLock() : engine.alphaLock;
     }
 
     private void copy(boolean cut) {

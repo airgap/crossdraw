@@ -243,7 +243,7 @@ final class InkView extends View {
                     canvas.drawLine(hoverX + dx * radius, hoverY + dy * radius,
                         hoverX + dx * tip, hoverY + dy * tip, cursor);
                 }
-                if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
+                if (engine.tool.isSmudge() && !erasing) {
                     canvas.drawCircle(hoverX, hoverY, radius / 2, cursor);
                 }
             }
@@ -396,9 +396,15 @@ final class InkView extends View {
                             engine.paintOpacity, engine.alphaLock, engine.dynamics.json());
                     } else if (engine.tool == InkEngine.Tool.MIXER && !erasing) {
                         engine.beginMixer(engine.paintLayer, x, y, engine.mixerAlphaLock, engine.mixer.json());
-                    } else if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
-                        engine.beginSmudge(engine.paintLayer, x, y, pressure, engine.smudgeSoftness,
-                            engine.smudgeStrength, engine.smudgeAlphaLock);
+                    } else if (engine.tool.isSmudge() && !erasing) {
+                        InkEngine.Smudge settings = engine.smudge();
+                        if (engine.tool == InkEngine.Tool.WEB_SMUDGE) {
+                            engine.beginWebSmudge(engine.paintLayer, x, y, settings.softness(), settings.strength(),
+                                settings.alphaLock(), 0.25);
+                        } else {
+                            engine.beginSmudge(engine.paintLayer, x, y, pressure, settings.softness(), settings.strength(),
+                                settings.alphaLock());
+                        }
                     } else {
                         engine.beginRaster(engine.paintLayer, x, y, pressure, erasing, engine.softness,
                             engine.paintOpacity, engine.alphaLock);

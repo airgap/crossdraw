@@ -54,6 +54,9 @@
     <item name="smudge_strength" type="id" />
     <item name="smudge_softness" type="id" />
     <item name="smudge_alpha" type="id" />
+    <item name="web_smudge_strength" type="id" />
+    <item name="web_smudge_softness" type="id" />
+    <item name="web_smudge_alpha" type="id" />
     <item name="fill_tolerance" type="id" />
     <item name="fill_gap" type="id" />
     <item name="fill_expand" type="id" />

@@ -247,6 +247,8 @@
     <string name="export_pages">Cuadros.pdf</string>
     <string name="smudge">Difuminar</string>
     <string name="smudge_selected">Difuminar en la capa de píxeles seleccionada</string>
+    <string name="web_smudge">Difuminado web</string>
+    <string name="web_smudge_selected">Difuminado web en la capa de píxeles seleccionada (intensidad constante)</string>
     <string name="smudge_strength">Intensidad %1$d%%</string>
     <string name="fill_visible">Rellenar visible</string>
     <string name="fill_preset_summary">%1$s · %2$s\nTolerancia %3$d · Cerrar huecos %4$d px · Expandir %5$d px</string>

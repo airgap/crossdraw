@@ -51,8 +51,9 @@ final class InkEngine implements AutoCloseable {
     private long handle;
     private long recovery;
     enum Tool {
-        INK, PAINT, FILL, FILL_VISIBLE, SMUDGE, TEXTURE, MIXER;
+        INK, PAINT, FILL, FILL_VISIBLE, SMUDGE, TEXTURE, MIXER, WEB_SMUDGE;
 
+        boolean isSmudge() { return this == SMUDGE || this == WEB_SMUDGE; }
         boolean isFill() { return this == FILL || this == FILL_VISIBLE; }
     }
     enum Texture { CANVAS, NOISE, BURLAP, BRICK, CROSSHATCH, NONE }
@@ -118,9 +119,10 @@ final class InkEngine implements AutoCloseable {
     float softness;
     float paintOpacity = 1;
     boolean alphaLock;
-    float smudgeStrength = 1;
-    float smudgeSoftness;
-    boolean smudgeAlphaLock;
+    record Smudge(float strength, float softness, boolean alphaLock) {}
+    Smudge pressureSmudge = new Smudge(1, 0, false);
+    Smudge webSmudge = new Smudge(.6f, .5f, false);
+    Smudge smudge() { return tool == Tool.WEB_SMUDGE ? webSmudge : pressureSmudge; }
     Fill fill = Fill.DEFAULT;
     boolean eraser;
     boolean modified;
@@ -201,6 +203,8 @@ final class InkEngine implements AutoCloseable {
                             float softness, float opacity, boolean alphaLock, String dynamics) throws IOException;
     native void pushPen(float x, float y, float pressure, float tiltX, float tiltY);
     native void beginMixer(int index, float x, float y, boolean alphaLock, String settings) throws IOException;
+    native void beginWebSmudge(int index, float x, float y, float softness, float strength, boolean alphaLock, double spacing)
+        throws IOException;
     native void beginSmudge(int index, float x, float y, float pressure, float softness,
                             float strength, boolean alphaLock) throws IOException;
     native void fillRaster(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;

@@ -247,6 +247,8 @@
     <string name="export_pages">Frames.pdf</string>
     <string name="smudge">Smudge</string>
     <string name="smudge_selected">Smudge selected raster</string>
+    <string name="web_smudge">Web smudge</string>
+    <string name="web_smudge_selected">Web smudge on selected raster (constant strength)</string>
     <string name="smudge_strength">Strength %1$d%%</string>
     <string name="fill_visible">Fill visible</string>
     <string name="fill_preset_summary">%1$s · %2$s\nTolerance %3$d · Close gaps %4$d px · Expand %5$d px</string>

@@ -304,13 +304,14 @@ public class MainActivity extends Activity {
             case FILL -> R.string.fill;
             case FILL_VISIBLE -> R.string.fill_visible;
             case SMUDGE -> R.string.smudge;
+            case WEB_SMUDGE -> R.string.web_smudge;
         };
     }
 
     void setTool(InkEngine.Tool tool) {
-        boolean wasSmudge = engine.tool == InkEngine.Tool.SMUDGE;
+        boolean wasSmudge = engine.tool.isSmudge();
         engine.tool = tool;
-        if (wasSmudge != (tool == InkEngine.Tool.SMUDGE)) showBrush();
+        if (wasSmudge || tool.isSmudge()) showBrush();
         engine.shape = null;
         showTool();
     }
@@ -329,7 +330,7 @@ public class MainActivity extends Activity {
     private void toolDialog() {
         if (surface.hasInput() || session.request != 0) return;
         String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
-            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.texture_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.mixer_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
+            : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.texture_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.web_smudge_selected), getString(R.string.mixer_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
         ArrayList<String> options = new ArrayList<>(java.util.Arrays.asList(tools));
         int lassoChoice = engine.paintLayer >= 0 && engine.layerVisible(engine.paintLayer) ? options.size() : -1;
         if (lassoChoice >= 0) options.add(getString(R.string.lasso));
@@ -395,7 +396,8 @@ public class MainActivity extends Activity {
                 case 4 -> InkEngine.Tool.FILL;
                 case 5 -> InkEngine.Tool.FILL_VISIBLE;
                 case 6 -> InkEngine.Tool.SMUDGE;
-                case 7 -> InkEngine.Tool.MIXER;
+                case 7 -> InkEngine.Tool.WEB_SMUDGE;
+                case 8 -> InkEngine.Tool.MIXER;
                 default -> throw new IllegalArgumentException("Unknown drawing tool");
             });
             if (choice != 1) mode.requestFocus();
@@ -574,12 +576,12 @@ public class MainActivity extends Activity {
         dot.setSize(16 * unit, 16 * unit);
         dot.setStroke(unit, 0xffc2ccd9);
         dot.setColor(0xff000000 | engine.brushColor());
-        boolean smudge = engine.tool == InkEngine.Tool.SMUDGE;
+        boolean smudge = engine.tool.isSmudge();
         brush.setCompoundDrawablesRelativeWithIntrinsicBounds(smudge ? null : dot, null, null, null);
         brush.setCompoundDrawablePadding(5 * unit);
         brush.setText(getString(R.string.brush_size, Math.round(engine.brushSize())));
         brush.setContentDescription(getString(R.string.brush_status, brush.getText(),
-            smudge ? getString(R.string.smudge_strength, Math.round(engine.smudgeStrength * 100))
+            smudge ? getString(R.string.smudge_strength, Math.round(engine.smudge().strength() * 100))
                 : String.format(Locale.ROOT, "#%06X", engine.brushColor())));
     }
 
@@ -652,15 +654,15 @@ public class MainActivity extends Activity {
         LinearLayout raster = new LinearLayout(this);
         raster.setOrientation(LinearLayout.VERTICAL);
         SeekBar strength = percentSlider(raster, getString(R.string.paint_opacity),
-            saved == null || saved.tool == InkEngine.Tool.SMUDGE ? engine.paintOpacity : saved.opacity / 100f);
+            saved == null || saved.tool.isSmudge() ? engine.paintOpacity : saved.opacity / 100f);
         strength.setId(R.id.preset_opacity);
         SeekBar softness = percentSlider(raster, getString(R.string.edge_softness),
-            saved == null || saved.tool == InkEngine.Tool.SMUDGE ? engine.softness : saved.softness / 100f);
+            saved == null || saved.tool.isSmudge() ? engine.softness : saved.softness / 100f);
         softness.setId(R.id.preset_softness);
         CheckBox lock = new CheckBox(this);
         lock.setId(R.id.preset_alpha);
         lock.setText(R.string.lock_alpha);
-        lock.setChecked(saved == null || saved.tool == InkEngine.Tool.SMUDGE ? engine.alphaLock : saved.alphaLock);
+        lock.setChecked(saved == null || saved.tool.isSmudge() ? engine.alphaLock : saved.alphaLock);
         raster.addView(lock);
         panel.addView(raster);
         LinearLayout flood = new LinearLayout(this);
@@ -724,30 +726,42 @@ public class MainActivity extends Activity {
         mixerLock.setChecked(saved != null && saved.tool == InkEngine.Tool.MIXER ? saved.alphaLock : engine.mixerAlphaLock);
         wetPaint.addView(mixerLock);
         panel.addView(wetPaint);
-        LinearLayout mix = new LinearLayout(this);
-        mix.setOrientation(LinearLayout.VERTICAL);
-        SeekBar mixStrength = percentSlider(mix, getString(R.string.smudge_power),
-            saved == null || saved.tool != InkEngine.Tool.SMUDGE ? engine.smudgeStrength : saved.opacity / 100f);
-        mixStrength.setId(R.id.smudge_strength);
-        SeekBar mixSoftness = percentSlider(mix, getString(R.string.edge_softness),
-            saved == null || saved.tool != InkEngine.Tool.SMUDGE ? engine.smudgeSoftness : saved.softness / 100f);
-        mixSoftness.setId(R.id.smudge_softness);
-        CheckBox mixLock = new CheckBox(this);
-        mixLock.setId(R.id.smudge_alpha);
-        mixLock.setText(R.string.lock_alpha);
-        mixLock.setChecked(saved == null || saved.tool != InkEngine.Tool.SMUDGE ? engine.smudgeAlphaLock : saved.alphaLock);
-        mix.addView(mixLock);
-        panel.addView(mix);
+        class SmudgeControls {
+            final LinearLayout group = new LinearLayout(MainActivity.this);
+            final SeekBar strength, softness;
+            final CheckBox lock = new CheckBox(MainActivity.this);
+
+            SmudgeControls(InkEngine.Tool mode, InkEngine.Smudge initial, int powerId, int edgeId, int lockId) {
+                group.setOrientation(LinearLayout.VERTICAL);
+                boolean editing = saved != null && saved.tool == mode;
+                strength = percentSlider(group, getString(R.string.smudge_power),
+                    editing ? saved.opacity / 100f : initial.strength());
+                strength.setId(powerId);
+                softness = percentSlider(group, getString(R.string.edge_softness),
+                    editing ? saved.softness / 100f : initial.softness());
+                softness.setId(edgeId);
+                lock.setId(lockId);
+                lock.setText(R.string.lock_alpha);
+                lock.setChecked(editing ? saved.alphaLock : initial.alphaLock());
+                group.addView(lock);
+                panel.addView(group);
+            }
+        }
+        SmudgeControls pressure = new SmudgeControls(InkEngine.Tool.SMUDGE, engine.pressureSmudge,
+            R.id.smudge_strength, R.id.smudge_softness, R.id.smudge_alpha);
+        SmudgeControls web = new SmudgeControls(InkEngine.Tool.WEB_SMUDGE, engine.webSmudge,
+            R.id.web_smudge_strength, R.id.web_smudge_softness, R.id.web_smudge_alpha);
         AdapterView.OnItemSelectedListener options = new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 InkEngine.Tool kind = InkEngine.Tool.values()[position];
-                boolean smudge = kind == InkEngine.Tool.SMUDGE;
+                boolean smudge = kind.isSmudge();
                 color.setVisibility(smudge ? View.GONE : View.VISIBLE);
                 palette.setVisibility(smudge ? View.GONE : View.VISIBLE);
                 boolean mixer = kind == InkEngine.Tool.MIXER;
                 raster.setVisibility(smudge || mixer || kind == InkEngine.Tool.INK ? View.GONE : View.VISIBLE);
                 wetPaint.setVisibility(mixer ? View.VISIBLE : View.GONE);
-                mix.setVisibility(smudge ? View.VISIBLE : View.GONE);
+                pressure.group.setVisibility(kind == InkEngine.Tool.SMUDGE ? View.VISIBLE : View.GONE);
+                web.group.setVisibility(kind == InkEngine.Tool.WEB_SMUDGE ? View.VISIBLE : View.GONE);
                 dynamics.setVisibility(kind == InkEngine.Tool.TEXTURE ? View.VISIBLE : View.GONE);
                 flood.setVisibility(kind.isFill() ? View.VISIBLE : View.GONE);
             }
@@ -787,10 +801,11 @@ public class MainActivity extends Activity {
                 ? new InkEngine.Fill(levels[tolerance.getSelectedItemPosition()], pixels[gap.getSelectedItemPosition()],
                     pixels[expand.getSelectedItemPosition()])
                 : null;
-            boolean smudge = mode == InkEngine.Tool.SMUDGE;
-            int opacity = (smudge ? mixStrength : strength).getProgress();
-            int edge = (smudge ? mixSoftness : softness).getProgress();
-            boolean alphaLock = (smudge ? mixLock : mixer != null ? mixerLock : lock).isChecked();
+            boolean smudge = mode.isSmudge();
+            SmudgeControls mix = mode == InkEngine.Tool.WEB_SMUDGE ? web : pressure;
+            int opacity = (smudge ? mix.strength : strength).getProgress();
+            int edge = (smudge ? mix.softness : softness).getProgress();
+            boolean alphaLock = (smudge ? mix.lock : mixer != null ? mixerLock : lock).isChecked();
             int rgb = saved == null ? engine.brushColor() : saved.rgb;
             if (!smudge) {
                 String hex = color.getText().toString().trim();
@@ -841,11 +856,11 @@ public class MainActivity extends Activity {
             Toast.makeText(this, R.string.need_paint, Toast.LENGTH_LONG).show();
             return false;
         }
-        engine.setBrush(mode == InkEngine.Tool.SMUDGE ? engine.brushColor() : rgb, diameter);
-        if (mode == InkEngine.Tool.SMUDGE) {
-            engine.smudgeStrength = opacity / 100f;
-            engine.smudgeSoftness = softness / 100f;
-            engine.smudgeAlphaLock = lock;
+        engine.setBrush(mode.isSmudge() ? engine.brushColor() : rgb, diameter);
+        if (mode.isSmudge()) {
+            InkEngine.Smudge settings = new InkEngine.Smudge(opacity / 100f, softness / 100f, lock);
+            if (mode == InkEngine.Tool.WEB_SMUDGE) engine.webSmudge = settings;
+            else engine.pressureSmudge = settings;
         } else if (mode == InkEngine.Tool.MIXER) {
             engine.mixer = mixer;
             engine.mixerAlphaLock = lock;
@@ -873,7 +888,7 @@ public class MainActivity extends Activity {
                 String summary = preset.tool.isFill()
                     ? getString(R.string.fill_preset_summary, label, color, preset.fill.tolerance(),
                         preset.fill.gap(), preset.fill.expand())
-                    : getString(R.string.preset_summary, label, preset.diameter, preset.tool == InkEngine.Tool.SMUDGE
+                    : getString(R.string.preset_summary, label, preset.diameter, preset.tool.isSmudge()
                         ? getString(R.string.smudge_strength, preset.opacity) : color);
                 new AlertDialog.Builder(this).setTitle(preset.name)
                     .setMessage(summary)
