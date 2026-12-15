@@ -418,6 +418,21 @@ impl Ink {
         self.0.begin(x, y, pressure);
     }
 
+    pub fn begin_smoothed(
+        &mut self,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        #[wasm_bindgen(unchecked_param_type = "number")] smoothing: &JsValue,
+    ) -> Result<(), String> {
+        let amount = byte(smoothing, "smoothing")?;
+        if amount > 90 {
+            return Err("Choose ink smoothing from 0 to 90".into());
+        }
+        self.0.begin_smoothed(x, y, pressure, amount);
+        Ok(())
+    }
+
     pub fn begin_erase(&mut self, x: f32, y: f32) {
         self.0.begin_erase(x, y);
     }

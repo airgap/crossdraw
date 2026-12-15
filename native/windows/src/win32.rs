@@ -154,6 +154,16 @@ const EXPANSIONS: [(usize, u8, &str); 3] = [
     (EXPAND_FIRST + 1, 1, "&1 px"),
     (EXPAND_FIRST + 2, 2, "&2 px"),
 ];
+// Session-only setting for the vector Brush. Raster tools and erasers ignore it.
+const SMOOTHING_MENU: &str = "Live &ink smoothing (vector brush)";
+const SMOOTHING_FIRST: usize = 74;
+const SMOOTHINGS: [(usize, u8, &str); 5] = [
+    (SMOOTHING_FIRST, 0, "&0 · off"),
+    (SMOOTHING_FIRST + 1, 25, "&25% · light"),
+    (SMOOTHING_FIRST + 2, 50, "&50% · medium"),
+    (SMOOTHING_FIRST + 3, 75, "&75% · strong"),
+    (SMOOTHING_FIRST + 4, 90, "&90% · strongest"),
+];
 const HANDLES: usize = 66;
 const VISIBILITY_COPY: usize = 67;
 const SMART_COPY: usize = 71;
@@ -587,6 +597,10 @@ pub fn run() -> Result<(), String> {
         menu_text(tools, MF_STRING, COLOR, tr("Ink &color…\tC"))?;
         menu_text(tools, MF_STRING, SMALLER, tr("&Smaller brush\t["))?;
         menu_text(tools, MF_STRING, LARGER, tr("&Larger brush\t]"))?;
+        let smoothing = submenu(tools, tr(SMOOTHING_MENU))?;
+        for (id, _, label) in SMOOTHINGS {
+            menu_text(smoothing, MF_STRING, id, tr(label))?;
+        }
         menu_text(file, MF_STRING, OPEN, tr("&Open…\tCtrl+O"))?;
         menu_text(file, MF_STRING, SAVE, tr("&Save Copy…\tCtrl+S"))?;
         menu_text(edit, MF_STRING, UNDO, tr("&Undo\tCtrl+Z"))?;
@@ -1179,7 +1193,13 @@ unsafe fn refresh(hwnd: HWND) {
         "{0} px · opacity {1}% · softness {2}%{3}",
         &[&px, &opacity, &softness, lock],
     );
+    let smoothing = with_editor(|e| e.smoothing);
     let tool = match mode {
+        Tool::Brush if smoothing > 0 => format!(
+            "{}{}",
+            trf("Brush {0} px · #{1}", &[&px, &hex]),
+            trf(" · smoothing {0}%", &[&smoothing.to_string()])
+        ),
         Tool::Brush => trf("Brush {0} px · #{1}", &[&px, &hex]),
         Tool::StrokeEraser => tr("Stroke Eraser").to_owned(),
         Tool::Paint => trf("Paint #{0} · {1}", &[&hex, &paint]),
@@ -1316,6 +1336,7 @@ unsafe fn refresh(hwnd: HWND) {
     .chain(TOLERANCES.map(|(id, value, _)| (id, value == tolerance)))
     .chain(GAPS.map(|(id, value, _)| (id, value == gap)))
     .chain(EXPANSIONS.map(|(id, value, _)| (id, value == expand)))
+    .chain(SMOOTHINGS.map(|(id, value, _)| (id, value == smoothing)))
     {
         CheckMenuItem(
             tools,
@@ -1871,6 +1892,9 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
         _ if GAPS.iter().any(|t| t.0 == id) => with_editor(|e| e.set_gap(GAPS[id - GAP_FIRST].1)),
         _ if EXPANSIONS.iter().any(|t| t.0 == id) => {
             with_editor(|e| e.set_expand(EXPANSIONS[id - EXPAND_FIRST].1))
+        }
+        _ if SMOOTHINGS.iter().any(|t| t.0 == id) => {
+            with_editor(|e| e.set_smoothing(SMOOTHINGS[id - SMOOTHING_FIRST].1))
         }
         LOCK_ALPHA | SOFTEN | HARDEN | LIGHTER | STRONGER => with_editor(|e| {
             let o = &mut e.options;
@@ -2547,6 +2571,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             for (id, _, _) in TOLERANCES.into_iter().chain(GAPS).chain(EXPANSIONS) {
                 enable(id, true);
             }
+            for (id, _, _) in SMOOTHINGS {
+                enable(id, true);
+            }
             for id in [
                 PLAY,
                 CLEAR_FRAMES,
@@ -2979,7 +3006,7 @@ mod tests {
         ]
         .into_iter()
         .chain(PAINT_TOOLS.map(|t| t.1))
-        .chain([TOLERANCE_MENU, GAP_MENU, EXPAND_MENU])
+        .chain([SMOOTHING_MENU, TOLERANCE_MENU, GAP_MENU, EXPAND_MENU])
         .filter_map(mnemonic)
         .collect();
         let mnemonics = |choices: [(usize, u8, &str); 3]| -> Vec<char> {
@@ -2995,6 +3022,29 @@ mod tests {
             unique.sort_unstable();
             unique.dedup();
             assert_eq!(unique.len(), keys.len(), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn smoothing_choices_cover_the_engine_range_with_free_ids() {
+        // Off first, so the default is listed, then the engine's 90% ceiling last.
+        assert_eq!(SMOOTHINGS.map(|t| t.1), [0, 25, 50, 75, 90]);
+        for (i, (id, _, label)) in SMOOTHINGS.into_iter().enumerate() {
+            // Dispatch indexes the table by `id - SMOOTHING_FIRST`.
+            assert_eq!(id, SMOOTHING_FIRST + i);
+            // Above the 50–73 tool and copy commands, below the 100s exports.
+            assert!(id > LINKED_COPY && id < 100, "{label}");
+            assert!(EXPORTS.iter().all(|x| x.0 != id), "{label}");
+        }
+        assert_eq!(
+            SMOOTHINGS.map(|t| t.2.split_once('&').unwrap().1.chars().next().unwrap()),
+            ['0', '2', '5', '7', '9']
+        );
+        // Each choice drives the same editor setter as the menu command.
+        let mut e = Editor::new(Drawing::new(8, 8).unwrap());
+        for (_, value, _) in SMOOTHINGS.into_iter().rev() {
+            e.set_smoothing(value);
+            assert_eq!(e.smoothing, value);
         }
     }
 }

@@ -202,6 +202,7 @@ impl Session {
         next.tolerance = self.editor.tolerance;
         next.gap = self.editor.gap;
         next.expand = self.editor.expand;
+        next.smoothing = self.editor.smoothing;
         if self.editor.tool == Tool::StrokeEraser {
             next.tool = Tool::StrokeEraser;
         }
@@ -323,6 +324,9 @@ pub struct Editor {
     pub tolerance: u8,
     pub gap: u8,
     pub expand: u8,
+    // Live vector ink smoothing, 0 to 90 percent. Session only: never saved
+    // to projects, presets or recovery, so it starts at zero on every launch.
+    pub smoothing: u8,
     selected_id: Option<String>,
     pub(super) point: Option<(String, usize)>,
     // Kept apart from `tool` so lasso picking never reaches saved brush presets.
@@ -351,6 +355,7 @@ impl Editor {
             tolerance: 0,
             gap: 0,
             expand: 0,
+            smoothing: 0,
             point_drag: None,
             active: None,
             started: false,
@@ -372,6 +377,12 @@ impl Editor {
     pub fn set_expand(&mut self, expand: u8) {
         if !self.in_contact() {
             self.expand = expand;
+        }
+    }
+
+    pub fn set_smoothing(&mut self, smoothing: u8) {
+        if !self.in_contact() {
+            self.smoothing = smoothing.min(90);
         }
     }
 
@@ -786,7 +797,7 @@ impl Editor {
                 match self.tool {
                     Tool::StrokeEraser => self.drawing.begin_erase(x, y),
                     Tool::Brush if p.pen_eraser => self.drawing.begin_erase(x, y),
-                    Tool::Brush => self.drawing.begin(x, y, pressure),
+                    Tool::Brush => self.drawing.begin_smoothed(x, y, pressure, self.smoothing),
                     mode => {
                         let Some(i) = self.paint_target() else {
                             self.cancel();
@@ -3677,6 +3688,139 @@ mod tests {
         oracle.begin(60., 24., 0.5);
         assert!(oracle.end());
         assert_eq!(e.drawing.pixels(), oracle.pixels());
+    }
+
+    // Sharp turns, so a smoothed path cannot coincide with the raw samples.
+    // Client y 30 and 46 land on document y 14 and 30.
+    fn zigzag() -> Vec<Sample> {
+        (0..12)
+            .map(|i| Sample {
+                y: if i % 2 == 0 { 30 } else { 46 },
+                ..sample(4 + 5 * i, 512)
+            })
+            .collect()
+    }
+
+    // One pointer message per sample, as Windows delivers an uncoalesced stroke.
+    fn stroke(e: &mut Editor, id: u32, samples: &[Sample]) -> Result<(), String> {
+        let page = e.page(64, 64);
+        let last = samples.len() - 1;
+        for (i, p) in samples.iter().enumerate() {
+            e.pointer(id, i == 0, i == last, &page, std::slice::from_ref(p))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ink_smoothing_starts_vector_brush_strokes_through_the_engine() -> Result<(), String> {
+        let points = zigzag();
+        let oracle = |smoothing: Option<u8>| {
+            let mut d = Drawing::new(64, 32).unwrap();
+            for (i, p) in points.iter().enumerate() {
+                let (x, y) = (p.x as f32, (p.y - 16) as f32);
+                match (i, smoothing) {
+                    (0, Some(s)) => d.begin_smoothed(x, y, 0.5, s),
+                    (0, None) => d.begin(x, y, 0.5),
+                    _ => d.push_pen(x, y, 0.5, 0., 0.),
+                }
+            }
+            assert!(d.end());
+            d.pixels().to_vec()
+        };
+        let raw = oracle(None);
+        assert_eq!(oracle(Some(0)), raw);
+        // The default reproduces the existing brush exactly.
+        let mut e = editor();
+        assert_eq!(e.smoothing, 0);
+        stroke(&mut e, 1, &points)?;
+        assert_eq!(e.drawing.pixels(), raw);
+        for smoothing in [45, 90] {
+            let mut e = editor();
+            e.set_smoothing(smoothing);
+            stroke(&mut e, 1, &points)?;
+            let smoothed = oracle(Some(smoothing));
+            assert_ne!(smoothed, raw, "{smoothing}");
+            assert_eq!(e.drawing.pixels(), smoothed, "{smoothing}");
+            assert!(e.dirty);
+            // The smoothed stroke is a single Undo step.
+            e.history(false);
+            assert!(e.drawing.pixels().iter().all(|v| *v == 255));
+            e.history(true);
+            assert_eq!(e.drawing.pixels(), smoothed, "{smoothing}");
+        }
+        // Out-of-range input is clamped, and a change during contact waits.
+        let mut e = editor();
+        e.set_smoothing(200);
+        assert_eq!(e.smoothing, 90);
+        e.set_smoothing(30);
+        let page = e.page(64, 64);
+        e.pointer(2, true, false, &page, &[sample(10, 512)])?;
+        e.set_smoothing(0);
+        assert_eq!(e.smoothing, 30);
+        e.cancel();
+        e.set_smoothing(0);
+        assert_eq!(e.smoothing, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ink_smoothing_leaves_erasers_and_raster_tools_unchanged() -> Result<(), String> {
+        let tools = [
+            Tool::StrokeEraser,
+            Tool::Brush,
+            Tool::Paint,
+            Tool::PixelEraser,
+            Tool::Smudge,
+        ];
+        let run = |smoothing: u8| -> Result<Vec<(usize, Vec<u8>)>, String> {
+            let mut results = Vec::new();
+            for (case, tool) in tools.into_iter().enumerate() {
+                let mut e = editor();
+                e.drawing.begin(4., 22., 1.);
+                e.drawing.push(60., 22., 1.);
+                assert!(e.drawing.end());
+                if tool != Tool::StrokeEraser && tool != Tool::Brush {
+                    e.new_raster()?;
+                    e.tool = Tool::Paint;
+                    let line: Vec<Sample> = (0..8).map(|i| sample(4 + 8 * i, 512)).collect();
+                    stroke(&mut e, 1, &line)?;
+                }
+                let before = (e.drawing.layer_count(), e.drawing.pixels().to_vec());
+                e.tool = tool;
+                e.set_smoothing(smoothing);
+                let mut points = zigzag();
+                for p in &mut points {
+                    // The Brush case is a pen's eraser end, which must stay unsmoothed.
+                    p.pen_eraser = tool == Tool::Brush;
+                }
+                stroke(&mut e, 2, &points)?;
+                let after = (e.drawing.layer_count(), e.drawing.pixels().to_vec());
+                assert_ne!(after, before, "{case}");
+                results.push(after);
+            }
+            Ok(results)
+        };
+        let plain = run(0)?;
+        // Both stroke erasers removed the crossed ink layer.
+        assert_eq!((plain[0].0, plain[1].0), (0, 0));
+        assert_eq!(run(90)?, plain);
+        Ok(())
+    }
+
+    #[test]
+    fn ink_smoothing_is_session_only_and_survives_open() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        assert_eq!(s.editor.smoothing, 0);
+        s.editor.set_smoothing(60);
+        stroke(&mut s.editor, 1, &zigzag())?;
+        let path = dir.0.join("smoothed.crow");
+        s.save_copy(&path)?;
+        // The project stores only the drawing, so a cold open starts at zero.
+        assert_eq!(Editor::read(&path)?.smoothing, 0);
+        s.open(&path)?;
+        assert_eq!(s.editor.smoothing, 60);
+        Ok(())
     }
 
     #[test]

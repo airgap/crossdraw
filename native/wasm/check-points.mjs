@@ -1,3 +1,6 @@
+import { beginPencilStroke, updatePencilStroke, cancelPencilStroke } from '../../src/tools/pencil.ts'
+import { useEditorStore } from '../../src/store/editor.store.ts'
+
 import assert from 'node:assert/strict'
 import { encodeDocument, parseDocument } from '../../src/io/file-format.ts'
 import { readFileSync } from 'node:fs'
@@ -117,3 +120,63 @@ assert.ok(ink.end())
 assert.throws(() => ink.delete_point(ink.layer_count() - 1, 0))
 ink.free()
 console.log('Pressure point edits, history after rejected changes, saved geometry, pixels and SVG passed')
+
+const get = useEditorStore.getState
+const samples = [
+  [20, 28, 0.25],
+  [160, 82, 0.5],
+  [120, 130, 0.875],
+  [380, 310, 0.375],
+]
+for (const amount of [0, 1, 25, 50, 75, 90]) {
+  get().newDocument({ title: 'Pencil', width: 1024, height: 768 })
+  useEditorStore.setState({ penStabilization: amount })
+  const board = get().document.artboards[0].id
+  const native = new Ink(fixture)
+  const index = native.layer_count()
+  const before = native.pixels()
+  const [x, y, pressure] = samples[0]
+  beginPencilStroke(x, y, board, pressure)
+  native.begin_smoothed(x, y, pressure, amount)
+  for (const [px, py, p] of samples.slice(1)) {
+    updatePencilStroke(px, py, p)
+    native.push(px, py, p)
+  }
+  // The browser fits cubic curves on release. The samples it used are visible in the preview.
+  const preview = get().document.artboards[0].layers.at(-1).paths[0].segments
+  const expected = preview.map(({ x, y }, i) => [x, y, samples[i][2]])
+  if (amount > 0) expected.push(samples.at(-1))
+  cancelPencilStroke()
+  assert.ok(native.end())
+  const pixels = native.pixels()
+  assert.notDeepEqual(pixels, before)
+  assert.ok(native.undo())
+  assert.deepEqual(native.pixels(), before)
+  assert.ok(native.redo())
+  assert.deepEqual(native.pixels(), pixels)
+  const opened = new Ink(native.save())
+  assert.deepEqual(opened.pixels(), pixels)
+  assert.equal(opened.layer_point_count(index), expected.length)
+  for (const [i, values] of expected.entries()) {
+    const point = opened.layer_point(index, i)
+    for (const [j, value] of values.entries()) {
+      assert.ok(
+        Math.abs(point[j] - value) <= (j === 2 ? 1e-6 : 0.00005),
+        JSON.stringify({ amount, i, j, value, point }),
+      )
+    }
+  }
+  const [lastX, lastY] = samples.at(-1)
+  assert.deepEqual(Array.from(opened.layer_point(index, expected.length - 1)).slice(0, 2), [lastX, lastY])
+  const svg = new TextDecoder().decode(opened.svg())
+  assert.ok(svg.includes('<path') && !svg.includes('<image'))
+  native.free()
+  opened.free()
+}
+const rejected = new Ink(fixture)
+for (const bad of [-1, 91, 256, 0.1, '30', null, NaN]) {
+  assert.throws(() => rejected.begin_smoothed(20, 28, 0.25, bad))
+  assert.equal(rejected.end(), false)
+}
+rejected.free()
+console.log('Live pencil samples, pressure, endpoint, Undo/Redo, reopening and vector export passed')

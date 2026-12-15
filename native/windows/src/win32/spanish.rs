@@ -273,6 +273,14 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Ink &color…\tC", "&Color de tinta…\tC"),
     ("&Smaller brush\t[", "Pincel más &fino\t["),
     ("&Larger brush\t]", "Pincel más &grueso\t]"),
+    (
+        "Live &ink smoothing (vector brush)",
+        "&Suavizado de tinta en vivo (pincel vectorial)",
+    ),
+    ("&25% · light", "&25% · ligero"),
+    ("&50% · medium", "&50% · medio"),
+    ("&75% · strong", "&75% · fuerte"),
+    ("&90% · strongest", "&90% · máximo"),
     ("&Paint pixels\tP", "Pi&ntar píxeles\tP"),
     ("Erase pi&xels\tX", "Borrar pí&xeles\tX"),
     ("S&mudge pixels\tM", "&Difuminar píxeles\tM"),
@@ -550,6 +558,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "{0} px · opacidad {1}% · suavidad {2}%{3}",
     ),
     ("Brush {0} px · #{1}", "Pincel {0} px · #{1}"),
+    (" · smoothing {0}%", " · suavizado {0}%"),
     ("Stroke Eraser", "Borrador de trazos"),
     ("Paint #{0} · {1}", "Pintura #{0} · {1}"),
     ("Pixel Eraser · {0}", "Borrador de píxeles · {0}"),
@@ -956,7 +965,7 @@ mod tests {
             ]
             .into_iter()
             .chain(PAINT_TOOLS.map(|t| t.1))
-            .chain([TOLERANCE_MENU, GAP_MENU, EXPAND_MENU])
+            .chain([SMOOTHING_MENU, TOLERANCE_MENU, GAP_MENU, EXPAND_MENU])
             .collect(),
             [
                 "No ink layers",
@@ -1066,6 +1075,7 @@ mod tests {
             vec!["Control &1 · x {0}, y {1}", "Control &2 · x {0}, y {1}", "&Anchor · x {0}, y {1}", "Snaps within 6 screen pixels on drag or 4 document units when typing.", "Snap to &guides", "Snap to art&board", "Snap to 8 px gri&d", "Snap to whole &pixels", "Snap &typed coordinates too", "&Undo", "&Redo", "Save &split copy…", "Save &Copy…", "Cancel"],
         ];
         groups.extend([TOLERANCES, GAPS, EXPANSIONS].map(|c| c.map(|t| t.2).to_vec()));
+        groups.push(SMOOTHINGS.map(|t| t.2).to_vec());
         groups
     }
 
