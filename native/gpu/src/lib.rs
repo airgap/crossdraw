@@ -2,6 +2,7 @@
 //! [`Presenter`] shows any frame's bytes unchanged in a native window surface.
 use std::{
     borrow::Cow,
+    collections::HashMap,
     sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc},
     time::Duration,
 };
@@ -152,6 +153,40 @@ struct Compute {
     download: wgpu::Buffer,
     fault: Arc<OnceLock<String>>,
     source: Source,
+    cache: Option<Cache>,
+}
+
+/// Last successful GPU readback for this device. A tile is reused only when its ordered
+/// visible layers carry the same tokens. A token maps to exactly one key, the
+/// bit-exact ink source and style, and is kept only for a layer with the same ID
+/// and key. Raster layers and layers with effects take a fresh token every frame.
+struct Cache {
+    size: (u32, u32),
+    pixels: Vec<u8>,
+    layers: HashMap<String, (u64, Vec<u32>)>,
+    tiles: Vec<Vec<u64>>,
+    next: u64,
+    /// Tiles dispatched by the latest frame.
+    composited: usize,
+}
+
+impl Cache {
+    fn new(width: u32, height: u32) -> Self {
+        let tiles = (width as usize).div_ceil(SIDE) * (height as usize).div_ceil(SIDE);
+        Self {
+            size: (width, height),
+            pixels: vec![255; width as usize * height as usize * 4],
+            layers: HashMap::new(),
+            tiles: vec![Vec::new(); tiles],
+            next: 0,
+            composited: 0,
+        }
+    }
+
+    fn fresh(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
 }
 
 impl Compute {
@@ -225,6 +260,7 @@ impl Compute {
                 adapter: format!("{} ({:?})", info.name, info.backend),
                 software: info.device_type == wgpu::DeviceType::Cpu,
             },
+            cache: None,
         })
     }
 
@@ -236,32 +272,72 @@ impl Compute {
         if let Some(error) = self.fault.get() {
             return Err(error.clone());
         }
-        let visible: Vec<_> = (0..d.layer_count())
-            .filter(|&i| d.layer_visible(i) == Some(true))
-            .map(|i| (i, d.layer_bounds(i).expect("existing layer index")))
-            .collect();
-        let mut intersecting = Vec::with_capacity(visible.len());
         let (width, height) = (d.width(), d.height());
-        // Tiles without visible layers are never dispatched, so they keep the
-        // paper white of this fresh frame instead of any earlier readback.
-        let mut output = vec![255; width as usize * height as usize * 4];
+        // Taken so a failed frame drops every tile it may have left half written.
+        let mut cache = self
+            .cache
+            .take()
+            .filter(|c| c.size == (width, height))
+            .unwrap_or_else(|| Cache::new(width, height));
+        cache.composited = 0;
+        let mut layers = HashMap::with_capacity(cache.layers.len());
+        let mut visible = Vec::with_capacity(d.layer_count());
+        for i in 0..d.layer_count() {
+            if d.layer_visible(i) != Some(true) {
+                continue;
+            }
+            let opacity = d.layer_opacity(i).ok_or("Missing layer opacity")?;
+            let mode: u32 = match d.layer_blend(i).ok_or("Missing blend mode")? {
+                Blend::Normal => 0,
+                Blend::Multiply => 1,
+                Blend::Screen => 2,
+                Blend::Darken => 3,
+                Blend::Lighten => 4,
+            };
+            let mut token = cache.fresh();
+            if let (Some(mut key), Some(id)) = (d.ink_tile_source(i), d.layer_id(i)) {
+                key.extend([opacity.to_bits(), mode]);
+                if let Some((old, _)) = cache.layers.remove(id).filter(|(_, old)| *old == key) {
+                    token = old;
+                }
+                layers.insert(id.to_owned(), (token, key));
+            }
+            let bounds = d.layer_bounds(i).ok_or("Missing layer bounds")?;
+            visible.push((i, bounds, opacity, mode, token));
+        }
+        cache.layers = layers;
+        let columns = (width as usize).div_ceil(SIDE);
+        let mut intersecting = Vec::with_capacity(visible.len());
         let mut input = Vec::with_capacity(UPLOAD_BYTES);
         let mut group = Vec::with_capacity(GROUP);
         let mut staged = 0;
-        // Only scratch buffers persist. A new drawing can have an identical
-        // revision and dimensions to its predecessor with entirely different ink.
         for y in (0..height).step_by(SIDE) {
             for x in (0..width).step_by(SIDE) {
                 let w = (width - x).min(SIDE as u32);
                 let h = (height - y).min(SIDE as u32);
                 let pixels = w * h;
+                let tile = y as usize / SIDE * columns + x as usize / SIDE;
                 intersecting.clear();
-                for &(index, [l, t, r, b]) in &visible {
+                for layer @ &(_, [l, t, r, b], ..) in &visible {
                     if l < x + w && r > x && t < y + h && b > y {
-                        intersecting.push(index);
+                        intersecting.push(layer);
                     }
                 }
+                let cached = &mut cache.tiles[tile];
+                if cached
+                    .iter()
+                    .copied()
+                    .eq(intersecting.iter().map(|layer| layer.4))
+                {
+                    continue;
+                }
+                cached.clear();
                 if intersecting.is_empty() {
+                    // A formerly painted tile may have lost its last visible layer.
+                    for row in y..y + h {
+                        let start = (row * width + x) as usize * 4;
+                        cache.pixels[start..start + w as usize * 4].fill(255);
+                    }
                     continue;
                 }
                 let mut remaining = &intersecting[..];
@@ -272,15 +348,7 @@ impl Compute {
                     input.extend(pixels.to_le_bytes());
                     input.extend((batch.len() as u32).to_le_bytes());
                     input.extend(u32::from(first).to_le_bytes());
-                    for &i in batch {
-                        let opacity = d.layer_opacity(i).ok_or("Missing layer opacity")?;
-                        let mode: u32 = match d.layer_blend(i).ok_or("Missing blend mode")? {
-                            Blend::Normal => 0,
-                            Blend::Multiply => 1,
-                            Blend::Screen => 2,
-                            Blend::Darken => 3,
-                            Blend::Lighten => 4,
-                        };
+                    for &&(i, _, opacity, mode, _) in batch {
                         // GPU division by 255 can cross a half-byte boundary.
                         for a in 0..=255u8 {
                             input.extend((opacity * f32::from(a) / 255.).to_le_bytes());
@@ -293,24 +361,30 @@ impl Compute {
                         staged = 0;
                     }
                     staged += input.len();
-                    self.dispatch(&input, pixels, tail.is_empty().then_some(group.len()))?;
+                    let target = tail.is_empty().then_some(group.len());
+                    self.dispatch(&input, pixels, target)?;
                     if tail.is_empty() {
                         break;
                     }
                     remaining = tail;
                     first = false;
                 }
+                cached.extend(intersecting.iter().map(|layer| layer.4));
+                cache.composited += 1;
                 group.push([x, y, w, h]);
                 if group.len() == GROUP {
-                    self.read(&group, width, &mut output)?;
+                    self.read(&group, width, &mut cache.pixels)?;
                     group.clear();
                     staged = 0;
                 }
             }
         }
         if !group.is_empty() {
-            self.read(&group, width, &mut output)?;
+            self.read(&group, width, &mut cache.pixels)?;
         }
+        // Frame owns its pixels, so later edits cannot change an already presented frame.
+        let output = cache.pixels.clone();
+        self.cache = Some(cache);
         Ok(output)
     }
 
@@ -569,5 +643,151 @@ mod tests {
             assert!(nonempty_tiles(&d) < (width as usize / SIDE) * (height as usize / SIDE));
             assert_matches_engine(&mut renderer, &d, &format!("Sparse {width}x{height}"));
         }
+    }
+    fn composited(renderer: &Renderer) -> usize {
+        let gpu = renderer.state.as_ref().expect("a native wgpu adapter");
+        gpu.cache.as_ref().map_or(0, |c| c.composited)
+    }
+
+    #[test]
+    fn sparse_appends_composite_only_touched_tiles() {
+        let mut renderer = Renderer::new();
+        let mut d = Drawing::new(2048, 2048).unwrap();
+        assert_matches_engine(&mut renderer, &d, "Blank 2048x2048");
+        assert_eq!(composited(&renderer), 0);
+        for i in 0..120u32 {
+            let x = 40. + (i * 173 % 1900) as f32;
+            let y = 40. + (i * 311 % 1900) as f32;
+            // About 64 px long, so its bounds reach at most 2 × 2 tiles.
+            ink(&mut d, i * 0x01_0305, (x, y), (x + 45., y + 45.));
+            if i % 30 == 29 {
+                assert_matches_engine(&mut renderer, &d, &format!("Stroke {i}"));
+            } else {
+                let source = renderer.render(&d).source;
+                assert!(matches!(source, Source::Wgpu { .. }), "{source:?}");
+            }
+            let count = composited(&renderer);
+            assert!(
+                (1..=4).contains(&count),
+                "Stroke {i} composited {count} tiles"
+            );
+        }
+        assert_matches_engine(&mut renderer, &d, "Unchanged");
+        assert_eq!(composited(&renderer), 0);
+    }
+
+    #[test]
+    fn cached_tiles_follow_every_layer_edit() {
+        let mut renderer = Renderer::new();
+        // 3 × 3 tiles with narrow right and bottom edges. Every stroke shares a tile
+        // with another, so reordering changes composited tiles too.
+        let mut d = Drawing::new(600, 520).unwrap();
+        ink(&mut d, 0xcc2200, (20., 20.), (300., 80.));
+        ink(&mut d, 0x0044aa, (280., 300.), (580., 500.));
+        ink(&mut d, 0x118833, (120., 470.), (290., 40.));
+        assert_matches_engine(&mut renderer, &d, "Initial");
+        let saved = d.encode().unwrap();
+        type Edit = (&'static str, fn(&mut Drawing));
+        let edits: &[Edit] = &[
+            ("Undo", |d| assert!(d.undo())),
+            ("Redo", |d| assert!(d.redo())),
+            ("Hide", |d| d.toggle_layer(1).unwrap()),
+            ("Show", |d| d.toggle_layer(1).unwrap()),
+            ("Opacity", |d| {
+                d.set_layer_style(0, 0.4, Blend::Normal).unwrap()
+            }),
+            ("Blend", |d| {
+                d.set_layer_style(1, 1., Blend::Multiply).unwrap()
+            }),
+            ("Reorder", |d| d.move_layer(0, 2).unwrap()),
+            ("Drag", |d| d.translate_layer(1, 37., -21.).unwrap()),
+            ("Brush", |d| d.set_layer_brush(2, 0x8800ff, 24.).unwrap()),
+            ("Point", |d| d.move_point_xy(0, 0, 590., 10.).unwrap()),
+            ("Delete", |d| d.delete_layer(1).unwrap()),
+            ("Undo delete", |d| assert!(d.undo())),
+            ("Undo point", |d| assert!(d.undo())),
+        ];
+        for &(what, edit) in edits {
+            edit(&mut d);
+            assert_matches_engine(&mut renderer, &d, what);
+            assert!(composited(&renderer) > 0, "{what} recomposited no tile");
+        }
+        assert_matches_engine(&mut renderer, &d, "Unchanged");
+        assert_eq!(composited(&renderer), 0);
+
+        let (x, y, _) = d.layer_point(0, 0).unwrap();
+        d.move_point(0, 0, x, y, 0.23).unwrap();
+        assert_matches_engine(&mut renderer, &d, "Width only");
+        assert!(composited(&renderer) > 0);
+        d.add_adjustment(0, crossdraw_engine::Adjustment::Invert)
+            .unwrap();
+        for action in ["Added effect", "Retained effect"] {
+            assert_matches_engine(&mut renderer, &d, action);
+            assert!(composited(&renderer) > 0);
+        }
+        assert!(d.undo());
+        assert_matches_engine(&mut renderer, &d, "Undo effect");
+        assert_matches_engine(&mut renderer, &d, "After effect");
+        assert_eq!(composited(&renderer), 0);
+        let mut cleared = Drawing::decode(&saved).unwrap();
+        for i in 0..cleared.layer_count() {
+            cleared.toggle_layer(i).unwrap();
+        }
+        assert_matches_engine(&mut renderer, &cleared, "All hidden");
+        assert_eq!(composited(&renderer), 0);
+
+        // The same layer IDs with other geometry, then the saved geometry again.
+        let mut moved = Drawing::decode(&saved).unwrap();
+        moved.translate_layer(0, 5., 5.).unwrap();
+        assert_matches_engine(&mut renderer, &moved, "Dragged reload");
+        let reloaded = Drawing::decode(&saved).unwrap();
+        assert_eq!(reloaded.layer_id(0), moved.layer_id(0));
+        assert_matches_engine(&mut renderer, &reloaded, "Same ID reload");
+
+        // Replacements with equal revisions, then equal pixels under new IDs.
+        let build = |offset: f32| {
+            let mut d = Drawing::new(600, 520).unwrap();
+            ink(&mut d, 0x334455, (50. + offset, 50.), (250., 200. + offset));
+            d
+        };
+        let (a, b) = (build(0.), build(30.));
+        assert_eq!(a.revision(), b.revision());
+        assert_matches_engine(&mut renderer, &a, "Replacement");
+        assert_matches_engine(&mut renderer, &b, "Same revision replacement");
+        assert_matches_engine(&mut renderer, &build(30.), "Same pixels replacement");
+        let copy = Drawing::decode(&b.encode().unwrap()).unwrap();
+        assert_matches_engine(&mut renderer, &copy, "Same pixels reload");
+
+        // Raster layers have no exact snapshot, so every tile they reach recomposites.
+        let mut r = Drawing::new(600, 520).unwrap();
+        r.new_raster().unwrap();
+        ink(&mut r, 0x223344, (10., 10.), (590., 510.));
+        assert_matches_engine(&mut renderer, &r, "Raster");
+        assert_matches_engine(&mut renderer, &r, "Unchanged raster");
+        assert_eq!(composited(&renderer), 9);
+    }
+
+    #[test]
+    fn suspension_and_device_loss_drop_cached_tiles() {
+        let mut renderer = Renderer::new();
+        let mut d = Drawing::new(600, 520).unwrap();
+        ink(&mut d, 0xcc2200, (20., 20.), (580., 500.));
+        assert_matches_engine(&mut renderer, &d, "Warm");
+        renderer.suspend();
+        assert_eq!(renderer.render(&d).source, Source::Suspended);
+        renderer.resume();
+        assert_matches_engine(&mut renderer, &d, "Resumed");
+        assert_eq!(composited(&renderer), nonempty_tiles(&d));
+        {
+            let gpu = renderer.state.as_ref().expect("a native wgpu adapter");
+            let _guard = exclusive();
+            gpu.device.destroy();
+        }
+        ink(&mut d, 0x0044aa, (300., 30.), (40., 480.));
+        let source = renderer.render(&d).source;
+        assert!(matches!(source, Source::CpuFallback(_)), "{source:?}");
+        renderer.resume();
+        assert_matches_engine(&mut renderer, &d, "Rebuilt after loss");
+        assert_eq!(composited(&renderer), nonempty_tiles(&d));
     }
 }

@@ -45,6 +45,7 @@ pub use smart::{
     SmartObjectInfo, SmartPng,
 };
 mod symbol;
+mod tile_source;
 mod timeline;
 mod transform;
 mod visibility;
