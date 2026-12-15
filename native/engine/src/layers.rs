@@ -13,6 +13,7 @@ impl Stroke {
     pub(super) fn raster(name: String, rgba: Vec<u8>) -> Self {
         Self {
             brush: DEFAULT_BRUSH,
+            single_coverage: false,
             id: Uuid::new_v4().to_string(),
             path_id: Uuid::new_v4().to_string(),
             name,
@@ -39,7 +40,7 @@ impl Stroke {
                 && previous.y.max(point.y) + self.brush.padding() >= top as f32
                 && previous.y.min(point.y) - self.brush.padding() <= bottom as f32
             {
-                paint(pixels, width, previous, point, self.brush, clip, None);
+                paint(pixels, width, previous, point, self, clip, None);
             }
             previous = point;
         }

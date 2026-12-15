@@ -82,6 +82,9 @@ impl Stroke {
         layer["fill"] = Value::Null;
         layer["stroke"] = json!({"width":self.brush.diameter,"color":format!("#{:06x}",self.brush.rgb),
             "opacity":1,"position":"center","linecap":"round","linejoin":"round","miterLimit":10,"widthProfile":stops});
+        if self.single_coverage {
+            layer["stroke"]["inkCoverage"] = json!("single");
+        }
         layer
     }
 }
@@ -288,6 +291,11 @@ impl Drawing {
         let path = &layer["paths"][0];
         let raster = layer["type"] == "raster";
         let mut stroke = Stroke {
+            single_coverage: match layer["stroke"].get("inkCoverage") {
+                None => false,
+                Some(value) if !raster && value == "single" => true,
+                _ => return Err(UNSUPPORTED.into()),
+            },
             brush: DEFAULT_BRUSH,
             length: 0.,
             hidden: !layer["visible"].as_bool().ok_or(UNSUPPORTED)?,

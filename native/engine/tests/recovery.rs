@@ -275,7 +275,7 @@ fn earlier_draft_upgrades_with_visible_ink_and_undo_redo_intact() {
     assert_eq!(fs::read(path.join("draft-b")).unwrap(), old);
     assert!(fs::read(path.join("draft-a"))
         .unwrap()
-        .starts_with(b"CROWDR06"));
+        .starts_with(b"CROWDR07"));
     let mut recovered = Recovery::open(&path).unwrap().restore().unwrap().unwrap();
     assert_eq!(recovered.layer_visible(0), Some(false));
     assert_eq!(recovered.layer_id(0), d.layer_id(0));
@@ -467,9 +467,55 @@ fn rename_v5_draft_migrates_both_history_stacks() {
     journal.checkpoint(&d).unwrap();
     assert!(fs::read(path.join("draft-a"))
         .unwrap()
-        .starts_with(b"CROWDR06"));
+        .starts_with(b"CROWDR07"));
     assert_eq!(fs::read(path.join("draft-b")).unwrap(), old);
     assert_eq!(journal.restore().unwrap().unwrap().frame_count(), 2);
     drop(journal);
     fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn older_drafts_keep_original_ink_when_mixed_with_new_pressure_lines() {
+    // Captured together from the pre-coverage engine, with five overlapping passes.
+    let saved = Drawing::decode(include_bytes!("../../fixtures/overlap.crow")).unwrap();
+    for (raw, header) in [
+        (
+            include_bytes!("../../fixtures/ink-v4.draft").as_slice(),
+            b"CROWDR04",
+        ),
+        (
+            include_bytes!("../../fixtures/ink-v6.draft").as_slice(),
+            b"CROWDR06",
+        ),
+    ] {
+        let dir = directory();
+        fs::create_dir_all(&dir).unwrap();
+        assert!(raw.starts_with(header));
+        fs::write(dir.join("draft-b"), raw).unwrap();
+        let mut journal = Recovery::open(&dir).unwrap();
+        let mut original = journal.restore().unwrap().unwrap();
+        assert!(original.matches_project(&saved));
+        assert_eq!(original.pixels(), saved.pixels());
+        let legacy = original.pixels().to_vec();
+        let prior = original.layer_pixels(0);
+        original.begin(5., 14., 0.5);
+        original.push(72., 14., 0.5);
+        assert!(original.end());
+        journal.checkpoint(&original).unwrap();
+        assert_eq!(fs::read(dir.join("draft-b")).unwrap(), raw);
+        assert!(fs::read(dir.join("draft-a"))
+            .unwrap()
+            .starts_with(b"CROWDR07"));
+        drop(journal);
+        let mut mixed = Recovery::open(&dir).unwrap().restore().unwrap().unwrap();
+        assert_eq!(mixed.pixels(), original.pixels());
+        assert_eq!(mixed.layer_pixels(0), prior);
+        let copy = Drawing::decode(&mixed.encode().unwrap()).unwrap();
+        assert_eq!(copy.pixels(), mixed.pixels());
+        assert!(mixed.undo());
+        assert_eq!(mixed.pixels(), legacy);
+        assert!(mixed.redo());
+        assert_eq!(mixed.pixels(), original.pixels());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

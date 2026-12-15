@@ -5,13 +5,14 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"CROWDR06";
+const MAGIC: &[u8; 8] = b"CROWDR07";
 
 const LIMIT: u64 = 36 * 1024 * 1024;
 const CORRUPT: &str = "Invalid draft. Keep the recovery directory for inspection.";
 
 fn supported(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
+        || bytes.starts_with(b"CROWDR06")
         || bytes.starts_with(b"CROWDR05")
         || bytes.starts_with(b"CROWDR04")
         || bytes.starts_with(b"CROWDR03")
@@ -337,6 +338,7 @@ impl Drawing {
                 if rgba.len() != (self.width * self.height * 4) as usize
                     || !stroke.points.is_empty()
                     || stroke.length != 0.
+                    || stroke.single_coverage
                     || stroke.brush != super::DEFAULT_BRUSH
                 {
                     return Err(CORRUPT.into());

@@ -159,6 +159,7 @@ impl Drawing {
         let index = self.strokes.len();
         let name = self.next_name(prefix);
         self.strokes.push(Stroke {
+            single_coverage: true,
             brush: self.brush,
             id: Uuid::new_v4().to_string(),
             path_id: Uuid::new_v4().to_string(),

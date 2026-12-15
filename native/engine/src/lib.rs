@@ -132,6 +132,10 @@ struct Stroke {
     blend: Blend,
     #[serde(default)]
     effects: Vec<Effect>,
+    // Older drawings accumulate alpha at every sample. Retain those edges per
+    // stroke, even when a new line is added to an existing board or cel.
+    #[serde(default)]
+    single_coverage: bool,
 }
 
 // Each stack holds the inverse operation. Replacement edits retain the previous contents.
@@ -516,6 +520,7 @@ impl Drawing {
         let remaining = MAX_POINTS - points;
         let name = self.next_name("Ink");
         let stroke = Stroke {
+            single_coverage: true,
             brush: self.brush,
             id: Uuid::new_v4().to_string(),
             path_id: Uuid::new_v4().to_string(),
@@ -811,7 +816,7 @@ impl Drawing {
                     self.width,
                     last,
                     point,
-                    stroke.brush,
+                    stroke,
                     [0, 0, self.width as usize, self.height as usize],
                     Some(backdrop),
                 );
@@ -1121,10 +1126,19 @@ fn paint(
     width: u32,
     a: Point,
     b: Point,
-    brush: Brush,
+    stroke: &Stroke,
     clip: [usize; 4],
     mut backdrop: Option<&mut [Option<PreviewTile>]>,
 ) {
+    let brush = stroke.brush;
+    let accumulate = |previous: u8, coverage: f32| {
+        if stroke.single_coverage {
+            previous.max((coverage * 255.).round() as u8)
+        } else {
+            let alpha = f32::from(previous);
+            (alpha + coverage * (255. - alpha)).round() as u8
+        }
+    };
     let [left, top, right, bottom] = clip;
     let [_, red, green, blue] = brush.rgb.to_be_bytes();
     for (x, y, radius) in dabs(a, b, brush.diameter) {
@@ -1150,8 +1164,7 @@ fn paint(
                     if base[3] == 0 {
                         base[..3].copy_from_slice(&dst[..3]);
                     }
-                    let alpha = f32::from(base[3]);
-                    base[3] = (alpha + coverage * (255. - alpha)).round() as u8;
+                    base[3] = accumulate(base[3], coverage);
                     let a = f32::from(base[3]) / 255.;
                     for (i, ink) in [red, green, blue].into_iter().enumerate() {
                         let d = f32::from(base[i]);
@@ -1159,8 +1172,7 @@ fn paint(
                     }
                 } else {
                     dst[..3].copy_from_slice(&[red, green, blue]);
-                    let alpha = f32::from(dst[3]);
-                    dst[3] = (alpha + coverage * (255. - alpha)).round() as u8;
+                    dst[3] = accumulate(dst[3], coverage);
                 }
             }
         }

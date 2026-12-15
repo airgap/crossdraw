@@ -323,7 +323,21 @@ fn shared_pressure_fixture_matches_input_and_erase_history() {
     ink.push(384., 480., 1.);
     ink.push(924., 655., 0.45);
     assert!(ink.end());
-    let mut file = Drawing::decode(include_bytes!("../../fixtures/pressure.crow")).unwrap();
+    // The historical fixture predates single-fill coverage. Keep the geometry
+    // and the original file intact, then check each rendering contract.
+    let bytes = include_bytes!("../../fixtures/pressure.crow");
+    let legacy = Drawing::decode(bytes).unwrap();
+    let mut marked = payload(bytes);
+    for layer in marked["artboards"][0]["layers"].as_array_mut().unwrap() {
+        layer["stroke"]["inkCoverage"] = json!("single");
+    }
+    let mut file = Drawing::decode(&file(&rmp_serde::to_vec_named(&marked).unwrap())).unwrap();
+    assert_ne!(legacy.pixels(), ink.pixels());
+    assert_eq!(
+        Drawing::decode(&legacy.encode().unwrap()).unwrap().pixels(),
+        legacy.pixels()
+    );
+    assert_eq!(file.svg().unwrap(), legacy.svg().unwrap());
     assert_eq!(file.pixels(), ink.pixels());
     let original = layers(&file);
     file.begin_erase(256., 400.);
@@ -400,4 +414,36 @@ fn legacy_ink_and_paint_upgrade_without_reinterpreting_filter_stacks() {
         unsupported[6..10].copy_from_slice(&version.to_le_bytes());
         assert!(Drawing::decode(&unsupported).is_err());
     }
+}
+
+#[test]
+fn repeated_pressure_samples_do_not_accumulate_edge_alpha() {
+    let mut d = Drawing::new(160, 90).unwrap();
+    d.set_brush(0x000000, 64.).unwrap();
+    d.begin(10.5, 40., 0.5);
+    for x in 11..150 {
+        d.push(x as f32 + 0.5, 40., 0.5);
+    }
+    let live = d.pixels().to_vec();
+    assert!(d.end());
+    let pixels = d.layer_pixels(0);
+    // Pixel centers are half-integral. An integer x has two equidistant
+    // samples, so the outer scanline is a chord short of the full diameter.
+    for y in 0..90 {
+        let radius = 32.0_f32 * (0.15 + 0.85 * 0.5);
+        let expected =
+            ((radius + 0.5 - (y as f32 + 0.5 - 40.).abs()).clamp(0., 1.) * 255.).round() as u8;
+        assert_eq!(pixels[(y * 160 + 80) * 4 + 3], expected);
+    }
+    let width = (0..90)
+        .map(|y| f32::from(pixels[(y * 160 + 80) * 4 + 3]) / 255.)
+        .sum::<f32>();
+    assert!((width - 64. * (0.15 + 0.85 * 0.5)).abs() < 0.01, "{width}");
+    let saved = d.encode().unwrap();
+    let copy = Drawing::decode(&saved).unwrap();
+    assert_eq!(copy.pixels(), live);
+    assert_eq!(copy.layer_pixels(0), pixels);
+    let mut invalid = payload(&saved);
+    invalid["artboards"][0]["layers"][0]["stroke"]["inkCoverage"] = json!("other");
+    assert!(Drawing::decode(&file(&rmp_serde::to_vec_named(&invalid).unwrap())).is_err());
 }

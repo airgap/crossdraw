@@ -49,6 +49,7 @@ pub fn sketch(
         return Err("Too many layers for a sketch".into());
     }
     let mut stroke = Stroke {
+        single_coverage: true,
         brush,
         id: Uuid::new_v4().to_string(),
         path_id: Uuid::new_v4().to_string(),
@@ -184,6 +185,9 @@ fn expand(
                 return Err(UNSUPPORTED.into());
             }
             let mut plain = stroke.clone();
+            if plain["inkCoverage"] == "single" {
+                plain.as_object_mut().unwrap().remove("inkCoverage");
+            }
             plain["widthProfile"] = Value::Null;
             super::stroke(&plain, 1.)?;
             let path = &layer["paths"][0];
