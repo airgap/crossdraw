@@ -10,7 +10,8 @@ use windows_sys::Win32::UI::{
 const LIST: i32 = 70;
 const VISIBLE: i32 = 71;
 const OPACITY: i32 = 72;
-const TITLE: &str = "Layer visibility and opacity";
+const BLEND: i32 = 73;
+const TITLE: &str = "Layer visibility, opacity and blend";
 const UNAVAILABLE: &str = "Layer editor unavailable.";
 const UNLISTED: &str = "Windows could not list every editable layer.";
 const PERCENT: &str = "Enter an opacity from 0 to 100 percent.";
@@ -57,17 +58,12 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
             (
                 "Button",
                 VISIBLE as u16,
-                [8, 126, 124, 14],
+                [8, 126, 68, 14],
                 WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                 tr("&Visible"),
             ),
-            (
-                "Button",
-                OPACITY as u16,
-                [140, 124, 224, 16],
-                WS_TABSTOP,
-                "",
-            ),
+            ("Button", OPACITY as u16, [80, 124, 148, 16], WS_TABSTOP, ""),
+            ("Button", BLEND as u16, [232, 124, 132, 16], WS_TABSTOP, ""),
             (
                 "Static",
                 0xffff,
@@ -147,8 +143,11 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
             return Err(tr(UNLISTED).into());
         }
     }
-    for id in [LIST, VISIBLE, OPACITY, UNDO, REDO, IDOK, IDCANCEL] {
-        if SetWindowSubclass(GetDlgItem(hwnd, id), Some(keys), 0, hwnd as usize) == 0 {
+    for id in [LIST, VISIBLE, OPACITY, BLEND, UNDO, REDO, IDOK, IDCANCEL] {
+        let child = GetDlgItem(hwnd, id);
+        if SetWindowSubclass(child, Some(keys), 0, hwnd as usize) == 0
+            || SetWindowSubclass(child, Some(super::smart::hover), 0, 0) == 0
+        {
             return Err(tr(UNAVAILABLE).into());
         }
     }
@@ -196,17 +195,23 @@ fn parse_percent(value: &str) -> Option<f64> {
 
 unsafe fn sync(hwnd: HWND) -> Result<(), String> {
     let layer = selected(hwnd)?;
-    let (visible, opacity, undo, redo) = with(hwnd, |d| {
+    let (visible, opacity, mode, undo, redo, modified) = with(hwnd, |d| {
         Ok((
             d.copy.visible(&layer.board_id, &layer.path)?,
             d.copy.opacity(&layer.board_id, &layer.path)?,
+            d.copy.blend_mode(&layer.board_id, &layer.path)?,
             d.copy.can_undo(),
             d.copy.can_redo(),
+            d.copy.is_modified(),
         ))
     })?;
     let label = match opacity {
         Some(value) => trf("&Opacity {0}%…", &[&percent(value)]),
         None => tr("Opacity unavailable").to_owned(),
+    };
+    let blend = match mode {
+        Some(m) => trf("&Blend · {0}…", &[tr(&format!("{m:?}"))]),
+        None => tr("Blend unavailable").to_owned(),
     };
     if CheckDlgButton(
         hwnd,
@@ -214,10 +219,17 @@ unsafe fn sync(hwnd: HWND) -> Result<(), String> {
         if visible { BST_CHECKED } else { BST_UNCHECKED },
     ) == 0
         || SetDlgItemTextW(hwnd, OPACITY, wide(&label).as_ptr()) == 0
+        || SetDlgItemTextW(hwnd, BLEND, wide(&blend).as_ptr()) == 0
     {
         return Err(last_error());
     }
-    for (id, enabled) in [(OPACITY, opacity.is_some()), (UNDO, undo), (REDO, redo)] {
+    for (id, enabled) in [
+        (OPACITY, opacity.is_some()),
+        (BLEND, mode.is_some()),
+        (UNDO, undo),
+        (REDO, redo),
+        (IDOK, modified),
+    ] {
         let button = GetDlgItem(hwnd, id);
         if !enabled && GetFocus() == button {
             SendMessageW(hwnd, WM_NEXTDLGCTL, GetDlgItem(hwnd, LIST) as WPARAM, 1);
@@ -249,6 +261,54 @@ unsafe fn opacity(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+unsafe fn blend(hwnd: HWND) -> Result<(), String> {
+    let layer = selected(hwnd)?;
+    let Some(current) = with(hwnd, |d| d.copy.blend_mode(&layer.board_id, &layer.path))? else {
+        return Ok(());
+    };
+    let mut rect = RECT::default();
+    if GetWindowRect(GetDlgItem(hwnd, BLEND), &mut rect) == 0 {
+        return Err(last_error());
+    }
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return Err(last_error());
+    }
+    for (i, (id, mode)) in BLENDS.into_iter().enumerate() {
+        let label = format!("&{}  {}", i + 1, tr(&format!("{mode:?}")));
+        if let Err(e) = menu_text(
+            menu,
+            if current == mode {
+                MF_CHECKED
+            } else {
+                MF_STRING
+            },
+            id,
+            &label,
+        ) {
+            DestroyMenu(menu);
+            return Err(e);
+        }
+    }
+    // Returning the selection directly keeps layer menu commands away from the main drawing.
+    let id = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_NONOTIFY,
+        rect.left,
+        rect.bottom,
+        0,
+        hwnd,
+        null(),
+    );
+    DestroyMenu(menu);
+    if let Some((_, mode)) = BLENDS.into_iter().find(|(key, _)| *key == id as usize) {
+        with(hwnd, |d| {
+            d.copy.set_blend_mode(&layer.board_id, &layer.path, mode)
+        })?;
+    }
+    Ok(())
+}
+
 unsafe fn command(hwnd: HWND, id: i32, notification: u32) -> Result<(), String> {
     match (id, notification) {
         (LIST, LBN_SELCHANGE) => {}
@@ -260,6 +320,7 @@ unsafe fn command(hwnd: HWND, id: i32, notification: u32) -> Result<(), String> 
             })?;
         }
         (OPACITY, BN_CLICKED) => opacity(hwnd)?,
+        (BLEND, BN_CLICKED) => blend(hwnd)?,
         (UNDO | REDO, BN_CLICKED) => {
             if let Some(i) = with(hwnd, |d| d.step(id == REDO))? {
                 select(hwnd, i)?;
@@ -268,7 +329,7 @@ unsafe fn command(hwnd: HWND, id: i32, notification: u32) -> Result<(), String> 
                 }
             }
         }
-        (IDOK, _) => {
+        (IDOK, _) if with(hwnd, |d| Ok(d.copy.is_modified()))? => {
             if let Some(path) = choose(hwnd, SAVE)? {
                 with(hwnd, |d| Editor::visibility_copy(&path, &d.copy))?;
                 EndDialog(hwnd, IDOK as isize);
@@ -346,14 +407,21 @@ mod tests {
                 d.copy.set_opacity(&l.board_id, &l.path, 0.375)?;
             }
         }
+        let nested = &d.layers[1];
+        assert!(d
+            .copy
+            .set_blend_mode(&nested.board_id, &nested.path, Blend::Screen)?);
+        assert!(!d
+            .copy
+            .set_blend_mode(&nested.board_id, &nested.path, Blend::Screen)?);
         let saved = d.copy.save()?;
         assert_ne!(saved, source);
-        for i in [0, 2, 1] {
+        for i in [1, 0, 2, 1] {
             assert_eq!(d.step(false)?, Some(i));
         }
         assert_eq!(d.step(false)?, None);
         assert_eq!(d.copy.save()?, source);
-        for i in [1, 2, 0] {
+        for i in [1, 2, 0, 1] {
             assert_eq!(d.step(true)?, Some(i));
         }
         assert_eq!(d.step(true)?, None);

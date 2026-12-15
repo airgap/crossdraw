@@ -4647,7 +4647,7 @@ mod tests {
     }
 
     #[test]
-    fn layer_copy_is_exclusive_and_reopens_with_nested_opacity() -> Result<(), String> {
+    fn layer_copy_is_exclusive_and_reopens_with_nested_opacity_and_blend() -> Result<(), String> {
         let dir = Sandbox::new();
         let source = include_bytes!("../../fixtures/masks.crow");
         let mut copy = crossdraw_engine::LayerVisibility::open(source)?;
@@ -4656,13 +4656,22 @@ mod tests {
         assert_eq!(target.path.len(), 2);
         copy.set_visible(&target.board_id, &target.path, false)?;
         copy.set_opacity(&target.board_id, &target.path, 0.375)?;
+        assert_eq!(
+            copy.blend_mode(&target.board_id, &target.path)?,
+            Some(Blend::Normal)
+        );
+        assert!(copy.set_blend_mode(&target.board_id, &target.path, Blend::Multiply)?);
         let path = dir.0.join("Étude 層.crow");
         Editor::visibility_copy(&path, &copy)?;
         let data = std::fs::read(&path).unwrap();
         let cold = crossdraw_engine::LayerVisibility::open(&data)?;
         assert!(!cold.visible(&target.board_id, &target.path)?);
         assert_eq!(cold.opacity(&target.board_id, &target.path)?, Some(0.375));
-        assert!(copy.undo() && copy.undo());
+        assert_eq!(
+            cold.blend_mode(&target.board_id, &target.path)?,
+            Some(Blend::Multiply)
+        );
+        assert!(copy.undo() && copy.undo() && copy.undo());
         assert_eq!(copy.save()?, source);
         for name in ["Étude 層.crow", "original.png", "name:stream.crow"] {
             assert!(Editor::visibility_copy(&dir.0.join(name), &copy).is_err());
