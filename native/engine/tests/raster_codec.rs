@@ -158,6 +158,17 @@ fn physical_density_survives_paper_and_transparent_exports() {
         assert_eq!(dims.xppu, dims.yppu);
         assert!((f64::from(dims.xppu) * 0.0254 - 300.).abs() < 0.013);
     }
+    let mut tiff = tiff::decoder::Decoder::new(std::io::Cursor::new(d.tiff().unwrap())).unwrap();
+    use tiff::tags::Tag;
+    assert_eq!(
+        tiff.get_tag_unsigned::<u16>(Tag::ResolutionUnit).unwrap(),
+        2
+    );
+    for tag in [Tag::XResolution, Tag::YResolution] {
+        let v = tiff.get_tag_u32_vec(tag).unwrap();
+        assert_eq!(v[0], 300 * v[1]);
+    }
+    assert_eq!(tiff.get_tag_u16_vec(Tag::ExtraSamples).unwrap(), [2]);
     let jpeg = d.jpeg().unwrap();
     assert_eq!(&jpeg[6..11], b"JFIF\0");
     assert_eq!(jpeg[13], 1);

@@ -33,7 +33,29 @@ impl Drawing {
             (self.transparent_pixels(), ColorType::Rgba8)
         };
         let mut out = Cursor::new(Vec::new());
-        if let (ImageFormat::Jpeg, Some(dpi)) = (format, self.dpi) {
+        if let (ImageFormat::Tiff, Some(dpi)) = (format, self.dpi) {
+            use tiff::encoder::{colortype::RGB8, Rational, TiffEncoder};
+            use tiff::tags::{ExtraSamples, ResolutionUnit};
+            // A rational retains fractional print densities instead of rounding to a whole inch.
+            let n = (dpi * 1000.).round();
+            if !(1.0..=f64::from(u32::MAX)).contains(&n) {
+                return Err("Document resolution cannot be represented in TIFF".into());
+            }
+            let mut encoder = TiffEncoder::new(&mut out).map_err(|e| e.to_string())?;
+            let mut page = encoder
+                .new_image::<RGB8>(self.width, self.height)
+                .map_err(|e| e.to_string())?;
+            page.extra_samples(&[ExtraSamples::UnassociatedAlpha])
+                .map_err(|e| e.to_string())?;
+            page.resolution(
+                ResolutionUnit::Inch,
+                Rational {
+                    n: n as u32,
+                    d: 1000,
+                },
+            );
+            page.write_data(&data).map_err(|e| e.to_string())?;
+        } else if let (ImageFormat::Jpeg, Some(dpi)) = (format, self.dpi) {
             use image::codecs::jpeg::{JpegEncoder, PixelDensity};
             let density = dpi.round();
             if !(1.0..=f64::from(u16::MAX)).contains(&density) {

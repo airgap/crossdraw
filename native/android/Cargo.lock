@@ -139,6 +139,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "sha2",
+ "tiff",
  "time",
  "uuid",
 ]
