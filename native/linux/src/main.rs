@@ -284,7 +284,11 @@ impl Editor {
                 && (custom
                     || matches!(
                         tool,
-                        Tool::Fill | Tool::FillVisible | Tool::Smudge | Tool::Mixer
+                        Tool::Fill
+                            | Tool::FillVisible
+                            | Tool::Smudge
+                            | Tool::WebSmudge
+                            | Tool::Mixer
                     ))
             {
                 let d = self.drawing.borrow();
@@ -297,7 +301,7 @@ impl Editor {
                     return;
                 }
             }
-            let rgb = if erase || tool == Tool::Smudge {
+            let rgb = if erase || matches!(tool, Tool::Smudge | Tool::WebSmudge) {
                 self.drawing.borrow().brush().0
             } else if let Some(rgb) = parse_color(&self.color.peek()) {
                 rgb
@@ -367,6 +371,8 @@ impl Editor {
                 }
                 let result = if tool == Tool::Smudge && !erase {
                     d.begin_smudge(i, x, y, pressure, opts)
+                } else if tool == Tool::WebSmudge && !erase {
+                    d.begin_web_smudge(i, x, y, opts, 0.25)
                 } else if tool == Tool::Mixer && !erase {
                     d.begin_mixer(i, x, y, opts.alpha_lock, self.paint.mixer.peek())
                 } else if tool == Tool::Brush
@@ -1048,6 +1054,9 @@ impl Widget for Shortcuts {
                 Key::Char('p' | 'P') if !e.repeat => self.editor.set_paint_tool(Tool::Brush),
                 Key::Char('g' | 'G') if !e.repeat => self.editor.set_paint_tool(Tool::Fill),
                 Key::Char('w' | 'W') if !e.repeat => self.editor.set_paint_tool(Tool::Mixer),
+                Key::Char('m' | 'M') if m.shift && !e.repeat => {
+                    self.editor.set_paint_tool(Tool::WebSmudge)
+                }
                 Key::Char('m' | 'M') if !e.repeat => self.editor.set_paint_tool(Tool::Smudge),
                 Key::Char('v' | 'V') if !e.repeat => self.editor.set_paint_tool(Tool::Vector),
                 Key::Char('e' | 'E') => self.editor.eraser.set(true),

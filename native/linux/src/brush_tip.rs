@@ -29,7 +29,6 @@ pub(super) fn button_for(editor: &Rc<Editor>) -> Element {
             }
         })
         .into_element()
-        .tooltip(tr!("Adjust pressure, texture and spacing"))
 }
 
 fn number(input: &Signal<String>, hint: &str) -> Result<f32, String> {

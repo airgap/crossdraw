@@ -16,6 +16,7 @@ pub(super) enum Tool {
     Fill,
     FillVisible,
     Smudge,
+    WebSmudge,
     Mixer,
 }
 
@@ -204,6 +205,11 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                 .style(toolbar_style),
             ];
         }
+        // Keep the paint controls within two rows at the minimum window width.
+        let tool_padding = |s: &mut taffy::Style| {
+            s.padding.left = taffy::LengthPercentage::length(5.);
+            s.padding.right = s.padding.left;
+        };
         let select = |name, tool| {
             let action = editor.clone();
             let erase = editor.eraser.clone();
@@ -216,27 +222,30 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
         };
         let mixing = current == Tool::Mixer && !editor.eraser.get();
         let setup = editor.clone();
-        let smudge = current == Tool::Smudge && !editor.eraser.get();
+        let smudge = matches!(current, Tool::Smudge | Tool::WebSmudge) && !editor.eraser.get();
         let fill = matches!(current, Tool::Fill | Tool::FillVisible) && !editor.eraser.get();
         vec![
             row((
-                select(tr!("Vector ink"), Tool::Vector).into_element().tooltip(tr!("Draw new vector strokes (V)")),
+                select(tr!("Vector ink"), Tool::Vector).into_element().style(tool_padding).tooltip(tr!("Draw new vector strokes (V)")),
                 if current==Tool::Brush && !editor.eraser.get() {
-                    super::brush_tip::button_for(&editor)
+                    super::brush_tip::button_for(&editor).style(tool_padding).tooltip(tr!("Adjust pressure, texture and spacing"))
                 }else{
                     select(tr!("Brush"), Tool::Brush)
-                        .into_element()
+                        .into_element().style(tool_padding)
                         .tooltip(tr!("Paint in the selected ink color (B)"))
                 },
                 select(tr!("Flood fill"), Tool::Fill)
-                    .into_element()
+                    .into_element().style(tool_padding)
                     .tooltip(tr!("Fill a connected region (G)")),
                 select(tr!("Fill visible"), Tool::FillVisible)
-                    .into_element()
+                    .into_element().style(tool_padding)
                     .tooltip(tr!("Use boundaries from all visible layers and fill only the selected paint layer")),
                 select(tr!("Smudge"), Tool::Smudge)
-                    .into_element()
-                    .tooltip(tr!("Drag existing paint along the stroke (M)")),
+                    .into_element().style(tool_padding)
+                    .tooltip(tr!("Smudge with pen pressure (M)")),
+                select(tr!("Web smudge"), Tool::WebSmudge)
+                    .into_element().style(tool_padding)
+                    .tooltip(tr!("Smudge at constant strength as in the web editor (Shift+M)")),
                 button(if mixing {tr!("Mix settings…")}else{tr!("Wet mix…")})
                     .disabled(editor.busy.clone())
                     .on_click(move||{
@@ -244,7 +253,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                             setup.tools.set(Some(super::transform::Mode::WetMix));
                         }
                     })
-                    .into_element().tooltip(tr!("Blend the selected ink with paint on this layer (W)")),
+                    .into_element().style(tool_padding).tooltip(tr!("Blend the selected ink with paint on this layer (W)")),
                 if mixing {
                     let m=editor.paint.mixer.get();
                     row((label(translated!("Wet {:.0}%", "Humedad {:.0}%",m.wet)),))
@@ -313,7 +322,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
             .style(toolbar_style)
             .style(|s| {
                 s.flex_wrap = taffy::FlexWrap::Wrap;
-                s.gap = taffy::Size::length(5.);
+                s.gap = taffy::Size::length(4.);
             }),
         ]
     })

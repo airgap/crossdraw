@@ -3534,3 +3534,110 @@ fn wet_mixer_settings_apply_as_one_pressure_independent_edit_and_survive_restart
     e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
     assert!(crate::open(&path).unwrap().layer_pixels(i) == painted);
 }
+
+#[test]
+fn web_smudge_picks_up_once_preserves_alpha_and_reopens_as_a_separate_preset() {
+    use crate::Input;
+    let mut drawing = Drawing::new(128, 96).unwrap();
+    let pixels = (0..128 * 96)
+        .flat_map(|i| {
+            if i % 128 < 64 {
+                [240, 0, 15, 255]
+            } else {
+                [0, 12, 209, 128]
+            }
+        })
+        .collect::<Vec<_>>();
+    let index = drawing.add_raster("Ribbon".into(), pixels.clone()).unwrap();
+    let (dir, e) = test_editor(drawing);
+    let mut h = mount(&e);
+    let button = h.find("Web smudge");
+    let idle = h.frame().data().to_vec();
+    h.pointer_move(Point {
+        x: button.x + button.w / 2.,
+        y: button.y + button.h / 2.,
+    });
+    assert!(h.frame().data() != idle);
+    click(&mut h, "Web smudge");
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert!(disabled(&mut h, "Web smudge"));
+    h.key(Key::Char('m'), Modifiers::default());
+    assert_eq!(e.paint.tool.peek(), Tool::Smudge);
+    h.key(
+        Key::Char('M'),
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    h.frame();
+    assert_eq!(e.paint.tool.peek(), Tool::WebSmudge);
+    e.diameter.set(24.);
+    e.paint.opacity.set(75.);
+    e.paint.softness.set(50.);
+    click(&mut h, "Protect painted alpha");
+    e.color.set("unfinished".into());
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Web");
+    click(&mut h, "Save new");
+    assert!(e.message.peek().contains("Preset saved"));
+    click(&mut h, "Done");
+    let paper = e.paper.get();
+    let point = |x: f32| Point {
+        x: paper.x + paper.w * x / 128.,
+        y: paper.y + paper.h * 0.5,
+    };
+    let revision = e.drawing.borrow().revision();
+    e.sample(Input::Pointer, point(54.), 1., true);
+    e.finish(Input::Pointer, false);
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    let mut first = None;
+    for (pressure, cancel) in [(0.9, true), (0.05, false), (1., false)] {
+        e.sample(Input::Pointer, point(54.), pressure, true);
+        h.key(Key::Char('m'), Modifiers::default());
+        assert_eq!(e.paint.tool.peek(), Tool::WebSmudge);
+        e.sample(Input::Pointer, point(87.), pressure, false);
+        let live = e.drawing.borrow().layer_pixels(index);
+        assert!(live != pixels);
+        assert!(
+            live.chunks_exact(4)
+                .zip(pixels.chunks_exact(4))
+                .all(|(a, b)| a[3] == b[3])
+        );
+        assert!(
+            live.chunks_exact(4)
+                .enumerate()
+                .any(|(i, p)| i % 128 >= 64 && p[0] > 0)
+        );
+        e.finish(Input::Pointer, cancel);
+        if !cancel {
+            assert!(e.drawing.borrow().layer_pixels(index) == live);
+            if let Some(previous) = first {
+                assert!(live == previous);
+            }
+            first = Some(live);
+            ctrl(&mut h, Key::Char('z'));
+        }
+        assert!(e.drawing.borrow().layer_pixels(index) == pixels);
+    }
+    ctrl(&mut h, Key::Char('y'));
+    let painted = first.unwrap();
+    assert!(e.drawing.borrow().layer_pixels(index) == painted);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    let mut h = mount(&e);
+    assert!(e.drawing.borrow().layer_pixels(index) == painted);
+    e.color.set("#10a070".into());
+    tool(&mut h, 1);
+    click(&mut h, "Web");
+    assert_eq!(e.paint.tool.peek(), Tool::WebSmudge);
+    assert_eq!(e.color.peek(), "#10a070");
+    assert_eq!(e.diameter.peek(), 24.);
+    assert_eq!(e.paint.opacity.peek(), 75.);
+    assert_eq!(e.paint.softness.peek(), 50.);
+    assert!(e.paint.alpha_lock.peek());
+    let path = dir.path().join("Web.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    assert!(crate::open(&path).unwrap().layer_pixels(index) == painted);
+}

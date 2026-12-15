@@ -27,6 +27,8 @@ struct Preset {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     smudge: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    web_smudge: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     visible_fill: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     tolerance: u8,
@@ -131,6 +133,7 @@ impl Settings {
                         || m.validate().is_err()
                 })
                 || p.fill && p.smudge
+                || p.web_smudge && !p.smudge
                 || p.visible_fill && !p.fill
                 || !matches!(p.tolerance, 0 | 24 | 64)
                 || p.tolerance != 0 && !p.fill
@@ -250,14 +253,14 @@ impl Editor {
         if !paint
             && (matches!(
                 tool,
-                Tool::Fill | Tool::FillVisible | Tool::Smudge | Tool::Mixer
+                Tool::Fill | Tool::FillVisible | Tool::Smudge | Tool::WebSmudge | Tool::Mixer
             ) || (tool == Tool::Brush
                 && self.paint.dynamics.peek().is_some()
                 && !self.eraser.peek()))
         {
             return Err(tr!("Select a paint layer to save this tool").into());
         }
-        let smudge = tool == Tool::Smudge;
+        let smudge = matches!(tool, Tool::Smudge | Tool::WebSmudge);
         let fill = matches!(tool, Tool::Fill | Tool::FillVisible);
         let preset = Preset {
             rgb: if smudge {
@@ -276,6 +279,7 @@ impl Editor {
             gap: if fill { self.paint.gap.peek() } else { 0 },
             expand: if fill { self.paint.expand.peek() } else { 0 },
             smudge,
+            web_smudge: tool == Tool::WebSmudge,
             mixer: (paint && tool == Tool::Mixer && !self.eraser.peek())
                 .then(|| self.paint.mixer.peek()),
             dynamics: if paint && tool == Tool::Brush && !self.eraser.peek() {
@@ -317,6 +321,8 @@ impl Editor {
         self.paint.tool.set(if let Some(m) = p.mixer {
             self.paint.mixer.set(m);
             Tool::Mixer
+        } else if p.web_smudge {
+            Tool::WebSmudge
         } else if p.smudge {
             Tool::Smudge
         } else if p.visible_fill {
@@ -527,5 +533,28 @@ fn custom_tip_presets_refuse_invalid_ranges_and_incompatible_tools() {
                 .validate()
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn web_smudge_is_an_explicit_variant_and_old_smudge_presets_stay_unchanged() {
+    let mut state = serde_json::json!({"presets":{"Finger":{
+        "rgb":0x123456,"diameter":22,"softness":42,"opacity":82,"alpha_lock":true,
+        "paint":true,"smudge":true,"fill":false,"eraser":false
+    }},"undo":"","redo":""});
+    let native: Settings = serde_json::from_value(state.clone()).unwrap();
+    native.validate().unwrap();
+    assert!(!native.presets["Finger"].web_smudge);
+    assert_eq!(serde_json::to_value(native).unwrap(), state);
+    state["presets"]["Finger"]["web_smudge"] = true.into();
+    let web: Settings = serde_json::from_value(state.clone()).unwrap();
+    web.validate().unwrap();
+    assert_eq!(serde_json::to_value(web).unwrap(), state);
+    for (key, flag) in [("smudge", false), ("paint", false), ("fill", true)] {
+        let mut invalid = state.clone();
+        invalid["presets"]["Finger"][key] = flag.into();
+        let bad: Settings = serde_json::from_value(invalid).unwrap();
+        assert!(bad.validate().is_err());
     }
 }

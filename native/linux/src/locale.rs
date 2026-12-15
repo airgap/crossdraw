@@ -283,7 +283,9 @@ macro_rules! es {
     ("Discard & Return") => {"Descartar y volver"};
     ("Discard text") => {"Descartar texto"};
     ("Done") => {"Listo"};
-    ("Drag existing paint along the stroke (M)") => {"Arrastrar la pintura existente a lo largo del trazo (M)"};
+    ("Smudge with pen pressure (M)") => {"Difuminar con la presión del lápiz (M)"};
+    ("Web smudge") => {"Difuminar web"};
+    ("Smudge at constant strength as in the web editor (Shift+M)") => {"Difuminar con intensidad constante como en el editor web (Mayús+M)"};
     ("Drag or enter corners") => {"Arrastra o introduce esquinas"};
     ("Draw new vector strokes (V)") => {"Dibujar nuevos trazos vectoriales (V)"};
     ("Drawing") => {"Dibujo"};
@@ -675,6 +677,32 @@ mod tests {
             });
             h.frame();
             assert_eq!(h.focused_name().as_deref(), Some("Dibujo"));
+        }
+        for item in ["Difuminar web", "Difuminar"] {
+            let button = h.find(item);
+            h.click(Point {
+                x: button.x + button.w / 2.,
+                y: button.y + button.h / 2.,
+            });
+            h.frame();
+            assert_eq!(h.focused_name().as_deref(), Some("Dibujo"));
+            assert!(e.paper.get().w > 40., "{item} {:?}", e.paper.get());
+            for name in [
+                "Intensidad de difuminado",
+                "Suavidad del pincel",
+                "Proteger el alfa pintado",
+            ] {
+                let r = h.find(name);
+                assert!(
+                    r.w > 20.
+                        && r.h > 12.
+                        && r.x >= 0.
+                        && r.y >= 0.
+                        && r.x + r.w <= MIN_WINDOW.w
+                        && r.y + r.h <= MIN_WINDOW.h,
+                    "{name} {r:?}"
+                );
+            }
         }
         e.paint.mixer.set(crossdraw_engine::MixerBrush {
             wet: 100.,
