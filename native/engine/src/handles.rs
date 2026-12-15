@@ -332,8 +332,6 @@ impl CubicHandles {
         true
     }
 
-    /// A new file. Unchanged coordinates keep their source bytes, so the original
-    /// points return the source exactly.
     /// Split a saved cubic at its midpoint. The caller keeps both copies for history.
     pub fn subdivide(&self) -> Result<Vec<u8>, String> {
         let source = self.save()?;
@@ -345,6 +343,29 @@ impl CubicHandles {
         let mut project = checked::read(raw)?;
         let mut value = &mut project.document;
         for step in path {
+            if matches!(step, Step::Key("paths")) {
+                // The browser derives fill and pivot bounds from endpoints only. Even a
+                // geometrically exact split can move the whole layer or stretch a fill.
+                let t = &value["transform"];
+                let pivot = ["anchorX", "anchorY"]
+                    .iter()
+                    .any(|k| !t[*k].is_null() && t[*k].as_f64() != Some(0.));
+                if (pivot && translation(t).is_err())
+                    || matches!(value["fill"]["type"].as_str(), Some("gradient" | "noise"))
+                    || !value["extrude3d"].is_null()
+                    || (!value["envelope"].is_null() && value["envelope"]["preset"] != "none")
+                    || !value["stroke"]["wiggle"].is_null()
+                    || !value["stroke"]["widthProfile"].is_null()
+                    || ["additionalFills", "additionalStrokes"].iter().any(|k| {
+                        !value[*k].is_null() && !value[*k].as_array().is_some_and(Vec::is_empty)
+                    })
+                {
+                    return Err(
+                        "Splitting this styled or transformed curve could change its appearance"
+                            .into(),
+                    );
+                }
+            }
             value = match *step {
                 Step::Key(key) => value.get_mut(key),
                 Step::Index(i) => value.get_mut(i),
@@ -406,6 +427,8 @@ impl CubicHandles {
         Ok(out)
     }
 
+    /// A new file. Unchanged coordinates keep their source bytes, so the original
+    /// points return the source exactly.
     pub fn save(&self) -> Result<Vec<u8>, String> {
         let coordinate = |points: &[[f64; 2]; 3], i: usize| points[i / 2][i % 2];
         let mut changed: Vec<usize> = (0..KEYS.len())
@@ -819,6 +842,29 @@ mod tests {
         assert_eq!(&source[16 + original_end..], &divided[16 + new_end..]);
         assert!(editor.undo());
         assert_eq!(editor.save().unwrap(), original);
+    }
+
+    #[test]
+    fn subdivision_refuses_endpoint_dependent_styling() {
+        for (key, setting) in [
+            ("fill", json!({"type":"gradient"})),
+            ("fill", json!({"type":"noise"})),
+            (
+                "transform",
+                json!({"x":0,"y":0,"scaleX":2,"scaleY":1,"rotation":0,"anchorX":1}),
+            ),
+            ("envelope", json!({"preset":"arc"})),
+            ("extrude3d", json!({"depth":1})),
+            ("stroke", json!({"widthProfile":[[0,1],[1,2]]})),
+        ] {
+            let mut doc = base();
+            cubic(&mut doc).as_object_mut().unwrap().remove("unknown");
+            vector(&mut doc)[key] = setting;
+            let source = file(doc);
+            let curve = open(&source);
+            assert!(curve.subdivide().unwrap_err().contains("appearance"));
+            assert_eq!(curve.save().unwrap(), source);
+        }
     }
 
     #[test]
