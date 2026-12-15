@@ -232,6 +232,27 @@ fn moving_back_restores_the_original_encodings() {
 }
 
 #[test]
+fn opposite_nudges_preserve_decimal_positions_and_the_saved_encoding() {
+    let mut doc = base();
+    leaf(&mut doc)["transform"] = t(json!(0.1), json!(-0.7));
+    let bytes = file(&doc);
+    let mut v = LayerVisibility::open(&bytes).unwrap();
+    let path = p(LEAF);
+    for (dx, dy) in [(1., -10.), (10., -1.), (-1., 10.), (-10., 1.)] {
+        assert!(v.translate("board", &path, dx, dy).unwrap());
+    }
+    assert!(!v.is_modified());
+    assert_eq!(v.save().unwrap(), bytes);
+    assert!(v.undo());
+    assert_eq!(v.position("board", &path), Ok(Some([10.1, -1.7])));
+    assert!(v.redo());
+    assert_eq!(v.save().unwrap(), bytes);
+    assert!(v.translate("board", &path, 0.125, 0.).unwrap());
+    assert!(v.translate("board", &path, 1., 0.).unwrap());
+    assert_eq!(v.position("board", &path), Ok(Some([1.225, -0.7])));
+}
+
+#[test]
 fn zero_and_vanishing_moves_leave_history_untouched() {
     let bytes = file(&base());
     let mut v = LayerVisibility::open(&bytes).unwrap();

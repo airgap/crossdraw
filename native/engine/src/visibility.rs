@@ -229,7 +229,18 @@ impl LayerVisibility {
             return Err(reason.into());
         }
         let [x, y] = entry.position.ok_or(NO_TRANSFORM)?;
-        let to = [x + dx, y + dy];
+        let original = entry.original_position.ok_or(MALFORMED)?;
+        // Rebase integer nudges on the stored value so opposite steps on a decimal
+        // coordinate return to the original bytes. Never round a separate fractional edit.
+        let shift = |value: f64, base: f64, delta: f64| {
+            let steps = (value - base).round();
+            if delta.fract() == 0. && base + steps == value {
+                base + (steps + delta)
+            } else {
+                value + delta
+            }
+        };
+        let to = [shift(x, original[0], dx), shift(y, original[1], dy)];
         // NaN and infinite steps fail the range check too.
         if !to.iter().all(|v| v.abs() <= MAX_COORD) {
             return Err(RANGE.into());
@@ -240,7 +251,6 @@ impl LayerVisibility {
         if self.entries[index].position_at.is_none() {
             let payload = payload(&self.source)?;
             let entry = &self.entries[index];
-            let original = entry.original_position.ok_or(MALFORMED)?;
             let mut spans = [0..0, 0..0];
             for (axis, key) in AXES.into_iter().enumerate() {
                 let span = locate(payload, &axis_steps(entry, key))?;
