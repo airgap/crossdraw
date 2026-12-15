@@ -405,8 +405,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Capture &500 ms", "Capturar &500 ms"),
     ("Capture &1 second", "Capturar &1 segundo"),
     (
-        "Make &independent copy (vector layers only)\tF8",
-        "Crear copia &independiente (solo capas vectoriales)\tF8",
+        "Make &independent copy\tF8",
+        "Crear copia &independiente\tF8",
     ),
     ("Pre&vious frame\tF6", "Fotograma &anterior\tF6"),
     ("&Next frame\tF7", "Fotograma &siguiente\tF7"),
@@ -757,6 +757,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Shared by", "Compartido por"),
     ("frames", "fotogramas"),
     ("Independent cel", "Dibujo independiente"),
+    ("Copying this cel would exceed the 8 MiB pixel budget","La copia de este dibujo superaría el límite de 8 MiB para píxeles"),
+    ("Raster layers exceed the 8 MiB pixel budget","Las capas de píxeles superan el límite de 8 MiB para píxeles"),
     ("Base drawing", "Dibujo base"),
     ("Export layered PSD", "Exportar PSD por capas"),
     ("PSD exports pixel layers with adjustments applied. Animation frames and editable vector paths are omitted. Save a .crow copy to retain them. Continue?", "El PSD incluye capas de píxeles con los ajustes aplicados. Se omiten los fotogramas y los trazados vectoriales editables. Guarda una copia .crow para conservarlos. ¿Quieres continuar?"),
@@ -937,7 +939,7 @@ mod tests {
                 .into_iter()
                 .chain(CAPTURES.map(|c| c.2))
                 .chain([
-                    "Make &independent copy (vector layers only)\tF8",
+                    "Make &independent copy\tF8",
                     "Pre&vious frame\tF6",
                     "&Next frame\tF7",
                     "Edit &frame by number…",

@@ -674,10 +674,7 @@ pub fn run() -> Result<(), String> {
         }
         menu_text(animation, MF_SEPARATOR, 0, "")?;
         for (id, label) in [
-            (
-                COPY_FRAME,
-                "Make &independent copy (vector layers only)\tF8",
-            ),
+            (COPY_FRAME, "Make &independent copy\tF8"),
             (PREVIOUS_FRAME, "Pre&vious frame\tF6"),
             (NEXT_FRAME, "&Next frame\tF7"),
             (GO_FRAME, "Edit &frame by number…"),
@@ -1429,11 +1426,6 @@ unsafe fn change_frame(hwnd: HWND, id: usize) -> Result<(), String> {
         return Ok(());
     };
     let action = match id {
-        COPY_FRAME
-            if with_editor(|e| (0..e.drawing.layer_count()).any(|i| e.drawing.is_raster(i))) =>
-        {
-            return Ok(())
-        }
         COPY_FRAME => FrameAction::Copy,
         PREVIOUS_FRAME if index > 0 => FrameAction::Select(index - 1),
         NEXT_FRAME if index + 1 < count => FrameAction::Select(index + 1),
@@ -2549,13 +2541,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 enable(id, frames.is_some_and(|(i, n)| i + 1 < n));
             }
             enable(DELETE_FRAME, frames.is_some_and(|(_, n)| n > 1));
-            enable(
-                COPY_FRAME,
-                frames.is_some()
-                    && with_editor(|e| {
-                        !(0..e.drawing.layer_count()).any(|i| e.drawing.is_raster(i))
-                    }),
-            );
+            enable(COPY_FRAME, frames.is_some());
             enable(CLEAR_EFFECTS, adjusted);
             enable(PLACE, true);
             let png = RegisterClipboardFormatW(w!("PNG"));

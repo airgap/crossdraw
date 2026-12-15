@@ -1713,7 +1713,7 @@ mod tests {
     }
 
     #[test]
-    fn cel_commands_preserve_contact_and_reject_invalid_or_raster_copies() -> Result<(), String> {
+    fn cel_commands_preserve_contact_and_copy_mixed_layers() -> Result<(), String> {
         use FrameAction::*;
         let mut e = editor();
         e.frame(Capture(100))?;
@@ -1738,10 +1738,85 @@ mod tests {
         assert_eq!(e.drawing.layer_count(), 1);
         assert_eq!(e.drawing.animation().unwrap().current(), 1);
         e.new_raster()?;
+        e.frame(Copy)?;
+        assert_eq!(e.drawing.frame_count(), 3);
+        assert_eq!(e.paint_target(), Some(1));
+        e.pointer(2, true, true, &e.page(64, 64), &[sample(34, 1024)])?;
+        let painted = e.drawing.frame_pixels(2)?;
+        assert_ne!(painted, e.drawing.frame_pixels(1)?);
+        assert_eq!(e.drawing.frame_pixels(0)?, e.drawing.frame_pixels(1)?);
+        assert!(e
+            .drawing
+            .matches_project(&Drawing::decode(&e.drawing.encode()?)?));
+        Ok(())
+    }
+
+    #[test]
+    fn refusing_an_over_budget_copy_preserves_all_raster_cels_and_history() -> Result<(), String> {
+        use FrameAction::*;
+        let mut e = Editor::new(Drawing::new(1024, 1024)?);
+        e.new_raster()?;
+        e.frame(Capture(100))?;
+        e.frame(Copy)?;
         let before = e.drawing.revision();
-        assert!(e.frame(Copy).is_err());
+        let history = e.drawing.undo_len();
+        e.dirty = false;
+        assert_eq!(
+            e.frame(Copy).unwrap_err(),
+            "Copying this cel would exceed the 8 MiB pixel budget"
+        );
         assert_eq!(e.drawing.revision(), before);
         assert_eq!(e.drawing.frame_count(), 2);
+        assert_eq!(e.drawing.undo_len(), history);
+        assert!(!e.dirty);
+        assert!(e
+            .drawing
+            .matches_project(&Drawing::decode(&e.drawing.encode()?)?));
+        e.history(false);
+        assert_eq!(e.drawing.frame_count(), 1);
+        e.history(true);
+        assert_eq!(e.drawing.frame_count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn raster_copy_keeps_independent_paint_through_recovery_and_save_copy() -> Result<(), String> {
+        use FrameAction::*;
+        let dir = Sandbox::new();
+        let original = dir.0.join("first.crow");
+        let saved = dir.0.join("painted.crow");
+        let bytes = include_bytes!("../../fixtures/raster-cels.crow");
+        std::fs::write(&original, bytes).unwrap();
+        let (mut s, _) = Session::launch(&dir.0, [original.clone()].into_iter())?;
+        let first = s.editor.drawing.frame_pixels(0)?;
+        let second = s.editor.drawing.frame_pixels(1)?;
+        assert_ne!(first, second);
+        s.edit(|e| e.frame(Copy))?;
+        assert_eq!(s.editor.drawing.frame_pixels(2)?, second);
+        s.editor.tool = Tool::Paint;
+        s.editor.brush(0xff9900, 4.)?;
+        s.edit(|e| e.pointer(1, true, true, &e.page(192, 128), &[sample(72, 1024)]))?;
+        let painted = s.editor.drawing.frame_pixels(2)?;
+        assert_ne!(painted, second);
+        drop(s);
+        let (mut recovered, _) = Session::launch(&dir.0, std::iter::empty())?;
+        assert!(recovered.recovered);
+        assert_eq!(recovered.editor.drawing.pixels(), painted);
+        recovered.editor.history(false);
+        assert_eq!(recovered.editor.drawing.pixels(), second);
+        recovered.editor.history(false);
+        assert_eq!(recovered.editor.drawing.frame_count(), 2);
+        recovered.editor.history(true);
+        recovered.editor.history(true);
+        assert_eq!(recovered.editor.drawing.pixels(), painted);
+        recovered.save_copy(&saved)?;
+        assert_eq!(Editor::read_input(&original)?, bytes);
+        let mut cold = Editor::read(&saved)?;
+        for (i, expected) in [first, second, painted].into_iter().enumerate() {
+            cold.frame(Select(i))?;
+            assert_eq!(cold.drawing.pixels(), expected);
+            assert_eq!(cold.drawing.frame_pixels(i)?, expected);
+        }
         Ok(())
     }
 
