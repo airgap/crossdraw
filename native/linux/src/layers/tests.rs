@@ -812,7 +812,11 @@ fn frame_capture_preview_visibility_history_recovery_and_gif_export() {
 }
 
 fn tool(h: &mut Harness, item: usize) {
-    click(h, "Tools");
+    select_command(h, "Tools", item)
+}
+
+fn select_command(h: &mut Harness, menu: &str, item: usize) {
+    click(h, menu);
     assert_eq!(h.popup_count(), 1);
     for _ in 0..item {
         h.key(Key::Named(NamedKey::Down), Modifiers::default());
@@ -1784,7 +1788,7 @@ fn lettering_history_and_verified_copy_leave_open_drawing_and_recovery_untouched
         }
     });
     h.frame();
-    tool(&mut h, 6);
+    select_command(&mut h, "Edit copy", 1);
     assert!(request.take() == Some(FileAction::OpenLettering));
     e.chosen(FileAction::OpenLettering, Ok(Some(source.clone())));
     h.frame();
@@ -1930,7 +1934,7 @@ fn mask_toggle_history_and_verified_copy_change_one_byte_at_minimum_size() {
         [true, false]
     );
     let (mut h, request) = file_view(&e);
-    tool(&mut h, 7);
+    select_command(&mut h, "Edit copy", 2);
     assert!(request.take() == Some(FileAction::OpenMask));
     e.chosen(FileAction::OpenMask, Ok(Some(source.clone())));
     h.frame();
@@ -2712,7 +2716,7 @@ fn lasso_copies_cuts_and_moves_concave_polygon_exactly_through_history_and_reope
     let mut h = mount(&e);
     let points = || e.lasso.points.peek();
     assert!(!lasso_mode(&mut h));
-    tool(&mut h, 8);
+    tool(&mut h, 6);
     assert!(lasso_mode(&mut h));
     for name in ["Copy lasso", "Cut lasso", "Move lasso"] {
         assert!(disabled(&mut h, name), "{name}");
@@ -2883,12 +2887,12 @@ fn lasso_actions_need_three_points_on_visible_unlocked_paint_and_keys_follow_foc
     let actions = ["Copy lasso", "Cut lasso", "Move lasso"];
     let (_dir, e) = test_editor(overlap());
     let mut h = mount(&e);
-    tool(&mut h, 8);
+    tool(&mut h, 6);
     assert!(!lasso_mode(&mut h));
     assert!(e.message.peek().contains("visible paint layer"));
     assert!(!e.dirty.get());
     click(&mut h, "+ Paint");
-    tool(&mut h, 8);
+    tool(&mut h, 6);
     assert!(lasso_mode(&mut h));
     click(&mut h, "Clear");
     assert!(e.lasso.points.peek().is_empty());
@@ -2973,7 +2977,7 @@ fn nested_layers_history_follows_the_affected_layer_and_keeps_the_active_draft()
     let source = dir.path().join("source.crow");
     std::fs::write(&source, MASKS).unwrap();
     let (mut h, request) = file_view(&e);
-    tool(&mut h, 9);
+    select_command(&mut h, "Edit copy", 3);
     assert!(request.take() == Some(FileAction::OpenLayers));
     e.chosen(FileAction::OpenLayers, Ok(Some(source.clone())));
     h.frame();
@@ -3935,7 +3939,7 @@ fn embedded_png_per_image_history_preview_and_saved_copy_leave_active_draft_inta
         std::fs::write(&replacement, file.encode_png().unwrap()).unwrap();
     };
     let (mut h, request) = file_view(&e);
-    tool(&mut h, 12);
+    select_command(&mut h, "Edit copy", 4);
     assert!(request.take() == Some(FileAction::OpenSmart));
     e.chosen(FileAction::OpenSmart, Ok(Some(source.clone())));
     h.frame();
@@ -4097,7 +4101,7 @@ fn cubic_curve_drag_snaps_once_split_retains_history_and_save_returns_to_draft()
     let source = dir.path().join("curves.crow");
     std::fs::write(&source, CURVES).unwrap();
     let (mut h, request) = file_view(&e);
-    tool(&mut h, 13);
+    select_command(&mut h, "Edit copy", 5);
     assert!(request.take() == Some(FileAction::OpenCurve));
     e.chosen(FileAction::OpenCurve, Ok(Some(source.clone())));
     h.frame();
@@ -4311,7 +4315,7 @@ fn linked_png_requires_named_selection_and_history_keeps_cache_and_digest_togeth
         linked_png_rgba(&expected, id).unwrap()
     );
     let (mut h, request) = file_view(&e);
-    tool(&mut h, 14);
+    select_command(&mut h, "Edit copy", 6);
     assert!(request.take() == Some(FileAction::OpenLinked));
     e.chosen(FileAction::OpenLinked, Ok(Some(source.clone())));
     h.frame();

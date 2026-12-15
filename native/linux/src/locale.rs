@@ -671,6 +671,7 @@ macro_rules! es {
     ("Timeline PDF…") => {"PDF de cuadros…"};
     ("Toggle visibility (Space)") => {"Alternar visibilidad (Espacio)"};
     ("Tolerance") => {"Tolerancia"};
+    ("Edit copy") => {"Editar copia"};
     ("Tools") => {"Herramientas"};
     ("Transform") => {"Transformar"};
     ("Transparent PNG") => {"PNG transparente"};
@@ -906,6 +907,7 @@ mod tests {
             "Deshacer",
             "Rehacer",
             "Herramientas",
+            "Editar copia",
             "Color hexadecimal de tinta",
         ] {
             button(&ui, name);
@@ -959,6 +961,64 @@ mod tests {
             editor.drawing.borrow().animation().unwrap().duration(0),
             Some(170.)
         );
+        SPANISH.set(false);
+    }
+
+    #[test]
+    fn scaled_command_menus_fit_the_window_and_return_keyboard_focus() {
+        use crate::{Drawing, MIN_WINDOW, test_editor, view};
+        use gravitas_ui::{
+            event::{Key, Modifiers, NamedKey},
+            testing::Harness,
+        };
+        use std::rc::Rc;
+        for spanish in [false, true] {
+            SPANISH.set(spanish);
+            let (_dir, e) = test_editor(Drawing::new(128, 96).unwrap());
+            let mut ui = Harness::new(MIN_WINDOW, 2., move || {
+                view(e, Rc::new(|_| panic!("unexpected chooser")), || {
+                    panic!("unexpected close")
+                })
+            });
+            let frame = ui.frame();
+            let size = (frame.width(), frame.height());
+            for title in [
+                if spanish { "Herramientas" } else { "Tools" },
+                if spanish { "Editar copia" } else { "Edit copy" },
+            ] {
+                let r = ui.find(title);
+                assert!(
+                    r.w > 30.
+                        && r.h > 20.
+                        && r.x >= 0.
+                        && r.y >= 0.
+                        && r.x + r.w <= MIN_WINDOW.w
+                        && r.y + r.h <= MIN_WINDOW.h,
+                    "{title} {r:?}"
+                );
+                for _ in 0..32 {
+                    if ui.focused_name().as_deref() == Some(title) {
+                        break;
+                    }
+                    ui.key(Key::Named(NamedKey::Tab), Modifiers::default());
+                    ui.frame();
+                }
+                assert_eq!(ui.focused_name().as_deref(), Some(title));
+                ui.key(Key::Named(NamedKey::Enter), Modifiers::default());
+                ui.frame();
+                assert_eq!(ui.popup_count(), 1);
+                let frame = ui.popup_frame(0);
+                let popup = (frame.width(), frame.height());
+                assert!(
+                    popup.0 <= size.0 && popup.1 <= size.1,
+                    "{title} popup {popup:?} exceeds {size:?}"
+                );
+                ui.key(Key::Named(NamedKey::Escape), Modifiers::default());
+                ui.frame();
+                assert_eq!(ui.popup_count(), 0);
+                assert_eq!(ui.focused_name().as_deref(), Some(title));
+            }
+        }
         SPANISH.set(false);
     }
 

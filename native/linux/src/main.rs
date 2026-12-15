@@ -1421,7 +1421,8 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
     let effects = editor.tools.clone();
     let layers = editor.clone();
     let expanded = editor.layers.open.clone();
-    let lettering = file_button(FileAction::OpenLettering);
+    let copies = signal(false);
+    let open_copies = copies.clone();
     let hand = editor.clone();
     let toolbar = row((
         button(Prop::compute(move || {
@@ -1496,64 +1497,80 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                 .on_click(move || frames.set(Some(transform::Mode::Frames(None)))),
         ))
         .style(|s| s.gap = taffy::Size::length(8.)),
-        column((
-            button(tr!("Tools"))
-                .disabled(disabled())
-                .on_click(move || trigger.set(true)),
-            menu(
-                open,
-                vec![
-                    MenuItem::new(tr!("Presets & shortcuts"), move || {
-                        presets.set(Some(transform::Mode::Preferences))
-                    }),
-                    MenuItem::new(tr!("Shapes"), move || {
-                        shapes.geometry_mode(transform::Mode::Shape)
-                    }),
-                    MenuItem::new(tr!("Select area"), move || {
-                        if area.drawing.borrow().layer_count() == 0 {
-                            area.notice(tr!("Select a layer first"));
-                            return;
-                        }
-                        area.geometry_mode(transform::Mode::Area);
-                    }),
-                    MenuItem::new(tr!("Rename layer"), move || {
-                        if rename.drawing.borrow().layer_count() == 0 {
-                            rename.notice(tr!("Select a layer first"));
-                            return;
-                        }
-                        rename.tools.set(Some(transform::Mode::Rename));
-                    }),
-                    MenuItem::new(tr!("Duplicate layer"), move || {
-                        duplicate.insert_layer(|d| {
-                            d.duplicate_layer(
-                                duplicate.layers.index(d).ok_or(tr!("Select a layer"))?,
-                            )
-                        })
-                    }),
-                    MenuItem::new(tr!("Edit lettering in copy…"), lettering),
-                    MenuItem::new(tr!("Edit mask in copy…"), file_button(FileAction::OpenMask)),
-                    MenuItem::new(tr!("Polygon lasso"), move || lasso.start_lasso()),
-                    MenuItem::new(
-                        tr!("Edit layers in copy…"),
-                        file_button(FileAction::OpenLayers),
-                    ),
-                    MenuItem::new(tr!("Hand and zoom (H)"), move || hand.toggle_hand()),
-                    MenuItem::new(tr!("Workspace"), move || docking.open_workspace()),
-                    MenuItem::new(
-                        tr!("Replace embedded PNGs…"),
-                        file_button(FileAction::OpenSmart),
-                    ),
-                    MenuItem::new(
-                        tr!("Edit curve in copy…"),
-                        file_button(FileAction::OpenCurve),
-                    ),
-                    MenuItem::new(
-                        tr!("Refresh linked PNGs…"),
-                        file_button(FileAction::OpenLinked),
-                    ),
-                ],
-            ),
-        )),
+        row((
+            column((
+                button(tr!("Tools"))
+                    .disabled(disabled())
+                    .on_click(move || trigger.set(true)),
+                menu(
+                    open,
+                    vec![
+                        MenuItem::new(tr!("Presets & shortcuts"), move || {
+                            presets.set(Some(transform::Mode::Preferences))
+                        }),
+                        MenuItem::new(tr!("Shapes"), move || {
+                            shapes.geometry_mode(transform::Mode::Shape)
+                        }),
+                        MenuItem::new(tr!("Select area"), move || {
+                            if area.drawing.borrow().layer_count() == 0 {
+                                area.notice(tr!("Select a layer first"));
+                                return;
+                            }
+                            area.geometry_mode(transform::Mode::Area);
+                        }),
+                        MenuItem::new(tr!("Rename layer"), move || {
+                            if rename.drawing.borrow().layer_count() == 0 {
+                                rename.notice(tr!("Select a layer first"));
+                                return;
+                            }
+                            rename.tools.set(Some(transform::Mode::Rename));
+                        }),
+                        MenuItem::new(tr!("Duplicate layer"), move || {
+                            duplicate.insert_layer(|d| {
+                                d.duplicate_layer(
+                                    duplicate.layers.index(d).ok_or(tr!("Select a layer"))?,
+                                )
+                            })
+                        }),
+                        MenuItem::new(tr!("Polygon lasso"), move || lasso.start_lasso()),
+                        MenuItem::new(tr!("Hand and zoom (H)"), move || hand.toggle_hand()),
+                        MenuItem::new(tr!("Workspace"), move || docking.open_workspace()),
+                    ],
+                ),
+            )),
+            column((
+                button(tr!("Edit copy"))
+                    .disabled(disabled())
+                    .on_click(move || open_copies.set(true)),
+                menu(
+                    copies,
+                    vec![
+                        MenuItem::new(
+                            tr!("Edit lettering in copy…"),
+                            file_button(FileAction::OpenLettering),
+                        ),
+                        MenuItem::new(tr!("Edit mask in copy…"), file_button(FileAction::OpenMask)),
+                        MenuItem::new(
+                            tr!("Edit layers in copy…"),
+                            file_button(FileAction::OpenLayers),
+                        ),
+                        MenuItem::new(
+                            tr!("Replace embedded PNGs…"),
+                            file_button(FileAction::OpenSmart),
+                        ),
+                        MenuItem::new(
+                            tr!("Edit curve in copy…"),
+                            file_button(FileAction::OpenCurve),
+                        ),
+                        MenuItem::new(
+                            tr!("Refresh linked PNGs…"),
+                            file_button(FileAction::OpenLinked),
+                        ),
+                    ],
+                ),
+            )),
+        ))
+        .style(|s| s.gap = taffy::Size::length(8.)),
         dynamic(move || {
             let Some(path) = requested.requested.get() else {
                 return vec![];
@@ -2070,7 +2087,14 @@ mod tests {
         editor.add_paint();
         h.frame();
         assert_eq!(h.find("Ink color preview").w, 24.);
-        for name in ["Drawing", "Brush diameter", "Redo", "Tools", "Smudge"] {
+        for name in [
+            "Drawing",
+            "Brush diameter",
+            "Redo",
+            "Tools",
+            "Edit copy",
+            "Smudge",
+        ] {
             let r = h.find(name);
             assert!(
                 r.w > 0.
