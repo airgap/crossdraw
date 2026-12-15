@@ -14,6 +14,7 @@ mod layers;
 mod lettering;
 mod mask;
 mod mixer;
+mod point_drag;
 mod preferences;
 mod raster;
 mod tablet;
@@ -129,6 +130,7 @@ struct Editor {
     color: Signal<String>,
     diameter: Signal<f64>,
     owner: Cell<Option<Input>>,
+    point_drag: Signal<Option<point_drag::Drag>>,
     focus_paper: Signal<bool>,
     paper: Cell<Rect>,
     origin: Cell<Point>,
@@ -203,6 +205,7 @@ impl Editor {
             color: signal(format!("#{rgb:06x}")),
             diameter: signal(f64::from(diameter)),
             owner: Cell::new(None),
+            point_drag: signal(None),
             focus_paper: signal(false),
             paper: Cell::default(),
             origin: Cell::default(),
@@ -241,6 +244,10 @@ impl Editor {
 
     fn sample_tilt(&self, source: Input, p: Point, pressure: f32, tilt: Point, start: bool) {
         if self.busy.peek() || self.editing_copy() || pressure <= 0.0 {
+            return;
+        }
+        if matches!(self.tools.peek(), Some(transform::Mode::Point(_))) {
+            self.drag_point(source, p, start);
             return;
         }
         if self.tools.peek() == Some(transform::Mode::Hand) {
@@ -405,6 +412,13 @@ impl Editor {
             return;
         }
         self.owner.set(None);
+        if let Some(drag) = self.point_drag.peek() {
+            self.point_drag.set(None);
+            if !cancel {
+                self.release_point(drag);
+            }
+            return;
+        }
         if source == Input::Pinch || self.viewport.panning() {
             if source == Input::Pinch {
                 self.viewport.finish_pinch(cancel);
@@ -1476,6 +1490,8 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
             translated!("{message} · Click corners · Backspace removes the last · Ctrl+C copies · Ctrl+X cuts · Esc exits", "{message} · Haz clic en las esquinas · Retroceso quita la última · Ctrl+C copia · Ctrl+X corta · Esc sale")
         } else if mode == Some(transform::Mode::Area) {
             translated!("{message} · Drag a box on visible paint · Move keeps the box fixed · Rotate keeps its top-left corner", "{message} · Arrastra un recuadro sobre la pintura visible · Mover mantiene fijo el recuadro · Girar mantiene su esquina superior izquierda")
+        } else if matches!(mode, Some(transform::Mode::Point(_))) {
+            translated!("{message} · Drag an ink point to move it · Esc cancels the drag", "{message} · Arrastra un punto para moverlo · Esc cancela el arrastre")
         } else if mode == Some(transform::Mode::Shape) {
             translated!("{message} · Drag a box then choose a shape to add an ink layer", "{message} · Arrastra un recuadro y elige una forma para añadir una capa de tinta")
         } else if mode.is_some() {

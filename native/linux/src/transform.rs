@@ -1,8 +1,6 @@
 use super::{Drawing, Editor, parse_color, toolbar_style};
 use gravitas_ui::{
     element::{Element, IntoElement, Prop},
-    geometry::{Color, Point, Rect},
-    paint::PaintCx,
     reactive::{Signal, signal},
     widgets::{button, dynamic, label, row, text_field},
 };
@@ -57,25 +55,6 @@ impl Editor {
                 self.refresh();
             }
             Ok(()) => {}
-        }
-    }
-
-    pub(super) fn marker(&self, cx: &mut PaintCx<'_>, d: &Drawing, bounds: Rect) {
-        let Some(Mode::Point(n)) = self.tools.get() else {
-            return;
-        };
-        let Some(i) = self.layers.index(d) else {
-            return;
-        };
-        let n = n.min(d.layer_point_count(i).saturating_sub(1));
-        if let Some((x, y, _)) = d.layer_point(i, n) {
-            let at = Point {
-                x: bounds.x + bounds.w * x / d.width() as f32,
-                y: bounds.y + bounds.h * y / d.height() as f32,
-            };
-            cx.fill_circle(at, 6., Color::from_rgba8(0, 0, 0, 255));
-            cx.fill_circle(at, 5., Color::from_rgba8(255, 255, 255, 255));
-            cx.fill_circle(at, 3., cx.skin().colors.accent);
         }
     }
 }

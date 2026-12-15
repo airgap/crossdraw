@@ -3641,3 +3641,206 @@ fn web_smudge_picks_up_once_preserves_alpha_and_reopens_as_a_separate_preset() {
     e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
     assert!(crate::open(&path).unwrap().layer_pixels(index) == painted);
 }
+
+fn point_editor() -> (tempfile::TempDir, Rc<Editor>, Harness) {
+    let ink = Drawing::decode(include_bytes!("../../../fixtures/pressure.crow")).unwrap();
+    let (dir, e) = test_editor(ink);
+    let mut h = mount(&e);
+    click(&mut h, "Hide Layers");
+    click(&mut h, "Transform");
+    click(&mut h, "Points");
+    (dir, e, h)
+}
+
+#[test]
+fn point_drag_hovers_previews_and_commits_one_zoomed_edit_after_panning() {
+    let (dir, e, mut h) = point_editor();
+    let pressure = e.drawing.borrow().layer_point(2, 1).unwrap().2;
+    let before = e.drawing.borrow().pixels().to_vec();
+    let revision = e.drawing.borrow().revision();
+    e.zoom(1.75, None);
+    h.frame();
+    e.pan_key(NamedKey::Right);
+    h.frame();
+    let canvas = h.find("Drawing");
+    let bounds = e.paper.get();
+    let at = Point {
+        x: canvas.x + bounds.x + bounds.w * 384. / 1024. + 3.,
+        y: canvas.y + bounds.y + bounds.h * 480. / 768.,
+    };
+    let to = Point {
+        x: at.x + bounds.w * 128. / 1024.,
+        y: at.y - bounds.h * 64. / 768.,
+    };
+    assert!(canvas.contains(at) && canvas.contains(to));
+    let idle = h.frame().data().to_vec();
+    h.pointer_move(at);
+    assert!(h.frame().data() != idle);
+    h.pointer_leave();
+    assert!(h.frame().data() == idle);
+    h.pointer_move(at);
+    h.pointer_button(MouseButton::Left, true);
+    h.frame();
+    assert!(e.point_drag.peek().is_some());
+    h.pointer_move(Point {
+        x: to.x - 5.,
+        y: to.y,
+    });
+    h.frame();
+    h.pointer_move(to);
+    assert!(h.frame().data() != idle);
+    assert!(e.drawing.borrow().pixels() == before);
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(!e.dirty.get());
+    h.pointer_button(MouseButton::Left, false);
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert!(e.tools.peek() == Some(crate::transform::Mode::Point(1)));
+    assert!(e.owner.get().is_none() && e.point_drag.peek().is_none());
+    assert!(e.dirty.get());
+    let (x, y, p) = e.drawing.borrow().layer_point(2, 1).unwrap();
+    assert!(
+        (x - 512.).abs() < 0.001 && (y - 416.).abs() < 0.001,
+        "{x} {y}"
+    );
+    assert_eq!(p, pressure);
+    let after = e.drawing.borrow().pixels().to_vec();
+    assert!(after != before);
+    ctrl(&mut h, Key::Char('z'));
+    assert!(e.drawing.borrow().pixels() == before);
+    ctrl(&mut h, Key::Char('y'));
+    assert!(e.drawing.borrow().pixels() == after);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    assert_eq!(e.drawing.borrow().layer_point(2, 1), Some((x, y, p)));
+    e.history(false);
+    assert!(e.drawing.borrow().pixels() == before);
+}
+
+#[test]
+fn point_drag_escape_focus_loss_undo_and_leave_discard_only_the_preview() {
+    let (_dir, e, mut h) = point_editor();
+    let original = e.drawing.borrow().revision();
+    let canvas = h.find("Drawing");
+    let bounds = e.paper.get();
+    let at = Point {
+        x: canvas.x + bounds.x + bounds.w * 384. / 1024.,
+        y: canvas.y + bounds.y + bounds.h * 480. / 768.,
+    };
+    for exit in ["escape", "focus", "undo", "leave"] {
+        h.pointer_move(at);
+        h.pointer_button(MouseButton::Left, true);
+        h.pointer_move(Point {
+            x: at.x + 30.,
+            y: at.y,
+        });
+        h.frame();
+        assert!(e.point_drag.peek().is_some());
+        match exit {
+            "escape" => h.key(Key::Named(NamedKey::Escape), Modifiers::default()),
+            "focus" => h.set_keyboard_focus(false),
+            "undo" => ctrl(&mut h, Key::Char('z')),
+            _ => h.pointer_leave(),
+        }
+        h.frame();
+        assert!(
+            e.owner.get().is_none() && e.point_drag.peek().is_none(),
+            "{exit}"
+        );
+        h.pointer_move(at);
+        h.pointer_button(MouseButton::Left, false);
+        h.set_keyboard_focus(true);
+        h.frame();
+        assert_eq!(e.drawing.borrow().revision(), original);
+        assert!(!e.dirty.get());
+    }
+    h.click(at);
+    h.frame();
+    assert!(e.tools.peek() == Some(crate::transform::Mode::Point(1)));
+    assert_eq!(e.drawing.borrow().revision(), original);
+}
+
+#[test]
+fn point_drag_pen_ignores_other_inputs_and_preserves_pressure() {
+    use crate::Input;
+    let (_dir, e, _h) = point_editor();
+    let r = e.paper.get();
+    let at = Point {
+        x: r.x + r.w * 80.25 / 1024.,
+        y: r.y + r.h * 700. / 768.,
+    };
+    let to = Point {
+        x: at.x + 15.,
+        y: at.y - 10.,
+    };
+    let before = e.drawing.borrow().layer_point(2, 0).unwrap();
+    let revision = e.drawing.borrow().revision();
+    e.sample(Input::Eraser(1), at, 1., true);
+    e.sample(
+        Input::Pointer,
+        Point {
+            x: r.x + 20.,
+            y: r.y + 20.,
+        },
+        1.,
+        true,
+    );
+    assert!(e.owner.get().is_none());
+    e.sample(Input::Pen(3), at, 0.9, true);
+    e.sample(Input::Pointer, to, 0.5, true);
+    e.sample(Input::Pen(4), to, 0.2, false);
+    e.finish(Input::Pointer, false);
+    assert!(e.owner.get() == Some(Input::Pen(3)));
+    e.sample(Input::Pen(3), to, 0.7, false);
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    e.finish(Input::Pen(3), false);
+    let changed = e.drawing.borrow().layer_point(2, 0).unwrap();
+    assert_ne!(changed, before);
+    assert_eq!(changed.2, before.2);
+    e.history(false);
+    assert_eq!(e.drawing.borrow().layer_point(2, 0).unwrap(), before);
+    e.edit(|d| d.toggle_layer(2));
+    e.sample(Input::Pen(3), at, 1., true);
+    assert!(e.owner.get().is_none());
+}
+
+#[test]
+fn point_drag_uses_selected_sample_at_a_closed_join_and_ignores_offscreen_neighbors() {
+    let mut d = Drawing::new(128, 96).unwrap();
+    d.begin(64., 48., 0.35);
+    d.push(90., 38., 0.9);
+    d.push(64., 48., 0.7);
+    assert!(d.end());
+    let (_dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    click(&mut h, "Hide Layers");
+    click(&mut h, "Transform");
+    click(&mut h, "Points");
+    click(&mut h, "Next");
+    click(&mut h, "Next");
+    let canvas = h.find("Drawing");
+    let p = Point {
+        x: canvas.x + canvas.w / 2.,
+        y: canvas.y + canvas.h / 2.,
+    };
+    h.pointer_move(p);
+    h.pointer_button(MouseButton::Left, true);
+    h.pointer_move(Point {
+        x: p.x + 22.,
+        y: p.y - 12.,
+    });
+    h.pointer_button(MouseButton::Left, false);
+    h.frame();
+    assert_eq!(e.drawing.borrow().layer_point(0, 0).unwrap().0, 64.);
+    assert!(e.drawing.borrow().layer_point(0, 2).unwrap().0 > 64.);
+    e.zoom(3., None);
+    h.frame();
+    let bounds = e.paper.get();
+    let x = (3. - bounds.x) / bounds.w * 128.;
+    let y = (-4. - bounds.y) / bounds.h * 96.;
+    e.transform(|d, i| d.move_point_xy(i, 0, x, y));
+    h.frame();
+    e.sample(crate::Input::Pointer, Point { x: 3., y: 1. }, 1., true);
+    assert!(e.owner.get().is_none());
+}
