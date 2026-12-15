@@ -15,8 +15,8 @@ use crossdraw_color::{Image, Profile};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use tiny_skia::{
-    Color, ColorU8, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, MaskType, Paint,
-    Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Stroke, Transform,
+    BlendMode, Color, ColorU8, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, MaskType,
+    Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, SpreadMode, Stroke, Transform,
 };
 
 const UNSUPPORTED: &str =
@@ -220,8 +220,17 @@ impl Proof<'_> {
         if !visible || opacity == 0. {
             return Ok(());
         }
-        if layer["blendMode"] != "normal" || !empty(&layer["effects"]) {
-            return Err("Blend modes and layer effects are not supported".into());
+        let blend_mode = match layer["blendMode"].as_str() {
+            Some("normal") => BlendMode::SourceOver,
+            Some("multiply") => BlendMode::Multiply,
+            Some("screen") => BlendMode::Screen,
+            Some("darken") => BlendMode::Darken,
+            Some("lighten") => BlendMode::Lighten,
+            _ => return Err("Unsupported blend mode".into()),
+        };
+        let normal = blend_mode == BlendMode::SourceOver;
+        if !empty(&layer["effects"]) {
+            return Err("Unsupported layer effects".into());
         }
         // maskDefault grays the uncovered area; alpha masks composite the mask as a layer.
         if !layer["maskDefault"].is_null()
@@ -234,7 +243,8 @@ impl Proof<'_> {
             m => m["visible"].as_bool().ok_or(UNSUPPORTED)?.then_some(m),
         };
         if layer["type"] == "filter" {
-            if depth != 0 || !layer["mask"].is_null() || !run.is_empty() || clips(layer)? {
+            if !normal || depth != 0 || !layer["mask"].is_null() || !run.is_empty() || clips(layer)?
+            {
                 return Err("Only standalone artboard filters are supported".into());
             }
             spend(&mut self.passes, 1)?;
@@ -242,7 +252,7 @@ impl Proof<'_> {
         }
         let instance = layer["type"] == "symbol-instance";
         let group = instance || layer["type"] == "group";
-        if !group && mask.is_none() && run.is_empty() {
+        if normal && !group && mask.is_none() && run.is_empty() {
             return self.leaf(target, layer, origin, opacity);
         }
         // Like the browser, groups, masked layers and clipping bases render alone, then
@@ -264,7 +274,10 @@ impl Proof<'_> {
         // A single unmodified child needs no intermediate surface. Quantizing
         // its edge coverage twice can change RGB by one on a solid background.
         if let Some([child]) = children {
-            if opacity == 1.
+            // A blending child must see the group's transparent backdrop.
+            if normal
+                && child["blendMode"] == "normal"
+                && opacity == 1.
                 && mask.is_none()
                 && run.is_empty()
                 && layer["comicFrame"].is_null()
@@ -305,6 +318,7 @@ impl Proof<'_> {
         let clip = mask.map(|m| self.mask(m, placement)).transpose()?;
         let paint = PixmapPaint {
             opacity,
+            blend_mode,
             ..PixmapPaint::default()
         };
         target.draw_pixmap(

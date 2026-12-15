@@ -139,11 +139,17 @@ fn custom_profiles_unknown_effects_and_malformed_inputs_refuse_proof() {
     let mut old = bytes.clone();
     old[6] = 2;
     assert!(render(&old, 0, &[], &[]).is_err());
+    let mut multiply = doc.clone();
+    multiply["artboards"][0]["layers"][0]["blendMode"] = json!("multiply");
+    assert_eq!(
+        render(&file(&multiply), 0, &[], &[]).unwrap(),
+        render(&bytes, 0, &[], &[]).unwrap()
+    );
     for (path, invalid) in [
         ("/artboards/0/width", json!(9000)),
         ("/artboards/0/height", json!(0)),
         ("/artboards/0/layers/0/transform/rotation", json!(30)),
-        ("/artboards/0/layers/0/blendMode", json!("multiply")),
+        ("/artboards/0/layers/0/blendMode", json!("overlay")),
         (
             "/artboards/0/layers/0/paths/0/segments/0/type",
             json!("arc"),
@@ -274,7 +280,12 @@ fn native_raster_layers_render_their_saved_pixels() -> Result<(), String> {
     assert_eq!(proof.sample(3, 1), Some(&[250, 251, 252, 255][..]));
 
     d.set_layer_style(index, 1., Blend::Multiply)?;
-    assert!(render(&d.encode()?, 0, &[], &[]).is_err());
+    let multiplied = Image::decode(&render(&d.encode()?, 0, &[], &[])?)?;
+    for y in 0..2 {
+        for x in 0..4 {
+            assert_eq!(multiplied.sample(x, y), proof.sample(x, y));
+        }
+    }
     // Hidden layers are skipped before their compositing is checked.
     d.toggle_layer(index)?;
     let hidden = Image::decode(&render(&d.encode()?, 0, &[], &[])?)?;
@@ -297,6 +308,18 @@ fn unsupported_raster_semantics_refuse_proof() {
         let bytes = raster_file(&document(layer.clone()), &[("tile", &tile)]);
         assert!(render(&bytes, 0, &[], &[]).is_ok());
     }
+    let mut multiply = base.clone();
+    multiply["blendMode"] = json!("multiply");
+    let proof = |layer| {
+        render(
+            &raster_file(&document(layer), &[("tile", &tile)]),
+            0,
+            &[],
+            &[],
+        )
+        .unwrap()
+    };
+    assert_eq!(proof(multiply), proof(base.clone()));
     for (field, value) in [
         (
             "transform",
@@ -317,7 +340,7 @@ fn unsupported_raster_semantics_refuse_proof() {
             "meshWarp",
             json!({"sourceChunkId":"tile","grid":[],"renderedChecksum":0}),
         ),
-        ("blendMode", json!("multiply")),
+        ("blendMode", json!("overlay")),
         ("effects", json!([{"type":"shadow"}])),
         ("maskType", json!("alpha")),
     ] {

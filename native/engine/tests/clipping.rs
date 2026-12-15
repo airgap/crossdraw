@@ -185,16 +185,46 @@ fn hidden_transparent_and_missing_bases_hide_their_run() -> Result<(), String> {
 }
 
 #[test]
+fn blended_clips_and_groups_use_their_own_backdrop() -> Result<(), String> {
+    for (mode, expected) in [
+        ("multiply", BLACK),
+        ("screen", [255, 0, 255, 255]),
+        ("darken", BLACK),
+        ("lighten", [255, 0, 255, 255]),
+    ] {
+        let mut top = tone();
+        top["blendMode"] = json!(mode);
+        check(
+            &proof(vec![panel(), top.clone()])?,
+            &[(3, 3, expected), (0, 0, WHITE)],
+        );
+        top["clipToBelow"] = json!(false);
+        let isolated = group("ink", (0, 0), vec![top.clone()]);
+        check(&proof(vec![panel(), isolated])?, &[(3, 3, BLUE)]);
+        top["blendMode"] = json!("normal");
+        let mut blended = group("ink", (0, 0), vec![top]);
+        blended["blendMode"] = json!(mode);
+        check(&proof(vec![panel(), blended.clone()])?, &[(3, 3, expected)]);
+        let masked = masked(blended, (2, 2), (2, 2));
+        check(
+            &proof(vec![panel(), masked])?,
+            &[(3, 3, expected), (5, 3, RED), (0, 0, WHITE)],
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn unsupported_clipped_layers_still_refuse_proof() {
-    let mut multiply = tone();
-    multiply["blendMode"] = json!("multiply");
+    let mut overlay = tone();
+    overlay["blendMode"] = json!("overlay");
     let mut styled = tone();
     styled["effects"] = json!([{"type":"shadow"}]);
     let mut scaled = tone();
     scaled["transform"]["scaleX"] = json!(2);
     let mut alpha = masked(tone(), (0, 0), (4, 4));
     alpha["maskType"] = json!("alpha");
-    for run in [multiply, styled, scaled, alpha] {
+    for run in [overlay, styled, scaled, alpha] {
         assert!(attempt(vec![panel(), run.clone()]).is_err(), "{run}");
     }
     for flag in [json!("yes"), json!(1), json!({})] {
