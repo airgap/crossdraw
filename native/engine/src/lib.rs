@@ -610,15 +610,50 @@ impl Drawing {
             alpha_lock,
             ..PaintOptions::default()
         };
-        self.check_paint(index, options)?;
         settings.validate()?;
+        self.start_reservoir(index, x, y, options, mixer_brush::Pigment::Mixer(settings))
+    }
+
+    pub fn begin_web_smudge(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        options: PaintOptions,
+        spacing: f64,
+    ) -> Result<(), String> {
+        if options.erase || !(spacing > 0. && spacing <= 2.) {
+            return Err("Web smudge requires positive spacing up to 2 and cannot erase".into());
+        }
+        self.start_reservoir(
+            index,
+            x,
+            y,
+            options,
+            mixer_brush::Pigment::Smudge {
+                hardness: 1. - f64::from(options.softness),
+                strength: f64::from(options.opacity),
+                spacing,
+            },
+        )
+    }
+
+    fn start_reservoir(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        options: PaintOptions,
+        pigment: mixer_brush::Pigment,
+    ) -> Result<(), String> {
+        self.check_paint(index, options)?;
         if !x.is_finite() || !y.is_finite() {
-            return Err("Invalid mixer brush sample".into());
+            return Err("Invalid brush sample".into());
         }
         self.pending = Some(Gesture::Raster {
             index,
             original: Box::new(self.strokes[index].clone()),
-            tip: RasterTip::Mixer(mixer_brush::Reservoir::new(self.brush, settings)),
+            tip: RasterTip::Mixer(mixer_brush::Reservoir::new(self.brush, pigment)),
             last: None,
             options,
             brush: self.brush,

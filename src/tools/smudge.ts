@@ -1,6 +1,6 @@
 import { paintSelection } from '@/tools/paint-region'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
-import { storeRasterData, getRasterData, syncCanvasToImageData, updateRasterCache } from '@/store/raster-data'
+import { storeRasterData, getRasterData, updateRasterCache } from '@/store/raster-data'
 
 export interface SmudgeSettings {
   size: number // brush diameter
@@ -258,7 +258,7 @@ export function endSmudgeStroke(cancel = false) {
     storeRasterData(id, before)
     useEditorStore.setState((state) => ({ document: { ...state.document } }))
   } else {
-    syncCanvasToImageData(id)
+    // The canvas cache premultiplies alpha. Its readback can change even untouched pixels.
     useEditorStore.getState().pushRasterHistory('Smudge stroke', id, before, getRasterData(id)!)
   }
   strokeStarted = false

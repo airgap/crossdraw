@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { ImageData } from '@napi-rs/canvas'
-import { parseDocument } from '../../src/io/file-format.ts'
-import { getRasterData, storeRasterData } from '../../src/store/raster-data.ts'
-import { useEditorStore } from '../../src/store/editor.store.ts'
-import {
-  beginMixerStroke,
-  endMixerStroke,
-  paintMixerStroke,
-  setMixerBrushSettings,
-} from '../../src/tools/mixer-brush.ts'
-
+import { Canvas, ImageData } from '@napi-rs/canvas'
 globalThis.ImageData = ImageData
+globalThis.OffscreenCanvas = Canvas
+const { parseDocument } = await import('../../src/io/file-format.ts')
+const { getRasterData, storeRasterData } = await import('../../src/store/raster-data.ts')
+const { useEditorStore } = await import('../../src/store/editor.store.ts')
+const { beginMixerStroke, endMixerStroke, paintMixerStroke, setMixerBrushSettings } =
+  await import('../../src/tools/mixer-brush.ts')
 const url = pathToFileURL(process.argv[2])
 const { default: init, Ink } = await import(url)
 await init({ module_or_path: readFileSync(new URL('crossdraw_wasm_bg.wasm', url)) })
@@ -86,9 +82,18 @@ for (const lock of [false, true]) {
       same(d.layer_pixels(layer), Uint8Array.from(getRasterData(raster.imageChunkId).data))
     }
     const expected = Uint8Array.from(getRasterData(raster.imageChunkId).data)
-    endMixerStroke(true)
+    const beforeIndex = useEditorStore.getState().historyIndex
+    endMixerStroke()
+    same(Uint8Array.from(getRasterData(raster.imageChunkId).data), expected)
     const changed = Buffer.compare(expected, seed) !== 0
     assert.equal(changed, settings.flow > 0)
+    assert.equal(useEditorStore.getState().historyIndex, beforeIndex + Number(changed))
+    if (changed) {
+      useEditorStore.getState().undo()
+      same(Uint8Array.from(getRasterData(raster.imageChunkId).data), seed)
+      useEditorStore.getState().redo()
+      same(Uint8Array.from(getRasterData(raster.imageChunkId).data), expected)
+    }
     const live = d.pixels()
     const revision = d.revision()
     assert(d.end())

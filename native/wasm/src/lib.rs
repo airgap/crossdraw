@@ -655,6 +655,27 @@ impl Ink {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn begin_web_smudge(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        x: f32,
+        y: f32,
+        #[wasm_bindgen(unchecked_param_type = "number")] softness: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] strength: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] alpha_lock: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] spacing: &JsValue,
+    ) -> Result<(), String> {
+        let options = paint_options(&JsValue::FALSE, softness, strength, alpha_lock)?;
+        self.0.begin_web_smudge(
+            layer_index(index)?,
+            x,
+            y,
+            options,
+            spacing.as_f64().ok_or("Expected numeric spacing")?,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_smudge(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,

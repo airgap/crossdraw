@@ -180,3 +180,76 @@ fn alpha_lock_keeps_every_alpha_and_skips_transparent_pixels() {
     }
     assert!(at(&px, W, 14, 10)[0] > 0);
 }
+
+#[test]
+fn web_smudge_carries_half_the_previous_color_independently_of_pressure() {
+    let mut d = Drawing::new(4, 1).unwrap();
+    let pixels = [RED, BLUE, BLUE, BLUE].concat();
+    let layer = d.add_raster("Edges".into(), pixels.clone()).unwrap();
+    d.set_brush(0x00ff00, 1.).unwrap();
+    let before = d.undo_len();
+    for pressure in [0., 0.75] {
+        d.begin_web_smudge(layer, 0.5, 0.5, PaintOptions::default(), 0.25)
+            .unwrap();
+        assert_eq!(d.layer_pixels(layer), pixels);
+        d.push(1.25, 0.5, pressure);
+        d.push(3.5, 0.5, pressure);
+        assert!(d.encode().is_err());
+        assert!(d.end());
+        assert_eq!(d.undo_len(), before + 1);
+        let carried = [RED, RED, [128, 0, 128, 255], [64, 0, 191, 255]].concat();
+        assert_eq!(d.layer_pixels(layer), carried);
+        assert_eq!(
+            Drawing::decode(&d.encode().unwrap())
+                .unwrap()
+                .layer_pixels(layer),
+            carried
+        );
+        assert!(d.undo());
+        assert_eq!(d.layer_pixels(layer), pixels);
+        assert!(d.redo());
+        assert_eq!(d.layer_pixels(layer), carried);
+        assert!(d.undo());
+    }
+}
+
+#[test]
+fn invalid_or_interrupted_web_smudge_preserves_redo_and_alpha() {
+    let mut d = Drawing::new(4, 1).unwrap();
+    let pixels = [RED, [0; 4], [0, 0, 255, 128], BLUE].concat();
+    let layer = d.add_raster("Edges".into(), pixels.clone()).unwrap();
+    d.set_brush(0x00ff00, 1.).unwrap();
+    let options = PaintOptions {
+        alpha_lock: true,
+        ..Default::default()
+    };
+    d.begin_web_smudge(layer, 0.5, 0.5, options, 0.25).unwrap();
+    d.push(3.5, 0.5, 1.);
+    assert!(d.end());
+    let edited = d.layer_pixels(layer);
+    assert_eq!(&edited[4..12], &[0, 0, 0, 0, 255, 0, 0, 128]);
+    assert!(d.undo());
+    for spacing in [f64::NAN, f64::INFINITY, 0., -1., 2.1] {
+        assert!(d
+            .begin_web_smudge(layer, 0.5, 0.5, options, spacing)
+            .is_err());
+    }
+    assert!(d
+        .begin_web_smudge(
+            layer,
+            0.5,
+            0.5,
+            PaintOptions {
+                erase: true,
+                ..options
+            },
+            0.25
+        )
+        .is_err());
+    d.begin_web_smudge(layer, 0.5, 0.5, options, 0.25).unwrap();
+    d.push(3.5, 0.5, 1.);
+    d.cancel();
+    assert_eq!(d.layer_pixels(layer), pixels);
+    assert!(d.redo());
+    assert_eq!(d.layer_pixels(layer), edited);
+}

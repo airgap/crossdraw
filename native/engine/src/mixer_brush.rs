@@ -56,17 +56,33 @@ struct Bristle {
     rgba: [f32; 4],
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Pigment {
+    Mixer(MixerBrush),
+    Smudge {
+        hardness: f64,
+        strength: f64,
+        spacing: f64,
+    },
+}
+
 pub(super) struct Reservoir {
     tip: Vec<Bristle>,
     half: f64,
     color: [u8; 3],
-    settings: MixerBrush,
+    pigment: Pigment,
     step: f64,
     remainder: f64,
 }
 
 impl Reservoir {
-    pub(super) fn new(brush: Brush, settings: MixerBrush) -> Self {
+    pub(super) fn new(brush: Brush, pigment: Pigment) -> Self {
+        let (hardness, spacing, load) = match pigment {
+            Pigment::Mixer(s) => (s.hardness, s.spacing, s.load),
+            Pigment::Smudge {
+                hardness, spacing, ..
+            } => (hardness, spacing, 0.),
+        };
         let size = f64::from(brush.diameter);
         let dim = size.ceil() as i32;
         let half = f64::from(dim) / 2.;
@@ -80,22 +96,25 @@ impl Reservoir {
                 if distance > 1. {
                     continue;
                 }
-                let falloff = if distance <= settings.hardness {
+                let falloff = if distance <= hardness {
                     1.
                 } else {
-                    let fade = 1. - (distance - settings.hardness) / (1. - settings.hardness);
+                    let fade = 1. - (distance - hardness) / (1. - hardness);
                     fade * fade * fade
                 };
                 tip.push(Bristle {
                     x,
                     y,
                     falloff,
-                    rgba: [
-                        r as f32,
-                        g as f32,
-                        b as f32,
-                        (255. * (settings.load / 100.) * falloff) as f32,
-                    ],
+                    rgba: match pigment {
+                        Pigment::Smudge { .. } => [0.; 4],
+                        Pigment::Mixer(_) => [
+                            r as f32,
+                            g as f32,
+                            b as f32,
+                            (255. * (load / 100.) * falloff) as f32,
+                        ],
+                    },
                 });
             }
         }
@@ -103,17 +122,24 @@ impl Reservoir {
             tip,
             half,
             color: [r, g, b],
-            settings,
-            step: (size * settings.spacing).max(1.),
+            pigment,
+            step: (size * spacing).max(1.),
             remainder: 0.,
         }
     }
 
-    fn dab(&mut self, pixels: &mut [u8], width: u32, x: f64, y: f64, alpha_lock: bool) {
+    fn dab(
+        &mut self,
+        pixels: &mut [u8],
+        width: u32,
+        x: f64,
+        y: f64,
+        alpha_lock: bool,
+        first: bool,
+    ) {
         let left = (x - self.half + 0.5).floor() as i32;
         let top = (y - self.half + 0.5).floor() as i32;
         let height = pixels.len() / (4 * width as usize);
-        let s = self.settings;
         for p in &mut self.tip {
             let col = (left + p.x) as usize;
             let row = (top + p.y) as usize;
@@ -125,6 +151,27 @@ impl Reservoir {
             if alpha_lock && pixel[3] == 0 {
                 continue;
             }
+            let s = match self.pigment {
+                Pigment::Mixer(s) => s,
+                Pigment::Smudge { strength, .. } => {
+                    // Web smudge loads the first mark without painting it. Locked
+                    // alpha still contributes to the moving pickup buffer.
+                    for (c, channel) in pixel.iter_mut().enumerate() {
+                        let canvas = f64::from(*channel);
+                        if first {
+                            p.rgba[c] = (canvas * p.falloff) as f32;
+                        } else {
+                            let carried = f64::from(p.rgba[c]);
+                            if c < 3 || !alpha_lock {
+                                *channel = (canvas + (carried - canvas) * (strength * p.falloff))
+                                    .round() as u8;
+                            }
+                            p.rgba[c] = (carried + (canvas - carried) * 0.5) as f32;
+                        }
+                    }
+                    continue;
+                }
+            };
             let strength = (s.flow / 100.) * p.falloff;
             for (c, channel) in pixel.iter_mut().enumerate() {
                 let canvas = f64::from(*channel);
@@ -153,7 +200,14 @@ impl Reservoir {
         alpha_lock: bool,
     ) -> bool {
         let Some(prev) = last else {
-            self.dab(pixels, width, point.x.into(), point.y.into(), alpha_lock);
+            self.dab(
+                pixels,
+                width,
+                point.x.into(),
+                point.y.into(),
+                alpha_lock,
+                true,
+            );
             return true;
         };
         let (x, y) = (f64::from(prev.x), f64::from(prev.y));
@@ -170,6 +224,7 @@ impl Reservoir {
                 x + dx / len * d,
                 y + dy / len * d,
                 alpha_lock,
+                false,
             );
             d += self.step;
         }

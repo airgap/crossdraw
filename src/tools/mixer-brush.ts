@@ -1,6 +1,6 @@
 import { paintSelection } from '@/tools/paint-region'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
-import { storeRasterData, getRasterData, updateRasterCache, syncCanvasToImageData } from '@/store/raster-data'
+import { storeRasterData, getRasterData, updateRasterCache } from '@/store/raster-data'
 
 const hasOffscreenCanvas = typeof OffscreenCanvas !== 'undefined'
 
@@ -296,7 +296,7 @@ export function endMixerStroke(cancel = false) {
     storeRasterData(id, before)
     useEditorStore.setState((state) => ({ document: { ...state.document } }))
   } else {
-    syncCanvasToImageData(id)
+    // The canvas cache premultiplies alpha. Its readback can change even untouched pixels.
     useEditorStore.getState().pushRasterHistory('Mixer brush stroke', id, before, getRasterData(id)!)
   }
   strokeStarted = false
