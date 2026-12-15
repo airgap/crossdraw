@@ -1,4 +1,4 @@
-//! Replace the pixels of one embedded smart object in a `.crow` v3 file with a PNG.
+//! Replace embedded PNGs in a .crow v3 copy with separate histories for each image.
 //!
 //! The web editor (`src/layers/smart-object.ts`) stores `embeddedData.data` as base64
 //! of raw, unpremultiplied RGBA at `cachedWidth` × `cachedHeight`, whatever `format`
@@ -192,13 +192,17 @@ pub fn refresh_linked_png(
 
 pub struct SmartPng {
     source: Vec<u8>,
-    // File offsets of the base64 characters, after the string marker.
+    layers: Vec<PngSource>,
+    selected: usize,
+    keep: usize,
+}
+
+struct PngSource {
     data: Range<usize>,
     layer_id: String,
     width: u32,
     height: u32,
     current: String,
-    // Previous sources, oldest first. Every entry has the length of `current`.
     undo: VecDeque<String>,
     redo: Vec<String>,
 }
@@ -206,101 +210,147 @@ pub struct SmartPng {
 impl SmartPng {
     pub fn open(bytes: &[u8], layer_id: &str) -> Result<Self, String> {
         let root = parse(payload(bytes)?)?;
-        let mut hits = scan(&root, false)?
-            .into_iter()
-            .filter(|f| f.info.layer_id == layer_id);
-        let found = hits.next().ok_or(NOT_FOUND)?;
-        if hits.next().is_some() {
+        let hits = scan(&root, false)?;
+        let mut matching = hits.iter().filter(|hit| hit.info.layer_id == layer_id);
+        let found = matching.next().ok_or(NOT_FOUND)?;
+        if matching.next().is_some() {
             return Err(AMBIGUOUS.into());
         }
         if let Some(reason) = found.refusal {
             return Err(reason.into());
         }
-        let node = found.data.ok_or(MALFORMED)?;
-        let text = node.str().ok_or(MALFORMED)?;
-        let end = 16 + node.span.end;
+        let mut layers = Vec::new();
+        let mut total = 0;
+        for hit in hits.into_iter().filter(|hit| hit.refusal.is_none()) {
+            let node = hit.data.ok_or(MALFORMED)?;
+            let text = node.str().ok_or(MALFORMED)?;
+            let end = 16 + node.span.end;
+            total += text.len();
+            layers.push(PngSource {
+                data: end - text.len()..end,
+                layer_id: hit.info.layer_id,
+                width: hit.info.width,
+                height: hit.info.height,
+                current: text.to_owned(),
+                undo: VecDeque::new(),
+                redo: Vec::new(),
+            });
+        }
+        let selected = layers
+            .iter()
+            .position(|s| s.layer_id == layer_id)
+            .ok_or(NOT_FOUND)?;
+        // All valid base64 spans are disjoint and nonempty. A full round of
+        // replacements on every layer therefore occupies exactly total bytes.
         Ok(Self {
             source: bytes.to_vec(),
-            data: end - text.len()..end,
-            layer_id: found.info.layer_id,
-            width: found.info.width,
-            height: found.info.height,
-            current: text.to_owned(),
-            undo: VecDeque::new(),
-            redo: Vec::new(),
+            layers,
+            selected,
+            keep: (MAX_HISTORY / total).min(MAX_STEPS),
         })
     }
 
-    /// Replacements must match this size exactly.
+    /// Indices follow list_smart_objects, including when two names are identical.
+    pub fn select(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.layers.len() {
+            return Err("Choose a listed smart object".into());
+        }
+        self.selected = index;
+        Ok(())
+    }
+
     pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+        let layer = &self.layers[self.selected];
+        (layer.width, layer.height)
     }
 
     /// Unpremultiplied RGBA, top left origin, no row padding.
     pub fn rgba(&self) -> Result<Vec<u8>, String> {
-        STANDARD.decode(&self.current).map_err(|_| MALFORMED.into())
+        STANDARD
+            .decode(&self.layers[self.selected].current)
+            .map_err(|_| MALFORMED.into())
     }
 
-    /// The PNG is fully decoded and checked first; on error nothing changes.
-    /// Ok(false) when the pixels would not change; history is then untouched.
+    /// A refusal or identical pixels leave both branches intact.
     pub fn replace_png(&mut self, png: &[u8]) -> Result<bool, String> {
-        let encoded = STANDARD.encode(decode_png(png, self.width, self.height)?);
-        if encoded.len() != self.current.len() {
+        let layer = &mut self.layers[self.selected];
+        let encoded = STANDARD.encode(decode_png(png, layer.width, layer.height)?);
+        if encoded.len() != layer.current.len() {
             return Err(MALFORMED.into());
         }
-        if encoded == self.current {
+        if encoded == layer.current {
             return Ok(false);
         }
-        self.redo.clear();
-        self.undo
-            .push_back(std::mem::replace(&mut self.current, encoded));
-        let keep = (MAX_HISTORY / self.current.len()).clamp(1, MAX_STEPS);
-        while self.undo.len() > keep {
-            self.undo.pop_front();
+        layer.redo.clear();
+        layer
+            .undo
+            .push_back(std::mem::replace(&mut layer.current, encoded));
+        if layer.undo.len() > self.keep {
+            layer.undo.pop_front();
         }
         Ok(true)
     }
 
+    pub fn undo_len(&self) -> usize {
+        self.layers[self.selected].undo.len()
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.layers[self.selected].redo.len()
+    }
+
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.undo_len() != 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.redo_len() != 0
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(previous) = self.undo.pop_back() else {
+        let layer = &mut self.layers[self.selected];
+        let Some(previous) = layer.undo.pop_back() else {
             return false;
         };
-        self.redo
-            .push(std::mem::replace(&mut self.current, previous));
+        layer
+            .redo
+            .push(std::mem::replace(&mut layer.current, previous));
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo.pop() else {
+        let layer = &mut self.layers[self.selected];
+        let Some(next) = layer.redo.pop() else {
             return false;
         };
-        self.undo
-            .push_back(std::mem::replace(&mut self.current, next));
+        layer
+            .undo
+            .push_back(std::mem::replace(&mut layer.current, next));
         true
     }
 
     pub fn is_modified(&self) -> bool {
-        self.current.as_bytes() != &self.source[self.data.clone()]
+        self.layers
+            .iter()
+            .any(|s| s.current.as_bytes() != &self.source[s.data.clone()])
     }
 
-    /// A new file of the same length. The original pixels return the source bytes exactly.
+    /// Save all replacements together without rewriting unrelated bytes.
     pub fn export(&self) -> Result<Vec<u8>, String> {
         let mut out = self.source.clone();
         if !self.is_modified() {
             return Ok(out);
         }
-        out[self.data.clone()].copy_from_slice(self.current.as_bytes());
-        let reopened =
-            Self::open(&out, &self.layer_id).map_err(|e| format!("Readback failed: {e}"))?;
-        if reopened.data != self.data || reopened.current != self.current {
+        for layer in &self.layers {
+            out[layer.data.clone()].copy_from_slice(layer.current.as_bytes());
+        }
+        let reopened = Self::open(&out, &self.layers[self.selected].layer_id)
+            .map_err(|e| format!("Readback failed: {e}"))?;
+        if reopened.layers.len() != self.layers.len()
+            || reopened.layers.iter().zip(&self.layers).any(|(a, b)| {
+                a.layer_id != b.layer_id || a.data != b.data || a.current != b.current
+            })
+        {
             return Err("Readback differs from the requested edit".into());
         }
         Ok(out)
@@ -387,7 +437,10 @@ fn scan<'a>(root: &'a Node<'a>, linked: bool) -> Result<Vec<Found<'a>>, String> 
     }
     let mut ids = HashMap::new();
     count_ids(root, &mut ids);
-    let metadata = root.get("metadata").ok_or(MALFORMED)?;
+    let metadata = root
+        .get("metadata")
+        .filter(|v| matches!(v.kind, Kind::Map(_)))
+        .ok_or(MALFORMED)?;
     // Web placement converts sources into the working profile; native cannot.
     let srgb = matches!(
         metadata.get("colorspace").map(|n| &n.kind),
@@ -399,6 +452,7 @@ fn scan<'a>(root: &'a Node<'a>, linked: bool) -> Result<Vec<Found<'a>>, String> 
         found: Vec::new(),
         board_id: "",
         board_name: "",
+        remaining_names: MAX_BYTES,
     };
     let boards = root.get("artboards").and_then(Node::items);
     for board in boards.ok_or(MALFORMED)? {
@@ -408,6 +462,12 @@ fn scan<'a>(root: &'a Node<'a>, linked: bool) -> Result<Vec<Found<'a>>, String> 
             .and_then(Node::str)
             .filter(|name| !name.is_empty())
             .unwrap_or(scan.board_id);
+        if !matches!(
+            board.get("animation").map(|a| &a.kind),
+            None | Some(Kind::Nil | Kind::Map(_))
+        ) {
+            return Err(MALFORMED.into());
+        }
         let refusal = if !srgb {
             Some(COLOR)
         } else if !absent(board.get("animation").and_then(|a| a.get("cels"))) {
@@ -430,6 +490,7 @@ struct Scan<'a> {
     found: Vec<Found<'a>>,
     board_id: &'a str,
     board_name: &'a str,
+    remaining_names: usize,
 }
 
 impl<'a> Scan<'a> {
@@ -447,14 +508,18 @@ impl<'a> Scan<'a> {
             let refusal = inherited.or((!unlocked).then_some(LOCKED));
             match layer.get("type").and_then(Node::str) {
                 Some("group") => self.layers(layer.get("children"), refusal)?,
-                Some("smart-object") => self.smart(layer, refusal),
+                Some("smart-object") => self.smart(layer, refusal)?,
                 _ => {}
             }
         }
         Ok(())
     }
 
-    fn smart(&mut self, layer: &'a Node<'a>, inherited: Option<&'static str>) {
+    fn smart(
+        &mut self,
+        layer: &'a Node<'a>,
+        inherited: Option<&'static str>,
+    ) -> Result<(), String> {
         let text = |key: &str| layer.get(key).and_then(Node::str);
         let source = layer.get("embeddedData");
         let field = |key: &str| source.and_then(|s| s.get(key));
@@ -503,6 +568,11 @@ impl<'a> Scan<'a> {
                 None
             }
         });
+        // Each result owns a copy of the board labels, even for refused layers.
+        self.remaining_names = self
+            .remaining_names
+            .checked_sub(self.board_id.len() + self.board_name.len())
+            .ok_or(COMPLEX)?;
         self.found.push(Found {
             layer,
             info: SmartObjectInfo {
@@ -516,12 +586,17 @@ impl<'a> Scan<'a> {
             data,
             refusal,
         });
+        Ok(())
     }
 }
 
 // Canonical padded base64 of exactly width × height RGBA pixels, as the web writes it.
 fn rgba_source(data: &str, width: u32, height: u32) -> bool {
-    let bytes = u64::from(width) * u64::from(height) * 4;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > (MAX_BYTES / 4) as u64 {
+        return false;
+    }
+    let bytes = pixels * 4;
     data.len() as u64 == bytes.div_ceil(3) * 4
         && STANDARD
             .decode(data)
@@ -839,7 +914,7 @@ mod tests {
 
         let out = s.export().unwrap();
         let diff = changed(&bytes, &out);
-        assert!(!diff.is_empty() && diff.iter().all(|i| s.data.contains(i)));
+        assert!(!diff.is_empty() && diff.iter().all(|i| s.layers[s.selected].data.contains(i)));
         let project = checked::read(&out[16..]).unwrap();
         let mut expected = base();
         so(&mut expected)["embeddedData"]["data"] = STANDARD.encode(NEW).into();
@@ -858,6 +933,81 @@ mod tests {
         assert!(s.undo() && s.replace_png(&rgba_png(2, 1, &[9; 8])).unwrap());
         assert!(!s.can_redo() && !s.redo());
         assert!(s.undo() && !s.is_modified());
+    }
+
+    #[test]
+    fn objects_with_the_same_name_have_independent_undo_and_redo() {
+        let mut doc = base();
+        let mut second = so(&mut doc).clone();
+        second["id"] = "another".into();
+        second["smartFilters"] = json!([]);
+        doc["artboards"][0]["layers"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        let original = file(doc.clone());
+        let mut session = SmartPng::open(&original, "another").unwrap();
+        let a = rgba_png(2, 1, &NEW);
+        let b = rgba_png(2, 1, &[41; 8]);
+        assert!(session.replace_png(&b).unwrap());
+        let only_second = session.export().unwrap();
+        session.select(0).unwrap();
+        assert!(!session.can_undo() && session.is_modified());
+        assert!(session.replace_png(&a).unwrap());
+        let both = session.export().unwrap();
+        so(&mut doc)["embeddedData"]["data"] = STANDARD.encode(NEW).into();
+        doc["artboards"][0]["layers"][2]["embeddedData"]["data"] = STANDARD.encode([41; 8]).into();
+        assert_eq!(both, file(doc));
+        assert!(session.undo());
+        assert_eq!(session.export().unwrap(), only_second);
+        session.select(1).unwrap();
+        assert!(session.undo());
+        assert_eq!(session.export().unwrap(), original);
+        assert!(!session.is_modified());
+        assert!(session.select(2).is_err());
+        assert!(session.replace_png(&a).unwrap());
+        assert!(!session.can_redo());
+        session.select(0).unwrap();
+        assert!(session.replace_png(b"bad png").is_err());
+        assert!(session.redo());
+        let mut reopened = SmartPng::open(&session.export().unwrap(), "so").unwrap();
+        for i in 0..2 {
+            reopened.select(i).unwrap();
+            assert_eq!(reopened.rgba().unwrap(), NEW);
+            assert!(!reopened.can_undo() && !reopened.can_redo());
+        }
+    }
+
+    #[test]
+    fn malformed_metadata_and_amplified_board_labels_are_refused() {
+        let mut doc = base();
+        doc["metadata"] = Value::Null;
+        assert!(list_smart_objects(&file(doc)).is_err());
+        let mut doc = base();
+        doc["artboards"][0]["animation"] = json!("malformed");
+        assert!(list_smart_objects(&file(doc)).is_err());
+        let mut doc = base();
+        let item = so(&mut doc).clone();
+        doc["artboards"][0]["name"] = "x".repeat(65536).into();
+        doc["artboards"][0]["layers"] = Value::Array(vec![item; 257]);
+        assert_eq!(list_smart_objects(&file(doc)).unwrap_err(), COMPLEX);
+    }
+
+    #[test]
+    fn oversized_dimensions_do_not_wrap_into_an_empty_source() {
+        let mut doc = base();
+        let layer = so(&mut doc);
+        for (cached, original) in [
+            ("cachedWidth", "originalWidth"),
+            ("cachedHeight", "originalHeight"),
+        ] {
+            layer[cached] = json!(1_u32 << 31);
+            layer["embeddedData"][original] = json!(1_u32 << 31);
+        }
+        layer["embeddedData"]["data"] = "".into();
+        let bytes = file(doc);
+        assert!(list_smart_objects(&bytes).unwrap().is_empty());
+        assert!(SmartPng::open(&bytes, "so").is_err());
     }
 
     #[test]
@@ -920,8 +1070,8 @@ mod tests {
         assert!(s.replace_png(&rgba_png(side, side, &new)).unwrap());
         let out = s.export().unwrap();
         let diff = changed(&bytes, &out);
-        assert!(diff.iter().all(|i| s.data.contains(i)));
-        assert_eq!(s.data.len(), STANDARD.encode(&new).len());
+        assert!(diff.iter().all(|i| s.layers[s.selected].data.contains(i)));
+        assert_eq!(s.layers[s.selected].data.len(), STANDARD.encode(&new).len());
         assert_eq!(SmartPng::open(&out, "so").unwrap().rgba().unwrap(), new);
         assert!(s.undo());
         assert_eq!(s.export().unwrap(), bytes);

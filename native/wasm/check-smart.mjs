@@ -211,6 +211,65 @@ assert.deepEqual(webPixels(logo(before.document)), logoPixels)
 // The linked logo and the empty placeholder are not listed.
 assert.deepEqual(SmartPngCopy.layers(source), ['Photo · Front', 'Logo · Back'])
 
+{
+  const copy = new SmartPngCopy(source, 0)
+  const logoReplacement = pattern(16, (i) => 15 - i)
+  assert.ok(copy.replace_png(encodePng(W, H, freshPixels)))
+  assert.equal(copy.undo_count, 1)
+  copy.select(1)
+  assert.equal(copy.undo_count, 0)
+  assert.equal(copy.modified, true)
+  assert.deepEqual(copy.rgba(), logoPixels)
+  assert.ok(copy.replace_png(encodePng(2, 2, logoReplacement)))
+  const both = copy.save()
+  const expected = parse(source)
+  photo(expected.document).embeddedData.data = encodeSource(freshPixels)
+  logo(expected.document).embeddedData.data = encodeSource(logoReplacement)
+  assert.deepEqual(parse(both), expected)
+  copy.select(0)
+  assert.ok(copy.undo())
+  assert.equal(copy.redo_count, 1)
+  assert.deepEqual(webPixels(logo(parse(copy.save()).document)), logoReplacement)
+  copy.select(1)
+  assert.ok(copy.undo())
+  assert.deepEqual(copy.save(), source)
+  assert.equal(copy.modified, false)
+  for (const index of [null, -1, 0.5, '0', 2, 2 ** 32]) {
+    assert.throws(() => copy.select(index))
+    assert.deepEqual(copy.rgba(), logoPixels)
+  }
+  assert.equal(copy.redo_count, 1)
+  copy.select(0)
+  assert.ok(copy.redo())
+  copy.select(1)
+  assert.ok(copy.redo())
+  assert.deepEqual(copy.save(), both)
+  assert.ok(copy.undo())
+  assert.ok(
+    copy.replace_png(
+      encodePng(
+        2,
+        2,
+        pattern(16, () => 22),
+      ),
+    ),
+  )
+  assert.equal(copy.redo_count, 0)
+  copy.select(0)
+  assert.ok(copy.undo())
+  assert.deepEqual(
+    webPixels(logo(parse(copy.save()).document)),
+    pattern(16, () => 22),
+  )
+  const saved = new SmartPngCopy(both, 1)
+  assert.equal(saved.undo_count, 0)
+  assert.deepEqual(saved.rgba(), logoReplacement)
+  saved.select(0)
+  assert.deepEqual(saved.rgba(), freshPixels)
+  saved.free()
+  copy.free()
+}
+
 let out
 {
   const copy = new SmartPngCopy(source, 0)

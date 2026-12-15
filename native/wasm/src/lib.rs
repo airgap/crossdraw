@@ -1894,6 +1894,23 @@ impl SmartPngCopy {
         crossdraw_engine::SmartPng::open(&file, &target.layer_id).map(SmartPngCopy)
     }
 
+    pub fn select(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<(), String> {
+        self.0.select(layer_index(index)?)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn undo_count(&self) -> usize {
+        self.0.undo_len()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn redo_count(&self) -> usize {
+        self.0.redo_len()
+    }
+
     // A replacement PNG must have exactly this size.
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
