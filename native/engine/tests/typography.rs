@@ -705,6 +705,10 @@ fn vertical_shaping_rotates_transformed_characters_without_a_vertical_form() -> 
     // `vert` gives both characters glyph 3, so both stay upright in one run.
     let vertical = assemble(800, None, false, b"vert");
     assert_eq!(shaped(&vertical, &[])?, [(0..6, Flow::Upright, vec![3, 3])]);
+    assert_eq!(
+        shaped(&vertical, &[(*b"vert", 1)])?,
+        [(0..6, Flow::Upright, vec![3, 3])]
+    );
     // Turning `vert` off removes the vertical form, so "ー" rotates again.
     assert_eq!(shaped(&vertical, &[(*b"vert", 0)])?, rotated);
     Ok(())

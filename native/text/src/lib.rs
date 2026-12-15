@@ -53,7 +53,7 @@ impl<'a> Font<'a> {
         language: Option<&rustybuzz::Language>,
         features: &[Feature],
     ) -> Result<bool, String> {
-        let glyphs = |direction: Direction| -> Result<Vec<u32>, String> {
+        let glyphs = |direction: Direction, features: &[Feature]| -> Result<Vec<u32>, String> {
             let mut buffer = UnicodeBuffer::new();
             buffer.push_str(cluster);
             buffer.set_flags(BufferFlags::REMOVE_DEFAULT_IGNORABLES);
@@ -65,7 +65,13 @@ impl<'a> Font<'a> {
             let shaped = rustybuzz::shape(&self.0, features, buffer);
             Ok(shaped.glyph_infos().iter().map(|i| i.glyph_id).collect())
         };
-        Ok(glyphs(Direction::TopToBottom)? != glyphs(Direction::LeftToRight)?)
+        // A forced vertical substitution in both passes would hide the form and
+        // rotate a glyph the font already oriented for the column.
+        let mut horizontal = features.to_vec();
+        horizontal
+            .retain(|feature| !matches!(&feature.tag.to_bytes(), b"vert" | b"vrt2" | b"vrtr"));
+        Ok(glyphs(Direction::TopToBottom, features)?
+            != glyphs(Direction::LeftToRight, &horizontal)?)
     }
 }
 
