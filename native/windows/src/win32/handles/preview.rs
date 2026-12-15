@@ -5,7 +5,7 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
 #[derive(Default)]
 pub(super) struct Canvas {
     pub selected: usize,
-    hover: Option<usize>,
+    pub(super) hover: Option<usize>,
     drag: Option<Drag>,
     target: Option<Preview>,
 }
@@ -86,7 +86,9 @@ pub(super) unsafe extern "system" fn arrows(
                     set_text(hwnd, STATUS, &s)
                 })
             }) {
-                report(hwnd, &e)
+                if let Err(error) = set_text(hwnd, STATUS, tr(&e)) {
+                    report(hwnd, &error);
+                }
             }
             return 0;
         }
@@ -137,7 +139,7 @@ unsafe fn motion(hwnd: HWND, child: HWND, msg: u32, at: [i32; 2]) -> Result<(), 
     .flatten() else {
         return Ok(());
     };
-    if msg == WM_LBUTTONDOWN {
+    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
         let Some(i) = hit else { return Ok(()) };
         let target = GetDlgItem(hwnd, POINTS[i].0);
         SendMessageW(hwnd, WM_NEXTDLGCTL, target as WPARAM, 1);
@@ -187,7 +189,7 @@ pub(super) unsafe extern "system" fn pointer(
         WM_NCDESTROY => {
             RemoveWindowSubclass(child, Some(pointer), id);
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => {
             let at = [l as i16 as i32, (l >> 16) as i16 as i32];
             if let Err(error) = motion(hwnd, child, msg, at) {
                 cancel(hwnd);
@@ -257,7 +259,26 @@ pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) {
         }
         Polyline(dc, [a, b].as_ptr(), 2);
     };
-    if options(hwnd).grid {
+    let settings = options(hwnd);
+    for (guides, enabled) in [(false, settings.artboard), (true, settings.guides)] {
+        if !enabled {
+            continue;
+        }
+        if let Some(Ok(lines)) = with(hwnd, |d| d.handles.snap_lines(guides)) {
+            SetDCPenColor(dc, GetSysColor(COLOR_3DSHADOW));
+            for (axis, values) in lines.iter().enumerate() {
+                let mut painted = vec![false; size[axis] as usize];
+                for &v in values {
+                    let pixel = view.screen([v, v])[axis];
+                    if (0..size[axis]).contains(&pixel) && !painted[pixel as usize] {
+                        line(axis, pixel);
+                        painted[pixel as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    if settings.grid {
         if let Some(origin) = grid {
             SetDCPenColor(dc, GetSysColor(COLOR_BTNFACE));
             let step = view.zoom * 8.;

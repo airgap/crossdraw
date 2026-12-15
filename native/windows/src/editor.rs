@@ -1035,18 +1035,9 @@ impl Editor {
         Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
     }
 
-    pub fn handles_copy(
-        path: &Path,
-        handles: &crossdraw_engine::CubicHandles,
-        split: bool,
-    ) -> Result<(), String> {
-        Self::crow_path(path, "curve")?;
-        let data = if split {
-            handles.subdivide()?
-        } else {
-            handles.save()?
-        };
-        Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
+    pub fn project_copy(path: &Path, kind: &str, data: &[u8]) -> Result<(), String> {
+        Self::crow_path(path, kind)?;
+        Self::write_new(path, data, |file| Self::read_back(file, data).map(drop))
     }
 
     fn crow_path(path: &Path, copy: &str) -> Result<(), String> {
@@ -1192,13 +1183,16 @@ mod tests {
         let mut handles =
             CubicHandles::open(source, &s.board_id, &s.layer_id, &s.path_id, s.segment)?;
         handles.set(Handle::Control1, 240., 160.)?;
-        assert!(Editor::handles_copy(&original, &handles, true).is_err());
-        assert!(Editor::handles_copy(&split.with_extension("txt"), &handles, true).is_err());
-        Editor::handles_copy(&split, &handles, true)?;
+        assert!(Editor::project_copy(&original, "curve", &handles.subdivide()?).is_err());
+        assert!(
+            Editor::project_copy(&split.with_extension("txt"), "curve", &handles.subdivide()?)
+                .is_err()
+        );
+        Editor::project_copy(&split, "curve", &handles.subdivide()?)?;
         assert!(handles.undo());
         assert_eq!(handles.save()?, source);
         assert!(handles.redo());
-        Editor::handles_copy(&regular, &handles, false)?;
+        Editor::project_copy(&regular, "curve", &handles.save()?)?;
         assert_eq!(Editor::read_input(&original)?, source);
         assert_eq!(Editor::read_input(&regular)?, handles.save()?);
         let parts = list_cubic_segments(&Editor::read_input(&split)?)?;

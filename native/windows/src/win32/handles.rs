@@ -20,6 +20,7 @@ const PIXEL: i32 = 67;
 const STATUS: i32 = 68;
 const CURVE: i32 = 69;
 const SPLIT: i32 = 70;
+const TYPED: i32 = 71;
 const UNAVAILABLE: &str = "Handle editor unavailable.";
 const NUMBERS: &str = "Type two numbers, x then y, separated by a space.";
 const POINTS: [(i32, Handle, &str, &str); 3] = [
@@ -85,7 +86,7 @@ pub(super) unsafe fn edit(
     let mut items = vec![
         ("Static", SEGMENT as u16, [8, 6, 404, 16], 0, ""),
         ("Static", CURVE as u16, [8, 25, 226, 147], SS_OWNERDRAW | SS_NOTIFY, tr("Curve in layer coordinates")),
-        ("Static", 0xffff, [8, 177, 226, 24], 0, tr("Drag 1, 2 or A. Press Esc to cancel a drag. Use the point buttons to enter coordinates.")),
+        ("Static", 0xffff, [8, 175, 226, 26], 0, tr("Drag 1, 2 or A. Esc or releasing outside cancels. Select a button to type coordinates.")),
     ];
     for (i, &(id, ..)) in POINTS.iter().enumerate() {
         items.push((
@@ -100,37 +101,44 @@ pub(super) unsafe fn edit(
         (
             "Static",
             0xffff,
-            [242, 96, 170, 24],
+            [242, 94, 170, 20],
             0,
-            tr("Drag snaps within 6 screen pixels. Typed coordinates snap within 4 document units."),
+            tr("Snaps within 6 screen pixels on drag or 4 document units when typing."),
         ),
         (
             "Button",
             GUIDES as u16,
-            [242, 123, 170, 12],
+            [242, 115, 170, 12],
             check,
             tr("Snap to &guides"),
         ),
         (
             "Button",
             ARTBOARD as u16,
-            [242, 137, 170, 12],
+            [242, 128, 170, 12],
             check,
             tr("Snap to art&board"),
         ),
         (
             "Button",
             GRID as u16,
-            [242, 151, 170, 12],
+            [242, 141, 170, 12],
             check,
             tr("Snap to 8 px gri&d"),
         ),
         (
             "Button",
             PIXEL as u16,
-            [242, 165, 170, 12],
+            [242, 154, 170, 12],
             check,
             tr("Snap to whole &pixels"),
+        ),
+        (
+            "Button",
+            TYPED as u16,
+            [242, 167, 170, 12],
+            check,
+            tr("Snap &typed coordinates too"),
         ),
         ("Static", STATUS as u16, [8, 203, 404, 17], 0, ""),
         (
@@ -157,7 +165,7 @@ pub(super) unsafe fn edit(
         (
             "Button",
             SPLIT as u16,
-            [140,223,116,16],
+            [140, 223, 116, 16],
             WS_TABSTOP,
             tr("Save &split copy…"),
         ),
@@ -239,7 +247,7 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
     }
     let ids = POINTS.map(|(id, ..)| id);
     for id in ids.into_iter().chain([
-        GUIDES, ARTBOARD, GRID, PIXEL, UNDO, REDO, SPLIT, IDOK, IDCANCEL,
+        GUIDES, ARTBOARD, GRID, PIXEL, TYPED, UNDO, REDO, SPLIT, IDOK, IDCANCEL,
     ]) {
         let child = GetDlgItem(hwnd, id);
         if SetWindowSubclass(child, Some(keys), 0, hwnd as usize) == 0
@@ -264,6 +272,7 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
 
 unsafe fn sync(hwnd: HWND) -> Result<(), String> {
     let Some((points, undo, redo, modified)) = with(hwnd, |d| {
+        d.canvas.hover = None;
         let h = &mut d.handles;
         (
             POINTS.map(|(_, k, ..)| h.point(k)),
@@ -320,7 +329,8 @@ unsafe fn place(hwnd: HWND, index: usize) -> Result<(), String> {
             continue;
         };
         let settings = options(hwnd);
-        let options = settings.enabled.then_some(settings);
+        let options = (settings.enabled && IsDlgButtonChecked(hwnd, TYPED) == BST_CHECKED)
+            .then_some(settings);
         let result = with(hwnd, |d| match &options {
             Some(o) => d
                 .handles
@@ -332,7 +342,9 @@ unsafe fn place(hwnd: HWND, index: usize) -> Result<(), String> {
         // A snap refusal can require changing the targets in the parent dialog.
         let (moved, vertical, horizontal) = match result {
             Ok(done) => done,
-            Err(error) if options.is_some() => return Err(error),
+            Err(error) if options.is_some() && x.abs() <= 65536. && y.abs() <= 65536. => {
+                return Err(error)
+            }
             Err(error) => {
                 report(hwnd, &error);
                 continue;
@@ -385,10 +397,19 @@ unsafe fn step(hwnd: HWND, id: i32) -> Result<(), String> {
 }
 
 unsafe fn save(hwnd: HWND, split: bool) -> Result<bool, String> {
+    // Some styled paths cannot be subdivided without changing the artwork.
+    let bytes = with(hwnd, |d| {
+        if split {
+            d.handles.subdivide()
+        } else {
+            d.handles.save()
+        }
+    })
+    .ok_or(tr(UNAVAILABLE))??;
     let Some(path) = choose(hwnd, SAVE)? else {
         return Ok(false);
     };
-    with(hwnd, |d| Editor::handles_copy(&path, &d.handles, split)).ok_or(tr(UNAVAILABLE))??;
+    Editor::project_copy(&path, "curve", &bytes)?;
     if split {
         set_text(
             hwnd,
@@ -445,7 +466,10 @@ unsafe extern "system" fn editor(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                     with(hwnd, |d| d.canvas.selected = (id - CONTROL1) as usize);
                     InvalidateRect(GetDlgItem(hwnd, CURVE), null(), 0);
                 }
-                (GRID, BN_CLICKED) => {
+                (GUIDES..=PIXEL | TYPED, BN_CLICKED) => {
+                    if let Err(e) = set_text(hwnd, STATUS, "") {
+                        report(hwnd, &e);
+                    }
                     InvalidateRect(GetDlgItem(hwnd, CURVE), null(), 0);
                 }
                 (CONTROL1..=ANCHOR, BN_CLICKED) => {
