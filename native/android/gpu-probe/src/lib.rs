@@ -236,7 +236,24 @@ fn exercise<'e>(
         if !d.redo() {
             return Err("redo refused".into());
         }
-        s.show("redo", &d)
+        s.show("redo", &d)?;
+        s.show("warm", &d)?;
+        s.show("warm-again", &d)?;
+
+        // Independent cels retain layer IDs, so geometry must invalidate cached tiles.
+        let id = d.layer_id(0).ok_or("missing black layer")?.to_owned();
+        d.capture_frame(75)?;
+        let copy = d.copy_frame(0)?;
+        d.move_point_xy(0, 32, 650., 40.)?;
+        s.show("moved", &d)?;
+        s.show("moved-warm", &d)?;
+        d.select_frame(0)?;
+        s.show("original", &d)?;
+        d.select_frame(copy)?;
+        if d.layer_id(0) != Some(&id) {
+            return Err("copied cel changed the black layer ID".into());
+        }
+        s.show("moved-again", &d)
     } else {
         s.show("pressure", &Drawing::decode(PRESSURE)?)?;
         s.show("layers", &Drawing::decode(LAYERS)?)?;

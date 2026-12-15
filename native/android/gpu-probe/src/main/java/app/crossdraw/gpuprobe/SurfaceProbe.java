@@ -21,9 +21,10 @@ import java.util.concurrent.TimeUnit;
 
 public final class SurfaceProbe extends Instrumentation {
     private static final String[] SMALL = {"pressure", "layers", "reopen", "resume"};
-    private static final String[] LARGE = {"black", "blue", "undo", "redo"};
+    private static final String[] LARGE = {"black", "blue", "undo", "redo", "warm", "warm-again",
+            "moved", "moved-warm", "original", "moved-again"};
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final byte[][] refs = new byte[4][];
+    private final byte[][] refs = new byte[3][];
     private Paper paper;
     private UiAutomation ui;
     private Surface surface;
@@ -54,7 +55,7 @@ public final class SurfaceProbe extends Instrumentation {
                 code = Activity.RESULT_CANCELED;
                 result.putString("finishFailure", Log.getStackTraceString(e));
             }
-            if (code == Activity.RESULT_OK) result.putString("result", "PASS 8 frames");
+            if (code == Activity.RESULT_OK) result.putString("result", "PASS " + (SMALL.length + LARGE.length) + " frames");
             finish(code, result);
         }
     }
@@ -84,15 +85,13 @@ public final class SurfaceProbe extends Instrumentation {
         frames = 0;
         Arrays.fill(refs, null);
         exercise(surface, large);
-        require(frames == 4, "expected 4 frames, got " + frames);
-        require(!Arrays.equals(refs[0], refs[1]), "A and B are identical");
-        require(Arrays.equals(refs[0], refs[2]), "third frame differs from A");
-        require(Arrays.equals(refs[3], refs[1]), "last frame differs from B");
+        int expected = (large ? LARGE : SMALL).length;
+        require(frames == expected, "expected " + expected + " frames, got " + frames);
     }
 
     private void capture(String stage, String source, byte[] ref) throws Exception {
-        require(frames < 4, "more than 4 frames posted");
-        require((large ? LARGE : SMALL)[frames].equals(stage), "unexpected stage " + stage);
+        String[] stages = large ? LARGE : SMALL;
+        require(frames < stages.length && stages[frames].equals(stage), "unexpected stage " + stage);
         require(ref.length == width * height * 4, "bad reference size");
         status(stage, source);
         int[] origin = new int[2];
@@ -133,7 +132,39 @@ public final class SurfaceProbe extends Instrumentation {
             require((argb(ref, 384 * width + 510) & 0xffffff) == 0x2e5ed8, "(510,384) is not 46/94/216");
             require(argb(ref, 620 * width + 215) == 0xffffffff, "(215,620) is not white");
         }
-        refs[frames++] = ref;
+        switch (stage) {
+            case "pressure":
+            case "black":
+                refs[0] = ref;
+                break;
+            case "layers":
+            case "blue":
+                require(!Arrays.equals(refs[0], ref), "A and B are identical");
+                refs[1] = ref;
+                break;
+            case "undo":
+            case "reopen":
+                require(Arrays.equals(refs[0], ref), stage + " differs from A");
+                break;
+            case "resume":
+            case "redo":
+            case "warm":
+            case "warm-again":
+            case "original":
+                require(Arrays.equals(refs[1], ref), stage + " differs from B");
+                break;
+            case "moved":
+                require(!Arrays.equals(refs[0], ref) && !Arrays.equals(refs[1], ref), "cel edit did not change geometry");
+                refs[2] = ref;
+                break;
+            case "moved-warm":
+            case "moved-again":
+                require(Arrays.equals(refs[2], ref), stage + " differs from the moved cel");
+                break;
+            default:
+                throw new AssertionError("No reference check for " + stage);
+        }
+        frames++;
 
         status(stage, "PASS " + width + "x" + height);
     }

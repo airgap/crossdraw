@@ -24,4 +24,4 @@ adb install -r build/outputs/apk/debug/gpu-probe-debug.apk
 adb shell am instrument -w -r app.crossdraw.gpuprobe/.SurfaceProbe
 ```
 
-The expected instrument result is `PASS 8 frames`. The test package has its own application ID and no access to the editor's private drafts.
+The expected instrument result is `PASS 14 frames`. PixelCopy and a screenshot of the visible surface must both match the engine at every step. After Undo and Redo the probe repeats the unchanged frame twice, moves a pressure point in an independent cel, repeats that cel, then switches back and forth. The two cels share layer IDs and must show distinct geometry. The test package has its own application ID and no access to the editor's private drafts.
