@@ -328,6 +328,24 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
     })
 }
 
+pub(super) const MODES: [Blend; 5] = [
+    Blend::Normal,
+    Blend::Multiply,
+    Blend::Screen,
+    Blend::Darken,
+    Blend::Lighten,
+];
+
+pub(super) fn blend_name(mode: Blend) -> &'static str {
+    match mode {
+        Blend::Normal => "Normal",
+        Blend::Multiply => tr!("Multiply"),
+        Blend::Screen => tr!("Screen"),
+        Blend::Darken => tr!("Darken"),
+        Blend::Lighten => tr!("Lighten"),
+    }
+}
+
 pub(super) fn style_controls(
     editor: Rc<Editor>,
     name: Element,
@@ -339,33 +357,20 @@ pub(super) fn style_controls(
     let open = signal(false);
     let trigger = open.clone();
     let active = blend.clone();
-    let mode_name = |mode| match mode {
-        Blend::Normal => "Normal",
-        Blend::Multiply => tr!("Multiply"),
-        Blend::Screen => tr!("Screen"),
-        Blend::Darken => tr!("Darken"),
-        Blend::Lighten => tr!("Lighten"),
-    };
-    let entries = [
-        Blend::Normal,
-        Blend::Multiply,
-        Blend::Screen,
-        Blend::Darken,
-        Blend::Lighten,
-    ]
-    .into_iter()
-    .map(|m| {
-        let selected = blend.clone();
-        MenuItem::new(mode_name(m), move || selected.set(m))
-    })
-    .collect();
+    let entries = MODES
+        .into_iter()
+        .map(|m| {
+            let selected = blend.clone();
+            MenuItem::new(blend_name(m), move || selected.set(m))
+        })
+        .collect();
     row((
         name,
         label(tr!("Opacity")),
         percent(tr!("Layer opacity"), &value),
         label(tr!("Blend")),
         column((
-            button(Prop::compute(move || mode_name(active.get()).to_owned()))
+            button(Prop::compute(move || blend_name(active.get()).to_owned()))
                 .on_click(move || trigger.set(true)),
             menu(open, entries),
         )),

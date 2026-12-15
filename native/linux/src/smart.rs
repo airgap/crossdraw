@@ -1,10 +1,103 @@
 use super::*;
-use crossdraw_engine::{SmartObjectInfo, SmartPng, list_smart_objects};
+use crossdraw_engine::{
+    SmartObjectInfo, SmartPng, linked_png_rgba, list_linked_pngs, list_smart_objects,
+    refresh_linked_png,
+};
+
+struct Linked {
+    names: Vec<String>,
+    source: Vec<u8>,
+    steps: Vec<(usize, Vec<u8>)>,
+    cursor: usize,
+}
+
+impl Linked {
+    fn current(&self) -> &[u8] {
+        if self.cursor == 0 {
+            &self.source
+        } else {
+            &self.steps[self.cursor - 1].1
+        }
+    }
+
+    fn refresh(&mut self, n: usize, layer: &SmartObjectInfo, path: &Path) -> Result<bool, String> {
+        let name = &self.names[n];
+        if path.file_name().and_then(|s| s.to_str()) != Some(name) {
+            return Err(translated!(
+                "Choose the PNG named {name}.",
+                "Elige el PNG llamado {name}."
+            ));
+        }
+        let png = read_project(path)?;
+        let next =
+            refresh_linked_png(self.current(), &layer.layer_id, name, &png).map_err(|e| {
+                let (width, height) = (layer.width, layer.height);
+                if e == format!("The PNG must be {width}×{height} pixels to match the smart object")
+                {
+                    translated!(
+                        "Choose a {width} × {height} PNG.",
+                        "Elige un PNG de {width} × {height} píxeles."
+                    )
+                } else {
+                    locale::edit_error(&e).to_owned()
+                }
+            })?;
+        if next == self.current() {
+            return Ok(false);
+        }
+        // A link refresh changes both the cached pixels and file digest. Keep them atomic.
+        if self.cursor >= 24 || (self.cursor + 1) * next.len() > 32 * 1024 * 1024 {
+            return Err(tr!("Refresh history full. Save a copy before continuing.").into());
+        }
+        self.steps.truncate(self.cursor);
+        self.steps.push((n, next));
+        self.cursor += 1;
+        Ok(true)
+    }
+}
+
+enum Images {
+    Embedded(SmartPng),
+    Linked(Linked),
+}
+
+impl Images {
+    fn rgba(&self, layer: &SmartObjectInfo) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Embedded(png) => png.rgba(),
+            Self::Linked(l) => linked_png_rgba(l.current(), &layer.layer_id),
+        }
+    }
+    fn export(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Embedded(png) => png.export(),
+            Self::Linked(l) => Ok(l.current().to_vec()),
+        }
+    }
+    fn can_travel(&self, redo: bool) -> bool {
+        match self {
+            Self::Embedded(png) => {
+                if redo {
+                    png.can_redo()
+                } else {
+                    png.can_undo()
+                }
+            }
+            Self::Linked(l) => {
+                if redo {
+                    l.cursor < l.steps.len()
+                } else {
+                    l.cursor > 0
+                }
+            }
+        }
+    }
+}
 
 pub(super) struct Session {
     layers: Vec<SmartObjectInfo>,
     index: Signal<usize>,
-    copy: RefCell<SmartPng>,
+    copy: RefCell<Images>,
     preview: RefCell<Vec<u8>>,
     revision: Signal<u64>,
     confirm: Signal<bool>,
@@ -19,9 +112,8 @@ impl PartialEq for Session {
     }
 }
 
-fn preview(copy: &SmartPng) -> Vec<u8> {
-    // The engine validates each source on open and keeps straight alpha for export.
-    let mut rgba = copy.rgba().expect("validated embedded PNG");
+fn preview(mut rgba: Vec<u8>) -> Vec<u8> {
+    // Only premultiply for display. Exports retain straight alpha.
     for pixel in rgba.chunks_exact_mut(4) {
         let alpha = u16::from(pixel[3]);
         for c in &mut pixel[..3] {
@@ -34,11 +126,20 @@ fn preview(copy: &SmartPng) -> Vec<u8> {
 impl Session {
     pub(super) fn modified(&self) -> bool {
         self.revision.get();
-        self.copy.borrow().is_modified()
+        match &*self.copy.borrow() {
+            Images::Embedded(png) => png.is_modified(),
+            Images::Linked(l) => l.current() != l.source,
+        }
     }
 
     fn refresh(&self) {
-        self.preview.replace(preview(&self.copy.borrow()));
+        let layer = &self.layers[self.index.peek()];
+        self.preview.replace(preview(
+            self.copy
+                .borrow()
+                .rgba(layer)
+                .expect("validated image cache"),
+        ));
         self.confirm.set(false);
         self.revision.update(|v| v + 1);
         self.message.set(if self.modified() {
@@ -56,10 +157,9 @@ impl Session {
         if next == n || next >= self.layers.len() {
             return;
         }
-        self.copy
-            .borrow_mut()
-            .select(next)
-            .expect("listed smart object");
+        if let Images::Embedded(png) = &mut *self.copy.borrow_mut() {
+            png.select(next).expect("listed smart object");
+        }
         self.index.set(next);
         self.refresh();
     }
@@ -67,7 +167,24 @@ impl Session {
     pub(super) fn history(&self, redo: bool) {
         let changed = {
             let mut copy = self.copy.borrow_mut();
-            if redo { copy.redo() } else { copy.undo() }
+            if !copy.can_travel(redo) {
+                return;
+            }
+            match &mut *copy {
+                Images::Embedded(png) => {
+                    if redo {
+                        png.redo()
+                    } else {
+                        png.undo()
+                    }
+                }
+                Images::Linked(l) => {
+                    let i = if redo { l.cursor } else { l.cursor - 1 };
+                    self.index.set(l.steps[i].0);
+                    l.cursor = i + usize::from(redo);
+                    true
+                }
+            }
         };
         if changed {
             self.refresh();
@@ -76,7 +193,8 @@ impl Session {
 
     fn draw(&self, cx: &mut PaintCx<'_>) {
         self.revision.get();
-        let (width, height) = self.copy.borrow().size();
+        let layer = &self.layers[self.index.get()];
+        let (width, height) = (layer.width, layer.height);
         let Size { w, h } = cx.size();
         let scale = (w / width as f32).min(h / height as f32);
         if scale <= 0. {
@@ -106,7 +224,7 @@ impl Session {
         }
         let rgba = self.preview.borrow();
         cx.draw_pixmap(
-            PixmapRef::from_bytes(&rgba, width, height).expect("embedded RGBA dimensions"),
+            PixmapRef::from_bytes(&rgba, width, height).expect("validated RGBA dimensions"),
             area,
         );
         cx.pop_clip();
@@ -114,18 +232,38 @@ impl Session {
 }
 
 impl Editor {
-    pub(super) fn start_smart(&self, path: &Path) -> Result<String, String> {
+    pub(super) fn start_smart(&self, path: &Path, linked: bool) -> Result<String, String> {
         let source = read_project(path)?;
-        let layers = list_smart_objects(&source)?;
-        let first = layers.first().ok_or(tr!(
-            "No editable embedded PNGs on unlocked static sRGB boards."
-        ))?;
-        let copy = SmartPng::open(&source, &first.layer_id)?;
+        let (layers, copy) = if linked {
+            let (layers, names): (Vec<_>, Vec<_>) = list_linked_pngs(&source)?.into_iter().unzip();
+            if layers.is_empty() {
+                return Err(
+                    tr!("No refreshable linked PNGs on unlocked static sRGB boards.").into(),
+                );
+            }
+            (
+                layers,
+                Images::Linked(Linked {
+                    source,
+                    names,
+                    steps: Vec::new(),
+                    cursor: 0,
+                }),
+            )
+        } else {
+            let layers = list_smart_objects(&source)?;
+            let first = layers.first().ok_or(tr!(
+                "No editable embedded PNGs on unlocked static sRGB boards."
+            ))?;
+            let png = SmartPng::open(&source, &first.layer_id)?;
+            (layers, Images::Embedded(png))
+        };
+        let image = preview(copy.rgba(&layers[0])?);
         self.paper.set(Rect::default());
         self.smart.set(Some(Rc::new(Session {
             layers,
             index: signal(0),
-            preview: RefCell::new(preview(&copy)),
+            preview: RefCell::new(image),
             copy: RefCell::new(copy),
             revision: signal(0),
             confirm: signal(false),
@@ -137,17 +275,28 @@ impl Editor {
                 .to_string_lossy()
                 .into_owned(),
         })));
-        Ok(
+        Ok(if linked {
+            tr!("Choose the named PNG. Undo and Redo follow refresh order.")
+        } else {
             tr!("Choose a PNG with matching dimensions. Undo and Redo affect only this image.")
-                .into(),
-        )
+        }
+        .into())
     }
 
     pub(super) fn replace_png(&self, path: &Path) -> Result<String, String> {
         let session = self.smart.peek().expect("image editor");
-        let png = read_project(path)?;
-        if !session.copy.borrow_mut().replace_png(&png)? {
-            return Ok(tr!("Identical pixels. Image history is unchanged.").into());
+        match &mut *session.copy.borrow_mut() {
+            Images::Embedded(copy) => {
+                if !copy.replace_png(&read_project(path)?)? {
+                    return Ok(tr!("Identical pixels. Image history is unchanged.").into());
+                }
+            }
+            Images::Linked(l) => {
+                let n = session.index.peek();
+                if !l.refresh(n, &session.layers[n], path)? {
+                    return Ok(tr!("Cached pixels and PNG digest already match.").into());
+                }
+            }
         }
         session.refresh();
         Ok(session.message.peek())
@@ -215,15 +364,11 @@ pub(super) fn panel(
         })
         .disabled(Prop::compute(move || {
             inspect.revision.get();
-            busy.get()
-                || if redo {
-                    !inspect.copy.borrow().can_redo()
-                } else {
-                    !inspect.copy.borrow().can_undo()
-                }
+            busy.get() || !inspect.copy.borrow().can_travel(redo)
         }))
         .on_click(move || act.history(redo))
     };
+    let linked = matches!(*session.copy.borrow(), Images::Linked(_));
     let replace = editor.clone();
     let open = choose.clone();
     let primary = session.focus_replace.clone();
@@ -231,10 +376,14 @@ pub(super) fn panel(
         let e = replace.clone();
         let choose = open.clone();
         let busy = e.busy.get();
-        let button = button(tr!("Replace PNG…"))
-            .disabled(busy)
-            .on_click(move || e.choose(FileAction::ReplacePng, true, &*choose))
-            .into_element();
+        let button = button(if linked {
+            tr!("Refresh PNG…")
+        } else {
+            tr!("Replace PNG…")
+        })
+        .disabled(busy)
+        .on_click(move || e.choose(FileAction::ReplacePng, true, &*choose))
+        .into_element();
         vec![if busy {
             button
         } else {
@@ -255,6 +404,8 @@ pub(super) fn panel(
             label(Prop::compute(move || {
                 let state = if title.modified() {
                     tr!("Unsaved edits")
+                } else if linked {
+                    tr!("Linked PNGs")
                 } else {
                     tr!("Embedded PNGs")
                 };
@@ -266,8 +417,12 @@ pub(super) fn panel(
             label(Prop::compute(move || {
                 let n = info.index.get();
                 let l = &info.layers[n];
+                let name = match &*info.copy.borrow() {
+                    Images::Embedded(_) => String::new(),
+                    Images::Linked(l) => format!("{} · ", l.names[n]),
+                };
                 format!(
-                    "{} / {} · {} × {} px · {} · {}",
+                    "{name}{} / {} · {} × {} px · {} · {}",
                     n + 1,
                     info.layers.len(),
                     l.width,
@@ -283,7 +438,15 @@ pub(super) fn panel(
             .single_line(true)
             .live(accesskit::Live::Polite),
         ),
-        swatch(tr!("Embedded PNG preview"), move |cx| image.draw(cx)).style(|s| {
+        swatch(
+            if linked {
+                tr!("Cached PNG preview")
+            } else {
+                tr!("Embedded PNG preview")
+            },
+            move |cx| image.draw(cx),
+        )
+        .style(|s| {
             s.flex_grow = 1.;
             s.min_size = taffy::Size::length(0.);
         }),
@@ -297,7 +460,7 @@ pub(super) fn panel(
         row((
             history(false),
             history(true),
-            button(tr!("Save Copy…"))
+            button(tr!("Save copy & close…"))
                 .disabled(Prop::compute(move || busy.get() || !source.modified()))
                 .on_click(move || save.choose(FileAction::SaveSmart, true, &*choose)),
             button(Prop::compute(move || {

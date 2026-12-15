@@ -2984,7 +2984,7 @@ fn nested_layers_history_follows_the_affected_layer_and_keeps_the_active_draft()
         "Reset input",
         "Undo",
         "Redo",
-        "Save Copy…",
+        "Save copy & close…",
     ] {
         assert!(disabled(&mut h, name), "{name}");
     }
@@ -3004,14 +3004,14 @@ fn nested_layers_history_follows_the_affected_layer_and_keeps_the_active_draft()
     selected(&mut h, "2 of 3 · Cover › Panel › Ink 2");
     assert!(shown(&mut h, "Hide layer"));
     replace_field(&mut h, "Layer opacity (%)", "37,5");
-    assert!(disabled(&mut h, "Save Copy…"));
+    assert!(disabled(&mut h, "Save copy & close…"));
     assert!(disabled(&mut h, "Next layer"));
     ctrl(&mut h, Key::Char('s'));
     assert!(request.take().is_none());
     h.key(Key::Named(NamedKey::Enter), Modifiers::default());
     h.frame();
     assert_eq!(h.focused_name().as_deref(), Some("Hide layer"));
-    assert!(!disabled(&mut h, "Save Copy…"));
+    assert!(!disabled(&mut h, "Save copy & close…"));
     replace_field(&mut h, "Layer number", "3");
     click(&mut h, "Go");
     selected(&mut h, "3 of 3 · Page › Ink");
@@ -3025,7 +3025,7 @@ fn nested_layers_history_follows_the_affected_layer_and_keeps_the_active_draft()
     selected(&mut h, "2 of 3 · Cover › Panel › Ink 2");
     click(&mut h, "Undo");
     selected(&mut h, "1 of 3 · Cover › Panel");
-    assert!(disabled(&mut h, "Save Copy…"));
+    assert!(disabled(&mut h, "Save copy & close…"));
     assert!(disabled(&mut h, "Undo"));
     click(&mut h, "Redo");
     assert!(shown(&mut h, "Show layer"));
@@ -3042,21 +3042,21 @@ fn nested_layers_history_follows_the_affected_layer_and_keeps_the_active_draft()
         "Next layer",
         "Undo",
         "Back to drawing",
-        "Save Copy…",
+        "Save copy & close…",
     ] {
         assert!(disabled(&mut h, name), "{name}");
     }
     e.chosen(FileAction::SaveLayers, Ok(None));
     h.frame();
     assert_eq!(h.focused_name().as_deref(), Some("Show layer"));
-    click(&mut h, "Save Copy…");
+    click(&mut h, "Save copy & close…");
     assert!(request.take() == Some(FileAction::SaveLayers));
     e.chosen(FileAction::SaveLayers, Ok(Some(source.clone())));
     h.frame();
     assert!(e.layer_copy.peek().is_some());
     assert!(std::fs::read(&source).unwrap() == MASKS);
     let dest = dir.path().join("copy.crow");
-    click(&mut h, "Save Copy…");
+    click(&mut h, "Save copy & close…");
     assert!(request.take() == Some(FileAction::SaveLayers));
     e.chosen(FileAction::SaveLayers, Ok(Some(dest.clone())));
     h.frame();
@@ -3120,12 +3120,12 @@ fn layer_copy_requires_valid_static_targets_and_explicit_discard() {
         replace_field(&mut h, "Layer opacity (%)", value);
         click(&mut h, "Apply opacity");
         assert!(e.message.peek().contains("0 to 100"));
-        assert!(disabled(&mut h, "Save Copy…"));
+        assert!(disabled(&mut h, "Save copy & close…"));
         assert!(disabled(&mut h, "Undo"));
         ctrl(&mut h, Key::Char('s'));
         assert!(request.take().is_none());
         esc(&mut h);
-        assert!(!disabled(&mut h, "Save Copy…"));
+        assert!(!disabled(&mut h, "Save copy & close…"));
     }
     esc(&mut h);
     assert!(shown(&mut h, "Discard & Return"));
@@ -3156,7 +3156,7 @@ fn layer_opacity_reformatted_as_the_same_percentage_preserves_its_exact_value() 
     replace_field(&mut h, "Layer opacity (%)", "0,700");
     click(&mut h, "Apply opacity");
     assert!(disabled(&mut h, "Undo"));
-    assert!(disabled(&mut h, "Save Copy…"));
+    assert!(disabled(&mut h, "Save copy & close…"));
     ctrl(&mut h, Key::Char('s'));
     assert!(request.take().is_none());
     click(&mut h, "Back to drawing");
@@ -3940,7 +3940,12 @@ fn embedded_png_per_image_history_preview_and_saved_copy_leave_active_draft_inta
     e.chosen(FileAction::OpenSmart, Ok(Some(source.clone())));
     h.frame();
     assert_eq!(h.focused_name().as_deref(), Some("Replace PNG…"));
-    for name in ["Save Copy…", "Previous image", "Undo image", "Redo image"] {
+    for name in [
+        "Save copy & close…",
+        "Previous image",
+        "Undo image",
+        "Redo image",
+    ] {
         assert!(disabled(&mut h, name));
     }
     let preview = |h: &mut Harness| {
@@ -3965,7 +3970,7 @@ fn embedded_png_per_image_history_preview_and_saved_copy_leave_active_draft_inta
     assert_eq!(preview(&mut h), [200, 75, 90]);
     click(&mut h, "Next image");
     assert!(disabled(&mut h, "Undo image"));
-    assert!(!disabled(&mut h, "Save Copy…"));
+    assert!(!disabled(&mut h, "Save copy & close…"));
     assert_eq!(preview(&mut h), [255, 230, 23]);
     save_png(60, 180, 125);
     click(&mut h, "Replace PNG…");
@@ -3979,7 +3984,7 @@ fn embedded_png_per_image_history_preview_and_saved_copy_leave_active_draft_inta
     h.frame();
     assert_eq!(preview(&mut h), [200, 75, 90]);
     click(&mut h, "Undo image");
-    assert!(disabled(&mut h, "Save Copy…"));
+    assert!(disabled(&mut h, "Save copy & close…"));
     assert_eq!(preview(&mut h), [12, 15, 220]);
     click(&mut h, "Redo image");
     h.key(Key::Named(NamedKey::PageDown), Modifiers::default());
@@ -3993,7 +3998,7 @@ fn embedded_png_per_image_history_preview_and_saved_copy_leave_active_draft_inta
     h.frame();
     assert!(e.message.peek().contains("already exists"));
     assert_eq!(preview(&mut h), [60, 180, 125]);
-    click(&mut h, "Save Copy…");
+    click(&mut h, "Save copy & close…");
     assert!(request.take() == Some(FileAction::SaveSmart));
     let path = dir.path().join("both.crow");
     e.chosen(FileAction::SaveSmart, Ok(Some(path.clone())));
@@ -4032,10 +4037,10 @@ fn embedded_png_bad_input_identical_pixels_and_cancel_preserve_redo_and_discard_
     let png = dir.path().join("image.png");
     let (mut h, request) = file_view(&e);
     std::fs::write(&source, MASKS).unwrap();
-    assert!(e.start_smart(&source).is_err());
+    assert!(e.start_smart(&source, false).is_err());
     assert!(!e.editing_copy());
     std::fs::write(&source, EMBEDDED).unwrap();
-    e.start_smart(&source).unwrap();
+    e.start_smart(&source, false).unwrap();
     h.frame();
     let replace = |h: &mut Harness, bytes: &[u8]| {
         std::fs::write(&png, bytes).unwrap();
@@ -4067,7 +4072,7 @@ fn embedded_png_bad_input_identical_pixels_and_cancel_preserve_redo_and_discard_
     esc(&mut h);
     e.chosen(FileAction::SaveSmart, Ok(None));
     h.frame();
-    assert!(!disabled(&mut h, "Save Copy…"));
+    assert!(!disabled(&mut h, "Save copy & close…"));
     assert!(!e.close(false));
     h.frame();
     assert!(shown(&mut h, "Discard & Return"));
@@ -4077,4 +4082,339 @@ fn embedded_png_bad_input_identical_pixels_and_cancel_preserve_redo_and_discard_
     assert!(!e.editing_copy());
     assert_eq!(std::fs::read(&source).unwrap(), EMBEDDED);
     assert!(!e.dirty.get());
+}
+
+const CURVES: &[u8] = include_bytes!("../../../fixtures/curves.crow");
+
+#[test]
+fn cubic_curve_drag_snaps_once_split_retains_history_and_save_returns_to_draft() {
+    use crossdraw_engine::list_cubic_segments;
+    let (dir, e) = test_editor(overlap());
+    e.checkpoint(None);
+    let draft = || std::fs::read(dir.path().join("draft-b")).unwrap();
+    let active = draft();
+    let revision = e.drawing.borrow().revision();
+    let source = dir.path().join("curves.crow");
+    std::fs::write(&source, CURVES).unwrap();
+    let (mut h, request) = file_view(&e);
+    tool(&mut h, 13);
+    assert!(request.take() == Some(FileAction::OpenCurve));
+    e.chosen(FileAction::OpenCurve, Ok(Some(source.clone())));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Cubic curve"));
+    assert!(disabled(&mut h, "Save copy & close…"));
+    click(&mut h, "Next curve");
+    assert!(disabled(&mut h, "Next curve"));
+    click(&mut h, "Previous curve");
+    click(&mut h, "Snap · Off");
+    for _ in 0..4 {
+        h.key(Key::Named(NamedKey::Down), Modifiers::default())
+    }
+    h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+    h.frame();
+    assert!(shown(&mut h, "Snap · Guides"));
+    let r = h.find("Cubic curve");
+    assert!(r.h >= 90., "{r:?}");
+    let scale = ((r.w - 48.) / 580.).min((r.h - 48.) / 280.);
+    let at = |x: f32, y: f32| Point {
+        x: r.x + r.w / 2. + (x - 370.) * scale,
+        y: r.y + r.h / 2. + (y - 240.) * scale,
+    };
+    let start = at(200., 100.);
+    let to = at(243., 163.);
+    h.pointer_leave();
+    let idle = h.frame().data().to_vec();
+    h.pointer_move(start);
+    assert!(h.frame().data() != idle);
+    for cancel in [true, false] {
+        h.pointer_move(start);
+        h.pointer_button(MouseButton::Left, true);
+        h.pointer_move(at(220., 133.));
+        h.pointer_move(to);
+        h.frame();
+        assert!(disabled(&mut h, "Save copy & close…") && disabled(&mut h, "Undo"));
+        if cancel {
+            esc(&mut h)
+        }
+        h.pointer_button(MouseButton::Left, false);
+        h.frame();
+        assert_eq!(disabled(&mut h, "Undo"), cancel);
+    }
+    assert!(disabled(&mut h, "Next curve"));
+    click(&mut h, "Split copy…");
+    assert!(request.take() == Some(FileAction::SplitCurve));
+    let split = dir.path().join("split.crow");
+    e.chosen(FileAction::SplitCurve, Ok(Some(split.clone())));
+    h.frame();
+    assert!(split.exists(), "{}", e.message.peek());
+    let parts = list_cubic_segments(&std::fs::read(split).unwrap()).unwrap();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0].points[0], [160., 270.]);
+    assert!(e.curve.peek().is_some());
+    ctrl(&mut h, Key::Char('z'));
+    assert!(disabled(&mut h, "Undo") && disabled(&mut h, "Save copy & close…"));
+    ctrl(&mut h, Key::Char('y'));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveCurve));
+    e.chosen(FileAction::SaveCurve, Ok(Some(source.clone())));
+    h.frame();
+    assert!(e.curve.peek().is_some() && !disabled(&mut h, "Save copy & close…"));
+    let path = dir.path().join("edited.crow");
+    click(&mut h, "Save copy & close…");
+    assert!(request.take() == Some(FileAction::SaveCurve));
+    e.chosen(FileAction::SaveCurve, Ok(Some(path.clone())));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    let mut expected = list_cubic_segments(CURVES).unwrap();
+    expected[0].points[0] = [240., 160.];
+    assert_eq!(
+        list_cubic_segments(&std::fs::read(path).unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(std::fs::read(source).unwrap(), CURVES);
+    assert_eq!(draft(), active);
+    assert_eq!(e.drawing.borrow().revision(), revision);
+}
+
+#[test]
+fn cubic_curve_keyboard_fields_preserve_pending_input_and_active_drawing() {
+    let (dir, e) = test_editor(overlap());
+    let path = dir.path().join("curves.crow");
+    std::fs::write(&path, CURVES).unwrap();
+    let (mut h, request) = file_view(&e);
+    e.start_curve(&path).unwrap();
+    h.frame();
+    h.key(Key::Char('2'), Modifiers::default());
+    h.key(Key::Named(NamedKey::Right), Modifiers::default());
+    h.frame();
+    assert!(!disabled(&mut h, "Undo"));
+    click(&mut h, "Snap · Off");
+    for _ in 0..2 {
+        h.key(Key::Named(NamedKey::Down), Modifiers::default())
+    }
+    h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+    h.frame();
+    assert!(shown(&mut h, "Snap · Pixels"));
+    click(&mut h, "End anchor");
+    replace_field(&mut h, "Curve X", "611,5");
+    replace_field(&mut h, "Curve Y", "NaN");
+    click(&mut h, "Apply");
+    assert!(disabled(&mut h, "Save copy & close…") && disabled(&mut h, "Split copy…"));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take().is_none());
+    replace_field(&mut h, "Curve Y", "328");
+    click(&mut h, "Apply");
+    assert!(!e.close(false));
+    h.frame();
+    assert!(shown(&mut h, "Discard & Return"));
+    click(&mut h, "Undo");
+    assert!(shown(&mut h, "Back to drawing"));
+    click(&mut h, "Redo");
+    click(&mut h, "Save copy & close…");
+    let out = dir.path().join("other.crow");
+    e.chosen(FileAction::SaveCurve, Ok(Some(out.clone())));
+    let list = crossdraw_engine::list_cubic_segments(&std::fs::read(out).unwrap()).unwrap();
+    assert_eq!(list[0].points, [[200., 100.], [541., 100.], [611.5, 328.]]);
+    assert!(!e.dirty.get());
+    assert_eq!(std::fs::read(path).unwrap(), CURVES);
+}
+
+#[test]
+fn nested_layer_blend_history_and_saved_reopen_preserve_masks_and_other_boards() {
+    use crossdraw_engine::{Blend, LayerVisibility};
+    let (dir, e) = test_editor(overlap());
+    let path = dir.path().join("mask.crow");
+    std::fs::write(&path, MASKS).unwrap();
+    e.start_layers(&path).unwrap();
+    let (mut h, request) = file_view(&e);
+    click(&mut h, "Hide layer");
+    click(&mut h, "Next layer");
+    replace_field(&mut h, "Layer opacity (%)", "42");
+    assert!(disabled(&mut h, "Normal"));
+    click(&mut h, "Apply opacity");
+    click(&mut h, "Normal");
+    for _ in 0..2 {
+        h.key(Key::Named(NamedKey::Down), Modifiers::default());
+    }
+    h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+    h.frame();
+    assert!(shown(&mut h, "Multiply"));
+    click(&mut h, "Next layer");
+    click(&mut h, "Undo");
+    assert!(shown(&mut h, "Normal"));
+    assert_eq!(
+        h.access_tree()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Layer opacity (%)"))
+            .unwrap()
+            .1
+            .value(),
+        Some("42")
+    );
+    click(&mut h, "Undo");
+    click(&mut h, "Undo");
+    assert!(disabled(&mut h, "Undo") && disabled(&mut h, "Save copy & close…"));
+    for _ in 0..3 {
+        click(&mut h, "Redo")
+    }
+    assert!(shown(&mut h, "Multiply"));
+    let dest = dir.path().join("blend.crow");
+    click(&mut h, "Save copy & close…");
+    assert!(request.take() == Some(FileAction::SaveLayers));
+    e.chosen(FileAction::SaveLayers, Ok(Some(dest.clone())));
+    let bytes = std::fs::read(&dest).unwrap();
+    let copy = LayerVisibility::open(&bytes).unwrap();
+    let layers = copy.layers();
+    assert_eq!(
+        layers
+            .iter()
+            .map(|l| copy.blend_mode(&l.board_id, &l.path).unwrap())
+            .collect::<Vec<_>>(),
+        [
+            Some(Blend::Normal),
+            Some(Blend::Multiply),
+            Some(Blend::Normal)
+        ]
+    );
+    assert_eq!(
+        copy.opacity(&layers[1].board_id, &layers[1].path).unwrap(),
+        Some(0.42)
+    );
+    assert!(!layers[0].visible);
+    assert_eq!(
+        crossdraw_engine::list_mask_layers(&bytes).unwrap(),
+        crossdraw_engine::list_mask_layers(MASKS).unwrap()
+    );
+    assert_eq!(std::fs::read(path).unwrap(), MASKS);
+    e.start_layers(&dest).unwrap();
+    h.frame();
+    click(&mut h, "Next layer");
+    assert!(shown(&mut h, "Multiply"));
+    assert!(disabled(&mut h, "Save copy & close…"));
+}
+
+#[test]
+fn linked_png_requires_named_selection_and_history_keeps_cache_and_digest_together() {
+    use crossdraw_engine::{linked_png_rgba, list_linked_pngs, refresh_linked_png};
+    let (dir, e) = test_editor(overlap());
+    let crow = include_bytes!("../../../fixtures/linked.crow");
+    let asset = include_bytes!("../../../fixtures/harbor.png");
+    let source = dir.path().join("linked.crow");
+    let png = dir.path().join("harbor.png");
+    std::fs::write(&source, crow).unwrap();
+    std::fs::write(&png, asset).unwrap();
+    let id = &list_linked_pngs(crow).unwrap()[0].0.layer_id;
+    let expected = refresh_linked_png(crow, id, "harbor.png", asset).unwrap();
+    assert_ne!(
+        linked_png_rgba(crow, id).unwrap(),
+        linked_png_rgba(&expected, id).unwrap()
+    );
+    let (mut h, request) = file_view(&e);
+    tool(&mut h, 14);
+    assert!(request.take() == Some(FileAction::OpenLinked));
+    e.chosen(FileAction::OpenLinked, Ok(Some(source.clone())));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Refresh PNG…"));
+    assert!(disabled(&mut h, "Save copy & close…") && disabled(&mut h, "Undo image"));
+    let choose = |h: &mut Harness, path: Option<&std::path::Path>| {
+        ctrl(h, Key::Char('o'));
+        assert!(request.take() == Some(FileAction::ReplacePng));
+        e.chosen(FileAction::ReplacePng, Ok(path.map(|p| p.to_path_buf())));
+        h.frame();
+    };
+    choose(&mut h, Some(&dir.path().join("missing.png")));
+    assert!(e.message.peek().contains("Choose the PNG named harbor.png"));
+    choose(&mut h, Some(&png));
+    assert!(!disabled(&mut h, "Save copy & close…"));
+    ctrl(&mut h, Key::Char('z'));
+    assert!(disabled(&mut h, "Save copy & close…"));
+    let wrong = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
+    std::fs::write(&png, wrong).unwrap();
+    choose(&mut h, Some(&png));
+    assert!(e.message.peek().contains("128 × 64"));
+    choose(&mut h, None);
+    assert!(disabled(&mut h, "Save copy & close…") && !disabled(&mut h, "Redo image"));
+    std::fs::remove_file(&png).unwrap();
+    ctrl(&mut h, Key::Char('y'));
+    assert!(!disabled(&mut h, "Save copy & close…"));
+    let save = dir.path().join("saved.crow");
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveSmart));
+    e.chosen(FileAction::SaveSmart, Ok(Some(save.clone())));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert!(std::fs::read(&source).unwrap() == crow);
+    assert!(std::fs::read(&save).unwrap() == expected);
+    e.start_smart(&save, true).unwrap();
+    h.frame();
+    std::fs::write(&png, asset).unwrap();
+    choose(&mut h, Some(&png));
+    assert!(e.message.peek().contains("already match"));
+    assert!(disabled(&mut h, "Save copy & close…") && disabled(&mut h, "Undo image"));
+}
+
+#[test]
+fn layer_panel_copy_on_selected_board_preserves_existing_edits_and_redo() {
+    use crossdraw_engine::{LayerVisibility, list_text_layers};
+    let (dir, e) = test_editor(overlap());
+    let src = dir.path().join("masks.crow");
+    let output = dir.path().join("panel.crow");
+    std::fs::write(&src, MASKS).unwrap();
+    e.start_layers(&src).unwrap();
+    let (mut h, request) = file_view(&e);
+    let save = "Save panel copy…";
+    assert!(!disabled(&mut h, save));
+    click(&mut h, "Hide layer");
+    click(&mut h, "Next layer");
+    click(&mut h, "Next layer");
+    replace_field(&mut h, "Layer opacity (%)", "42");
+    assert!(disabled(&mut h, save));
+    click(&mut h, "Apply opacity");
+    click(&mut h, "Undo");
+    for dest in [None, Some(src.clone()), Some(output.clone())] {
+        click(&mut h, save);
+        assert!(request.take() == Some(FileAction::SavePanel));
+        e.chosen(FileAction::SavePanel, Ok(dest));
+        h.frame();
+        assert!(e.layer_copy.peek().is_some());
+        assert!(!disabled(&mut h, "Undo") && !disabled(&mut h, "Redo"));
+    }
+    let bytes = std::fs::read(&output).unwrap();
+    let panel = LayerVisibility::open(&bytes).unwrap();
+    let original = LayerVisibility::open(MASKS).unwrap();
+    let layers = original.layers();
+    let caption = list_text_layers(&bytes).unwrap();
+    assert_eq!(caption.len(), 1);
+    assert_eq!(caption[0].board_name, "Page");
+    assert_eq!(caption[0].name, "Lettering");
+    assert!(caption[0].text.is_empty());
+    assert!(!panel.visible(&layers[0].board_id, &layers[0].path).unwrap());
+    assert_eq!(
+        panel.opacity(&layers[2].board_id, &layers[2].path).unwrap(),
+        Some(1.)
+    );
+    assert!(std::fs::read(&src).unwrap() == MASKS);
+    click(&mut h, "Redo");
+    assert!(disabled(&mut h, "Redo"));
+    click(&mut h, "Undo");
+    click(&mut h, "Undo");
+    assert!(disabled(&mut h, "Save copy & close…"));
+    click(&mut h, "Back to drawing");
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    e.start_lettering(&output).unwrap();
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Layer text"));
+    h.clipboard().set(
+        gravitas_ui::clipboard::Selection::Clipboard,
+        "Across the bay".into(),
+    );
+    ctrl(&mut h, Key::Char('v'));
+    let lettered = dir.path().join("lettered.crow");
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveLettering));
+    e.chosen(FileAction::SaveLettering, Ok(Some(lettered.clone())));
+    let result = list_text_layers(&std::fs::read(lettered).unwrap()).unwrap();
+    assert_eq!(result[0].text, "Across the bay");
+    assert_eq!(std::fs::read(output).unwrap(), bytes);
 }

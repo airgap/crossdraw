@@ -52,6 +52,24 @@ pub(super) fn edit_error(message: &str) -> &str {
         return message;
     }
     match message {
+        "Coordinates must be finite numbers within ±65536" => {
+            "Los valores deben ser números finitos entre −65536 y 65536"
+        }
+        "Snapping needs the artboard's numeric x, y, width and height" => {
+            "El ajuste requiere coordenadas y dimensiones de la mesa de trabajo"
+        }
+        "Snapping supports translated layers in untransformed groups only" => {
+            "El ajuste solo admite capas desplazadas en grupos sin transformar"
+        }
+        "Artboard guides must hold horizontal and vertical lists of numbers" => {
+            "Las guías horizontales y verticales de la mesa deben ser listas de números"
+        }
+        "Cannot split a curve with extra segment data" => {
+            "No se puede dividir una curva con datos de segmento adicionales"
+        }
+        "Splitting this styled or transformed curve could change its appearance" => {
+            "Dividir esta curva con estilo o transformación podría cambiar su aspecto"
+        }
         "Copying this cel would exceed the 8 MiB pixel budget" => {
             "Copiar este cuadro superaría el límite de 8 MiB de píxeles"
         }
@@ -79,6 +97,17 @@ pub(super) fn edit_error(message: &str) -> &str {
         "Choose black and white hue values from -200 to 300" => {
             "Elige valores de blanco y negro de −200 a 300"
         }
+        "The panel would exceed the project size limit" => {
+            "La viñeta superaría el límite de tamaño del proyecto"
+        }
+        "Choose a static artboard with a unique ID" => {
+            "Elige una mesa estática con un identificador único"
+        }
+        "Invalid document resolution" => "Resolución de documento no válida",
+        "Not a PNG file" => "El archivo no es un PNG",
+        "Use a static, 8-bit sRGB PNG without a profile or orientation metadata" => {
+            "Usa un PNG sRGB estático de 8 bits sin perfil ni datos de orientación"
+        }
         _ => message,
     }
 }
@@ -105,6 +134,41 @@ macro_rules! translated {
 }
 
 macro_rules! es {
+    ("Unavailable") => {"No disponible"};
+    ("Off") => {"No"};
+    ("Drag cancelled. The point is unchanged.") => {"Arrastre cancelado. El punto no cambió."};
+    ("Coordinates reset.") => {"Coordenadas restablecidas."};
+    ("No curve changes to save.") => {"No hay cambios de curva que guardar."};
+    ("Snapping applies only to drags.") => {"El ajuste solo se aplica al arrastrar."};
+    ("Pixels") => {"Píxeles"};
+    ("Grid 10 px") => {"Cuadrícula 10 px"};
+    ("Guides") => {"Guías"};
+    ("Board edges & center") => {"Bordes y centro"};
+    ("Save a copy to keep this curve. No draft recovery.") => {"Guarda una copia de la curva. No se puede recuperar el borrador."};
+    ("Drag a point or use 1–3 and the arrow keys. Layer coordinates.") => {"Arrastra un punto o usa 1–3 y las flechas. Coordenadas de capa."};
+    ("Apply or reset the coordinates first.") => {"Primero aplica o restablece las coordenadas."};
+    ("Save a copy or undo the changes before switching curves.") => {"Guarda una copia o deshaz los cambios antes de cambiar de curva."};
+    ("Enter numeric X and Y coordinates.") => {"Introduce valores numéricos para X e Y."};
+    ("No editable cubic curves on unlocked static boards.") => {"No hay curvas cúbicas editables en mesas estáticas desbloqueadas."};
+    ("Save a copy or choose Discard & Return to lose the curve changes.") => {"Guarda una copia o elige Descartar y volver para perder los cambios."};
+    ("Curve copy saved and verified") => {"Copia de la curva guardada y verificada"};
+    ("Cubic curve") => {"Curva cúbica"};
+    ("Next curve") => {"Siguiente"};
+    ("Previous curve") => {"Anterior"};
+    ("Control 1") => {"Control 1"};
+    ("Control 2") => {"Control 2"};
+    ("End anchor") => {"Ancla final"};
+    ("Curve X") => {"Curva X"};
+    ("Curve Y") => {"Curva Y"};
+    ("Apply") => {"Aplicar"};
+    ("Open curves") => {"Abrir curvas"};
+    ("Save curve") => {"Guardar curva"};
+    ("Edit curve in copy…") => {"Editar curva en copia…"};
+    ("Save curve in a new Crossdraw copy") => {"Guardar curva en una copia de Crossdraw"};
+    ("Save split curve in a new Crossdraw copy") => {"Guardar curva dividida en una copia de Crossdraw"};
+    ("Split copy…") => {"Dividir copia…"};
+    ("Split copy saved. Current curve and history retained.") => {"Copia dividida guardada. Se conserva la curva y su historial."};
+    ("Split at halfway in a separate file. Keep editing this curve.") => {"Dividir por la mitad en otro archivo y seguir editando esta curva."};
     ("Select a paint layer or press V for vector ink") => {"Selecciona una capa de pintura o pulsa V para tinta vectorial"};
     ("Adjust pressure, texture and spacing") => {"Ajustar presión, textura y espacio"};
     ("Custom tip…") => {"Punta especial…"};
@@ -163,12 +227,21 @@ macro_rules! es {
     ("Add at least three lasso points") => {"Añade al menos tres puntos al lazo"};
     ("Zoom applied") => {"Zoom aplicado"};
     ("Replace embedded PNGs…") => {"Reemplazar PNG incrustados…"};
+    ("Refresh linked PNGs…") => {"Actualizar PNG vinculados…"};
+    ("Refresh PNG…") => {"Actualizar PNG…"};
+    ("Linked PNGs") => {"PNG vinculados"};
+    ("Open linked images") => {"Abrir imágenes vinculadas"};
+    ("Cached PNG preview") => {"Vista previa del PNG almacenado"};
+    ("Choose the named PNG. Undo and Redo follow refresh order.") => {"Elige el PNG indicado. Deshacer y Rehacer siguen el orden de actualización."};
+    ("No refreshable linked PNGs on unlocked static sRGB boards.") => {"No hay PNG vinculados actualizables en mesas estáticas sRGB desbloqueadas."};
+    ("Cached pixels and PNG digest already match.") => {"Los píxeles y el resumen del PNG ya coinciden."};
+    ("Refresh history full. Save a copy before continuing.") => {"Historial de actualización lleno. Guarda una copia para continuar."};
     ("Embedded PNGs") => {"PNG incrustados"};
     ("Replace PNG") => {"Reemplazar PNG"};
     ("Replace PNG…") => {"Reemplazar PNG…"};
     ("Choose a replacement PNG") => {"Elige un PNG de reemplazo"};
     ("Open embedded images") => {"Abrir imágenes incrustadas"};
-    ("Save embedded images") => {"Guardar imágenes incrustadas"};
+    ("Save images") => {"Guardar imágenes"};
     ("Save images in a new Crossdraw copy") => {"Guardar imágenes en una copia nueva de Crossdraw"};
     ("Save a copy to keep all image changes") => {"Guarda una copia para conservar todos los cambios de imagen"};
     ("Images match the original") => {"Las imágenes coinciden con el original"};
@@ -184,6 +257,11 @@ macro_rules! es {
     ("Embedded PNG preview") => {"Vista previa del PNG incrustado"};
     ("Source pixels before filters and warps. Image edits have no crash recovery.") => {"Píxeles sin filtros ni deformaciones. Los cambios no se recuperan tras un cierre inesperado."};
     ("Open layers") => {"Abrir capas"};
+    ("Save panel") => {"Guardar viñeta"};
+    ("Save panel copy…") => {"Copia con viñeta…"};
+    ("Save a new panel in a Crossdraw copy") => {"Guardar una viñeta nueva en una copia de Crossdraw"};
+    ("Panel copy saved. Use Edit lettering in copy on that file.") => {"Copia con viñeta guardada. Usa Editar rotulación en copia con ese archivo."};
+    ("Add a comic panel with lettering to this board in a separate copy.") => {"Añadir una viñeta con texto a esta mesa en una copia aparte."};
     ("Save layers") => {"Guardar capas"};
     ("Edit layers in copy…") => {"Editar capas en copia…"};
     ("Save layers in a new Crossdraw copy") => {"Guardar las capas en una copia nueva de Crossdraw"};
@@ -316,7 +394,7 @@ macro_rules! es {
     ("Drag or enter corners") => {"Arrastra o introduce esquinas"};
     ("Draw new vector strokes (V)") => {"Dibujar nuevos trazos vectoriales (V)"};
     ("Drawing") => {"Dibujo"};
-    ("Drawing exceeds the 16 MiB file limit") => {"El dibujo supera el límite de archivo de 16 MiB"};
+    ("File exceeds the 16 MiB limit") => {"El archivo supera el límite de 16 MiB"};
     ("Drawing limit reached. Stroke discarded.") => {"Se alcanzó el límite del dibujo. Trazo descartado."};
     ("Duplicate layer") => {"Duplicar capa"};
     ("Duration (ms)") => {"Duración (ms)"};
@@ -534,6 +612,8 @@ macro_rules! es {
     ("Rotate counterclockwise, keeping the top-left corner fixed") => {"Girar en sentido antihorario, manteniendo fija la esquina superior izquierda"};
     ("Rotate °") => {"Girar °"};
     ("Save") => {"Guardar"};
+    ("No image changes to save.") => {"No hay cambios de imagen que guardar."};
+    ("Save copy & close…") => {"Guardar copia y cerrar…"};
     ("Save Copy…") => {"Guardar copia…"};
     ("Save a copy or choose Discard & Return to lose this change.") => {"Guarda una copia o elige Descartar y volver para perder este cambio."};
     ("Save a copy or choose Discard text to return to your drawing.") => {"Guarda una copia o elige Descartar texto para volver a tu dibujo."};
@@ -879,6 +959,133 @@ mod tests {
             editor.drawing.borrow().animation().unwrap().duration(0),
             Some(170.)
         );
+        SPANISH.set(false);
+    }
+
+    #[test]
+    fn spanish_curve_and_blend_keyboard_traversal_survives_minimum_size_and_popup_dismissal() {
+        use crate::{Drawing, MIN_WINDOW, test_editor, view};
+        use gravitas_ui::{
+            event::{Key, Modifiers, NamedKey},
+            testing::Harness,
+        };
+        use std::rc::Rc;
+        SPANISH.set(true);
+        let (dir, editor) = test_editor(Drawing::new(32, 32).unwrap());
+        let fixture = dir.path().join("curve.crow");
+        std::fs::write(&fixture, include_bytes!("../../fixtures/curves.crow")).unwrap();
+        editor.start_curve(&fixture).unwrap();
+        let mounted = editor.clone();
+        let mut h = Harness::new(MIN_WINDOW, 2., move || {
+            view(mounted, Rc::new(|_| panic!("unexpected chooser")), || {
+                panic!("unexpected close")
+            })
+        });
+        h.frame();
+        let key = |h: &mut Harness, n| {
+            h.key(Key::Named(n), Modifiers::default());
+            h.frame();
+        };
+        let fit = |h: &Harness, n: &str| {
+            let r = h.find(n);
+            assert!(
+                r.w >= 28.
+                    && r.h >= 22.
+                    && r.x >= 0.
+                    && r.y >= 0.
+                    && r.x + r.w <= h.size().w
+                    && r.y + r.h <= h.size().h,
+                "{n} {r:?}"
+            );
+        };
+        let focus = |h: &Harness, n: &str| assert_eq!(h.focused_name().as_deref(), Some(n));
+        focus(&h, "Curva cúbica");
+        for label in ["Siguiente", "Ajustar", "Ajuste · No"] {
+            key(&mut h, NamedKey::Tab);
+            focus(&h, label)
+        }
+        key(&mut h, NamedKey::Enter);
+        assert_eq!(h.popup_count(), 1);
+        key(&mut h, NamedKey::Escape);
+        assert_eq!(h.popup_count(), 0);
+        focus(&h, "Ajuste · No");
+        key(&mut h, NamedKey::Enter);
+        for _ in 0..5 {
+            key(&mut h, NamedKey::Down)
+        }
+        key(&mut h, NamedKey::Enter);
+        focus(&h, "Curva cúbica");
+        for name in [
+            "Siguiente",
+            "Control 1",
+            "Control 2",
+            "Ancla final",
+            "Curva X",
+            "Curva Y",
+            "Aplicar",
+            "Guardar copia y cerrar…",
+            "Volver al dibujo",
+            "Dividir copia…",
+            "Ajuste · Bordes y centro",
+        ] {
+            fit(&h, name)
+        }
+        assert!(
+            h.find("Curva cúbica").h >= 88.,
+            "{:?}",
+            h.find("Curva cúbica")
+        );
+        key(&mut h, NamedKey::Right);
+        key(&mut h, NamedKey::Escape);
+        fit(&h, "Descartar y volver");
+        let r = h.find("Descartar y volver");
+        h.click(crate::Point {
+            x: r.x + 3.,
+            y: r.y + r.h / 2.,
+        });
+        h.frame();
+        focus(&h, "Dibujo");
+        std::fs::write(&fixture, include_bytes!("../../fixtures/masks.crow")).unwrap();
+        editor.start_layers(&fixture).unwrap();
+        h.frame();
+        focus(&h, "Ocultar capa");
+        for name in [
+            "Capa siguiente",
+            "Normal",
+            "Número de capa",
+            "Opacidad de capa (%)",
+            "Aplicar opacidad",
+            "Copia con viñeta…",
+            "Volver al dibujo",
+        ] {
+            fit(&h, name)
+        }
+        let r = h.find("Normal");
+        h.click(crate::Point {
+            x: r.x + 3.,
+            y: r.y + r.h / 2.,
+        });
+        h.frame();
+        assert_eq!(h.popup_count(), 1);
+        key(&mut h, NamedKey::Escape);
+        assert_eq!(h.popup_count(), 0);
+        assert!(editor.layer_copy.peek().is_some());
+        key(&mut h, NamedKey::Escape);
+        focus(&h, "Dibujo");
+        std::fs::write(&fixture, include_bytes!("../../fixtures/linked.crow")).unwrap();
+        editor.start_smart(&fixture, true).unwrap();
+        h.frame();
+        focus(&h, "Actualizar PNG…");
+        for n in [
+            "Actualizar PNG…",
+            "Guardar copia y cerrar…",
+            "Volver al dibujo",
+            "Vista previa del PNG almacenado",
+        ] {
+            fit(&h, n)
+        }
+        key(&mut h, NamedKey::Escape);
+        focus(&h, "Dibujo");
         SPANISH.set(false);
     }
 }

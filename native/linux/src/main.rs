@@ -5,6 +5,7 @@ mod accessible;
 mod adjustments;
 mod brush_tip;
 mod clipboard;
+mod curves;
 mod formats;
 mod frames;
 mod geometry;
@@ -74,9 +75,14 @@ enum FileAction {
     SaveLettering,
     OpenLayers,
     SaveLayers,
+    SavePanel,
     OpenMask,
     SaveMask,
+    OpenCurve,
+    SaveCurve,
+    SplitCurve,
     OpenSmart,
+    OpenLinked,
     ReplacePng,
     SaveSmart,
     Write(Format),
@@ -120,6 +126,7 @@ struct Editor {
     layers: layers::Layers,
     lettering: Signal<Option<Rc<lettering::Session>>>,
     mask: Signal<Option<Rc<mask::Session>>>,
+    curve: Signal<Option<Rc<curves::Session>>>,
     smart: Signal<Option<Rc<smart::Session>>>,
     layer_copy: Signal<Option<Rc<layer_copy::Session>>>,
     clipboard: clipboard::Images,
@@ -194,6 +201,7 @@ impl Editor {
             layers: layers::Layers::new(&drawing),
             lettering: signal(None),
             mask: signal(None),
+            curve: signal(None),
             smart: signal(None),
             layer_copy: signal(None),
             clipboard: clipboard::Images::default(),
@@ -241,6 +249,7 @@ impl Editor {
     fn editing_copy(&self) -> bool {
         self.lettering.peek().is_some()
             || self.mask.peek().is_some()
+            || self.curve.peek().is_some()
             || self.smart.peek().is_some()
             || self.layer_copy.peek().is_some()
     }
@@ -250,6 +259,12 @@ impl Editor {
     }
 
     fn sample_tilt(&self, source: Input, p: Point, pressure: f32, tilt: Point, start: bool) {
+        if let Some(s) = self.curve.peek() {
+            if !self.busy.peek() && pressure > 0. {
+                s.sample(source, p, start);
+            }
+            return;
+        }
         if self.busy.peek() || self.editing_copy() || pressure <= 0.0 {
             return;
         }
@@ -415,6 +430,10 @@ impl Editor {
     }
 
     fn finish(&self, source: Input, cancel: bool) {
+        if let Some(s) = self.curve.peek() {
+            s.finish(source, cancel);
+            return;
+        }
         if self.owner.get() != Some(source) {
             return;
         }
@@ -470,6 +489,11 @@ impl Editor {
     }
 
     fn cancel(&self) {
+        if let Some(s) = self.curve.peek() {
+            s.cancel();
+            self.paint.hover.set(None);
+            return;
+        }
         if let Some(source) = self.owner.get() {
             self.finish(source, true)
         }
@@ -565,6 +589,10 @@ impl Editor {
             self.leave_mask(false);
             return false;
         }
+        if self.curve.peek().is_some() {
+            self.leave_curve(false);
+            return false;
+        }
         if self.smart.peek().is_some() {
             self.leave_smart(false);
             return false;
@@ -623,14 +651,18 @@ impl Editor {
         }
         if self.lettering.peek().is_some() != (action == FileAction::SaveLettering)
             || self.mask.peek().is_some() != (action == FileAction::SaveMask)
-            || self.layer_copy.peek().is_some() != (action == FileAction::SaveLayers)
+            || self.layer_copy.peek().is_some()
+                != matches!(action, FileAction::SaveLayers | FileAction::SavePanel)
             || self.smart.peek().is_some()
                 != matches!(action, FileAction::ReplacePng | FileAction::SaveSmart)
             || self
                 .smart
                 .peek()
                 .is_some_and(|s| action == FileAction::SaveSmart && !s.modified())
-            || self.layer_copy.peek().is_some_and(|s| !s.can_save())
+            || self.curve.peek().is_some()
+                != matches!(action, FileAction::SaveCurve | FileAction::SplitCurve)
+            || self.curve.peek().is_some_and(|s| !s.can_write(action))
+            || self.layer_copy.peek().is_some_and(|s| !s.can_save(action))
         {
             return;
         }
@@ -650,10 +682,14 @@ impl Editor {
             FileAction::SaveLettering => tr!("Save lettering"),
             FileAction::OpenLayers => tr!("Open layers"),
             FileAction::SaveLayers => tr!("Save layers"),
+            FileAction::SavePanel => tr!("Save panel"),
             FileAction::OpenMask => tr!("Open masks"),
+            FileAction::OpenCurve => tr!("Open curves"),
+            FileAction::SaveCurve | FileAction::SplitCurve => tr!("Save curve"),
+            FileAction::OpenLinked => tr!("Open linked images"),
             FileAction::OpenSmart => tr!("Open embedded images"),
             FileAction::ReplacePng => tr!("Replace PNG"),
-            FileAction::SaveSmart => tr!("Save embedded images"),
+            FileAction::SaveSmart => tr!("Save images"),
             FileAction::SaveMask => tr!("Save mask"),
             FileAction::Write(Format::Crow) => tr!("Save"),
             FileAction::Write(_) => tr!("Export"),
@@ -666,9 +702,17 @@ impl Editor {
                 FileAction::OpenLettering => return self.start_lettering(&path),
                 FileAction::SaveLettering => return self.save_lettering(&path),
                 FileAction::OpenLayers => return self.start_layers(&path),
-                FileAction::SaveLayers => return self.save_layers(&path),
+                FileAction::SaveLayers | FileAction::SavePanel => {
+                    return self.save_layers(&path, action);
+                }
                 FileAction::OpenMask => return self.start_mask(&path),
-                FileAction::OpenSmart => return self.start_smart(&path),
+                FileAction::OpenCurve => return self.start_curve(&path),
+                FileAction::SaveCurve | FileAction::SplitCurve => {
+                    return self.save_curve(&path, action);
+                }
+                FileAction::OpenSmart | FileAction::OpenLinked => {
+                    return self.start_smart(&path, action == FileAction::OpenLinked);
+                }
                 FileAction::ReplacePng => return self.replace_png(&path),
                 FileAction::SaveSmart => return self.save_smart(&path),
                 FileAction::SaveMask => return self.save_mask(&path),
@@ -924,6 +968,9 @@ impl Widget for Shortcuts {
             return false;
         }
         let m = e.modifiers;
+        if let Some(session) = self.editor.curve.peek() {
+            return session.key(self, e, focus);
+        }
         if let Some(session) = self.editor.layer_copy.peek() {
             if self.editor.busy.peek() || m.alt || m.logo {
                 return false;
@@ -940,6 +987,10 @@ impl Widget for Shortcuts {
                         self.editor
                             .message
                             .set(tr!("Finish or reset the opacity input before saving").into());
+                    } else if !session.can_save(FileAction::SaveLayers) {
+                        self.editor
+                            .message
+                            .set(tr!("Apply a layer change before saving").into());
                     } else {
                         self.editor
                             .choose(FileAction::SaveLayers, false, &*self.choose)
@@ -962,8 +1013,14 @@ impl Widget for Shortcuts {
                     session.history(m.shift || matches!(e.key, Key::Char('y' | 'Y')));
                 }
                 Key::Char('s' | 'S') if m.ctrl && !e.repeat => {
-                    self.editor
-                        .choose(FileAction::SaveSmart, false, &*self.choose)
+                    if session.modified() {
+                        self.editor
+                            .choose(FileAction::SaveSmart, false, &*self.choose)
+                    } else {
+                        self.editor
+                            .message
+                            .set(tr!("No image changes to save.").into());
+                    }
                 }
                 Key::Char('o' | 'O') if m.ctrl && !e.repeat => {
                     self.editor
@@ -1275,10 +1332,14 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         move || {
             let lettering = editor.lettering.get();
             let mask = editor.mask.get();
+            let curve = editor.curve.get();
             let smart = editor.smart.get();
             let layers = editor.layer_copy.get();
             // Each view owns its shortcuts, focus and native input fields.
             vec![gravitas_ui::reactive::untrack(|| {
+                if let Some(session) = curve {
+                    return curves::panel(editor.clone(), session, choose.clone());
+                }
                 if let Some(session) = smart {
                     return smart::panel(editor.clone(), session, choose.clone());
                 }
@@ -1481,6 +1542,14 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                     MenuItem::new(
                         tr!("Replace embedded PNGs…"),
                         file_button(FileAction::OpenSmart),
+                    ),
+                    MenuItem::new(
+                        tr!("Edit curve in copy…"),
+                        file_button(FileAction::OpenCurve),
+                    ),
+                    MenuItem::new(
+                        tr!("Refresh linked PNGs…"),
+                        file_button(FileAction::OpenLinked),
                     ),
                 ],
             ),
@@ -1718,7 +1787,7 @@ fn read_project(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = source.metadata().map_err(|e| e.to_string())?;
     const LIMIT: u64 = 16 * 1024 * 1024;
     if metadata.len() > LIMIT {
-        return Err(tr!("Drawing exceeds the 16 MiB file limit").into());
+        return Err(tr!("File exceeds the 16 MiB limit").into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     source
@@ -1726,7 +1795,7 @@ fn read_project(path: &Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
-        return Err(tr!("Drawing exceeds the 16 MiB file limit").into());
+        return Err(tr!("File exceeds the 16 MiB limit").into());
     }
     Ok(bytes)
 }
@@ -1810,17 +1879,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 ),
                 FileAction::OpenLettering
+                | FileAction::OpenCurve
+                | FileAction::SaveCurve
+                | FileAction::SplitCurve
                 | FileAction::OpenSmart
+                | FileAction::OpenLinked
                 | FileAction::SaveSmart
                 | FileAction::OpenMask
                 | FileAction::OpenLayers
+                | FileAction::SavePanel
                 | FileAction::SaveLayers
                 | FileAction::SaveLettering
                 | FileAction::SaveMask => (
                     match action {
                         FileAction::SaveLettering => tr!("Save lettering in a new Crossdraw copy"),
                         FileAction::SaveMask => tr!("Save a mask in a new Crossdraw copy"),
+                        FileAction::SavePanel => tr!("Save a new panel in a Crossdraw copy"),
                         FileAction::SaveLayers => tr!("Save layers in a new Crossdraw copy"),
+                        FileAction::SaveCurve => tr!("Save curve in a new Crossdraw copy"),
+                        FileAction::SplitCurve => tr!("Save split curve in a new Crossdraw copy"),
                         FileAction::SaveSmart => tr!("Save images in a new Crossdraw copy"),
                         _ => tr!("Choose an uncompressed Crossdraw v3 file"),
                     },
@@ -1846,7 +1923,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 FileAction::Open
                 | FileAction::OpenLettering
                 | FileAction::OpenMask
+                | FileAction::OpenCurve
                 | FileAction::OpenSmart
+                | FileAction::OpenLinked
                 | FileAction::ReplacePng
                 | FileAction::OpenLayers => {
                     let options = OpenOptions {
@@ -1873,14 +1952,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 FileAction::Write(_)
                 | FileAction::SaveLettering
                 | FileAction::SaveMask
+                | FileAction::SaveCurve
+                | FileAction::SplitCurve
                 | FileAction::SaveSmart
+                | FileAction::SavePanel
                 | FileAction::SaveLayers => {
                     let options = SaveOptions {
                         title: title.into(),
                         current_name: Some(if let FileAction::Write(format) = action {
                             format!("Drawing.{}", format.extension())
+                        } else if action == FileAction::SavePanel {
+                            "Panel.crow".into()
                         } else if action == FileAction::SaveLayers {
                             "Layers.crow".into()
+                        } else if action == FileAction::SaveCurve {
+                            "Curve.crow".into()
+                        } else if action == FileAction::SplitCurve {
+                            "Split.crow".into()
                         } else if action == FileAction::SaveSmart {
                             "Images.crow".into()
                         } else if action == FileAction::SaveMask {

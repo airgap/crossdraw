@@ -1,5 +1,6 @@
 use super::*;
-use crossdraw_engine::{LayerVisibility, VisibilityLayerInfo};
+use crossdraw_engine::{Blend, LayerVisibility, VisibilityLayerInfo};
+use gravitas_ui::widgets::{MenuItem, menu};
 
 pub(super) struct Session {
     file: String,
@@ -84,8 +85,15 @@ impl Session {
             .is_some_and(|value| self.opacity.get() != value.to_string())
     }
 
-    pub(super) fn can_save(&self) -> bool {
-        !self.pending() && self.copy.borrow().is_modified()
+    pub(super) fn can_save(&self, action: FileAction) -> bool {
+        !self.pending() && (action == FileAction::SavePanel || self.copy.borrow().is_modified())
+    }
+
+    fn panel_copy(&self) -> Result<Vec<u8>, String> {
+        self.copy
+            .borrow()
+            .panel_copy(&self.layer().board_id)
+            .map_err(|e| locale::edit_error(&e).into())
     }
 
     fn reset_input(&self) {
@@ -141,6 +149,24 @@ impl Session {
             .copy
             .borrow_mut()
             .set_visible(&l.board_id, &l.path, show);
+        self.edit(result);
+    }
+
+    fn blend(&self) -> Option<Blend> {
+        self.revision.get();
+        let l = self.layer();
+        self.copy
+            .borrow()
+            .blend_mode(&l.board_id, &l.path)
+            .expect("listed layer")
+    }
+
+    fn set_blend(&self, mode: Blend) {
+        let l = self.layer();
+        let result = self
+            .copy
+            .borrow_mut()
+            .set_blend_mode(&l.board_id, &l.path, mode);
         self.edit(result);
     }
 
@@ -243,13 +269,18 @@ impl Editor {
         self.notice(tr!("Returned to drawing"));
     }
 
-    pub(super) fn save_layers(&self, path: &Path) -> Result<String, String> {
+    pub(super) fn save_layers(&self, path: &Path, action: FileAction) -> Result<String, String> {
         let s = self
             .layer_copy
             .peek()
             .ok_or(tr!("Open a layer source first"))?;
-        if !s.can_save() {
+        if !s.can_save(action) {
             return Err(tr!("Apply a layer change before saving").into());
+        }
+        if action == FileAction::SavePanel {
+            save_project_copy(path, || s.panel_copy())?;
+            s.reset_input();
+            return Ok(tr!("Panel copy saved. Use Edit lettering in copy on that file.").into());
         }
         save_project_copy(path, || s.copy.borrow().save())?;
         self.layer_copy.set(None);
@@ -340,9 +371,23 @@ pub(super) fn panel(
             .into_element(),
         ]
     });
+    let blend = session.clone();
+    let report = session.clone();
+    let popup = signal(false);
+    let trigger = popup.clone();
+    let modes = raster::MODES
+        .into_iter()
+        .map(|m| {
+            let act = session.clone();
+            MenuItem::new(raster::blend_name(m), move || act.set_blend(m))
+        })
+        .collect();
     let undo = session.clone();
     let redo = session.clone();
     let save = editor.clone();
+    let panel = editor.clone();
+    let save_panel = choose.clone();
+    let verify = session.clone();
     let back = editor.clone();
     let caption = session.clone();
     let message = editor.message.clone();
@@ -359,10 +404,26 @@ pub(super) fn panel(
             toggle,
         )).style(wrap),
         opacity,
+        row((label(tr!("Blend")), column((
+            button(Prop::compute(move||blend.blend().map(raster::blend_name).unwrap_or(tr!("Unavailable")).to_owned()))
+            .disabled(blocked(|s|s.blend().is_none())).on_click(move||trigger.set(true)),
+            menu(popup,modes)
+        )), Spoken(label(Prop::compute(move || {
+            let mode = report.blend().map(raster::blend_name).unwrap_or(tr!("Unavailable"));
+            let v=report.stored().map(|o|format!("{o}%")).unwrap_or_else(||tr!("Unavailable").into());
+            translated!("Current opacity {v} · {mode}", "Opacidad actual {v} · {mode}")
+        })).small().single_line(true).live(accesskit::Live::Polite)))).style(wrap),
         row((
             button(tr!("Undo")).disabled(blocked(|s| !s.copy.borrow().can_undo())).on_click(move || undo.history(false)),
             button(tr!("Redo")).disabled(blocked(|s| !s.copy.borrow().can_redo())).on_click(move || redo.history(true)),
-            button(tr!("Save Copy…")).disabled(blocked(|s| !s.copy.borrow().is_modified())).on_click(move || save.choose(FileAction::SaveLayers,true,&*choose)),
+            button(tr!("Save panel copy…")).disabled(blocked(|_|false)).on_click(move||{
+                if let Err(e)=verify.panel_copy() {
+                    verify.message.set(e);
+                    return;
+                }
+                panel.choose(FileAction::SavePanel,true,&*save_panel)
+            }).into_element().tooltip(tr!("Add a comic panel with lettering to this board in a separate copy.")),
+            button(tr!("Save copy & close…")).disabled(blocked(|s| !s.copy.borrow().is_modified())).on_click(move || save.choose(FileAction::SaveLayers,true,&*choose)),
             button(Prop::compute(move || {
                 if caption.confirm.get() && !caption.pending() { tr!("Discard & Return") } else { tr!("Back to drawing") }.to_string()
             })).disabled(blocked(|_| false)).on_click(move || back.leave_layers(true)),
