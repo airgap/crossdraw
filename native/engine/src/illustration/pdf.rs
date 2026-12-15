@@ -32,7 +32,7 @@
 //!   stroke, so later paints blend over earlier ones as on the proof's canvas. Groups, masked
 //!   layers and clipping bases blend once as their isolated group. The mode is scoped by `q`/`Q`
 //!   so it never reaches later paints. A clipped layer cannot blend here, since its run is drawn
-//!   over nothing rather than over the base, and neither can an unmasked raster or pattern.
+//!   over a transparent surface before it meets the base.
 //! - Colors are the document's nominal RGB in its sRGB or Display P3 ICC profile.
 //!
 //! Anything else refuses the whole export before any byte is returned. Pages are never
@@ -61,8 +61,6 @@ const MIXED_BASE: &str =
 const SCALED_BASE: &str =
     "Clipping onto a scaled pattern with transparency is not supported in PDFs";
 const BLENDED_RUN: &str = "Blend modes inside clipping runs are not supported in PDFs";
-const BLENDED_LEAF: &str =
-    "Blend modes on unmasked raster, pattern and text layers are not supported in PDFs";
 
 /// A PDF with one page per entry of `boards`, each an index into the document's artboards.
 /// `regular` and `bold` are the TrueType or OpenType faces used for sans-serif lettering, as in
@@ -287,7 +285,7 @@ impl Sheet<'_> {
             return Err(BLENDED_RUN.into());
         }
         if layer["type"] != "raster" && !empty(&layer["effects"]) {
-            return Err("Blend modes and layer effects are not supported".into());
+            return Err("Only raster color adjustments are supported as layer effects".into());
         }
         if !layer["maskDefault"].is_null()
             || !(layer["maskType"].is_null() || layer["maskType"] == "vector")
@@ -302,7 +300,7 @@ impl Sheet<'_> {
         let group = instance || layer["type"] == "group";
         // Ghostscript can apply a translucent tiling pattern's alpha to both the cell
         // and the fill. Isolating it keeps the cell opaque and applies alpha only once.
-        let isolate_tone = layer["type"] == "fill" && opacity < 1. && blend.is_none();
+        let isolate_tone = layer["type"] == "fill" && (opacity < 1. || blend.is_some());
         if !group && mask.is_none() && run.is_empty() && !isolate_tone {
             return self.leaf(book, canvas, layer, origin, opacity, blend);
         }
@@ -428,13 +426,12 @@ impl Sheet<'_> {
         alpha: f32,
         blend: Option<&'static str>,
     ) -> Result<(), String> {
-        if blend.is_some() && layer["type"] != "vector" {
-            return Err(BLENDED_LEAF.into());
-        }
         match layer["type"].as_str() {
             Some("vector") => self.vector(book, canvas, layer, origin, alpha, blend),
             Some("fill") => self.pattern(book, canvas, layer, origin, alpha),
-            Some("raster" | "smart-object") => self.raster(book, canvas, layer, origin, alpha),
+            Some("raster" | "smart-object") => {
+                self.raster(book, canvas, layer, origin, alpha, blend)
+            }
             Some("text") => {
                 if !layer["pathReference"].is_null() {
                     return Err("Text on a path is not supported".into());
@@ -613,6 +610,7 @@ impl Sheet<'_> {
         layer: &Value,
         origin: Origin,
         alpha: f32,
+        blend: Option<&'static str>,
     ) -> Result<(), String> {
         let (x, y) = offset(layer)?;
         let (x, y) = (origin.0 + x, origin.1 + y);
@@ -660,7 +658,7 @@ impl Sheet<'_> {
         }
         let (tw, th) = (chunk.width as f32, chunk.height as f32);
         canvas.raw("q\n");
-        canvas.alpha(book, alpha)?;
+        canvas.blend(book, alpha, blend)?;
         // Image space is y up, so row 0 lands on the layer's top edge.
         canvas.nums(&[tw, 0., 0., -th, x, y + th])?;
         canvas.raw("cm\n");

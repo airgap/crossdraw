@@ -640,14 +640,16 @@ console.log('Shared original and adjusted image, soft masks and isolated screent
   const clippedFile = encode(clipped)
   fails(() => pdf(clippedFile, [0]), 'Blend modes inside clipping runs are not supported in PDFs')
   fails(() => export_svg(clippedFile, 0), 'Clipping groups are not supported')
-  // Unmasked tones and rasters do not blend straight onto the page.
   const images = design()
   images.artboards[1].layers[0].blendMode = 'darken'
   images.artboards[2].layers[0].blendMode = 'multiply'
   const imageFile = encode(images)
-  for (const board of [1, 2]) {
-    fails(() => pdf(imageFile, [board]), 'Blend modes on unmasked raster, pattern and text layers are not supported in PDFs')
-  }
+  const painted = parse(pdf(imageFile, [1, 2]))
+  const [tone, raster] = pages(painted)
+  assert.deepEqual(alphas(painted, contents(painted, tone)), ['<< /Type /ExtGState /CA 1 /ca 1 /BM /Darken >>'])
+  assert.deepEqual(alphas(painted, contents(painted, raster)), ['<< /Type /ExtGState /CA 1 /ca 1 /BM /Multiply >>'])
+  const inner = text(painted[operands(contents(painted, tone), '/X', 'Do')[0] - 1])
+  assert.deepEqual(alphas(painted, inner), [normal(1)])
   fails(() => export_svg(imageFile, 1), svgRefusal)
   assert.deepEqual(pdf(source, [0, 1, 2]), reference.pdf)
   assert.equal(export_svg(source, 0), reference.svg)
@@ -676,7 +678,7 @@ console.log('Multiply, screen, darken and lighten blend per paint and per group;
   // Each mutation breaks board 0 only; [PDF message, SVG message].
   const refused = [
     ['blend mode', (d) => (ink(d).blendMode = 'overlay'), ['Unsupported blend mode', 'Blend modes and layer effects are not supported']],
-    ['effects', (d) => (ink(d).effects = [{ type: 'shadow' }]), both('Blend modes and layer effects are not supported')],
+    ['effects', (d) => (ink(d).effects = [{ type: 'shadow' }]), ['Only raster color adjustments are supported as layer effects', 'Blend modes and layer effects are not supported']],
     ['rotation', (d) => (ink(d).transform.rotation = 30), both('Scaled, rotated or skewed layers are not supported')],
     ['scale', (d) => (ink(d).transform.scaleX = 2), both('Scaled, rotated or skewed layers are not supported')],
     ['unknown fill rule', (d) => (ink(d).paths[0].fillRule = 'even-odd'), both('Invalid path fill rule')],

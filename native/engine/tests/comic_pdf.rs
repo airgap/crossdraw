@@ -1096,6 +1096,30 @@ fn tone_rect() -> Value {
 }
 
 #[test]
+fn image_blends_apply_to_the_image_and_the_finished_pattern() -> Result<(), String> {
+    let mut paint = raster_layer("paint", "tile", 2., 1., 4, 3);
+    paint["blendMode"] = json!("multiply");
+    paint["opacity"] = json!(0.5);
+    let mut toned = tone_layer("tile", 1.);
+    toned["blendMode"] = json!("darken");
+    let (objects, page) = clip_page(vec![paint, toned], &[("tile", &gradient())])?;
+    assert_eq!(
+        alphas(&objects, &page),
+        [
+            "<< /Type /ExtGState /CA 0.5 /ca 0.5 /BM /Multiply >>",
+            "<< /Type /ExtGState /CA 1 /ca 1 /BM /Darken >>",
+        ]
+    );
+    let drawn = operands(&page, "/X", "Do");
+    assert_eq!(drawn.len(), 2);
+    assert!(objects[drawn[0] - 1].dict.contains("/Subtype /Image"));
+    let group = &objects[drawn[1] - 1];
+    assert!(group.dict.contains(ISOLATED));
+    assert_eq!(alphas(&objects, &text(group)), [OPAQUE]);
+    Ok(())
+}
+
+#[test]
 fn blend_modes_the_pdf_cannot_place_refuse_the_export() {
     let refused = |layers: Vec<Value>, message: &str| {
         let error = clip_pdf(layers, &[("tile", &gradient())]).unwrap_err();
@@ -1127,14 +1151,6 @@ fn blend_modes_the_pdf_cannot_place_refuse_the_export() {
     let mut wrapped = clipped(group("ink", (0, 0), vec![tone_rect()]));
     wrapped["blendMode"] = json!("multiply");
     refused(vec![panel(), wrapped], "clipping runs");
-    // Unmasked images and tones would blend as one image, not as the proof's pixels.
-    let mut paint = raster_layer("paint", "tile", 2., 1., 4, 3);
-    paint["blendMode"] = json!("multiply");
-    let mut toned = tone_layer("tile", 1.);
-    toned["blendMode"] = json!("darken");
-    for layer in [paint, toned] {
-        refused(vec![layer], "unmasked raster, pattern and text");
-    }
     // Text refuses every blend mode, as in the proof.
     let mut words = words_layer("H");
     words["blendMode"] = json!("multiply");
