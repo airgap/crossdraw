@@ -90,10 +90,16 @@ impl Drawing {
 
     /// Prepare a display image for inspection and repeated source/proof comparisons.
     pub fn proof_preview(&self, printer: &Profile) -> Result<ProofPreview<'_>, String> {
-        let paper = self.paper(self.width, self.height, &self.pixels)?;
+        if printer.model() != Model::Cmyk {
+            return Err("Proofing needs a CMYK printer profile".into());
+        }
+        // End the paper copy's lifetime before allocating the full display buffer.
+        let separation = self
+            .paper(self.width, self.height, &self.pixels)?
+            .convert(printer)?;
         Ok(ProofPreview {
             source: &self.pixels,
-            display: proof(paper, printer)?,
+            display: separation.convert(&Profile::srgb()?)?,
         })
     }
 
@@ -104,7 +110,9 @@ impl Drawing {
         }
         let at = (y as usize * self.width as usize + x as usize) * 4;
         let source = &self.pixels[at..at + 4];
-        let proofed = proof(self.paper(1, 1, source)?, printer)?;
+        let proofed = self
+            .paper(1, 1, source)?
+            .soft_proof(printer, &Profile::srgb()?)?;
         let rgba = |p: &[u8]| <[u8; 4]>::try_from(p).unwrap();
         Ok([rgba(source), rgba(proofed.pixels())])
     }
@@ -114,12 +122,11 @@ impl Drawing {
             return Err("Finish painting before color export or proofing".into());
         }
         if pixels.len() / 4 > crossdraw_color::MAX_PIXELS {
-            return Err("Profile conversion is limited to 8,388,608 pixels".into());
+            return Err(format!(
+                "Profile conversion is limited to {} pixels",
+                crossdraw_color::MAX_PIXELS
+            ));
         }
         Image::new(width, height, pixels.to_vec(), Profile::srgb()?)
     }
-}
-
-fn proof(image: Image, printer: &Profile) -> Result<Image, String> {
-    image.soft_proof(printer, &Profile::srgb()?)
 }

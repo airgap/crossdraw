@@ -3,7 +3,14 @@ use crossdraw_engine::{
     color::{Container, Image, Profile},
     Drawing,
 };
-use std::{env, error::Error, fs, io::Write, path::Path, time::Instant};
+use std::{
+    env,
+    error::Error,
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+    time::Instant,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -44,7 +51,9 @@ fn main() -> Result<()> {
     let printer = Profile::from_icc(&fs::read(printer)?)?;
     let rgb = Profile::from_icc(&fs::read(rgb)?)?;
     let bytes = fs::read(source)?;
-    let fresh = source.extension().is_none_or(|ext| ext != "crow");
+    let fresh = source
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("crow"));
     let mut drawing = if fresh {
         import(&bytes)?
     } else {
@@ -61,31 +70,33 @@ fn main() -> Result<()> {
     let before = (drawing.revision(), drawing.undo_len(), drawing.can_redo());
     let (w, h) = (drawing.width(), drawing.height());
     fs::create_dir(dir)?;
-    if fresh {
-        let saved = drawing.encode()?;
-        assert!(drawing.matches_project(&Drawing::decode(&saved)?));
-        save(dir, "mixed.crow", &saved)?;
-    }
+    let saved = drawing.encode()?;
+    assert!(drawing.matches_project(&Drawing::decode(&saved)?));
+    save(dir, "mixed.crow", &saved)?;
+    drop(saved);
     save(dir, "paint.rgba", &drawing.layer_pixels(0))?;
     save(dir, "ordinary.png", &drawing.png()?)?;
     let preview = drawing.proof_preview(&printer)?;
     assert_eq!(preview.display().profile().icc(), srgb.icc());
     assert!(preview.sample(w, 0).is_err() && preview.sample(0, h).is_err());
     let proof = preview.display().pixels();
-    assert_eq!(proof, drawing.soft_proof(&printer)?);
     let start = Instant::now();
-    let mut samples = Vec::with_capacity(proof.len() * 2);
+    let mut samples = BufWriter::new(fs::File::create_new(dir.join("samples.bin"))?);
     for y in 0..h {
         for x in 0..w {
             let pair = preview.sample(x, y)?;
             let at = ((y * w + x) * 4) as usize;
             assert_eq!(pair[0], drawing.pixels()[at..at + 4]);
             assert_eq!(pair[1], proof[at..at + 4]);
-            samples.extend_from_slice(pair.as_flattened());
+            samples.write_all(pair.as_flattened())?;
         }
     }
-    println!("{} sampled pixel pairs in {:?}", w * h, start.elapsed());
-    save(dir, "samples.bin", &samples)?;
+    samples.flush()?;
+    println!(
+        "{} sampled pixel pairs written in {:?}",
+        w * h,
+        start.elapsed()
+    );
     for i in [0, 1, w - 1, w * h / 3, w * h / 2, w * h - 1] {
         assert_eq!(
             preview.sample(i % w, i / w)?,
@@ -97,6 +108,8 @@ fn main() -> Result<()> {
     assert_eq!(display.profile().icc(), srgb.icc());
     assert_eq!(display.pixels(), proof);
     save(dir, "proof.png", &png)?;
+    drop(display);
+    drop(png);
     for (name, target, container) in [
         ("paper.png", srgb, Container::Png),
         ("wide.png", Profile::display_p3()?, Container::Png),
@@ -108,6 +121,8 @@ fn main() -> Result<()> {
         let image = Image::decode(&encoded)?;
         assert_eq!(image.profile().icc(), target.icc());
         if name == "print.tiff" {
+            save(dir, "print.cmyka", image.pixels())?;
+            drop(image);
             let mut print = Drawing::new(w, h)?;
             print.import_profiled(&encoded)?;
             assert_eq!(print.pixels(), proof);
@@ -121,7 +136,7 @@ fn main() -> Result<()> {
     );
     assert_eq!(fs::read(source)?, bytes);
     println!(
-        "PASS {} source, print re-import and proof export",
+        "Integrity of {} source, print re-import and proof serialization verified",
         source.display()
     );
     Ok(())

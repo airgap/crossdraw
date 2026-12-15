@@ -1,6 +1,8 @@
 """Build --release --features color --example proof_roundtrip first.
 Run with its path, an Adobe RGB ICC and a CMYK output ICC. Requires Pillow with
 LittleCMS and ImageMagick 7. Creates only temporary test files.
+ICC, alpha, sampling, serialization and cold reopen are exact integrity checks.
+LittleCMS differences are descriptive measurements without an acceptance limit.
 """
 from hashlib import sha256
 from io import BytesIO
@@ -28,7 +30,7 @@ def compare(label, actual, expected):
     worst = max(errors)
     i = errors.index(worst)
     count = len(expected.getbands())
-    print(label, "MAE", round(sum(errors) / len(errors), 5),
+    print("Measurement", label, "MAE", round(sum(errors) / len(errors), 5),
           "p99", sorted(errors)[len(errors) * 99 // 100], "max", worst,
           "at", (i // count % expected.width, i // count // expected.width),
           expected.getbands()[i % count], "native", actual[i], "LittleCMS", reference[i])
@@ -49,8 +51,10 @@ def main(folder, binary, adobe, printer):
     initial, cold = folder / "initial", folder / "cold"
     check_call([binary, source, printer, adobe, initial])
     check_call([binary, initial / "mixed.crow", printer, adobe, cold])
-    assert {f.name for f in cold.iterdir()} == {f.name for f in initial.iterdir()} - {"mixed.crow"}
-    for file in sorted(cold.iterdir()):
+    assert {f.name for f in cold.iterdir()} == {f.name for f in initial.iterdir()}
+    # Save updates metadata.modified. The Rust driver compares the decoded project on both saves.
+    print("Reopened mixed.crow with identical project content and pixels")
+    for file in sorted(set(cold.iterdir()) - {cold / "mixed.crow"}):
         assert file.read_bytes() == (initial / file.name).read_bytes(), file.name
         print("Reopened", file.name, sha256(file.read_bytes()).hexdigest())
 
@@ -94,6 +98,7 @@ def main(folder, binary, adobe, printer):
     icc = printer.read_bytes()
     assert check_output(["magick", tiff, "icc:-"]) == icc
     data = check_output(["magick", tiff, "-depth", "8", "cmyka:-"])
+    assert data == (cold / "print.cmyka").read_bytes()
     assert data[4::5] == bytes([255]) * (rgb.width * rgb.height)
     inks = Image.frombytes("CMYK", rgb.size, bytes(c for i, c in enumerate(data) if i % 5 != 4))
     reference = transform(rgb, srgb, icc, "CMYK")
@@ -101,9 +106,12 @@ def main(folder, binary, adobe, printer):
     pixels = preview.convert("RGB").tobytes()
     compare("Printer return", pixels, transform(inks, icc, srgb, "RGB"))
     compare("Two-pass proof", pixels, transform(reference, icc, srgb, "RGB"))
-    print("PASS exact ICC and alpha checks, cold reopen, full sampler and export agreement")
+    print("INTEGRITY PASS for ICC and alpha preservation, sampler readback, TIFF codec and cold reopen")
+    print("Color accuracy is ungraded. LittleCMS results describe absolute channel errors on 0–255.")
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Integrity checks require Python assertions")
     with TemporaryDirectory() as directory:
         main(Path(directory), *map(Path, sys.argv[1:]))
