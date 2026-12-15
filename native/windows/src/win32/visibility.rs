@@ -5,7 +5,7 @@ use super::*;
 use crossdraw_engine::{LayerVisibility, VisibilityLayerInfo};
 use windows_sys::Win32::UI::{
     Controls::{CheckDlgButton, IsDlgButtonChecked, BST_CHECKED, BST_UNCHECKED},
-    Shell::SetWindowSubclass,
+    Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
 };
 
 const LIST: i32 = 70;
@@ -14,7 +14,9 @@ const OPACITY: i32 = 72;
 const BLEND: i32 = 73;
 const NEW_PANEL: i32 = 74;
 const PANEL_INFO: i32 = 75;
-const TITLE: &str = "Layer visibility, opacity and blend";
+const MOVE: i32 = 76;
+const OFFSET:&str="Enter two whole offsets in parent units, separated by a space. Positive moves right and down. Negative moves left and up.";
+const TITLE: &str = "Layer visibility, opacity, blend and position";
 const UNAVAILABLE: &str = "Layer editor unavailable.";
 const UNLISTED: &str = "Windows could not list every editable layer.";
 const PERCENT: &str = "Enter an opacity from 0 to 100 percent.";
@@ -57,22 +59,23 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
         [372, 222],
         &[
             ("Static", 0xffff, [8, 6, 356, 10], 0, heading),
-            ("ListBox", LIST as u16, [8, 18, 356, 100], list, heading),
+            ("ListBox", LIST as u16, [8, 18, 356, 78], list, heading),
             (
                 "Button",
                 VISIBLE as u16,
-                [8, 126, 68, 14],
+                [8, 103, 68, 14],
                 WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                 tr("&Visible"),
             ),
-            ("Button", OPACITY as u16, [80, 124, 148, 16], WS_TABSTOP, ""),
-            ("Button", BLEND as u16, [232, 124, 132, 16], WS_TABSTOP, ""),
+            ("Button", OPACITY as u16, [80, 101, 148, 16], WS_TABSTOP, ""),
+            ("Button", BLEND as u16, [232, 101, 132, 16], WS_TABSTOP, ""),
+            ("Button",MOVE as u16,[8,122,356,16],WS_TABSTOP,""),
             (
                 "Static",
                 0xffff,
-                [8, 146, 356, 15],
+                [8, 142, 356, 20],
                 0,
-                tr("Hidden groups hide their children. Ctrl+Z to undo, Ctrl+Y to redo."),
+                tr("Hidden groups hide children. Ctrl+Z undoes, Ctrl+Y redoes. Move by 1 parent unit per arrow press or 10 with Shift."),
             ),
             ("Static",PANEL_INFO as u16,[8,165,356,30],0,tr("Save panel copy adds a comic panel to the selected layer’s board in a new file. It includes all current edits and keeps this history open.")),
             (
@@ -149,11 +152,12 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
         }
     }
     for id in [
-        LIST, VISIBLE, OPACITY, BLEND, UNDO, REDO, NEW_PANEL, IDOK, IDCANCEL,
+        LIST, VISIBLE, OPACITY, BLEND, MOVE, UNDO, REDO, NEW_PANEL, IDOK, IDCANCEL,
     ] {
         let child = GetDlgItem(hwnd, id);
         if SetWindowSubclass(child, Some(keys), 0, hwnd as usize) == 0
             || SetWindowSubclass(child, Some(super::smart::hover), 0, 0) == 0
+            || (id == MOVE && SetWindowSubclass(child, Some(arrows), 0, hwnd as usize) == 0)
         {
             return Err(tr(UNAVAILABLE).into());
         }
@@ -170,10 +174,11 @@ unsafe fn select(hwnd: HWND, index: usize) -> Result<(), String> {
 }
 
 unsafe fn selected(hwnd: HWND) -> Result<VisibilityLayerInfo, String> {
-    let index = SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0);
+    let index = usize::try_from(SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0))
+        .map_err(|_| tr(UNLISTED))?;
     with(hwnd, |d| {
         d.layers
-            .get(index as usize)
+            .get(index)
             .cloned()
             .ok_or_else(|| tr(UNLISTED).into())
     })
@@ -202,11 +207,13 @@ fn parse_percent(value: &str) -> Option<f64> {
 
 unsafe fn sync(hwnd: HWND) -> Result<(), String> {
     let layer = selected(hwnd)?;
-    let (visible, opacity, mode, undo, redo, modified) = with(hwnd, |d| {
+    let (visible, opacity, mode, position, movable, undo, redo, modified) = with(hwnd, |d| {
         Ok((
             d.copy.visible(&layer.board_id, &layer.path)?,
             d.copy.opacity(&layer.board_id, &layer.path)?,
             d.copy.blend_mode(&layer.board_id, &layer.path)?,
+            d.copy.position(&layer.board_id, &layer.path)?,
+            d.copy.can_translate(&layer.board_id, &layer.path)?,
             d.copy.can_undo(),
             d.copy.can_redo(),
             d.copy.is_modified(),
@@ -220,6 +227,17 @@ unsafe fn sync(hwnd: HWND) -> Result<(), String> {
         Some(m) => trf("&Blend · {0}…", &[tr(&format!("{m:?}"))]),
         None => tr("Blend unavailable").to_owned(),
     };
+    let movement = match position {
+        Some([x, y]) => {
+            let row = if movable {
+                "&Move in parent · x {0}, y {1}…"
+            } else {
+                "Auto-layout · x {0}, y {1}"
+            };
+            trf(row, &[&handles::num(x), &handles::num(y)])
+        }
+        None => tr("Layer position unavailable").to_owned(),
+    };
     if CheckDlgButton(
         hwnd,
         VISIBLE,
@@ -227,12 +245,14 @@ unsafe fn sync(hwnd: HWND) -> Result<(), String> {
     ) == 0
         || SetDlgItemTextW(hwnd, OPACITY, wide(&label).as_ptr()) == 0
         || SetDlgItemTextW(hwnd, BLEND, wide(&blend).as_ptr()) == 0
+        || SetDlgItemTextW(hwnd, MOVE, wide(&movement).as_ptr()) == 0
     {
         return Err(last_error());
     }
     for (id, enabled) in [
         (OPACITY, opacity.is_some()),
         (BLEND, mode.is_some()),
+        (MOVE, movable),
         (UNDO, undo),
         (REDO, redo),
         (IDOK, modified),
@@ -244,6 +264,89 @@ unsafe fn sync(hwnd: HWND) -> Result<(), String> {
         EnableWindow(button, enabled.into());
     }
     Ok(())
+}
+
+fn offsets(text: &str) -> Option<[i32; 2]> {
+    let mut parts = text.split_whitespace();
+    let result = [parts.next()?.parse().ok()?, parts.next()?.parse().ok()?];
+    parts.next().is_none().then_some(result)
+}
+
+unsafe fn translate(
+    hwnd: HWND,
+    layer: &VisibilityLayerInfo,
+    [dx, dy]: [i32; 2],
+) -> Result<(), String> {
+    with(hwnd, |d| {
+        d.copy
+            .translate(&layer.board_id, &layer.path, f64::from(dx), f64::from(dy))
+    })?;
+    Ok(())
+}
+
+unsafe fn move_layer(hwnd: HWND) -> Result<(), String> {
+    let layer = selected(hwnd)?;
+    if !with(hwnd, |d| d.copy.can_translate(&layer.board_id, &layer.path))? {
+        return Ok(());
+    }
+    let mut text = String::from("0 0");
+    while let Some(value) = dialog::prompt(hwnd, tr("Move layer within parent"), tr(OFFSET), &text)?
+    {
+        match offsets(&value) {
+            Some(delta) => match translate(hwnd, &layer, delta) {
+                Ok(()) => break,
+                Err(e) => report(hwnd, &e),
+            },
+            None => report(hwnd, OFFSET),
+        }
+        text = value;
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn arrows(
+    child: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    dialog: usize,
+) -> LRESULT {
+    match msg {
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(child, Some(arrows), id);
+        }
+        WM_GETDLGCODE => return DefSubclassProc(child, msg, w, l) | DLGC_WANTARROWS as isize,
+        WM_KEYDOWN if GetKeyState(i32::from(VK_CONTROL)) >= 0 => {
+            let n = if GetKeyState(i32::from(VK_SHIFT)) < 0 {
+                10
+            } else {
+                1
+            };
+            let delta = match w as u16 {
+                VK_LEFT => [-n, 0],
+                VK_RIGHT => [n, 0],
+                VK_UP => [0, -n],
+                VK_DOWN => [0, n],
+                _ => return DefSubclassProc(child, msg, w, l),
+            };
+            // One history entry per deliberate press. Repeats can exhaust
+            // the shared layer history or reopen a coordinate-limit alert.
+            if l & (1 << 30) != 0 {
+                return 0;
+            }
+            let hwnd = dialog as HWND;
+            if let Err(e) = selected(hwnd)
+                .and_then(|layer| translate(hwnd, &layer, delta))
+                .and_then(|()| sync(hwnd))
+            {
+                report(hwnd, &e);
+            }
+            return 0;
+        }
+        _ => {}
+    }
+    DefSubclassProc(child, msg, w, l)
 }
 
 unsafe fn opacity(hwnd: HWND) -> Result<(), String> {
@@ -328,10 +431,13 @@ unsafe fn command(hwnd: HWND, id: i32, notification: u32) -> Result<(), String> 
         }
         (OPACITY, BN_CLICKED) => opacity(hwnd)?,
         (BLEND, BN_CLICKED) => blend(hwnd)?,
+        (MOVE, BN_CLICKED) => move_layer(hwnd)?,
         (UNDO | REDO, BN_CLICKED) => {
             if let Some(i) = with(hwnd, |d| d.step(id == REDO))? {
+                let keep_move = GetFocus() == GetDlgItem(hwnd, MOVE)
+                    && SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0) == i as isize;
                 select(hwnd, i)?;
-                if GetFocus() != GetDlgItem(hwnd, id) {
+                if !keep_move && GetFocus() != GetDlgItem(hwnd, id) {
                     SendMessageW(hwnd, WM_NEXTDLGCTL, GetDlgItem(hwnd, LIST) as WPARAM, 1);
                 }
             }
@@ -406,6 +512,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nested_moves_round_trip_with_unrelated_edits_and_preserve_redo() -> Result<(), String> {
+        assert_eq!(offsets("-12 7"), Some([-12, 7]));
+        for text in [
+            "",
+            "1",
+            "1 2 0",
+            "1.2 -3",
+            "0 1e4",
+            "-4 NaN",
+            "0 9999999999",
+        ] {
+            assert_eq!(offsets(text), None);
+        }
+        let bytes = include_bytes!("../../../fixtures/masks.crow");
+        let copy = LayerVisibility::open(bytes)?;
+        let mut d = Draft {
+            layers: copy.layers(),
+            copy,
+        };
+        let child = d.layers[1].clone();
+        let board = &child.board_id;
+        let path = &child.path;
+        assert!(d.copy.can_translate(board, path)?);
+        assert_eq!(d.copy.position(board, path)?, Some([0., 0.]));
+        d.copy.translate(board, path, -12., 7.)?;
+        let other = &d.layers[2];
+        d.copy.set_visible(&other.board_id, &other.path, false)?;
+        d.copy.set_blend_mode(board, path, Blend::Screen)?;
+        let saved = d.copy.save()?;
+        let opened = LayerVisibility::open(&saved)?;
+        assert_eq!(opened.position(board, path)?, Some([-12., 7.]));
+        assert_eq!(opened.blend_mode(board, path)?, Some(Blend::Screen));
+        assert!(!opened.visible(&other.board_id, &other.path)?);
+        for i in [1, 2, 1] {
+            assert_eq!(d.step(false)?, Some(i));
+        }
+        assert_eq!(d.copy.save()?, bytes);
+        assert!(!d.copy.translate(board, path, 0., 0.)?);
+        assert!(d.copy.translate(board, path, 65537., 0.).is_err());
+        for i in [1, 2, 1] {
+            assert_eq!(d.step(true)?, Some(i));
+        }
+        assert_eq!(d.copy.save()?, saved);
+        Ok(())
+    }
     #[test]
     fn mixed_history_reselects_the_touched_board_and_nested_layer() -> Result<(), String> {
         let source = include_bytes!("../../../fixtures/masks.crow");

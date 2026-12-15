@@ -609,7 +609,7 @@ pub fn run() -> Result<(), String> {
             file,
             MF_STRING,
             VISIBILITY_COPY,
-            tr("Edit layer visibility, opacity and &blend in copy…"),
+            tr("Edit layer visibility, opacity, &blend and position in copy…"),
         )?;
         menu_text(
             file,
@@ -841,7 +841,7 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
         VISIBILITY_COPY => (
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
-            "Choose a drawing to edit layer visibility, opacity and blend",
+            "Choose a drawing to edit layer visibility, opacity, blend and position",
         ),
         MASK => (
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),

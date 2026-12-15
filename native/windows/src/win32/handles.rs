@@ -197,7 +197,7 @@ pub(super) unsafe fn edit(
 
 // Shortest exact round trip, switching to exponent form for tiny magnitudes so
 // both values always fit the prompt.
-fn num(value: f64) -> String {
+pub(super) fn num(value: f64) -> String {
     let text = value.to_string();
     if text.len() > 24 {
         format!("{value:e}")
