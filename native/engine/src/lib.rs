@@ -846,7 +846,7 @@ impl Drawing {
                         (original.raster.as_ref().unwrap(), coverage),
                     ),
                     RasterTip::Preset(coverage, stamps) => {
-                        if !stamps.walk(*last, point, |x, y, size, grain| {
+                        if !stamps.walk(|x, y, size, grain| {
                             paint::stamp(
                                 pixels,
                                 self.width,
@@ -914,9 +914,9 @@ impl Drawing {
         if let Some(Gesture::Raster {
             tip: RasterTip::Preset(_, stamps),
             ..
-        }) = &self.pending
+        }) = &mut self.pending
         {
-            if let Some(point) = stamps.tip {
+            if let Some(point) = stamps.finish() {
                 self.extend_gesture(point);
             }
         }

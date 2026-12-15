@@ -55,23 +55,29 @@ impl Dynamics {
         Ok(())
     }
 
-    fn size(self, pressure: f32, tilt: [f32; 2], diameter: f32) -> f32 {
+    fn size(self, pressure: f32, tilt: [f32; 2], diameter: f32) -> f64 {
         let exponent = match self.calibration {
             Calibration::Light => 0.6,
             Calibration::Linear => 1.,
             Calibration::Heavy => 1.7,
         };
-        let angle = (tilt[0].hypot(tilt[1]) / 90.).min(1.);
-        let p =
-            (pressure.clamp(0., 1.).powf(exponent) * (1. + angle * self.tilt_boost / 100.)).min(1.);
-        (diameter * (0.3 + 0.7 * p)).max(1.)
+        let angle = (f64::from(tilt[0]).hypot(f64::from(tilt[1])) / 90.).min(1.);
+        let p = (f64::from(pressure.clamp(0., 1.)).powf(exponent)
+            * (1. + angle * f64::from(self.tilt_boost) / 100.))
+            .min(1.);
+        (f64::from(diameter) * ((30. + 70. * p) / 100.)).max(1.)
     }
 }
 
 pub(super) struct Stamps {
     dynamics: Dynamics,
-    filtered: Option<Point>,
-    pub(super) tip: Option<Point>,
+    // A position either side of a half-pixel moves the entire textured dab.
+    // Keep the browser's precision through smoothing and spacing until placement.
+    filtered: Option<[f64; 2]>,
+    previous: Option<[f64; 2]>,
+    diameter: f64,
+    spacing: f64,
+    tip: Option<Point>,
     remainder: f64,
     seed: i32,
     grain: Vec<f64>,
@@ -82,6 +88,13 @@ impl Stamps {
         Self {
             dynamics,
             filtered: None,
+            previous: None,
+            diameter: 0.,
+            spacing: dynamics
+                .spacing
+                .to_string()
+                .parse()
+                .expect("validated decimal spacing"),
             tip: None,
             remainder: 0.,
             seed: 42,
@@ -96,16 +109,20 @@ impl Stamps {
         tilt: [f32; 2],
         diameter: f32,
     ) -> Point {
-        p.width = self.dynamics.size(pressure, tilt, diameter);
+        self.diameter = self.dynamics.size(pressure, tilt, diameter);
+        p.width = self.diameter as f32;
+        let (mut x, mut y) = (f64::from(p.x), f64::from(p.y));
         if self.dynamics.smoothing > 0. {
             self.tip = Some(p);
-            if let Some(previous) = self.filtered {
-                let k = self.dynamics.smoothing / 100.;
-                p.x += (previous.x - p.x) * k;
-                p.y += (previous.y - p.y) * k;
+            if let Some([px, py]) = self.filtered {
+                let k = f64::from(self.dynamics.smoothing) / 100.;
+                x += (px - x) * k;
+                y += (py - y) * k;
             }
-            self.filtered = Some(p);
+            p.x = x as f32;
+            p.y = y as f32;
         }
+        self.filtered = Some([x, y]);
         p
     }
 
@@ -178,33 +195,47 @@ impl Stamps {
         &self.grain
     }
 
-    pub(super) fn walk(
-        &mut self,
-        last: Option<Point>,
-        p: Point,
-        mut stamp: impl FnMut(f32, f32, f32, &[f64]),
-    ) -> bool {
-        let Some(a) = last else {
-            stamp(p.x, p.y, p.width, self.pattern(p.width));
+    pub(super) fn finish(&mut self) -> Option<Point> {
+        if let Some(p) = self.tip {
+            self.filtered = Some([f64::from(p.x), f64::from(p.y)]);
+        }
+        self.tip.take()
+    }
+
+    pub(super) fn walk(&mut self, mut stamp: impl FnMut(f32, f32, f32, &[f64])) -> bool {
+        let [x, y] = self.filtered.expect("a stamp follows a pen sample");
+        let size = self.diameter as f32;
+        let half = f64::from(size.ceil()) / 2.;
+        let textured = self.dynamics.texture.is_some() && self.dynamics.texture_depth > 0.;
+        let place = |v: f64| {
+            if textured {
+                ((v - half + 0.5).floor() + half) as f32
+            } else {
+                v as f32
+            }
+        };
+        let Some([a, b]) = self.previous else {
+            self.previous = Some([x, y]);
+            stamp(place(x), place(y), size, self.pattern(size));
             return true;
         };
-        let length = p.distance(a);
+        let (dx, dy) = (x - a, y - b);
+        let length = (dx * dx + dy * dy).sqrt();
         if length < 0.5 {
             return false;
         }
-        // Widen after the product so a decimal step like 20 × 0.2 lands at 4.
-        let spacing = f64::from(p.width * self.dynamics.spacing).max(1.);
+        let spacing = (self.diameter * self.spacing).max(1.);
         let mut distance = (spacing - self.remainder).max(0.);
         while distance <= length {
-            let t = (distance / length) as f32;
             stamp(
-                a.x + (p.x - a.x) * t,
-                a.y + (p.y - a.y) * t,
-                p.width,
-                self.pattern(p.width),
+                place(a + dx / length * distance),
+                place(b + dy / length * distance),
+                size,
+                self.pattern(size),
             );
             distance += spacing;
         }
+        self.previous = Some([x, y]);
         self.remainder = length - (distance - spacing);
         true
     }

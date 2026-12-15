@@ -1,5 +1,5 @@
 import { ImageData } from '@napi-rs/canvas'
-import { beginStroke, paintStroke, cancelBrushStroke, createBrushDab } from '../../src/tools/brush.ts'
+import { beginStroke, paintStroke, endStroke, cancelBrushStroke, createBrushDab } from '../../src/tools/brush.ts'
 import { setScatterSettings } from '../../src/tools/scatter-brush.ts'
 import { useEditorStore } from '../../src/store/editor.store.ts'
 import { storeRasterData, getRasterData } from '../../src/store/raster-data.ts'
@@ -159,6 +159,45 @@ for (const cancel of [true, false]) {
     assert(d.undo())
   }
 }
+// A smoothed mountain ridge places a dab just below a half-pixel boundary.
+const ridge = [
+  [551, 307],
+  [607, 229],
+  [645, 276],
+  [635, 323],
+  [601, 297],
+  [587, 328],
+  [566, 317],
+  [534, 343],
+]
+useEditorStore.setState({ penStabilization: 20 })
+storeRasterData(raster.imageChunkId, new ImageData(d.width, d.height))
+setPressureMapping({ calibration: 'heavy', tiltBoost: 50 })
+setScatterSettings({
+  ...defaultScatterSettings,
+  textureEnabled: true,
+  texturePattern: 'burlap',
+  textureScale: 100,
+  textureDepth: 80,
+})
+setSeed(42)
+d.set_brush(0x2c3a4d, 11)
+const brush = { ...preset, texture: 'burlap', calibration: 'heavy', textureDepth: 80, spacing: 0.2, smoothing: 20 }
+assert.equal(beginStroke(), raster.imageChunkId)
+for (const [i, [sx, sy]] of [...ridge, ridge.at(-1)].entries()) {
+  const x = Math.fround(((sx - 18) * 1024) / 1063)
+  const y = Math.fround(((sy - 49) * 768) / 797)
+  paintStroke(
+    [{ x, y }],
+    { color: '#2c3a4d', size: 11, hardness: 0.95, spacing: 0.2, opacity: 0.95, flow: 1 },
+    penPressure('pen', 0.5, 0, 0),
+  )
+  if (i === 0) d.begin_preset(layer, x, y, 0.5, 0, 0, false, 0.05, 0.95, false, JSON.stringify(brush))
+  else d.push(x, y, 0.5)
+}
+endStroke()
+assert(d.end())
+same(d.layer_pixels(layer), Uint8Array.from(getRasterData(raster.imageChunkId).data))
 d.free()
 console.log(
   'Five web textures, three scales, pressure and tilt calibration, spacing, tip flush, cancellation, history and browser readback passed',
