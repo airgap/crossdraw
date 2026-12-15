@@ -438,6 +438,7 @@ public class LetteringActivity extends Activity {
 
     private void edit() {
         setContentView(R.layout.lettering);
+        CaptionBar.apply(this);
         TextView title = findViewById(R.id.lettering_title);
         title.setText(label(session.offset));
         undo = findViewById(R.id.undo);

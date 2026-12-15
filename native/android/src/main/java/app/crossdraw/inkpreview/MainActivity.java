@@ -231,6 +231,7 @@ public class MainActivity extends Activity {
             : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         layers = new LayerPanel(this, engine, surface, this::changed, toggleLayers, workspace, stacked, layout.scrollLayers());
         setContentView(page);
+        CaptionBar.apply(this);
         if (!fresh) layers.restoreSelection(session.selectedLayer);
         update(engine.modified);
         if (fresh) {

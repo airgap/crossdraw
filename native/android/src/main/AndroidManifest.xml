@@ -8,6 +8,9 @@
             android:enableOnBackInvokedCallback="true"
             android:windowSoftInputMode="adjustResize" android:label="@string/edit_lettering" />
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
+            <!-- Wide enough for the single-row toolbar; the minimum still leaves a usable canvas. -->
+            <layout android:defaultWidth="1280dp" android:defaultHeight="800dp"
+                android:minWidth="360dp" android:minHeight="400dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
