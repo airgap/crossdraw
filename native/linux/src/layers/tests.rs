@@ -3844,3 +3844,165 @@ fn point_drag_uses_selected_sample_at_a_closed_join_and_ignores_offscreen_neighb
     e.sample(crate::Input::Pointer, Point { x: 3., y: 1. }, 1., true);
     assert!(e.owner.get().is_none());
 }
+
+const EMBEDDED: &[u8] = include_bytes!("../../tests/embedded.crow");
+
+#[test]
+fn embedded_png_per_image_history_preview_and_saved_copy_leave_active_draft_intact() {
+    let (dir, e) = test_editor(overlap());
+    e.checkpoint(None);
+    let revision = e.drawing.borrow().revision();
+    let art = e.drawing.borrow().pixels().to_vec();
+    let prior = std::fs::read(dir.path().join("draft-b")).unwrap();
+    let source = dir.path().join("images.crow");
+    std::fs::write(&source, EMBEDDED).unwrap();
+    let replacement = dir.path().join("replace.png");
+    let save_png = |r, g, b| {
+        let mut file = tiny_skia::Pixmap::new(1, 1).unwrap();
+        file.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+        std::fs::write(&replacement, file.encode_png().unwrap()).unwrap();
+    };
+    let (mut h, request) = file_view(&e);
+    tool(&mut h, 12);
+    assert!(request.take() == Some(FileAction::OpenSmart));
+    e.chosen(FileAction::OpenSmart, Ok(Some(source.clone())));
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Replace PNG…"));
+    for name in ["Save Copy…", "Previous image", "Undo image", "Redo image"] {
+        assert!(disabled(&mut h, name));
+    }
+    let preview = |h: &mut Harness| {
+        let r = h.find("Embedded PNG preview");
+        assert!(r.w > 200. && r.h > 32., "{r:?}");
+        let p = h
+            .frame()
+            .pixel((2. * r.x + r.w) as u32, (2. * r.y + r.h) as u32)
+            .unwrap();
+        [p.red(), p.green(), p.blue()]
+    };
+    assert_eq!(preview(&mut h), [12, 15, 220]);
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take().is_none());
+    save_png(200, 75, 90);
+    ctrl(&mut h, Key::Char('o'));
+    assert!(request.take() == Some(FileAction::ReplacePng));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take().is_none());
+    e.chosen(FileAction::ReplacePng, Ok(Some(replacement.clone())));
+    h.frame();
+    assert_eq!(preview(&mut h), [200, 75, 90]);
+    click(&mut h, "Next image");
+    assert!(disabled(&mut h, "Undo image"));
+    assert!(!disabled(&mut h, "Save Copy…"));
+    assert_eq!(preview(&mut h), [255, 230, 23]);
+    save_png(60, 180, 125);
+    click(&mut h, "Replace PNG…");
+    assert!(request.take() == Some(FileAction::ReplacePng));
+    e.chosen(FileAction::ReplacePng, Ok(Some(replacement)));
+    h.frame();
+    assert_eq!(preview(&mut h), [60, 180, 125]);
+    ctrl(&mut h, Key::Char('z'));
+    assert_eq!(preview(&mut h), [255, 230, 23]);
+    h.key(Key::Named(NamedKey::PageUp), Modifiers::default());
+    h.frame();
+    assert_eq!(preview(&mut h), [200, 75, 90]);
+    click(&mut h, "Undo image");
+    assert!(disabled(&mut h, "Save Copy…"));
+    assert_eq!(preview(&mut h), [12, 15, 220]);
+    click(&mut h, "Redo image");
+    h.key(Key::Named(NamedKey::PageDown), Modifiers::default());
+    h.frame();
+    assert_eq!(preview(&mut h), [255, 230, 23]);
+    ctrl(&mut h, Key::Char('y'));
+    assert_eq!(preview(&mut h), [60, 180, 125]);
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveSmart));
+    e.chosen(FileAction::SaveSmart, Ok(Some(source.clone())));
+    h.frame();
+    assert!(e.message.peek().contains("already exists"));
+    assert_eq!(preview(&mut h), [60, 180, 125]);
+    click(&mut h, "Save Copy…");
+    assert!(request.take() == Some(FileAction::SaveSmart));
+    let path = dir.path().join("both.crow");
+    e.chosen(FileAction::SaveSmart, Ok(Some(path.clone())));
+    h.frame();
+    assert!(!e.editing_copy());
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    let bytes = std::fs::read(path).unwrap();
+    let objects = crossdraw_engine::list_smart_objects(EMBEDDED).unwrap();
+    assert_eq!(objects[0].name, objects[1].name);
+    let mut edited = crossdraw_engine::SmartPng::open(EMBEDDED, &objects[0].layer_id).unwrap();
+    for (i, expected) in [[200, 75, 90, 255], [60, 180, 125, 255]].iter().enumerate() {
+        let copy = crossdraw_engine::SmartPng::open(&bytes, &objects[i].layer_id).unwrap();
+        assert_eq!(copy.rgba().unwrap(), expected);
+        edited.select(i).unwrap();
+        let png = tiny_skia::Pixmap::from_vec(
+            expected.to_vec(),
+            tiny_skia::IntSize::from_wh(1, 1).unwrap(),
+        )
+        .unwrap()
+        .encode_png()
+        .unwrap();
+        assert!(edited.replace_png(&png).unwrap());
+    }
+    assert_eq!(bytes, edited.export().unwrap());
+    assert_eq!(std::fs::read(source).unwrap(), EMBEDDED);
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    assert!(e.drawing.borrow().pixels() == art);
+    assert_eq!(std::fs::read(dir.path().join("draft-b")).unwrap(), prior);
+    assert!(e.dirty.get());
+}
+
+#[test]
+fn embedded_png_bad_input_identical_pixels_and_cancel_preserve_redo_and_discard_guard() {
+    let (dir, e) = test_editor(overlap());
+    let source = dir.path().join("images.crow");
+    let png = dir.path().join("image.png");
+    let (mut h, request) = file_view(&e);
+    std::fs::write(&source, MASKS).unwrap();
+    assert!(e.start_smart(&source).is_err());
+    assert!(!e.editing_copy());
+    std::fs::write(&source, EMBEDDED).unwrap();
+    e.start_smart(&source).unwrap();
+    h.frame();
+    let replace = |h: &mut Harness, bytes: &[u8]| {
+        std::fs::write(&png, bytes).unwrap();
+        ctrl(h, Key::Char('o'));
+        assert!(request.take() == Some(FileAction::ReplacePng));
+        e.chosen(FileAction::ReplacePng, Ok(Some(png.clone())));
+        h.frame();
+    };
+    let image = |w| {
+        let mut p = tiny_skia::Pixmap::new(w, 1).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(12, 15, 220, 255));
+        p.encode_png().unwrap()
+    };
+    replace(
+        &mut h,
+        &tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap(),
+    );
+    ctrl(&mut h, Key::Char('z'));
+    replace(&mut h, &image(2));
+    assert!(e.message.peek().contains("1×1"));
+    replace(&mut h, b"invalid");
+    assert!(e.message.peek().contains("PNG"));
+    replace(&mut h, &image(1));
+    assert!(e.message.peek().contains("Identical"));
+    assert!(!disabled(&mut h, "Redo image"));
+    ctrl(&mut h, Key::Char('y'));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveSmart));
+    esc(&mut h);
+    e.chosen(FileAction::SaveSmart, Ok(None));
+    h.frame();
+    assert!(!disabled(&mut h, "Save Copy…"));
+    assert!(!e.close(false));
+    h.frame();
+    assert!(shown(&mut h, "Discard & Return"));
+    esc(&mut h);
+    assert!(e.editing_copy());
+    click(&mut h, "Discard & Return");
+    assert!(!e.editing_copy());
+    assert_eq!(std::fs::read(&source).unwrap(), EMBEDDED);
+    assert!(!e.dirty.get());
+}

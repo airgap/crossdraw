@@ -17,6 +17,7 @@ mod mixer;
 mod point_drag;
 mod preferences;
 mod raster;
+mod smart;
 mod tablet;
 mod transform;
 mod viewport;
@@ -75,6 +76,9 @@ enum FileAction {
     SaveLayers,
     OpenMask,
     SaveMask,
+    OpenSmart,
+    ReplacePng,
+    SaveSmart,
     Write(Format),
 }
 
@@ -116,6 +120,7 @@ struct Editor {
     layers: layers::Layers,
     lettering: Signal<Option<Rc<lettering::Session>>>,
     mask: Signal<Option<Rc<mask::Session>>>,
+    smart: Signal<Option<Rc<smart::Session>>>,
     layer_copy: Signal<Option<Rc<layer_copy::Session>>>,
     clipboard: clipboard::Images,
     preferences: preferences::Preferences,
@@ -189,6 +194,7 @@ impl Editor {
             layers: layers::Layers::new(&drawing),
             lettering: signal(None),
             mask: signal(None),
+            smart: signal(None),
             layer_copy: signal(None),
             clipboard: clipboard::Images::default(),
             preferences: preferences::Preferences::new(dir),
@@ -235,6 +241,7 @@ impl Editor {
     fn editing_copy(&self) -> bool {
         self.lettering.peek().is_some()
             || self.mask.peek().is_some()
+            || self.smart.peek().is_some()
             || self.layer_copy.peek().is_some()
     }
 
@@ -558,6 +565,10 @@ impl Editor {
             self.leave_mask(false);
             return false;
         }
+        if self.smart.peek().is_some() {
+            self.leave_smart(false);
+            return false;
+        }
         if !self.may_discard(Discard::Close, button) {
             return false;
         }
@@ -613,6 +624,12 @@ impl Editor {
         if self.lettering.peek().is_some() != (action == FileAction::SaveLettering)
             || self.mask.peek().is_some() != (action == FileAction::SaveMask)
             || self.layer_copy.peek().is_some() != (action == FileAction::SaveLayers)
+            || self.smart.peek().is_some()
+                != matches!(action, FileAction::ReplacePng | FileAction::SaveSmart)
+            || self
+                .smart
+                .peek()
+                .is_some_and(|s| action == FileAction::SaveSmart && !s.modified())
             || self.layer_copy.peek().is_some_and(|s| !s.can_save())
         {
             return;
@@ -634,6 +651,9 @@ impl Editor {
             FileAction::OpenLayers => tr!("Open layers"),
             FileAction::SaveLayers => tr!("Save layers"),
             FileAction::OpenMask => tr!("Open masks"),
+            FileAction::OpenSmart => tr!("Open embedded images"),
+            FileAction::ReplacePng => tr!("Replace PNG"),
+            FileAction::SaveSmart => tr!("Save embedded images"),
             FileAction::SaveMask => tr!("Save mask"),
             FileAction::Write(Format::Crow) => tr!("Save"),
             FileAction::Write(_) => tr!("Export"),
@@ -648,6 +668,9 @@ impl Editor {
                 FileAction::OpenLayers => return self.start_layers(&path),
                 FileAction::SaveLayers => return self.save_layers(&path),
                 FileAction::OpenMask => return self.start_mask(&path),
+                FileAction::OpenSmart => return self.start_smart(&path),
+                FileAction::ReplacePng => return self.replace_png(&path),
+                FileAction::SaveSmart => return self.save_smart(&path),
                 FileAction::SaveMask => return self.save_mask(&path),
                 FileAction::Open => {
                     let drawing = open(&path)?;
@@ -921,6 +944,30 @@ impl Widget for Shortcuts {
                         self.editor
                             .choose(FileAction::SaveLayers, false, &*self.choose)
                     }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if let Some(session) = self.editor.smart.peek() {
+            if self.editor.busy.peek() || m.alt || m.logo {
+                return false;
+            }
+            match e.key {
+                Key::Named(NamedKey::Escape) if !e.repeat => self.editor.leave_smart(false),
+                Key::Named(NamedKey::PageDown | NamedKey::PageUp) if !m.ctrl => {
+                    session.step(e.key == Key::Named(NamedKey::PageDown));
+                }
+                Key::Char('z' | 'Z' | 'y' | 'Y') if m.ctrl => {
+                    session.history(m.shift || matches!(e.key, Key::Char('y' | 'Y')));
+                }
+                Key::Char('s' | 'S') if m.ctrl && !e.repeat => {
+                    self.editor
+                        .choose(FileAction::SaveSmart, false, &*self.choose)
+                }
+                Key::Char('o' | 'O') if m.ctrl && !e.repeat => {
+                    self.editor
+                        .choose(FileAction::ReplacePng, false, &*self.choose)
                 }
                 _ => return false,
             }
@@ -1228,9 +1275,13 @@ fn view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: impl Fn() + 's
         move || {
             let lettering = editor.lettering.get();
             let mask = editor.mask.get();
+            let smart = editor.smart.get();
             let layers = editor.layer_copy.get();
             // Each view owns its shortcuts, focus and native input fields.
             vec![gravitas_ui::reactive::untrack(|| {
+                if let Some(session) = smart {
+                    return smart::panel(editor.clone(), session, choose.clone());
+                }
                 match (lettering, mask, layers) {
                     (Some(session), _, _) => {
                         lettering::panel(editor.clone(), session, choose.clone())
@@ -1427,6 +1478,10 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                     ),
                     MenuItem::new(tr!("Hand and zoom (H)"), move || hand.toggle_hand()),
                     MenuItem::new(tr!("Workspace"), move || docking.open_workspace()),
+                    MenuItem::new(
+                        tr!("Replace embedded PNGs…"),
+                        file_button(FileAction::OpenSmart),
+                    ),
                 ],
             ),
         )),
@@ -1746,7 +1801,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ..Default::default()
                     },
                 ),
+                FileAction::ReplacePng => (
+                    tr!("Choose a replacement PNG"),
+                    FileFilter {
+                        name: "PNG".into(),
+                        globs: vec![Format::Png.glob()],
+                        ..Default::default()
+                    },
+                ),
                 FileAction::OpenLettering
+                | FileAction::OpenSmart
+                | FileAction::SaveSmart
                 | FileAction::OpenMask
                 | FileAction::OpenLayers
                 | FileAction::SaveLayers
@@ -1756,6 +1821,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         FileAction::SaveLettering => tr!("Save lettering in a new Crossdraw copy"),
                         FileAction::SaveMask => tr!("Save a mask in a new Crossdraw copy"),
                         FileAction::SaveLayers => tr!("Save layers in a new Crossdraw copy"),
+                        FileAction::SaveSmart => tr!("Save images in a new Crossdraw copy"),
                         _ => tr!("Choose an uncompressed Crossdraw v3 file"),
                     },
                     FileFilter {
@@ -1780,6 +1846,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 FileAction::Open
                 | FileAction::OpenLettering
                 | FileAction::OpenMask
+                | FileAction::OpenSmart
+                | FileAction::ReplacePng
                 | FileAction::OpenLayers => {
                     let options = OpenOptions {
                         title: title.into(),
@@ -1805,6 +1873,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 FileAction::Write(_)
                 | FileAction::SaveLettering
                 | FileAction::SaveMask
+                | FileAction::SaveSmart
                 | FileAction::SaveLayers => {
                     let options = SaveOptions {
                         title: title.into(),
@@ -1812,6 +1881,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             format!("Drawing.{}", format.extension())
                         } else if action == FileAction::SaveLayers {
                             "Layers.crow".into()
+                        } else if action == FileAction::SaveSmart {
+                            "Images.crow".into()
                         } else if action == FileAction::SaveMask {
                             "Mask.crow".into()
                         } else {
