@@ -17,6 +17,7 @@ const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf 
     | illustration panel|bare-panel PROJECT.crow PAGE NEW.crow \
     | illustration upgrade PROJECT.crow NEW.crow \
     | illustration links PROJECT.crow | illustration refresh PROJECT.crow NUMBER SOURCE.png NEW.crow \
+    | illustration layers PROJECT.crow | illustration move-layer PROJECT.crow NUMBER DX DY NEW.crow \
     | illustration curves PROJECT.crow | illustration subdivide PROJECT.crow NUMBER NEW.crow \
     | illustration masks PROJECT.crow \
     | illustration enable-mask|disable-mask PROJECT.crow NUMBER NEW.crow";
@@ -136,6 +137,35 @@ fn main() -> Result<(), String> {
                 &samples,
             )?;
             write_new(out.as_ref(), &copy)
+        }
+        [cmd, input] if cmd == "layers" => {
+            let copy = crossdraw_engine::LayerVisibility::open(&read(input.as_ref())?)?;
+            for (i, layer) in copy.layers().iter().enumerate() {
+                if !copy.can_translate(&layer.board_id, &layer.path)? {
+                    continue;
+                }
+                if let Some([x, y]) = copy.position(&layer.board_id, &layer.path)? {
+                    println!(
+                        "{} · {} · {} · {x}, {y}",
+                        i + 1,
+                        layer.board_name,
+                        layer.name
+                    );
+                }
+            }
+            Ok(())
+        }
+        [cmd, input, number, dx, dy, out] if cmd == "move-layer" => {
+            let mut copy = crossdraw_engine::LayerVisibility::open(&read(input.as_ref())?)?;
+            let layers = copy.layers();
+            let layer = layers
+                .get(one_based(number, "Layer")?)
+                .ok_or("Choose a layer listed by illustration layers")?;
+            let delta = |d: &OsStr| d.to_str().ok_or(USAGE)?.parse::<f64>().map_err(|_| USAGE);
+            if !copy.translate(&layer.board_id, &layer.path, delta(dx)?, delta(dy)?)? {
+                return Err("The move left the layer in the same position".into());
+            }
+            write_new(out.as_ref(), &copy.save()?)
         }
         [cmd, input] if cmd == "curves" => {
             let bytes = read(input.as_ref())?;

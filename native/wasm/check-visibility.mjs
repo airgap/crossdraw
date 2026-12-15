@@ -60,6 +60,28 @@ assert.deepEqual(VisibilityCopy.layers(native), ['Panel · Cover', 'Panel / Ink 
   assert.equal(copy.redo(), true)
   group.blendMode = 'multiply'
   assert.deepEqual(decode(copy.save()), expected)
+  for (const [index, layer] of [[0, group], [1, group.children[0]]]) {
+    const { x, y } = layer.transform
+    const previous = copy.save()
+    assert.equal(copy.can_translate(index), true)
+    assert.deepEqual([...copy.position(index)], [x, y])
+    assert.equal(copy.translate(index, 2.5, -3), true)
+    layer.transform.x += 2.5
+    layer.transform.y -= 3
+    const after = copy.save()
+    assert.deepEqual(decode(after), expected)
+    assert.equal(copy.undo(), true)
+    assert.deepEqual(copy.save(), previous)
+    fails(() => copy.translate(index, '1', 0), 'Expected dx')
+    fails(() => copy.translate(index, 0, null), 'Expected dy')
+    fails(() => copy.translate(index, 0, Infinity), 'finite')
+    assert.equal(copy.translate(index, 0, 0), false)
+    assert.equal(copy.redo(), true)
+    assert.deepEqual(copy.save(), after)
+    const cold = new VisibilityCopy(after)
+    assert.deepEqual([...cold.position(index)], [x + 2.5, y - 3])
+    cold.free()
+  }
   const reopened = new VisibilityCopy(copy.save())
   assert.equal(reopened.blend_mode(0), 'multiply')
   assert.equal(reopened.opacity(1), 0.375)

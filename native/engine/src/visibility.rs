@@ -1,5 +1,6 @@
-//! Only changed flags, opacity values and blend modes are rewritten. Unknown fields, masks,
-//! raster assets and descendant properties keep their exact encodings.
+//! Only changed flags, opacity values, blend modes and translation coordinates are
+//! rewritten. Unknown fields, masks, raster assets and descendant properties keep their
+//! exact encodings.
 //!
 //! A layer is addressed by its board ID plus the layer IDs from the board's top-level
 //! layer down to it.
@@ -22,6 +23,11 @@ const UNSUPPORTED: &str = "Only layers that store visibility as true or false ca
 const UNTYPED: &str = "Layers without a type are not supported";
 const UNSAFE: &str = "Layer names must not contain control characters";
 const NO_BLEND: &str = "Layer has no blend mode that both the web and native editors support";
+const NO_TRANSFORM: &str = "Layer has no numeric transform x and y within ±65536";
+const ARRANGED: &str = "Auto-layout positions this layer in the web editor";
+const RANGE: &str = "Moves must be finite and keep the layer within ±65536";
+// The native renderer refuses larger coordinates, so a save must not produce them.
+const MAX_COORD: f64 = 65_536.;
 const MAX_HISTORY: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +65,7 @@ enum Change {
     Visibility(usize),
     Opacity(usize, f64),
     Blend(usize, Blend),
+    Translate(usize, [f64; 2]),
 }
 
 impl LayerVisibility {
@@ -146,7 +153,7 @@ impl LayerVisibility {
             }
             entry.opacity_at = Some(16 + span.start..16 + span.end);
         }
-        if self.saved_size(index, Some(value), None)? > crate::crow::MAX_BYTES {
+        if self.saved_size(index, Some(value), None, None)? > crate::crow::MAX_BYTES {
             return Err("Opacity edit would exceed the project size limit".into());
         }
         self.change(Change::Opacity(index, value));
@@ -185,27 +192,108 @@ impl LayerVisibility {
             }
             entry.blend_at = Some(16 + span.start..16 + span.end);
         }
-        if self.saved_size(index, None, Some(mode))? > crate::crow::MAX_BYTES {
+        if self.saved_size(index, None, Some(mode), None)? > crate::crow::MAX_BYTES {
             return Err("Blend mode edit would exceed the project size limit".into());
         }
         self.change(Change::Blend(index, mode));
         Ok(true)
     }
 
-    // File size `save` would produce if entry `index` took `opacity` or `blend` as well.
+    /// The layer's own `transform.x` and `transform.y`, in its parent's coordinates. None when
+    /// either is missing, not a number or outside ±65536.
+    pub fn position(&self, board_id: &str, path: &[String]) -> Result<Option<[f64; 2]>, String> {
+        Ok(self.entries[self.find(board_id, path)?].position)
+    }
+
+    /// Auto-layout children can report their current position even when a manual move
+    /// would be discarded on the next layout pass.
+    pub fn can_translate(&self, board_id: &str, path: &[String]) -> Result<bool, String> {
+        Ok(self.entries[self.find(board_id, path)?]
+            .move_refusal
+            .is_none())
+    }
+
+    /// Deltas are in parent coordinates, before any ancestor scale or rotation. Changing
+    /// the base transform keeps children, masks and breakpoint overrides intact.
+    /// Returning false leaves history unchanged.
+    pub fn translate(
+        &mut self,
+        board_id: &str,
+        path: &[String],
+        dx: f64,
+        dy: f64,
+    ) -> Result<bool, String> {
+        let index = self.find(board_id, path)?;
+        let entry = &self.entries[index];
+        if let Some(reason) = entry.move_refusal {
+            return Err(reason.into());
+        }
+        let [x, y] = entry.position.ok_or(NO_TRANSFORM)?;
+        let to = [x + dx, y + dy];
+        // NaN and infinite steps fail the range check too.
+        if !to.iter().all(|v| v.abs() <= MAX_COORD) {
+            return Err(RANGE.into());
+        }
+        if to == [x, y] {
+            return Ok(false);
+        }
+        if self.entries[index].position_at.is_none() {
+            let payload = payload(&self.source)?;
+            let entry = &self.entries[index];
+            let original = entry.original_position.ok_or(MALFORMED)?;
+            let mut spans = [0..0, 0..0];
+            for (axis, key) in AXES.into_iter().enumerate() {
+                let span = locate(payload, &axis_steps(entry, key))?;
+                // The byte walk must land on the number held by the validated tree.
+                if rmp_serde::from_slice::<Value>(&payload[span.clone()])
+                    .map_err(|_| MALFORMED)?
+                    .as_f64()
+                    != Some(original[axis])
+                {
+                    return Err(MALFORMED.into());
+                }
+                spans[axis] = 16 + span.start..16 + span.end;
+            }
+            self.entries[index].position_at = Some(spans);
+        }
+        if self.saved_size(index, None, None, Some(to))? > crate::crow::MAX_BYTES {
+            return Err("Move would exceed the project size limit".into());
+        }
+        self.change(Change::Translate(index, to));
+        Ok(true)
+    }
+
+    // File size `save` would produce if entry `index` took `opacity`, `blend` or `position`
+    // as well.
     fn saved_size(
         &self,
         index: usize,
         opacity: Option<f64>,
         blend: Option<Blend>,
+        position: Option<[f64; 2]>,
     ) -> Result<usize, String> {
         let mut size = self.source.len();
         for (i, item) in self.entries.iter().enumerate() {
-            let (opacity, blend) = if i == index {
-                (opacity.or(item.opacity), blend.or(item.blend))
+            let (opacity, blend, position) = if i == index {
+                (
+                    opacity.or(item.opacity),
+                    blend.or(item.blend),
+                    position.or(item.position),
+                )
             } else {
-                (item.opacity, item.blend)
+                (item.opacity, item.blend, item.position)
             };
+            // An integer becoming a fraction grows from one byte to nine.
+            if let (Some(new), Some(old)) = (position, item.original_position) {
+                if new != old {
+                    let spans = item.position_at.as_ref().ok_or(MALFORMED)?;
+                    for ((n, o), span) in new.into_iter().zip(old).zip(spans) {
+                        if n != o {
+                            size = size + number_bytes(n)?.len() - span.len();
+                        }
+                    }
+                }
+            }
             // Replacing an integer or float32 with float64 can grow a near-limit file.
             if opacity != item.original_opacity {
                 size = size + 9 - item.opacity_at.as_ref().ok_or(MALFORMED)?.len();
@@ -233,6 +321,7 @@ impl LayerVisibility {
             e.info.visible != e.original
                 || e.opacity != e.original_opacity
                 || e.blend != e.original_blend
+                || e.position != e.original_position
         })
     }
 
@@ -251,8 +340,10 @@ impl LayerVisibility {
         } else {
             self.undo.back()
         }?;
-        let (Change::Visibility(index) | Change::Opacity(index, _) | Change::Blend(index, _)) =
-            *change;
+        let (Change::Visibility(index)
+        | Change::Opacity(index, _)
+        | Change::Blend(index, _)
+        | Change::Translate(index, _)) = *change;
         Some(&self.entries[index].info)
     }
 
@@ -312,6 +403,24 @@ impl LayerVisibility {
                 entry.blend_at.clone().ok_or(MALFORMED)?,
                 blend_bytes(blend)?,
             ));
+        }
+        for entry in self
+            .entries
+            .iter()
+            .filter(|e| e.position != e.original_position)
+        {
+            let (new, old) = (
+                entry.position.ok_or(MALFORMED)?,
+                entry.original_position.ok_or(MALFORMED)?,
+            );
+            let spans = entry.position_at.as_ref().ok_or(MALFORMED)?;
+            // An axis back at its original value keeps its original bytes.
+            for (axis, key) in AXES.into_iter().enumerate() {
+                if new[axis] != old[axis] {
+                    edits.push((axis_steps(entry, key), number_value(new[axis])));
+                    changes.push((spans[axis].clone(), number_bytes(new[axis])?));
+                }
+            }
         }
         if !changes.is_empty() {
             // Copy each intervening chunk once even when hundreds of fields grow.
@@ -391,8 +500,50 @@ impl LayerVisibility {
                     .expect("validated blend mode");
                 Change::Blend(index, old)
             }
+            Change::Translate(index, value) => {
+                let old = self.entries[index]
+                    .position
+                    .replace(value)
+                    .expect("validated position");
+                Change::Translate(index, old)
+            }
         }
     }
+}
+
+const AXES: [&str; 2] = ["x", "y"];
+
+// Address of `transform.x` or `transform.y` on the entry's layer.
+fn axis_steps(entry: &Entry, key: &'static str) -> Vec<Step> {
+    let mut steps = steps(entry.board, &entry.indices, "transform");
+    steps.push(Step::Key(key));
+    steps
+}
+
+// A finite `transform` x and y within the coordinate range, as the web `Transform` stores.
+fn translation(transform: &Value) -> Option<[f64; 2]> {
+    let axis = |key: &str| transform[key].as_f64().filter(|v| v.abs() <= MAX_COORD);
+    Some([axis("x")?, axis("y")?])
+}
+
+// msgpackr writes integral JS numbers with integer markers; match it so a browser round
+// trip does not re-encode the value. Coordinates are bounded, so the cast is exact.
+fn number_value(value: f64) -> Value {
+    if value.fract() == 0. {
+        (value as i64).into()
+    } else {
+        value.into()
+    }
+}
+
+fn number_bytes(value: f64) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(9);
+    if value.fract() == 0. {
+        rmp::encode::write_sint(&mut out, value as i64).map_err(|e| e.to_string())?;
+    } else {
+        rmp::encode::write_f64(&mut out, value).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
 }
 
 fn marker(value: bool) -> u8 {
@@ -453,6 +604,13 @@ struct Entry {
     original_blend: Option<Blend>,
     blend: Option<Blend>,
     blend_at: Option<std::ops::Range<usize>>,
+    // `transform` x and y; None when either is missing, not numeric or out of range.
+    original_position: Option<[f64; 2]>,
+    position: Option<[f64; 2]>,
+    // File ranges of the encoded x and y, once located.
+    position_at: Option<[std::ops::Range<usize>; 2]>,
+    // Why `translate` refuses a layer that is otherwise editable.
+    move_refusal: Option<&'static str>,
     // File offset of the `visible` boolean marker, once located.
     at: Option<usize>,
     refusal: Option<&'static str>,
@@ -486,7 +644,7 @@ fn scan(doc: &Value) -> Result<Vec<Entry>, String> {
         scan.board = index;
         scan.board_id = text(&board["id"]);
         scan.board_name = board_name(board, scan.board_id)?;
-        scan.layers(&board["layers"], refusal)?;
+        scan.layers(&board["layers"], refusal, false)?;
     }
     Ok(scan.entries)
 }
@@ -502,7 +660,13 @@ struct Scan<'v> {
 }
 
 impl<'v> Scan<'v> {
-    fn layers(&mut self, layers: &'v Value, inherited: Option<&'static str>) -> Result<(), String> {
+    // `arranged` when the enclosing group's auto-layout rewrites these layers' positions.
+    fn layers(
+        &mut self,
+        layers: &'v Value,
+        inherited: Option<&'static str>,
+        arranged: bool,
+    ) -> Result<(), String> {
         for (index, layer) in layers.as_array().ok_or(MALFORMED)?.iter().enumerate() {
             // Each entry owns its board and ancestor path as well as the layer name.
             if self.entries.len() == crate::MAX_STROKES {
@@ -529,6 +693,14 @@ impl<'v> Scan<'v> {
             let blend = layer["blendMode"]
                 .as_str()
                 .and_then(|name| serde_json::from_value::<Blend>(name.into()).ok());
+            let position = translation(&layer["transform"]);
+            let move_refusal = if arranged {
+                Some(ARRANGED)
+            } else if position.is_none() {
+                Some(NO_TRANSFORM)
+            } else {
+                None
+            };
             self.entries.push(Entry {
                 info,
                 board: self.board,
@@ -540,14 +712,19 @@ impl<'v> Scan<'v> {
                 original_blend: blend,
                 blend,
                 blend_at: None,
+                original_position: position,
+                position,
+                position_at: None,
+                move_refusal,
                 at: None,
                 refusal,
             });
             if layer["type"] == "group" {
                 // Children inherit an ancestor's lock and ID ambiguity, never its own
-                // visibility, name or other data.
+                // visibility, name or other data. Only direct children are arranged.
                 let ambiguous = (!unique(&self.ids, &layer["id"])).then_some(AMBIGUOUS);
-                self.layers(&layer["children"], locked.or(ambiguous))?;
+                let arranges = !layer["autoLayout"].is_null();
+                self.layers(&layer["children"], locked.or(ambiguous), arranges)?;
             }
             self.indices.pop();
             self.path.pop();

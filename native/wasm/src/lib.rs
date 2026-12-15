@@ -1750,6 +1750,33 @@ impl VisibilityCopy {
         self.edit.set_blend_mode(board, path, blend(mode)?)
     }
 
+    pub fn can_translate(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<bool, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        self.edit.can_translate(board, path)
+    }
+
+    pub fn position(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+    ) -> Result<Option<Vec<f64>>, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        Ok(self.edit.position(board, path)?.map(Vec::from))
+    }
+
+    pub fn translate(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] dx: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] dy: &JsValue,
+    ) -> Result<bool, String> {
+        let (board, path) = visibility_target(&self.targets, index)?;
+        self.edit
+            .translate(board, path, number(dx, "dx")?, number(dy, "dy")?)
+    }
+
     pub fn opacity(
         &self,
         #[wasm_bindgen(unchecked_param_type = "number")] index: &JsValue,
