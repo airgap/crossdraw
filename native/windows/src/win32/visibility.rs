@@ -1,5 +1,6 @@
-use super::lettering::{layer_row, modal, template, wide};
+use super::lettering::{layer_row, wide};
 use super::mask::{keys, REDO, UNDO};
+use super::sizing::{modal, template};
 use super::*;
 use crossdraw_engine::{LayerVisibility, VisibilityLayerInfo};
 use windows_sys::Win32::UI::{
@@ -108,7 +109,7 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
     modal(
         hwnd,
         &controls,
-        Some(editor),
+        editor,
         std::ptr::from_mut(&mut draft) as LPARAM,
     )
     .map(drop)

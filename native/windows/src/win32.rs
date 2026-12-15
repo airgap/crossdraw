@@ -7,6 +7,7 @@ mod mask;
 mod panel;
 mod pen;
 mod presets;
+mod sizing;
 mod smart;
 mod spanish;
 mod visibility;

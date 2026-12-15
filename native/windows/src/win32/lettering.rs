@@ -1,3 +1,4 @@
+use super::sizing::{modal, template};
 use super::*;
 use crossdraw_engine::TextLayerInfo;
 use windows_sys::Win32::{
@@ -38,7 +39,6 @@ const LIMIT: usize = 2 * 64 * 1024 + 2;
 const FULL: &str = "The text reached the editor limit, so the last input was cut short. Lettering is limited to 64 KiB.";
 const CHANGED: &str = "Windows would alter characters in this lettering. Use the web editor.";
 
-type Item<'a> = (&'a str, u16, [u16; 4], u32, &'a str);
 // Rows, then the complete messages for a failed listing and for no selection.
 // Whole sentences rather than a noun, because translations inflect around it.
 type Choices<'a> = (&'a [String], &'a str, &'a str);
@@ -133,7 +133,7 @@ pub(super) unsafe fn edit(
     modal(
         hwnd,
         &editor_template,
-        Some(editor),
+        editor,
         std::ptr::from_ref(&target) as LPARAM,
     )
     .map(drop)
@@ -174,160 +174,16 @@ pub(super) unsafe fn pick(
     )?;
     let choices: Choices = (rows, unlisted, unselected);
     let param = std::ptr::from_ref(&choices) as LPARAM;
-    let choice = modal(hwnd, &picker_template, Some(picker), param)?;
-    Ok((choice != IDCANCEL as isize).then(|| (choice - 3) as usize))
-}
-
-// Windows maps dialog units using the alphabet width of the actual typeface.
-// A substituted font can move Save and Cancel off-screen at high DPI.
-unsafe fn dialog_font(hwnd: HWND, size: [u16; 2], style: u32) -> Result<u16, String> {
-    let dpi = GetDpiForWindow(hwnd);
-    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    let mut area = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let mut frame = RECT::default();
-    if dpi == 0
-        || GetMonitorInfoW(monitor, &mut area) == 0
-        || AdjustWindowRectExForDpi(&mut frame, style, 0, WS_EX_DLGMODALFRAME, dpi) == 0
-    {
-        return Err(last_error());
+    let choice = modal(hwnd, &picker_template, picker, param)?;
+    if choice == IDCANCEL as isize {
+        return Ok(None);
     }
-    let width = area.rcWork.right - area.rcWork.left - (frame.right - frame.left);
-    let height = area.rcWork.bottom - area.rcWork.top - (frame.bottom - frame.top);
-    for pt in (6..=9u16).rev() {
-        let pixels = (u32::from(pt) * dpi + 36) / 72;
-        if pixels < 10 {
-            break;
-        }
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return Err(last_error());
-        }
-        let font = CreateFontW(
-            -(pixels as i32),
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.into(),
-            OUT_DEFAULT_PRECIS.into(),
-            CLIP_DEFAULT_PRECIS.into(),
-            DEFAULT_QUALITY.into(),
-            DEFAULT_PITCH.into(),
-            w!("Segoe UI"),
-        );
-        if font.is_null() {
-            let error = last_error();
-            DeleteDC(dc);
-            return Err(error);
-        }
-        let mut abc = SIZE::default();
-        let old = SelectObject(dc, font);
-        let measured = !old.is_null()
-            && GetTextExtentPoint32W(
-                dc,
-                w!("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"),
-                52,
-                &mut abc,
-            ) != 0;
-        let error = (!measured).then(last_error);
-        DeleteDC(dc);
-        DeleteObject(font);
-        if let Some(message) = error {
-            return Err(message);
-        }
-        if fits(size, abc, width, height) {
-            return Ok(pt);
-        }
-    }
-    Err(tr("This editor needs more screen space. Reduce display scaling or move Crossdraw to a larger screen.").into())
-}
-
-fn fits(size: [u16; 2], abc: SIZE, width: i32, height: i32) -> bool {
-    let unit_x = (abc.cx / 26 + 1) / 2;
-    (i32::from(size[0]) * unit_x + 2) / 4 <= width
-        && (i32::from(size[1]) * abc.cy + 4) / 8 <= height
-}
-
-#[cfg(test)]
-#[test]
-fn modal_actions_fit_even_when_a_large_font_exceeds_the_work_area() {
-    let large = SIZE { cx: 728, cy: 27 };
-    let compact = SIZE { cx: 572, cy: 22 };
-    for size in [[420, 247], [372, 222], [384, 260], [420, 250]] {
-        assert!(fits(size, large, 1904, 1011));
-        assert!(!fits(size, large, 1270, 754));
-        assert!(fits(size, compact, 1270, 754));
-    }
-}
-
-// Templates hold only fixed strings. File-derived names and text reach the
-// controls through messages, where they are never parsed as template data.
-pub(super) unsafe fn template(
-    hwnd: HWND,
-    title: &str,
-    size: [u16; 2],
-    items: &[Item],
-) -> Result<Vec<u32>, String> {
-    let style =
-        WS_CAPTION | WS_POPUP | WS_SYSMENU | (DS_MODALFRAME | DS_CENTER | DS_SETFONT) as u32;
-    let mut words = vec![
-        style as u16,
-        (style >> 16) as u16,
-        0,
-        0,
-        items.len() as u16,
-        0,
-        0,
-        size[0],
-        size[1],
-        0,
-        0,
-    ];
-    words.extend(
-        title
-            .encode_utf16()
-            .chain([0, dialog_font(hwnd, size, style)?]),
-    );
-    words.extend("Segoe UI".encode_utf16().chain([0]));
-    for &(class, id, rect, extra, text) in items {
-        let style = WS_CHILD | WS_VISIBLE | extra;
-        words.resize(words.len().next_multiple_of(2), 0);
-        words.extend([style as u16, (style >> 16) as u16, 0, 0]);
-        words.extend(rect);
-        words.push(id);
-        words.extend(class.encode_utf16().chain([0]));
-        words.extend(text.encode_utf16().chain([0, 0]));
-    }
-    // DLGTEMPLATE and each of its DLGITEMTEMPLATE records need DWORD alignment.
-    words.resize(words.len().next_multiple_of(2), 0);
-    Ok(words
-        .chunks_exact(2)
-        .map(|pair| u32::from(pair[0]) | (u32::from(pair[1]) << 16))
-        .collect())
-}
-
-pub(super) unsafe fn modal(
-    hwnd: HWND,
-    template: &[u32],
-    proc: DLGPROC,
-    param: LPARAM,
-) -> Result<isize, String> {
-    match DialogBoxIndirectParamW(
-        GetModuleHandleW(null()),
-        template.as_ptr().cast(),
-        hwnd,
-        proc,
-        param,
-    ) {
-        -1 | 0 => Err(last_error()),
-        result => Ok(result),
-    }
+    let selected = usize::try_from(choice)
+        .ok()
+        .and_then(|r| r.checked_sub(3))
+        .filter(|&i| i < rows.len())
+        .ok_or_else(|| unselected.to_owned())?;
+    Ok(Some(selected))
 }
 
 pub(super) fn wide(text: &str) -> Vec<u16> {
@@ -387,7 +243,12 @@ unsafe extern "system" fn picker(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     match msg {
         WM_INITDIALOG => {
             // The modal loop ends before the choices on pick's stack go out of scope.
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, l);
+            SetLastError(ERROR_SUCCESS);
+            if SetWindowLongPtrW(hwnd, GWLP_USERDATA, l) == 0 && GetLastError() != ERROR_SUCCESS {
+                report(hwnd, &last_error());
+                EndDialog(hwnd, IDCANCEL as isize);
+                return 1;
+            }
             let (rows, unlisted, _) = *(l as *const Choices);
             for row in rows {
                 let row = wide(row);
@@ -519,7 +380,10 @@ unsafe fn save(hwnd: HWND) -> Result<bool, String> {
 }
 
 unsafe fn cancel(hwnd: HWND) {
-    let target = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Target);
+    let Some(target) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Target).as_ref() else {
+        report(hwnd, "Choose a text layer.");
+        return;
+    };
     let edit = GetDlgItem(hwnd, EDITOR);
     let unchanged = read(edit).is_ok_and(|text| text == target.layer.text);
     if unchanged

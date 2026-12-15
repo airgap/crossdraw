@@ -79,6 +79,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("No editable cubic segments. Choose an uncompressed .crow v3 drawing with unlocked curves on a static board.",
     "No hay segmentos cúbicos editables. Elige un dibujo .crow v3 sin comprimir con curvas desbloqueadas en una mesa estática."),
     ("Handle editor unavailable.","El editor de tiradores no está disponible."),
+    ("Windows could not measure this dialog for the display.","Windows no pudo medir este cuadro de diálogo para la pantalla."),
+    ("Windows could not fit all controls on this display.","Windows no pudo ajustar todos los controles a esta pantalla."),
     ("This editor needs more screen space. Reduce display scaling or move Crossdraw to a larger screen.","Este editor necesita más espacio. Reduce la escala de la pantalla o mueve Crossdraw a una pantalla más grande."),
     ("Type two numbers, x then y, separated by a space.","Escribe dos números, x e y, separados por un espacio."),
     ("Control 1","Control 1"),

@@ -1,5 +1,6 @@
-use super::lettering::{layer_row, modal, template, wide};
+use super::lettering::{layer_row, wide};
 use super::mask::{keys, REDO, UNDO};
+use super::sizing::{modal, template};
 use super::*;
 use crate::linked::Linked;
 use crossdraw_engine::{list_smart_objects, SmartPng};
@@ -148,7 +149,7 @@ unsafe fn show(hwnd: HWND, copy: Source, rows: Vec<Vec<u16>>) -> Result<(), Stri
     modal(
         hwnd,
         &controls,
-        Some(editor),
+        editor,
         std::ptr::from_mut(&mut draft) as LPARAM,
     )
     .map(drop)
@@ -167,7 +168,7 @@ unsafe fn with<R>(
 }
 
 // Classic Windows buttons and list boxes can lack a visible hot state.
-// The outer pixel leaves their native press, selection and focus cues intact.
+// A narrow outer border leaves their native press, selection and focus cues intact.
 pub(super) unsafe extern "system" fn hover(
     hwnd: HWND,
     msg: u32,
@@ -205,7 +206,11 @@ pub(super) unsafe extern "system" fn hover(
         if GetClientRect(hwnd, &mut r) != 0 {
             let dc = GetDC(hwnd);
             if !dc.is_null() {
-                FrameRect(dc, &r, GetSysColorBrush(COLOR_HIGHLIGHT));
+                let border = GetSysColorBrush(COLOR_HIGHLIGHT);
+                for _ in 0..((GetDpiForWindow(hwnd) + 48) / 96).max(1) {
+                    FrameRect(dc, &r, border);
+                    InflateRect(&mut r, -1, -1);
+                }
                 ReleaseDC(hwnd, dc);
             }
         }
@@ -337,10 +342,11 @@ unsafe fn command(hwnd: HWND, id: i32, code: u32) -> Result<(), String> {
     let mut identical = false;
     match (id, code) {
         (LIST, LBN_SELCHANGE) => {
-            let row = SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0);
+            let row = usize::try_from(SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0))
+                .map_err(|_| tr(UNAVAILABLE))?;
             with(hwnd, |d| match &mut d.copy {
-                Source::Embedded(copy) => copy.select(row as usize),
-                Source::Linked(copy) => copy.select(row as usize),
+                Source::Embedded(copy) => copy.select(row),
+                Source::Linked(copy) => copy.select(row),
             })?;
         }
         (REPLACE, BN_CLICKED) | (LIST, LBN_DBLCLK) => {

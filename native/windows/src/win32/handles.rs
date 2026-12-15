@@ -1,6 +1,7 @@
+use super::sizing::{modal, template};
 mod preview;
 use super::dialog::prompt;
-use super::lettering::{layer_row, modal, pick, template, wide};
+use super::lettering::{layer_row, pick, wide};
 use super::mask::{keys, REDO, UNDO};
 use super::*;
 use crossdraw_engine::{CubicHandles, CubicSegmentInfo, Handle, SnapOptions};
@@ -188,7 +189,7 @@ pub(super) unsafe fn edit(
     modal(
         hwnd,
         &editor_template,
-        Some(editor),
+        editor,
         std::ptr::from_mut(&mut draft) as LPARAM,
     )
     .map(drop)

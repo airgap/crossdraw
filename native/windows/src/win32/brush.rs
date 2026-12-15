@@ -1,4 +1,5 @@
-use super::lettering::{modal, template, wide};
+use super::lettering::wide;
+use super::sizing::{modal, template};
 use super::*;
 use crossdraw_engine::{Calibration, Dynamics, Texture};
 use windows_sys::Win32::UI::{
@@ -106,7 +107,7 @@ pub(super) unsafe fn choose(hwnd: HWND, tool: Tool) -> Result<Option<Dynamics>, 
     let result = modal(
         hwnd,
         &data,
-        Some(dialog_proc),
+        dialog_proc,
         std::ptr::from_mut(&mut settings) as LPARAM,
     )?;
     Ok((result == IDOK as isize).then_some(settings))
@@ -183,7 +184,9 @@ unsafe fn read(hwnd: HWND) -> Result<Dynamics, String> {
         SendDlgItemMessageW(hwnd, id, EM_SETSEL, 0, -1);
         Err(tr(INVALID).to_owned())
     };
-    let original = *(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Dynamics);
+    let original = *(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Dynamics)
+        .as_ref()
+        .ok_or(tr(UNAVAILABLE))?;
     let settings = Dynamics {
         texture,
         calibration,
@@ -220,7 +223,13 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_COMMAND if w as u16 as i32 == IDOK => match read(hwnd) {
             Ok(settings) => {
-                *(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Dynamics) = settings;
+                let Some(target) =
+                    (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Dynamics).as_mut()
+                else {
+                    report(hwnd, UNAVAILABLE);
+                    return 1;
+                };
+                *target = settings;
                 EndDialog(hwnd, IDOK as isize);
             }
             Err(error) => report(hwnd, &error),

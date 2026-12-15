@@ -319,9 +319,16 @@ pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) {
     DeleteObject(pen);
     SetDCPenColor(dc, ink);
     SetDCBrushColor(dc, paper);
-    Rectangle(dc, start.x - 4, start.y - 4, start.x + 5, start.y + 5);
+    let marker = (view.radius / 3).max(1);
+    Rectangle(
+        dc,
+        start.x - marker,
+        start.y - marker,
+        start.x + marker + 1,
+        start.y + marker + 1,
+    );
     SetBkMode(dc, TRANSPARENT as i32);
-    SelectObject(dc, SendMessageW(hwnd, WM_GETFONT, 0, 0) as HGDIOBJ);
+    SelectObject(dc, SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HGDIOBJ);
     let mut order = [0, 1, 2];
     order.sort_by_key(|&i| (hover == Some(i), i == selected));
     for i in order {
@@ -331,7 +338,8 @@ pub(super) unsafe fn draw(hwnd: HWND, item: &DRAWITEMSTRUCT) {
         if hover == Some(i) || (target.is_some() && i == selected) {
             SetDCPenColor(dc, accent);
             SetDCBrushColor(dc, paper);
-            Ellipse(dc, x - r - 4, y - r - 4, x + r + 5, y + r + 5);
+            let halo = r + marker;
+            Ellipse(dc, x - halo, y - halo, x + halo + 1, y + halo + 1);
         }
         SetDCPenColor(dc, if active { accent } else { ink });
         SetDCBrushColor(dc, if active { accent } else { paper });
