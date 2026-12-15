@@ -3,8 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { parseDocument, encodeDocument } from '../../src/io/file-format.ts'
 
-// The web snapPoint reads the zustand store through `@/` imports that plain Node cannot
-// load, so the expected points below are worked out from its arithmetic by hand.
+import { useEditorStore } from '../../src/store/editor.store.ts'
+import { snapPoint } from '../../src/tools/snap.ts'
+
 const url = pathToFileURL(process.argv[2])
 const { default: init, CubicHandles } = await import(url)
 await init({ module_or_path: readFileSync(new URL('crossdraw_wasm_bg.wasm', url)) })
@@ -86,6 +87,25 @@ const unchanged = (editor, bytes = source) => {
   assert.deepEqual(editor.save(), bytes)
 }
 const OPTIONS = 'Snapping needs a positive finite zoom and threshold, and a grid size of at least 1'
+
+{
+  const file = new Uint8Array(readFileSync(new URL('../fixtures/curves.crow', import.meta.url)))
+  const draft = new CubicHandles(file, 0)
+  const { document } = parse(file)
+  const [ox, oy] = draft.origin()
+  for (const prefs of [store, grid, pixel, zoomed(2), { ...store, showGrid: true, snapToPixel: true }]) {
+    useEditorStore.setState({ ...prefs, document, activeTabId: document.artboards[0].id })
+    for (const [x, y] of [[242, 157], [241.5, 157.5], [-17, -21], [493, 362], [1010, 745], [485, 375]]) {
+      const { x: sx, y: sy, snapLinesH, snapLinesV } = snapPoint(ox + x, oy + y)
+      assert.deepEqual(preview(draft, 'control1', x, y, prefs), {
+        point: [sx === null ? x : sx - ox, sy === null ? y : sy - oy],
+        snapLinesH, snapLinesV,
+      })
+    }
+  }
+  assert.deepEqual(draft.save(), file)
+  draft.free()
+}
 
 const editor = new CubicHandles(source, 0)
 assert.deepEqual([...editor.start()], [4, 40])

@@ -1,5 +1,7 @@
-//! Boolean operations on filled, axis-aligned rectangle vector layers in a strict,
-//! uncompressed `.crow` v3 file, matching `src/tools/boolean-ops.ts`.
+//! Boolean operations on filled, rectilinear vector layers in a strict, uncompressed
+//! `.crow` v3 file, matching `src/tools/boolean-ops.ts`. Operands are rectangles or any
+//! closed contours whose edges alternate between horizontal and vertical, so earlier
+//! results, holes and islands included, can be combined again. Curves never are.
 //!
 //! As in the web editor, operands are top-level vector layers in selection order: the
 //! first is the subject, the second the clip, and merge unions every operand in turn.
@@ -32,12 +34,12 @@ const OPERANDS: &str = "Choose two distinct vector layers, or two or more to mer
 const NOT_VECTOR: &str = "Boolean operations need vector layers";
 const LOCKED: &str = "A chosen layer is locked";
 const NOT_RECT: &str =
-    "Each path must be a closed axis-aligned rectangle of move and line segments on a 0.001 grid";
+    "Each path must have alternating horizontal and vertical edges in a closed contour on a 0.001 grid";
 const TRANSFORM: &str = "Rotated, scaled or skewed layers are not supported";
 const STYLE: &str =
     "Operands must be visible and share one solid fill, stroke, opacity, blend mode and effects";
 const EMPTY: &str = "The operation leaves no shape";
-const COMPLEX: &str = "Too many rectangles or result segments";
+const COMPLEX: &str = "Too many path corners or result segments";
 const RANGE: &str = "Result coordinates must lie within ±65536";
 const TOO_LARGE: &str = "Project exceeds 16 MiB";
 
@@ -45,6 +47,9 @@ const MAX_COORD: f64 = 65_536.;
 // The same bound in thousandths, the web's Clipper SCALE.
 const LIMIT: i64 = 65_536_000;
 const MAX_RECTS: usize = 128;
+// Contour corners over all operands: as many as MAX_RECTS rectangles, so the grid
+// between them stays at most 256 by 256 edges.
+const MAX_CORNERS: usize = 4 * MAX_RECTS;
 const MAX_SEGMENTS: usize = 16_384;
 const MAX_HISTORY: usize = 64;
 
@@ -74,8 +79,10 @@ impl BooleanOp {
     }
 }
 
-// x0, y0, x1, y1 in thousandths, board space, x0 < x1 and y0 < y1.
-type Rect = [i64; 4];
+// A contour corner in thousandths, board space, and its winding step: adding the step
+// to every point at or below and right of the corner, over all of a contour's corners,
+// gives the contour's winding number everywhere.
+type Corner = ([i64; 2], i64);
 
 struct Original {
     // Encoded layer, relative to the payload.
@@ -196,12 +203,12 @@ impl VectorBoolean {
         let operands: Vec<&Value> = (picked.iter())
             .map(|&at| self.value(&self.layers[at]))
             .collect();
-        let rects = (operands.iter().copied())
+        let corners = (operands.iter().copied())
             .map(operand)
             .collect::<Result<Vec<_>, _>>()?;
         shared(&operands)?;
         let first = operands[0];
-        let paths = combine(op, &rects, translation(&first["transform"])?)?;
+        let paths = combine(op, &corners, translation(&first["transform"])?)?;
         let layer = result(op, first, paths);
         let id = layer["id"].as_str().expect("generated layer ID").to_owned();
 
@@ -323,8 +330,8 @@ fn absent(value: &Value) -> bool {
     }
 }
 
-// Board-space rectangles and their winding signs.
-fn operand(layer: &Value) -> Result<Vec<(Rect, i64)>, String> {
+// Board-space corners of every path, with their winding steps.
+fn operand(layer: &Value) -> Result<Vec<Corner>, String> {
     if layer["type"] != "vector" {
         return Err(NOT_VECTOR.into());
     }
@@ -366,13 +373,19 @@ fn operand(layer: &Value) -> Result<Vec<(Rect, i64)>, String> {
         .as_array()
         .filter(|p| !p.is_empty())
         .ok_or(NOT_RECT)?;
-    paths
-        .iter()
-        .map(|path| {
-            let ([x0, y0, x1, y1], sign) = rectangle(path)?;
-            Ok(([x0 + tx, y0 + ty, x1 + tx, y1 + ty], sign))
-        })
-        .collect()
+    let mut corners = Vec::new();
+    for path in paths {
+        let found = contour(path)?;
+        if corners.len() + found.len() > MAX_CORNERS {
+            return Err(COMPLEX.into());
+        }
+        corners.extend(
+            found
+                .into_iter()
+                .map(|([x, y], step)| ([x + tx, y + ty], step)),
+        );
+    }
+    Ok(corners)
 }
 
 // Effect IDs differ between layers and are regenerated for the result.
@@ -444,13 +457,19 @@ fn number(milli: i64) -> Value {
     }
 }
 
-fn rectangle(path: &Value) -> Result<(Rect, i64), String> {
+// A closed contour of nonzero-length edges that alternate between horizontal and
+// vertical, so it has an even number of corners, at least four. It may be a hole or
+// cross itself: its nonzero winding is exact either way. Each vertical edge adds one
+// to the winding right of it, between its ends, signed by direction; that is a step of
+// +1 at its end corner and -1 at its start corner. Every corner ends or starts exactly
+// one vertical edge, so its step is +1 when the edge into it is vertical, else -1.
+fn contour(path: &Value) -> Result<Vec<Corner>, String> {
     let rule = &path["fillRule"];
     if path["closed"] != true || !(rule.is_null() || rule == "nonzero") {
         return Err(NOT_RECT.into());
     }
     let segments = path["segments"].as_array().ok_or(NOT_RECT)?;
-    let mut points = Vec::with_capacity(5);
+    let mut points: Vec<[i64; 2]> = Vec::new();
     for (n, segment) in segments.iter().enumerate() {
         match segment["type"].as_str() {
             Some("move") if n == 0 => {}
@@ -461,47 +480,55 @@ fn rectangle(path: &Value) -> Result<(Rect, i64), String> {
         let (Some(x), Some(y)) = (milli(&segment["x"]), milli(&segment["y"])) else {
             return Err(NOT_RECT.into());
         };
-        if points.len() == 5 {
-            return Err(NOT_RECT.into());
+        // One more than the budget, for a repeated first point.
+        if points.len() > MAX_CORNERS {
+            return Err(COMPLEX.into());
         }
         points.push([x, y]);
     }
-    if points.len() == 5 && points[4] == points[0] {
+    if points.len() > 1 && points.last() == points.first() {
         points.pop();
     }
-    let [a, b, c, d] = &points[..] else {
-        return Err(NOT_RECT.into());
-    };
-    let across = a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0];
-    let down = a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1];
-    if !(across || down) || a[0] == c[0] || a[1] == c[1] {
+    let count = points.len();
+    if count < 4 {
         return Err(NOT_RECT.into());
     }
-    let twice_area: i64 = [a, b, c, d, a]
-        .windows(2)
-        .map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1])
-        .sum();
-    let rect = [
-        a[0].min(c[0]),
-        a[1].min(c[1]),
-        a[0].max(c[0]),
-        a[1].max(c[1]),
-    ];
-    Ok((rect, twice_area.signum()))
+    if count > MAX_CORNERS {
+        return Err(COMPLEX.into());
+    }
+    // Some(true) for a vertical edge, Some(false) for a horizontal one.
+    let vertical = |p: [i64; 2], q: [i64; 2]| match (p[0] == q[0], p[1] == q[1]) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    };
+    (0..count)
+        .map(|k| {
+            let (p, q, r) = (
+                points[(k + count - 1) % count],
+                points[k],
+                points[(k + 1) % count],
+            );
+            match (vertical(p, q), vertical(q, r)) {
+                (Some(into), Some(out)) if into != out => Ok((q, if into { 1 } else { -1 })),
+                _ => Err(NOT_RECT.into()),
+            }
+        })
+        .collect()
 }
 
 // Clipper with nonzero fill for both subject and clip, on the cells between all edges.
 fn combine(
     op: BooleanOp,
-    operands: &[Vec<(Rect, i64)>],
+    operands: &[Vec<Corner>],
     [ox, oy]: [i64; 2],
 ) -> Result<Vec<Value>, String> {
-    if operands.iter().map(Vec::len).sum::<usize>() > MAX_RECTS {
+    if operands.iter().map(Vec::len).sum::<usize>() > MAX_CORNERS {
         return Err(COMPLEX.into());
     }
     let axis = |k: usize| {
         let mut values: Vec<i64> = (operands.iter().flatten())
-            .flat_map(|(rect, _)| [rect[k], rect[k + 2]])
+            .map(|(point, _)| point[k])
             .collect();
         values.sort_unstable();
         values.dedup();
@@ -554,17 +581,13 @@ fn combine(
 }
 
 // Nonzero winding per cell, row by row.
-fn coverage(xs: &[i64], ys: &[i64], rects: &[(Rect, i64)]) -> Vec<bool> {
+fn coverage(xs: &[i64], ys: &[i64], corners: &[Corner]) -> Vec<bool> {
     let (w, h) = (xs.len() - 1, ys.len() - 1);
     let stride = w + 1;
     let mut winding = vec![0i64; stride * (h + 1)];
     let at = |axis: &[i64], v: i64| axis.binary_search(&v).unwrap_or_else(|i| i);
-    for &([x0, y0, x1, y1], sign) in rects {
-        let (i0, i1, j0, j1) = (at(xs, x0), at(xs, x1), at(ys, y0), at(ys, y1));
-        winding[j0 * stride + i0] += sign;
-        winding[j0 * stride + i1] -= sign;
-        winding[j1 * stride + i0] -= sign;
-        winding[j1 * stride + i1] += sign;
+    for &([x, y], step) in corners {
+        winding[at(ys, y) * stride + at(xs, x)] += step;
     }
     for j in 0..=h {
         for i in 1..=w {
@@ -778,6 +801,39 @@ mod tests {
             .sum()
     }
 
+    // A closed move/line path through the given corners.
+    fn polyline(id: &str, corners: &[[f64; 2]]) -> Value {
+        let mut segments: Vec<Value> = (corners.iter().enumerate())
+            .map(|(i, &[x, y])| {
+                let kind = if i == 0 { "move" } else { "line" };
+                json!({"type": kind, "x": n(x), "y": n(y)})
+            })
+            .collect();
+        segments.push(json!({"type": "close"}));
+        json!({"id": id, "closed": true, "segments": segments})
+    }
+
+    // Steps down to the right from the origin, then back along the bottom and left side:
+    // 2 * steps + 2 corners.
+    fn staircase(steps: usize, unit: f64) -> Vec<[f64; 2]> {
+        let mut corners = vec![[0., 0.]];
+        for i in 1..=steps {
+            let x = i as f64 * unit;
+            corners.extend([[x, x - unit], [x, x]]);
+        }
+        corners.push([0., steps as f64 * unit]);
+        corners
+    }
+
+    fn contours(layer: &Value) -> Vec<Vec<[f64; 2]>> {
+        layer["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(outline)
+            .collect()
+    }
+
     #[test]
     fn union_replaces_operands_with_one_contour_in_the_first_layers_space() {
         let bytes = file(base());
@@ -860,7 +916,7 @@ mod tests {
         assert_eq!(hole, [[3., 3.], [3., 7.], [7., 7.], [7., 3.]]);
         assert!(area(&outer) > 0. && area(&hole) < 0.);
 
-        // Each contour is still rectangular. A disjoint union must keep the hole.
+        // The holed result is an operand again. A disjoint union must keep the hole.
         let mut again = open(&out);
         let merged = again.apply(Union, &[id.as_str(), "c"], true).unwrap();
         let combined = again.save().unwrap();
@@ -879,19 +935,38 @@ mod tests {
         assert!(again.redo());
         assert_eq!(again.save().unwrap(), combined);
 
+        // A stepped, nonrectangular result is an operand too, from the saved file.
         let mut irregular = open(&file(base()));
         let result = irregular.apply(Union, AB, true).unwrap();
         let l_shape = irregular.save().unwrap();
-        let mut refused = open(&l_shape);
+        let mut stepped = open(&l_shape);
+        let joined = stepped.apply(Union, &[result.as_str(), "c"], true).unwrap();
+        assert_eq!(stepped.layer_ids(), ["paint", "panel", joined.as_str()]);
+        let layers = layers_of(&stepped.save().unwrap());
+        let contours: Vec<_> = layers[2]["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(outline)
+            .collect();
         assert_eq!(
-            refused
-                .apply(Union, &[result.as_str(), "c"], true)
-                .err()
-                .as_deref(),
-            Some(NOT_RECT)
+            contours,
+            [
+                vec![
+                    [0., 0.],
+                    [10., 0.],
+                    [10., 5.],
+                    [15., 5.],
+                    [15., 15.],
+                    [5., 15.],
+                    [5., 10.],
+                    [0., 10.]
+                ],
+                vec![[35., 35.], [45., 35.], [45., 45.], [35., 45.]],
+            ]
         );
-        assert!(!refused.is_modified() && !refused.undo());
-        assert_eq!(refused.save().unwrap(), l_shape);
+        assert!(stepped.undo() && !stepped.is_modified());
+        assert_eq!(stepped.save().unwrap(), l_shape);
 
         // The first ID is the subject, as in the web editor: the hole minus the frame is empty.
         let mut swapped = open(&bytes);
@@ -1103,6 +1178,128 @@ mod tests {
     }
 
     #[test]
+    fn results_with_holes_and_nested_islands_are_exact_operands_after_reload() {
+        let mut doc = base();
+        doc["artboards"][0]["layers"] = json!([
+            rect("frame", [0, 0, 30, 30], [0, 0]),
+            rect("hole", [10, 10, 20, 20], [0, 0]),
+            rect("island", [13, 13, 17, 17], [0, 0]),
+            // Board [25, 40] x [12, 18], crossing the frame's right edge.
+            rect("bar", [0, 0, 15, 6], [25, 12]),
+            rect("probe", [12, 12, 18, 18], [0, 0]),
+        ]);
+        let mut s = open(&file(doc));
+        let ring = s.apply(Subtract, &["frame", "hole"], true).unwrap();
+        let nested = s.apply(Union, &[ring.as_str(), "island"], true).unwrap();
+        assert_eq!(s.layer_ids(), ["bar", "probe", nested.as_str()]);
+        let saved = s.save().unwrap();
+
+        let outer = vec![[0., 0.], [30., 0.], [30., 30.], [0., 30.]];
+        let hole = vec![[10., 10.], [10., 20.], [20., 20.], [20., 10.]];
+        let island = vec![[13., 13.], [17., 13.], [17., 17.], [13., 17.]];
+        let shapes = contours(&layers_of(&saved)[2]);
+        assert_eq!(shapes, [outer, hole.clone(), island.clone()]);
+        assert!(area(&shapes[0]) > 0. && area(&shapes[1]) < 0. && area(&shapes[2]) > 0.);
+
+        let mut reopened = open(&saved);
+        assert_eq!(reopened.save().unwrap(), saved);
+        // The bar notches the outline; the hole and island are untouched.
+        let notched = reopened
+            .apply(Subtract, &[nested.as_str(), "bar"], false)
+            .unwrap();
+        // Inside the probe the hole cancels the outline except over the island.
+        let inner = reopened
+            .apply(Intersect, &[nested.as_str(), "probe"], false)
+            .unwrap();
+        assert_eq!(
+            reopened.layer_ids(),
+            [
+                "bar",
+                "probe",
+                nested.as_str(),
+                notched.as_str(),
+                inner.as_str()
+            ]
+        );
+        let out = reopened.save().unwrap();
+        let layers = layers_of(&out);
+        assert_eq!(layers[..3], layers_of(&saved)[..]);
+        assert_eq!(
+            contours(&layers[3]),
+            [
+                vec![
+                    [0., 0.],
+                    [30., 0.],
+                    [30., 12.],
+                    [25., 12.],
+                    [25., 18.],
+                    [30., 18.],
+                    [30., 30.],
+                    [0., 30.]
+                ],
+                hole,
+                island.clone(),
+            ]
+        );
+        assert_eq!(contours(&layers[4]), [island]);
+
+        // Results of results reopen unchanged and undo back to the saved bytes.
+        let again = open(&out);
+        assert!(!again.is_modified());
+        assert_eq!(again.save().unwrap(), out);
+        assert!(reopened.undo() && reopened.undo() && !reopened.undo());
+        assert_eq!(reopened.save().unwrap(), saved);
+    }
+
+    #[test]
+    fn stepped_paths_combine_exactly_in_the_first_layers_space() {
+        // a's path becomes a two-step staircase; at a's (5, 5) it covers [5, 10] x [5, 10]
+        // and [5, 15] x [10, 15] on the board, overlapping b = [10, 20]².
+        let mut doc = base();
+        layer(&mut doc, 1)["paths"] = json!([polyline("a-p", &staircase(2, 5.))]);
+        let bytes = file(doc);
+        let mut s = open(&bytes);
+        let id = s.apply(Union, AB, true).unwrap();
+        let layers = layers_of(&s.save().unwrap());
+        assert_eq!(layers[3]["id"], id.as_str());
+        assert_eq!(layers[3]["transform"]["x"], 5);
+        assert_eq!(
+            contours(&layers[3]),
+            [vec![
+                [0., 0.],
+                [5., 0.],
+                [5., 5.],
+                [15., 5.],
+                [15., 15.],
+                [5., 15.],
+                [5., 10.],
+                [0., 10.]
+            ]]
+        );
+
+        // A hand-made ring: an outline and a reversed inner contour in one layer. The hole
+        // stays empty when b only fills part of it, as nonzero winding requires.
+        let mut doc = base();
+        layer(&mut doc, 1)["paths"] = json!([
+            polyline("a-o", &[[0., 0.], [10., 0.], [10., 10.], [0., 10.]]),
+            polyline("a-h", &[[2., 2.], [2., 8.], [8., 8.], [8., 2.]]),
+        ]);
+        *layer(&mut doc, 3) = rect("b", [8, 8, 12, 12], [0, 0]);
+        let mut s = open(&file(doc));
+        s.apply(Xor, AB, true).unwrap();
+        let layers = layers_of(&s.save().unwrap());
+        // In a's space b is [3, 7]², inside the hole, so XOR adds it as an island.
+        assert_eq!(
+            contours(&layers[3]),
+            [
+                vec![[0., 0.], [10., 0.], [10., 10.], [0., 10.]],
+                vec![[2., 2.], [2., 8.], [8., 8.], [8., 2.]],
+                vec![[3., 3.], [7., 3.], [7., 7.], [3., 7.]],
+            ]
+        );
+    }
+
+    #[test]
     fn invalid_layer_ids_block_open() {
         for bad in [Value::Null, json!(0), json!(""), json!("a\n")] {
             let mut doc = base();
@@ -1276,6 +1473,61 @@ mod tests {
                     let path = layer(d, 1)["paths"][0].clone();
                     layer(d, 1)["paths"] = Value::Array(vec![path; MAX_RECTS]);
                 },
+                Union,
+                AB,
+                COMPLEX,
+            ),
+            // Consecutive edges must turn: no collinear corner, no doubling back.
+            (
+                |d| {
+                    layer(d, 1)["paths"] = json!([polyline(
+                        "a-p",
+                        &[[0., 0.], [5., 0.], [10., 0.], [10., 10.], [0., 10.]]
+                    )])
+                },
+                Union,
+                AB,
+                NOT_RECT,
+            ),
+            (
+                |d| {
+                    layer(d, 1)["paths"] = json!([polyline(
+                        "a-p",
+                        &[[0., 0.], [10., 0.], [10., 10.], [10., 5.], [0., 5.]]
+                    )])
+                },
+                Union,
+                AB,
+                NOT_RECT,
+            ),
+            // A stepped contour with one diagonal edge.
+            (
+                |d| {
+                    layer(d, 1)["paths"] = json!([polyline(
+                        "a-p",
+                        &[
+                            [0., 0.],
+                            [5., 0.],
+                            [5., 5.],
+                            [10., 5.],
+                            [10., 10.],
+                            [0., 9.]
+                        ]
+                    )])
+                },
+                Union,
+                AB,
+                NOT_RECT,
+            ),
+            // One operand may use the whole corner budget, but not with another beside it.
+            (
+                |d| layer(d, 1)["paths"] = json!([polyline("a-p", &staircase(255, 1.))]),
+                Union,
+                AB,
+                COMPLEX,
+            ),
+            (
+                |d| layer(d, 1)["paths"] = json!([polyline("a-p", &staircase(256, 1.))]),
                 Union,
                 AB,
                 COMPLEX,

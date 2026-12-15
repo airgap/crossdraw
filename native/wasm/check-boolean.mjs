@@ -43,7 +43,7 @@ const encode = (doc) => new Uint8Array(encodeDocument(doc))
 const layerOf = (doc, id) => doc.artboards[0].layers.find((l) => l.id === id)
 
 // Engine messages.
-const NOT_RECT = 'Each path must be a closed axis-aligned rectangle of move and line segments on a 0.001 grid'
+const NOT_RECT = 'Each path must have alternating horizontal and vertical edges in a closed contour on a 0.001 grid'
 const TRANSFORM = 'Rotated, scaled or skewed layers are not supported'
 const STYLE = 'Operands must be visible and share one solid fill, stroke, opacity, blend mode and effects'
 const LOCKED = 'A chosen layer is locked'
@@ -433,11 +433,17 @@ const [frame, cutout, bar, far] = ['frame', 'cutout', 'bar', 'far'].map((id) => 
 }
 
 {
-  // The union crosses the right edge. Its nonrectangular contour cannot be used as a rectangle.
+  // This union crosses the right edge. Keep its steps intact across a second operation.
   const crossing = new VectorBoolean(source, 'front')
   const outline = crossing.apply('union', ['frame','bar'], true)
   const before = crossing.save()
-  fails(() => crossing.apply('intersect', [outline,'cutout'],true), NOT_RECT, 'stepped outline')
+  const stepped = layerOf(decode(before), outline)
+  sameShape(clipperPaths(stepped), web('union', [frame, bar]))
+  const inner = crossing.apply('intersect', [outline, 'cutout'], true)
+  const after = crossing.save()
+  sameShape(clipperPaths(layerOf(decode(after), inner)), web('intersect', [stepped, cutout]))
+  assert.deepEqual(new VectorBoolean(after, 'front').save(), after)
+  assert.equal(crossing.undo(), true)
   assert.deepEqual(crossing.save(),before)
   assert.equal(crossing.undo(),true)
   assert.deepEqual(crossing.save(),source)
