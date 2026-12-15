@@ -1,5 +1,6 @@
 import { v4 as uuid } from 'uuid'
 import ClipperLib from 'clipper-lib'
+import { vectorPivot } from '@/render/vector-transform'
 import type { Segment, Path, VectorLayer } from '@/types'
 import { useEditorStore, getActiveArtboard } from '@/store/editor.store'
 
@@ -27,6 +28,14 @@ export function performBooleanOp(op: BooleanOp, deleteOriginals = true) {
 
   if (layers.length < 2) return
 
+  const inputs = op === 'merge' ? layers : layers.slice(0, 2)
+  // A bounds-dependent pivot can move when Clipper changes the set of vertices.
+  for (const input of inputs) {
+    const t = input.transform
+    if (input.locked || t.rotation || t.skewX || t.skewY || !t.scaleX || !t.scaleY) return
+    if ((t.scaleX !== 1 || t.scaleY !== 1) && vectorPivot(input)) return
+  }
+  const transform = layers[0]!.transform
   const subjectPaths = layerToClipperPaths(layers[0]!)
   const clipPaths = layerToClipperPaths(layers[1]!)
 
@@ -55,10 +64,10 @@ export function performBooleanOp(op: BooleanOp, deleteOriginals = true) {
 
   if (resultPaths.length === 0) return
 
-  // Convert back to our segment format
+  // Clipper gives board coordinates. The result retains the first layer’s transform.
   const paths: Path[] = resultPaths.map((cp) => ({
     id: uuid(),
-    segments: clipperPathToSegments(cp),
+    segments: clipperPathToSegments(cp, transform),
     closed: true,
   }))
 
@@ -78,15 +87,15 @@ export function performBooleanOp(op: BooleanOp, deleteOriginals = true) {
     stroke: layers[0]!.stroke ? { ...layers[0]!.stroke } : null,
   }
 
-  store.addLayer(artboard.id, resultLayer)
-
   if (deleteOriginals) {
-    for (const layer of layers) {
-      store.deleteLayer(artboard.id, layer.id)
-    }
+    store.applyBooleanResult(
+      artboard.id,
+      inputs.map((layer) => layer.id),
+      resultLayer,
+    )
+  } else {
+    store.addLayer(artboard.id, resultLayer, store.selection)
   }
-
-  store.selectLayer(resultLayer.id)
 }
 
 // ─── Clipper conversion ──────────────────────────────────────
@@ -97,19 +106,11 @@ function layerToClipperPaths(layer: VectorLayer): ClipperLib.Paths {
 
   for (const path of layer.paths) {
     const cp: ClipperLib.Path = []
-    for (const seg of path.segments) {
+    for (const [index, seg] of path.segments.entries()) {
       if (!('x' in seg)) continue
-      {
-        // Apply transform (translation + scale, no rotation for simplicity)
-        const x = Math.round((seg.x * t.scaleX + t.x) * SCALE)
-        const y = Math.round((seg.y * t.scaleY + t.y) * SCALE)
-        cp.push({ X: x, Y: y })
-      }
-      // For curves, also sample intermediate points
       if (seg.type === 'cubic') {
-        // Add control points as interpolated samples
         const steps = 8
-        const prevSeg = findPreviousPoint(path.segments, path.segments.indexOf(seg))
+        const prevSeg = findPreviousPoint(path.segments, index)
         if (prevSeg) {
           for (let i = 1; i < steps; i++) {
             const t2 = i / steps
@@ -121,6 +122,11 @@ function layerToClipperPaths(layer: VectorLayer): ClipperLib.Paths {
           }
         }
       }
+      // Clipper follows vertex order. Emitting the endpoint first doubles back across the arc.
+      cp.push({
+        X: Math.round((seg.x * t.scaleX + t.x) * SCALE),
+        Y: Math.round((seg.y * t.scaleY + t.y) * SCALE),
+      })
     }
     if (cp.length >= 3) paths.push(cp)
   }
@@ -154,12 +160,12 @@ function cubicPoint(
   }
 }
 
-function clipperPathToSegments(cp: ClipperLib.Path): Segment[] {
+function clipperPathToSegments(cp: ClipperLib.Path, local?: VectorLayer['transform']): Segment[] {
   const segments: Segment[] = []
   for (let i = 0; i < cp.length; i++) {
     const pt = cp[i]!
-    const x = pt.X / SCALE
-    const y = pt.Y / SCALE
+    const x = local ? (pt.X / SCALE - local.x) / local.scaleX : pt.X / SCALE
+    const y = local ? (pt.Y / SCALE - local.y) / local.scaleY : pt.Y / SCALE
     segments.push(i === 0 ? { type: 'move', x, y } : { type: 'line', x, y })
   }
   segments.push({ type: 'close' })

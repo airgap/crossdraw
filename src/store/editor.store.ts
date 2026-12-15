@@ -393,6 +393,7 @@ export interface EditorActions {
     edit: (children: Layer[]) => void,
     selectedPath?: string,
   ) => void
+  applyBooleanResult: (artboardId: string, inputs: string[], result: VectorLayer) => void
   addLayer: (artboardId: string, layer: Layer, selectionBefore?: SelectionState, beforeLayerId?: string) => void
   /** Insert without creating an undo entry — for in-progress previews that commit via addLayer. */
   addLayerSilent: (artboardId: string, layer: Layer) => void
@@ -1510,6 +1511,22 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
           if (group?.type === 'group' && group.inkLayer && group.visible && !group.locked) edit(group.children)
         },
         { before: get().selection, after },
+      )
+    },
+
+    applyBooleanResult(artboardId, inputs, result) {
+      const before = get().selection
+      mutateDocument(
+        result.name,
+        (draft) => {
+          const board = findArtboard(draft, artboardId)
+          if (!board) return
+          const remaining = board.layers.filter((layer) => !inputs.includes(layer.id))
+          if (remaining.length + inputs.length !== board.layers.length) return
+          board.layers = remaining
+          board.layers.push(result)
+        },
+        { before, after: { layerIds: [result.id] } },
       )
     },
 

@@ -297,7 +297,11 @@ describe('boolean ops - performBooleanOp', () => {
     store.selectLayer('bool-curve2', true)
 
     performBooleanOp('intersect')
-    // Should handle cubic sampling without error
+    const result = useEditorStore.getState().document.artboards[0]!.layers.at(-1)!
+    if (result.type !== 'vector') throw new Error('Expected the clipped curve')
+    const points = result.paths.flatMap((path) => path.segments.filter((segment) => 'x' in segment))
+    expect(points.some((point) => point.x === 50 && point.y === 37.5)).toBe(true)
+    expect(points.every((point) => point.y > 20)).toBe(true)
   })
 
   test('result layer inherits fill from first layer', () => {
@@ -321,6 +325,58 @@ describe('boolean ops - performBooleanOp', () => {
     if (result) {
       expect(result.fill).toBeDefined()
     }
+  })
+  test('a locked operand is preserved and a third selected layer survives a pairwise edit', () => {
+    const board = setupTwoSquares('bool-locked', 'bool-common')
+    const store = useEditorStore.getState()
+    store.addLayer(board.id, makeSquare('bool-third', 110, 10, 20))
+    store.selectLayer('bool-third', true)
+    store.setLayerLocked(board.id, 'bool-locked', true)
+    const locked = useEditorStore.getState().document
+    performBooleanOp('union')
+    expect(useEditorStore.getState().document).toBe(locked)
+    store.setLayerLocked(board.id, 'bool-locked', false)
+    performBooleanOp('union')
+    const ids = useEditorStore.getState().document.artboards[0]!.layers.map((l) => l.id)
+    expect(ids).toContain('bool-third')
+    expect(ids).not.toContain('bool-locked')
+    expect(ids).not.toContain('bool-common')
+  })
+
+  test('keeps translated and scaled intersections in place through one undo and redo', () => {
+    const store = useEditorStore.getState()
+    const board = store.document.artboards[0]!
+    const first = makeSquare('bool-local-first', 0, 0, 50)
+    Object.assign(first.transform, { x: 200, y: 100, scaleX: 2, scaleY: 2 })
+    const second = makeSquare('bool-local-second', 0, 0, 100)
+    Object.assign(second.transform, { x: 250, y: 150 })
+    store.addLayer(board.id, first)
+    store.addLayer(board.id, second)
+    store.selectLayer(first.id)
+    store.selectLayer(second.id, true)
+    const before = useEditorStore.getState()
+    performBooleanOp('intersect')
+    const after = useEditorStore.getState()
+    const result = after.document.artboards[0]!.layers.at(-1)!
+    if (result.type !== 'vector') throw new Error('Expected a vector result')
+    expect(after.selection.layerIds).toEqual([result.id])
+    expect(result.transform).toEqual(first.transform)
+    const t = result.transform
+    const points = result.paths[0]!.segments.flatMap((seg) =>
+      'x' in seg ? [[seg.x * t.scaleX + t.x, seg.y * t.scaleY + t.y]] : [],
+    )
+    expect(points.sort()).toEqual([
+      [250, 150],
+      [250, 200],
+      [300, 150],
+      [300, 200],
+    ])
+    store.undo()
+    expect(useEditorStore.getState().document).toEqual(before.document)
+    expect(useEditorStore.getState().selection).toEqual(before.selection)
+    store.redo()
+    expect(useEditorStore.getState().document).toEqual(after.document)
+    expect(useEditorStore.getState().selection).toEqual(after.selection)
   })
 })
 
