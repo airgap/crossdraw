@@ -9,6 +9,7 @@ mod pen;
 mod presets;
 mod spanish;
 mod visibility;
+mod wet;
 mod workspace;
 use crate::editor::{
     Editor, Format, FrameAction, LayerAction, Page, Region, Sample, SelectionAction, Session,
@@ -111,9 +112,11 @@ const SMUDGE: usize = 48;
 const FILL_VISIBLE: usize = 49;
 const MASK: usize = 50;
 const DYNAMICS: usize = 68;
-const PAINT_TOOLS: [(usize, &str); 11] = [
+const WET: usize = 69;
+const PAINT_TOOLS: [(usize, &str); 12] = [
     (PAINT, "&Paint pixels\tP"),
     (DYNAMICS, "Text&ured paint…"),
+    (WET, "&Wet mixer brush…"),
     (PIXEL_ERASE, "Erase pi&xels\tX"),
     (SMUDGE, "S&mudge pixels\tM"),
     (FILL, "&Fill selected layer\tF"),
@@ -1141,6 +1144,11 @@ unsafe fn refresh(hwnd: HWND) {
         Tool::StrokeEraser => tr("Stroke Eraser").to_owned(),
         Tool::Paint => trf("Paint #{0} · {1}", &[&hex, &paint]),
         Tool::DynamicPaint(d) => trf("{0} · Paint #{1} · {2}", &[brush::name(d), &hex, &paint]),
+        Tool::Mixer(d) => format!(
+            "{} · {}",
+            trf("Mixer #{0} · {1} px", &[&hex, &px]),
+            wet::status(d, lock)
+        ),
         Tool::PixelEraser => trf("Pixel Eraser · {0}", &[&paint]),
         Tool::Smudge => trf(
             "Smudge {0} px · strength {1}% · softness {2}%{3}",
@@ -1251,6 +1259,7 @@ unsafe fn refresh(hwnd: HWND) {
         ),
         (PIXEL_ERASE, active(Tool::PixelEraser)),
         (SMUDGE, active(Tool::Smudge)),
+        (WET, picking.is_none() && matches!(mode, Tool::Mixer(_))),
         (FILL, active(Tool::Fill)),
         (FILL_VISIBLE, active(Tool::FillVisible)),
         (LOCK_ALPHA, options.alpha_lock),
@@ -1266,19 +1275,21 @@ unsafe fn refresh(hwnd: HWND) {
             if checked { MF_CHECKED } else { MF_UNCHECKED },
         );
     }
+    let ordinary_paint = !matches!(mode, Tool::Mixer(_));
     for (item, enabled) in [
         (SMALLER, size > 1.),
         (LARGER, size < 64.),
         (PAINT, raster),
         (DYNAMICS, raster),
+        (WET, raster),
         (PIXEL_ERASE, raster),
         (SMUDGE, raster),
         (FILL, raster),
         (FILL_VISIBLE, raster),
-        (SOFTEN, options.softness < 1.),
-        (HARDEN, options.softness > 0.),
-        (LIGHTER, options.opacity > 0.1),
-        (STRONGER, options.opacity < 1.),
+        (SOFTEN, ordinary_paint && options.softness < 1.),
+        (HARDEN, ordinary_paint && options.softness > 0.),
+        (LIGHTER, ordinary_paint && options.opacity > 0.1),
+        (STRONGER, ordinary_paint && options.opacity < 1.),
     ] {
         EnableMenuItem(
             tools,
@@ -1665,18 +1676,24 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                 with_editor(|e| e.write(&path, format))?;
             }
         }
-        DYNAMICS => {
+        DYNAMICS | WET => {
             if with_editor(|e| e.in_contact()) {
                 return Ok(());
             }
             if with_editor(|e| e.paint_target().is_none()) {
                 return Err(tr("Select a visible raster layer or add one with Ctrl+N.").into());
             }
-            if let Some(d) = brush::choose(hwnd, with_editor(|e| e.tool))? {
+            let tool = with_editor(|e| e.tool);
+            let selection = if id == WET {
+                wet::choose(hwnd, tool)?.map(Tool::Mixer)
+            } else {
+                brush::choose(hwnd, tool)?.map(Tool::DynamicPaint)
+            };
+            if let Some(selection) = selection {
                 with_editor(|e| {
                     e.point = None;
                     e.lasso = None;
-                    e.tool = Tool::DynamicPaint(d);
+                    e.tool = selection;
                 });
             }
         }

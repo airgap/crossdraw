@@ -1,8 +1,8 @@
 use crate::lasso::Lasso;
 use crate::view::View;
 use crossdraw_engine::{
-    Adjustment, Blend, Drawing, Dynamics, FloodOptions, Lettering, MaskCopy, PaintOptions,
-    Recovery, SelectionTransform, TextLayerInfo,
+    Adjustment, Blend, Drawing, Dynamics, FloodOptions, Lettering, MaskCopy, MixerBrush,
+    PaintOptions, Recovery, SelectionTransform, TextLayerInfo,
 };
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -257,6 +257,7 @@ pub enum Tool {
     StrokeEraser,
     Paint,
     DynamicPaint(Dynamics),
+    Mixer(MixerBrush),
     PixelEraser,
     Fill,
     Smudge,
@@ -781,6 +782,10 @@ impl Editor {
                             return Ok(());
                         }
                         let result = match mode {
+                            Tool::Mixer(settings) if !p.pen_eraser => {
+                                self.drawing
+                                    .begin_mixer(i, x, y, options.alpha_lock, settings)
+                            }
                             Tool::Smudge if !p.pen_eraser => {
                                 self.drawing.begin_smudge(i, x, y, pressure, options)
                             }
@@ -3738,6 +3743,103 @@ mod tests {
         assert_eq!(copy.tool, Tool::DynamicPaint(settings));
         copy.history(false);
         assert_eq!(copy.drawing.layer_pixels(0), tilted);
+        Ok(())
+    }
+
+    #[test]
+    fn mixer_preserves_settings_and_replays_without_pressure() -> Result<(), String> {
+        use crate::preferences::{Preferences, Preset};
+        let dir = Sandbox::new();
+        let mut s = dir.session();
+        let page = s.editor.page(64, 64);
+        let settings = MixerBrush {
+            wet: 37.,
+            load: 84.,
+            mix: 62.,
+            flow: 75.,
+            hardness: 0.75,
+            spacing: 0.375,
+        };
+        s.editor.tool = Tool::Mixer(settings);
+        s.editor.brush(0x335d01, 16.)?;
+        s.editor.options.alpha_lock = true;
+        let saved = Preset::capture("Glaze".into(), &s.editor);
+        let path = dir.0.join("preferences.json");
+        let mut prefs = Preferences::default();
+        prefs.presets.push(saved.clone());
+        prefs.save(&path)?;
+        prefs.presets[0].tool = Tool::Mixer(MixerBrush {
+            spacing: 0.,
+            ..settings
+        });
+        assert!(prefs.save(&path).is_err());
+        let loaded = Preferences::load(&path)?;
+        assert_eq!(loaded.presets, [saved]);
+        let preset = &loaded.presets[0];
+        assert!(preset.apply(&mut s.editor).is_err());
+        let source: Vec<u8> = (0..64 * 32)
+            .flat_map(|i| {
+                if i % 64 < 35 {
+                    [180, 0, 33, 144]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            })
+            .collect();
+        s.editor.drawing.add_raster("Red".into(), source.clone())?;
+        s.editor.tool = Tool::Paint;
+        s.editor.brush(0xa01100, 8.)?;
+        s.editor.options.alpha_lock = false;
+        s.editor.options.opacity = 0.3;
+        preset.apply(&mut s.editor)?;
+        assert_eq!(s.editor.tool, Tool::Mixer(settings));
+        assert_eq!(s.editor.drawing.brush(), (0x335d01, 16.));
+        assert_eq!(s.editor.options.opacity, 0.3);
+        assert!(s.editor.options.alpha_lock);
+        let stroke = |pressure| {
+            [
+                sample(48, pressure),
+                sample(22, pressure),
+                sample(12, pressure),
+            ]
+        };
+        s.edit(|e| e.pointer(1, true, false, &page, &stroke(128)))?;
+        s.editor.cancel();
+        assert_eq!(s.editor.drawing.layer_pixels(0), source);
+        s.edit(|e| e.pointer(2, true, true, &page, &stroke(128)))?;
+        let mixed = s.editor.drawing.layer_pixels(0);
+        assert_ne!(source, mixed);
+        assert!(source
+            .chunks_exact(4)
+            .zip(mixed.chunks_exact(4))
+            .all(|(a, b)| a[3] == b[3]));
+        s.editor.history(false);
+        assert_eq!(s.editor.drawing.layer_pixels(0), source);
+        s.editor.history(true);
+        assert_eq!(s.editor.drawing.layer_pixels(0), mixed);
+        s.editor.history(false);
+        s.edit(|e| e.pointer(3, true, true, &page, &stroke(1024)))?;
+        assert_eq!(s.editor.drawing.layer_pixels(0), mixed);
+        let path = dir.0.join("mixed.crow");
+        s.save_copy(&path)?;
+        let mut copy = Editor::read(&path)?;
+        assert_eq!(copy.drawing.layer_pixels(0), mixed);
+        preset.apply(&mut copy)?;
+        copy.options.alpha_lock = false;
+        copy.pointer(
+            4,
+            true,
+            true,
+            &page,
+            &[Sample {
+                pen_eraser: true,
+                ..sample(22, 1024)
+            }],
+        )?;
+        assert_ne!(copy.drawing.layer_pixels(0), mixed);
+        assert_eq!(copy.tool, Tool::Mixer(settings));
+        copy.history(false);
+        assert_eq!(copy.drawing.layer_pixels(0), mixed);
         Ok(())
     }
 

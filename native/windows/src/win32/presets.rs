@@ -93,45 +93,59 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
         };
         let sub = submenu(menu, &format!("{number}{name}"))?;
         let diameter = preset.diameter.to_string();
-        let (label, amount) = if preset.tool == Tool::Smudge {
-            (
-                trf("Smudge · {0} px", &[&diameter]),
-                "Strength {0}% · softness {1}%{2}",
-            )
-        } else if preset.tool == Tool::FillVisible {
-            (
-                trf("Fill visible · #{0}", &[&format!("{:06X}", preset.rgb)]),
-                "Opacity {0}% · softness {1}%{2}",
-            )
+        let lock = if preset.alpha_lock {
+            tr(" · alpha locked")
         } else {
-            // Other tools are named by `Debug`, which doubles as the table key.
-            let tool = match preset.tool {
-                Tool::DynamicPaint(d) => brush::name(d).to_owned(),
-                other => tr(&format!("{other:?}")).to_owned(),
-            };
-            (
-                format!("{tool} · #{:06X} · {diameter} px", preset.rgb),
-                "Opacity {0}% · softness {1}%{2}",
-            )
+            ""
         };
-        menu_text(sub, MF_GRAYED, 0, &label)?;
-        menu_text(
-            sub,
-            MF_GRAYED,
-            0,
-            &trf(
-                amount,
-                &[
-                    &format!("{:.0}", preset.opacity * 100.),
-                    &format!("{:.0}", preset.softness * 100.),
-                    if preset.alpha_lock {
-                        tr(" · alpha locked")
-                    } else {
-                        ""
-                    },
-                ],
-            ),
-        )?;
+        if let Tool::Mixer(d) = preset.tool {
+            menu_text(
+                sub,
+                MF_GRAYED,
+                0,
+                &trf(
+                    "Mixer #{0} · {1} px",
+                    &[&format!("{:06X}", preset.rgb), &diameter],
+                ),
+            )?;
+            menu_text(sub, MF_GRAYED, 0, &wet::status(d, lock))?;
+        } else {
+            let (label, amount) = if preset.tool == Tool::Smudge {
+                (
+                    trf("Smudge · {0} px", &[&diameter]),
+                    "Strength {0}% · softness {1}%{2}",
+                )
+            } else if preset.tool == Tool::FillVisible {
+                (
+                    trf("Fill visible · #{0}", &[&format!("{:06X}", preset.rgb)]),
+                    "Opacity {0}% · softness {1}%{2}",
+                )
+            } else {
+                // Other tools are named by `Debug`, which doubles as the table key.
+                let tool = match preset.tool {
+                    Tool::DynamicPaint(d) => brush::name(d).to_owned(),
+                    other => tr(&format!("{other:?}")).to_owned(),
+                };
+                (
+                    format!("{tool} · #{:06X} · {diameter} px", preset.rgb),
+                    "Opacity {0}% · softness {1}%{2}",
+                )
+            };
+            menu_text(sub, MF_GRAYED, 0, &label)?;
+            menu_text(
+                sub,
+                MF_GRAYED,
+                0,
+                &trf(
+                    amount,
+                    &[
+                        &format!("{:.0}", preset.opacity * 100.),
+                        &format!("{:.0}", preset.softness * 100.),
+                        lock,
+                    ],
+                ),
+            )?;
+        }
         let first = FIRST + i * 4;
         let flags = if with_editor(|e| preset.available(e)) {
             MF_STRING

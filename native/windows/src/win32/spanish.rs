@@ -167,6 +167,15 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ),
     ("Move lasso", "Mover lazo"),
     // Tools
+    ("&Wet mixer brush…", "Pincel &mezclador…"),
+    ("Wet mixer brush", "Pincel mezclador"),
+    ("Mixer #{0} · {1} px", "Mezclador #{0} · {1} px"),
+    ("Wet {0}% · load {1}% · mix {2}% · flow {3}%{4}", "Humedad {0}% · carga {1}% · mezcla {2}% · flujo {3}%{4}"),
+    ("&Wet (%) · 0 to 100", "&Humedad (%) · 0 a 100"),
+    ("&Load (%) · 0 to 100", "&Carga (%) · 0 a 100"),
+    ("&Mix (%) · 0 to 100", "&Mezcla (%) · 0 a 100"),
+    ("&Flow (%) · 0 to 100", "&Flujo (%) · 0 a 100"),
+    ("&Hardness · 0 to 1", "&Dureza · 0 a 1"),
     ("Text&ured paint…", "Pint&ura con textura…"),
     ("Textured paint", "Pintura con textura"),
     ("&Texture", "&Textura"),
@@ -945,6 +954,7 @@ mod tests {
             vec!["Export layered PSD", "PSD exports pixel layers with adjustments applied. Animation frames and editable vector paths are omitted. Save a .crow copy to retain them. Continue?"],
             vec!["OK", "Cancel"],
             brush::LABELS.to_vec(),
+            wet::LABELS.to_vec(),
             vec!["&Text layers by board, bottom to top:", "&Edit…", "Cancel"],
             vec![
                 "&Text (Ctrl+Z undo, Ctrl+Y redo):",

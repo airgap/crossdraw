@@ -40,6 +40,8 @@ impl Preset {
         }
         if let Tool::DynamicPaint(dynamics) = self.tool {
             dynamics.validate()?;
+        } else if let Tool::Mixer(settings) = self.tool {
+            settings.validate()?;
         }
         if self.rgb > 0xffffff
             || !(1.0..=64.0).contains(&self.diameter)
@@ -56,6 +58,7 @@ impl Preset {
             self.tool,
             Tool::Paint
                 | Tool::DynamicPaint(_)
+                | Tool::Mixer(_)
                 | Tool::PixelEraser
                 | Tool::Smudge
                 | Tool::Fill
@@ -85,8 +88,10 @@ impl Preset {
         // Choosing a brush means painting, so later clicks must not keep adding vertices.
         editor.lasso = None;
         editor.tool = self.tool;
-        editor.options.opacity = self.opacity;
-        editor.options.softness = self.softness;
+        if !matches!(self.tool, Tool::Mixer(_)) {
+            editor.options.opacity = self.opacity;
+            editor.options.softness = self.softness;
+        }
         editor.options.alpha_lock = self.alpha_lock;
         Ok(())
     }
