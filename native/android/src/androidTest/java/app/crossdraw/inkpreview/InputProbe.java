@@ -47,6 +47,7 @@ public final class InputProbe extends Instrumentation {
     private int[] blank;
     private Throwable failure;
     private File scratch;
+    private File pointTarget;
     private final LetteringProbe letters = new LetteringProbe();
 
     @Override public Activity newActivity(ClassLoader loader, String name, Intent intent)
@@ -69,6 +70,35 @@ public final class InputProbe extends Instrumentation {
                 super.onCreate(state);
                 latest = this;
             }
+            private Context pointDocuments;
+
+            @Override public Context getApplicationContext() {
+                return pointDocuments == null ? super.getApplicationContext() : pointDocuments;
+            }
+
+            @Override public void startActivityForResult(Intent intent, int request) {
+                if (pointTarget == null) {
+                    super.startActivityForResult(intent, request);
+                    return;
+                }
+                check(Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
+                    && "application/octet-stream".equals(intent.getType())
+                    && getString(R.string.project_copy).equals(intent.getStringExtra(Intent.EXTRA_TITLE)),
+                    "Invalid point copy picker");
+                ProviderProbe provider = new ProviderProbe(pointTarget);
+                android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
+                info.authority = "app.crossdraw.inkpreview.probe";
+                provider.attachInfo(getApplicationContext(), info);
+                android.content.ContentResolver resolver = android.content.ContentResolver.wrap(provider);
+                pointDocuments = new android.content.ContextWrapper(super.getApplicationContext()) {
+                    @Override public android.content.ContentResolver getContentResolver() { return resolver; }
+                };
+                android.net.Uri uri = android.net.Uri.parse("content://" + info.authority + "/point-copy");
+                onActivityResult(request, RESULT_OK, new Intent().setData(uri));
+                pointDocuments = null;
+                pointTarget = null;
+            }
+
             @Override public File getFilesDir() { return scratch; }
             @Override public File getNoBackupFilesDir() { return scratch; }
         };
@@ -113,6 +143,8 @@ public final class InputProbe extends Instrumentation {
                 && es.getString(R.string.shadows_highlights).equals("Sombras +35 %, iluminaciones +20 %")
                 && es.getString(R.string.warming_filter).equals("Filtro fotográfico cálido 25 %"),
                 "Missing Spanish light controls");
+            check(es.getString(R.string.edit_points).equals("Editar puntos de tinta")
+                && es.getString(R.string.point_number, 2, 3).equals("Punto 2 de 3"), "Missing Spanish point labels");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -178,6 +210,7 @@ public final class InputProbe extends Instrumentation {
                 shapeRecreate();
                 shapeTools();
                 offPageShape();
+                pointTools();
                 navigation();
                 viewportRestart();
                 shortWindowLayers();
@@ -2200,6 +2233,178 @@ public final class InputProbe extends Instrumentation {
             }
         }
         report.putString("transforms", "PASS flips, 90° turns, rejected overflow, copy to layer, focus, Undo/Redo and reopen");
+    }
+
+    private void openPoints(View root) throws Throwable {
+        onUi(() -> control(root, R.id.more).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_points)));
+    }
+
+    private void pointTools() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> control(root, R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.vector_ink)));
+        onUi(() -> {
+            layoutLayers(root);
+            measureCanvas();
+            stroke(.5f);
+            ListView layers = root.findViewById(R.id.layer_list);
+            layers.performItemClick(layers.getAdapter().getView(0, null, layers), 0, layers.getItemIdAtPosition(0));
+            control(root, R.id.save).performClick();
+            blank = draw();
+        });
+        File privateFile = new File(scratch, "preview.crow");
+        byte[] original = Files.readAllBytes(privateFile.toPath());
+        Files.write(new File(scratch, "source-points.crow").toPath(), original);
+        openPoints(root);
+        onUi(() -> {
+            View dialog = dialogWith(R.id.point_index);
+            ((EditText) dialog.findViewById(R.id.point_pressure)).setText("0.5");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Same pressure created an edit"));
+        openPoints(root);
+        onUi(() -> {
+            View dialog = dialogWith(R.id.point_index);
+            SeekBar selector = dialog.findViewById(R.id.point_index);
+            check(selector.getMax() == 2, "Expected three coalesced ink points");
+            View plot = dialog.findViewById(R.id.point_plot);
+            for (int action : new int[]{MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT}) {
+                MotionEvent hover = pen(action, 0, 0, 0, 0);
+                hover.setLocation(plot.getWidth() / 2f, plot.getHeight() / 2f);
+                try { plot.dispatchGenericMotionEvent(hover); }
+                finally { hover.recycle(); }
+                check(plot.isHovered() == (action == MotionEvent.ACTION_HOVER_ENTER) && selector.getProgress() == 0,
+                    "Ink point plot lost hover or changed selection");
+            }
+            long now = SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                MotionEvent tap = MotionEvent.obtain(now, now, action, plot.getWidth() / 2f, 1, 0);
+                try { check(plot.dispatchTouchEvent(tap), "Point tap ignored"); }
+                finally { tap.recycle(); }
+            }
+            check(selector.getProgress() == 1, "Plot tap missed apex");
+            EditText pressure = dialog.findViewById(R.id.point_pressure);
+            for (String bad : new String[]{"-0.4", "1.000000001", "1e-3", ""}) {
+                pressure.setText(bad);
+                control(dialog, android.R.id.button1).performClick();
+                check(pressure.getError() != null && changed() == 0, "Invalid pressure applied " + bad);
+            }
+            pressure.setText("0,75");
+            ((EditText) dialog.findViewById(R.id.point_x)).setText("500.25");
+            dialog.findViewById(R.id.point_insert).performClick();
+            check(pressure.getText().toString().equals("0,75") && !dialog.findViewById(R.id.point_delete).isEnabled(),
+                "Insert changed manually entered pressure or allowed delete");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        openPoints(root);
+        onUi(() -> {
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Cancel committed an ink edit");
+            View dialog = dialogWith(R.id.point_index);
+            SeekBar selector = dialog.findViewById(R.id.point_index);
+            check(selector.requestFocusFromTouch(), "Cannot focus point selector");
+            for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                selector.dispatchKeyEvent(new KeyEvent(action, KeyEvent.KEYCODE_DPAD_RIGHT));
+            }
+            check(selector.getProgress() == 1, "Keyboard could not step one point");
+            EditText x = dialog.findViewById(R.id.point_x);
+            x.setText("1025");
+            control(dialog, android.R.id.button1).performClick();
+            check(x.getError() != null && changed() == 0, "Accepted coordinate outside canvas");
+            x.setText("500.25");
+            ((EditText) dialog.findViewById(R.id.point_y)).setText("110.5");
+            ((EditText) dialog.findViewById(R.id.point_pressure)).setText("0,75");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        File copy = new File(scratch, "edited-points.crow");
+        check(copy.createNewFile(), "Point copy already exists");
+        onUi(() -> {
+            check(changed() > 0 && control(root, R.id.save).isEnabled(), "Moving an ink point had no effect");
+            int[] edited = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Undo failed to restore pressure and geometry together");
+            ctrl(KeyEvent.KEYCODE_Z, KeyEvent.META_SHIFT_ON);
+            check(Arrays.equals(edited, draw()), "Redo changed the point edit");
+            blank = edited;
+            pointTarget = copy;
+            control(root, R.id.save_copy).performClick();
+        });
+        for (int i = 0; i < 100; i++) {
+            waitForIdleSync();
+            if (copy.length() > 0 && android.view.inspector.WindowInspector.getGlobalWindowViews().size() == 1) break;
+            SystemClock.sleep(50);
+        }
+        check(Arrays.equals(original, Files.readAllBytes(privateFile.toPath())), "Save Copy changed private artwork");
+        try (InkEngine source = new InkEngine(); InkEngine saved = new InkEngine()) {
+            source.decode(original);
+            saved.decode(Files.readAllBytes(copy.toPath()));
+            int layer = source.layerCount() - 1;
+            float[] expected = source.layerPoints(layer);
+            expected[3] = 500.25f;
+            expected[4] = 110.5f;
+            expected[5] = .75f;
+            float[] actual = saved.layerPoints(layer);
+            check(actual.length == expected.length && saved.layerId(layer).equals(source.layerId(layer)),
+                "Reopen changed the edited layer");
+            for (int i = 0; i < expected.length; i++) {
+                check(Math.abs(expected[i] - actual[i]) < .000001f, "Reopen changed sample " + i + " to " + actual[i]);
+            }
+            source.movePoint(layer, 1, expected[3], expected[4], expected[5]);
+            check(Arrays.equals(source.png(), saved.png()) && Arrays.equals(source.svg(), saved.svg()),
+                "Save Copy changed point pixels or geometry");
+            saved.toggleLayer(layer);
+            long revision = saved.revision();
+            try {
+                saved.movePoint(layer, 0, 50, 60, .3f);
+                throw new AssertionError("Edited a hidden ink layer");
+            } catch (IOException rejected) {
+                check(saved.revision() == revision, "Hidden point rejection mutated the drawing");
+            }
+            int raster = 0;
+            while (raster < saved.layerCount() && !saved.isRaster(raster)) raster++;
+            check(raster < saved.layerCount(), "Missing raster control layer");
+            revision = saved.revision();
+            try {
+                saved.insertPoint(raster, 0, 50, 60, .3f);
+                throw new AssertionError("Inserted an ink point in a raster");
+            } catch (IOException rejected) {
+                check(saved.revision() == revision, "Raster point rejection mutated the drawing");
+            }
+        }
+        openPoints(root);
+        onUi(() -> {
+            View dialog = dialogWith(R.id.point_index);
+            dialog.findViewById(R.id.point_insert).performClick();
+            ((EditText) dialog.findViewById(R.id.point_pressure)).setText("0");
+            ((EditText) dialog.findViewById(R.id.point_y)).setText("76");
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> {
+            check(changed() > 0, "Insert had no effect");
+            int[] inserted = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Insert Undo lost the edited stroke");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(inserted, draw()), "Insert Redo changed the stroke");
+        });
+        openPoints(root);
+        onUi(() -> {
+            View dialog = dialogWith(R.id.point_index);
+            SeekBar selector = dialog.findViewById(R.id.point_index);
+            check(selector.getMax() == 3, "Insert did not create a point");
+            selector.setProgress(1);
+            check(Float.parseFloat(((EditText) dialog.findViewById(R.id.point_pressure)).getText().toString()) == 0,
+                "Zero pressure lost on inserted point");
+            dialog.findViewById(R.id.point_delete).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0, "Delete removed the wrong ink point");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() > 0, "Delete Undo lost the inserted point");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(changed() == 0, "Delete Redo changed the remaining points");
+        });
+        report.putString("points", "PASS coalesced ink, hover, touch and keyboard, bounds and cancellation, pressure and XY, insert and delete, Undo/Redo, Save Copy provider, reopened samples, PNG and SVG");
     }
 
     private void shapeRecreate() throws Throwable {

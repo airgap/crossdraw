@@ -306,4 +306,14 @@
     <string name="paste_lasso">Pegar selección como capa nueva</string>
     <string name="lasso_locked">" · Alfa bloqueado"</string>
     <string name="lasso_lifted">Recortado. Usa Pegar selección en el menú de herramientas para añadir una capa.</string>
+    <string name="edit_points">Editar puntos de tinta</string>
+    <string name="point_number">Punto %1$d de %2$d</string>
+    <string name="point_x">X (px)</string>
+    <string name="point_y">Y (px)</string>
+    <string name="point_pressure">Presión (0–1)</string>
+    <string name="point_insert">Insertar después de este punto</string>
+    <string name="point_delete">Eliminar punto</string>
+    <string name="point_range">Escribe un número entre 0 y %1$d.</string>
+    <string name="point_coincident">Los puntos contiguos deben tener coordenadas distintas.</string>
+    <string name="point_select">Elige un punto antes de editar. Al cambiar de punto se restablecen los campos.</string>
 </resources>

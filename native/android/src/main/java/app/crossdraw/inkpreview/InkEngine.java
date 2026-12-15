@@ -157,6 +157,10 @@ final class InkEngine implements AutoCloseable {
     native int width();
     native int height();
     native int layerCount();
+    native float[] layerPoints(int index) throws IOException;
+    native void movePoint(int index, int point, float x, float y, float pressure) throws IOException;
+    native void insertPoint(int index, int before, float x, float y, float pressure) throws IOException;
+    native void deletePoint(int index, int point) throws IOException;
     native boolean isRaster(int index);
     native void addShape(int kind, float x0, float y0, float x1, float y1) throws IOException;
     native void addBezier(float x0, float y0, float x1, float y1, float x2, float y2,

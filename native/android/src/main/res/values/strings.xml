@@ -306,4 +306,14 @@
     <string name="paste_lasso">Paste selection as new layer</string>
     <string name="lasso_locked">" · Alpha locked"</string>
     <string name="lasso_lifted">Cut. Use Paste selection in the tool menu to add a new layer.</string>
+    <string name="edit_points">Edit ink points</string>
+    <string name="point_number">Point %1$d of %2$d</string>
+    <string name="point_x">X (px)</string>
+    <string name="point_y">Y (px)</string>
+    <string name="point_pressure">Pressure (0–1)</string>
+    <string name="point_insert">Insert after this point</string>
+    <string name="point_delete">Delete point</string>
+    <string name="point_range">Enter a number from 0 to %1$d.</string>
+    <string name="point_coincident">Adjacent points must have different coordinates.</string>
+    <string name="point_select">Choose a point before editing. Changing points resets the fields.</string>
 </resources>

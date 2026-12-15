@@ -441,6 +441,79 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerCount(
     with_drawing(&env, owner, |d| Ok(d.layer_count() as jint))
 }
 
+fn visible_ink(d: &Drawing, index: jint) -> Result<usize> {
+    let i = index.try_into()?;
+    if d.layer_visible(i) != Some(true) || d.is_raster(i) || d.layer_point_count(i) == 0 {
+        return Err("Select a visible ink path".into());
+    }
+    Ok(i)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerPoints(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+) -> jfloatArray {
+    with_drawing(&env, owner, |d| {
+        let i = visible_ink(d, index)?;
+        let count = d.layer_point_count(i);
+        let mut points = Vec::with_capacity(count * 3);
+        for n in 0..count {
+            let (x, y, pressure) = d.layer_point(i, n).ok_or("Missing ink point")?;
+            points.extend([x, y, pressure]);
+        }
+        let array = env.new_float_array(points.len().try_into()?)?;
+        env.set_float_array_region(array, 0, &points)?;
+        Ok(array)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_movePoint(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    point: jint,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.move_point(visible_ink(d, index)?, point.try_into()?, x, y, pressure)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_insertPoint(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    point: jint,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.insert_point(visible_ink(d, index)?, point.try_into()?, x, y, pressure)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_deletePoint(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    point: jint,
+) {
+    with_drawing(&env, owner, |d| {
+        d.delete_point(visible_ink(d, index)?, point.try_into()?)?;
+        Ok(())
+    });
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerId(
     env: JNIEnv,

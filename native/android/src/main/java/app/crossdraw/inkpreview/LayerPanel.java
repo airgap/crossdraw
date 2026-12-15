@@ -333,7 +333,9 @@ final class LayerPanel {
 
     private void layerActions() {
         Region[] regions = engine.paintLayer >= 0 && engine.layerVisible(index) ? Region.values() : new Region[0];
-        String[] choices = new String[2 + regions.length];
+        boolean ink = !engine.isRaster(index) && engine.layerVisible(index);
+        String[] choices = new String[2 + regions.length + (ink ? 1 : 0)];
+        if (ink) choices[2] = activity.getString(R.string.edit_points);
         choices[0] = activity.getString(R.string.rename);
         choices[1] = activity.getString(R.string.duplicate);
         for (int i = 0; i < regions.length; i++) choices[i + 2] = activity.getString(regions[i].title);
@@ -347,6 +349,12 @@ final class LayerPanel {
                     try {
                         selected = engine.layerId(engine.duplicateLayer(index));
                         changed.run();
+                    } catch (IOException error) {
+                        Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                } else if (ink) {
+                    try {
+                        PointDialog.show(activity, engine, index, changed);
                     } catch (IOException error) {
                         Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
                     }

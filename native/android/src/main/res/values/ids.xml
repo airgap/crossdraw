@@ -81,4 +81,11 @@
     <item name="mixer_hardness" type="id" />
     <item name="mixer_spacing" type="id" />
     <item name="mixer_alpha" type="id" />
+    <item name="point_index" type="id" />
+    <item name="point_x" type="id" />
+    <item name="point_y" type="id" />
+    <item name="point_pressure" type="id" />
+    <item name="point_insert" type="id" />
+    <item name="point_delete" type="id" />
+    <item name="point_plot" type="id" />
 </resources>
