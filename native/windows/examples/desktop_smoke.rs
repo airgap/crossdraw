@@ -29,7 +29,9 @@ mod windows {
             Graphics::Gdi::{GetDC, GetPixel, ReleaseDC},
             UI::{
                 HiDpi::*,
-                Input::KeyboardAndMouse::{IsWindowEnabled, VK_ESCAPE, VK_RETURN, VK_TAB},
+                Input::KeyboardAndMouse::{
+                    IsWindowEnabled, VK_DELETE, VK_ESCAPE, VK_F8, VK_RETURN, VK_SPACE, VK_TAB,
+                },
                 WindowsAndMessaging::*,
             },
         },
@@ -149,6 +151,28 @@ mod windows {
         }
     }
 
+    unsafe fn playback(editor: &mut Editor, hwnd: HWND, ink: u32) {
+        // A docked panel shifts the document relative to the window center.
+        assert_ne!(PostMessageW(hwnd, WM_COMMAND, 730, 0), 0);
+        editor.wait("Layer 1 of 1", ink);
+        assert_ne!(PostMessageW(hwnd, WM_COMMAND, 302, 0), 0);
+        editor.wait("Frame 1/1", ink);
+        let key = |key: u16| assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, key as usize, 1), 0);
+        key(VK_F8);
+        editor.wait("Frame 2/2 · Independent cel", ink);
+        key(VK_DELETE);
+        editor.wait("Frame 2/2 · Independent cel", 0xffffff);
+        key(VK_SPACE);
+        editor.wait("Playback 1/2", ink);
+        editor.wait("Playback 2/2", 0xffffff);
+        editor.wait("Playback 1/2", ink);
+        key(VK_SPACE);
+        editor.wait("Frame 2/2 · Independent cel", 0xffffff);
+        key(VK_SPACE);
+        // Recovery must use the edit target even after previewing a different cel.
+        editor.wait("Playback 1/2", ink);
+    }
+
     pub(super) fn run() {
         unsafe {
             assert_ne!(
@@ -244,8 +268,28 @@ mod windows {
         let (hwnd, _, _) = recovered.wait("* Crossdraw (recovered) — Layer 1 of 1", rgb);
         unsafe {
             keyboard(hwnd);
+            playback(&mut recovered, hwnd, ink);
         }
         drop(recovered);
+        let mut timeline = Recovery::open(&recovery)
+            .unwrap()
+            .restore()
+            .unwrap()
+            .unwrap();
+        assert_eq!(timeline.animation().unwrap().current(), 1);
+        assert_eq!(timeline.frame_pixels(0).unwrap(), painted);
+        assert_eq!(timeline.frame_pixels(1).unwrap(), blank.pixels());
+        assert!(timeline.undo());
+        assert_eq!(timeline.frame_pixels(1).unwrap(), painted);
+        assert!(timeline.redo());
+        assert_eq!(timeline.frame_pixels(1).unwrap(), blank.pixels());
+        let mut restarted = start(None);
+        restarted.wait(
+            "Crossdraw (recovered) — Frame 2/2 · Independent cel",
+            0xffffff,
+        );
+        drop(restarted);
+        println!("PASS independent cel edit, playback loop and stop, recovery during playback and per-cel Undo/Redo");
         assert_eq!(fs::read(project).unwrap(), source);
         println!("PASS long Unicode path launch, exclusive draft, cancellation, stroke, recovery, keyboard focus, history and restored screen pixel {rgb:#08x}");
     }
