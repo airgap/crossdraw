@@ -1,4 +1,4 @@
-use super::{Drawing, Editor, Input, transform::Mode};
+use super::{Drawing, Editor, Input, SpokenField, transform::Mode};
 use gravitas_ui::{
     element::{Element, IntoElement, Prop},
     event::NamedKey,
@@ -478,12 +478,14 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
         preset("400%"),
         preset("800%"),
         preset("1600%"),
-        text_field(value.clone())
-            .label(tr!("Zoom as a percentage of fit"))
-            .placeholder("100–1600%")
-            .on_submit(move |s| submit.zoom_percent(s))
-            .into_element()
-            .style(|s| s.size.width = taffy::Dimension::length(112.)),
+        SpokenField(
+            text_field(value.clone())
+                .label(tr!("Zoom as a percentage of fit"))
+                .placeholder("100–1600%")
+                .on_submit(move |s| submit.zoom_percent(s)),
+        )
+        .into_element()
+        .style(|s| s.size.width = taffy::Dimension::length(112.)),
         button(tr!("Apply zoom"))
             .disabled(editor.busy.clone())
             .on_click(move || apply.zoom_percent(&value.peek())),

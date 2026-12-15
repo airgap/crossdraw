@@ -1,4 +1,4 @@
-use super::{Editor, Tool, parse_color, toolbar_style};
+use super::{Editor, SpokenField, Tool, parse_color, toolbar_style};
 use gravitas_ui::{
     element::{Element, IntoElement},
     reactive::{Signal, signal},
@@ -401,8 +401,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
     column((
         row((
             label(tr!("Preset")),
-            text_field(p.name.clone())
-                .label(tr!("Preset name"))
+            SpokenField(text_field(p.name.clone()).label(tr!("Preset name")))
                 .into_element()
                 .style(|s| s.size.width = taffy::Dimension::length(170.)),
             button(tr!("Save new"))

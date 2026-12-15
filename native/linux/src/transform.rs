@@ -1,4 +1,4 @@
-use super::{Drawing, Editor, parse_color, toolbar_style};
+use super::{Drawing, Editor, SpokenField, parse_color, toolbar_style};
 use gravitas_ui::{
     element::{Element, IntoElement, Prop},
     reactive::{Signal, signal},
@@ -70,8 +70,7 @@ pub(super) fn number(value: &Signal<String>) -> Result<f32, String> {
 }
 
 pub(super) fn field(name: &str, value: &Signal<String>) -> Element {
-    text_field(value.clone())
-        .label(name)
+    SpokenField(text_field(value.clone()).label(name))
         .into_element()
         .style(|s| s.size.width = taffy::Dimension::length(76.))
 }
@@ -162,8 +161,7 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
             return vec![
                 row((
                     label(tr!("Layer")),
-                    text_field(text.clone())
-                        .label(tr!("New layer name"))
+                    SpokenField(text_field(text.clone()).label(tr!("New layer name")))
                         .into_element()
                         .style(|s| s.size.width = taffy::Dimension::length(255.)),
                     button(tr!("Apply name")).on_click(move || {

@@ -88,7 +88,7 @@ enum FileAction {
     Write(Format),
 }
 
-use accessible::Spoken;
+use accessible::{Spoken, SpokenField};
 use formats::Format;
 use raster::Tool;
 
@@ -1113,6 +1113,7 @@ impl Widget for Shortcuts {
                     Some(
                         transform::Mode::Frames(Some(_))
                             | transform::Mode::Workspace
+                            | transform::Mode::Rename
                             | transform::Mode::WetMix
                             | transform::Mode::BrushTip
                             | transform::Mode::Hand
@@ -1277,8 +1278,7 @@ fn brush_controls(editor: &Rc<Editor>) -> Element {
     let diameter = editor.diameter.clone();
     row((
         label(tr!("Ink")),
-        text_field(editor.color.clone())
-            .label(tr!("Ink hex color"))
+        SpokenField(text_field(editor.color.clone()).label(tr!("Ink hex color")))
             .into_element()
             .style(|s| s.size.width = taffy::Dimension::length(104.)),
         swatch(tr!("Ink color preview"), move |cx| {

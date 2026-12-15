@@ -780,15 +780,17 @@ pub(super) fn panel(editor: Rc<Editor>, s: Rc<Session>, choose: Rc<dyn Fn(FileAc
     let coord = |name: &str, i: usize| {
         let apply = s.clone();
         let busy = editor.busy.clone();
-        text_field(s.coords[i].clone())
-            .label(name)
-            .on_submit(move |_| {
-                if !busy.peek() {
-                    apply.apply()
-                }
-            })
-            .into_element()
-            .style(|t| t.size.width = taffy::Dimension::length(90.))
+        SpokenField(
+            text_field(s.coords[i].clone())
+                .label(name)
+                .on_submit(move |_| {
+                    if !busy.peek() {
+                        apply.apply()
+                    }
+                }),
+        )
+        .into_element()
+        .style(|t| t.size.width = taffy::Dimension::length(90.))
     };
     let history = |redo: bool| {
         let act = s.clone();

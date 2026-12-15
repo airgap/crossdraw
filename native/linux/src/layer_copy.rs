@@ -444,11 +444,13 @@ pub(super) fn panel(
         vec![
             row((
                 label(tr!("Opacity (%)")),
-                text_field(current.opacity.clone())
-                    .label(tr!("Layer opacity (%)"))
-                    .on_submit(move |_| submit.apply())
-                    .into_element()
-                    .style(|s| s.size.width = taffy::Dimension::length(119.)),
+                SpokenField(
+                    text_field(current.opacity.clone())
+                        .label(tr!("Layer opacity (%)"))
+                        .on_submit(move |_| submit.apply()),
+                )
+                .into_element()
+                .style(|s| s.size.width = taffy::Dimension::length(119.)),
                 button(tr!("Apply opacity"))
                     .disabled(Prop::compute(move || !enabled.pending()))
                     .on_click(move || apply.apply()),
@@ -501,7 +503,7 @@ pub(super) fn panel(
         row((
             button(tr!("Previous layer")).disabled(blocked(|s| s.index.get()==0)).on_click(move || prev.step(-1)),
             button(tr!("Next layer")).disabled(blocked(|s| s.index.get()+1==s.layers.len())).on_click(move || next.step(1)),
-            text_field(session.jump.clone()).label(tr!("Layer number")).on_submit(move |_| if !jump_busy.peek() && !submit.pending() { submit.go(); })
+            SpokenField(text_field(session.jump.clone()).label(tr!("Layer number")).on_submit(move |_| if !jump_busy.peek() && !submit.pending() { submit.go(); }))
                 .into_element().style(|s| s.size.width=taffy::Dimension::length(72.)),
             button(tr!("Go")).disabled(blocked(|_| false)).on_click(move || go.go()),
             toggle,

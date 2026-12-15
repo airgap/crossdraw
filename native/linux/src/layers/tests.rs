@@ -298,6 +298,35 @@ fn replace_field(h: &mut Harness, field: &str, text: &str) {
 }
 
 #[test]
+fn escape_discards_the_unsubmitted_name_and_restores_canvas_traversal() {
+    let (_dir, e) = test_editor(overlap());
+    let mut h = mount(&e);
+    let revision = e.drawing.borrow().revision();
+    let before = Drawing::decode(&e.drawing.borrow().encode().unwrap()).unwrap();
+    for from_button in [false, true] {
+        tool(&mut h, 4);
+        replace_field(&mut h, "New layer name", "Café");
+        assert_eq!(h.focused_name().as_deref(), Some("New layer name"));
+        if from_button {
+            h.key(Key::Named(NamedKey::Tab), Modifiers::default());
+            h.frame();
+            assert_eq!(h.focused_name().as_deref(), Some("Apply name"));
+        }
+        h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        h.frame();
+        assert!(e.tools.peek().is_none());
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        assert_eq!(e.drawing.borrow().revision(), revision);
+        assert!(e.drawing.borrow().matches_project(&before));
+        for label in ["Layer controls", "Style", "Ink layers"] {
+            h.key(Key::Named(NamedKey::Tab), Modifiers::default());
+            h.frame();
+            assert_eq!(h.focused_name().as_deref(), Some(label));
+        }
+    }
+}
+
+#[test]
 fn point_and_layer_controls_transform_the_selected_ink_and_restore_history() {
     let (dir, e) = test_editor(overlap());
     let mut h = mount(&e);
