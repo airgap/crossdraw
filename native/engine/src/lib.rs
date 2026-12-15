@@ -340,6 +340,7 @@ enum Gesture {
         smoothing: u8,
         // The latest raw sample. Filtered points lag behind it until pen up.
         tip: Option<Point>,
+        width_changed: bool,
     },
     Erase {
         last: Point,
@@ -573,6 +574,7 @@ impl Drawing {
             remaining,
             travel,
             smoothing: smoothing.min(MAX_SMOOTHING),
+            width_changed: false,
             tip: None,
         });
         self.push(x, y, pressure);
@@ -912,12 +914,20 @@ impl Drawing {
                 stroke,
                 remaining,
                 travel,
+                smoothing,
+                width_changed,
                 ..
             }) => {
-                let last = stroke.points.last().copied().unwrap_or(point);
-                if !stroke.points.is_empty() && last.x == point.x && last.y == point.y {
-                    return;
+                if let Some(last) = stroke.points.last_mut() {
+                    if last.x == point.x && last.y == point.y {
+                        if *smoothing > 0 && last.width != point.width {
+                            last.width = point.width;
+                            *width_changed = true;
+                        }
+                        return;
+                    }
                 }
+                let last = stroke.points.last().copied().unwrap_or(point);
                 stroke.length += point.distance(last);
                 if self.strokes.len() + self.cels.values().map(Vec::len).sum::<usize>()
                     >= MAX_STROKES
@@ -1050,9 +1060,17 @@ impl Drawing {
             }
         }
         let edit = match self.pending.take() {
-            Some(Gesture::Ink { stroke, .. }) => {
+            Some(Gesture::Ink {
+                stroke,
+                width_changed,
+                ..
+            }) => {
                 let i = self.strokes.len();
                 self.strokes.push(stroke);
+                // A narrower stationary sample can uncover earlier layers. Rebuild once on release.
+                if width_changed {
+                    self.replay();
+                }
                 Edit::Remove(vec![i])
             }
             Some(Gesture::Raster {

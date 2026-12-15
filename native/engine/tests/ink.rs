@@ -627,6 +627,26 @@ fn stationary_and_converging_pens_never_save_duplicate_points() {
 }
 
 #[test]
+fn stationary_smoothed_pressure_replaces_width_without_duplicate_geometry() {
+    let mut d = Drawing::new(120, 80).unwrap();
+    d.begin_smoothed(10., 40., 0.7, 50);
+    d.push(10., 40., 0.2);
+    d.push(90., 40., 1.);
+    d.push(50., 40., 0.3);
+    assert!(d.end());
+    let mut reference = Drawing::new(120, 80).unwrap();
+    reference.begin(10., 40., 0.2);
+    reference.push(50., 40., 0.3);
+    assert!(reference.end());
+    assert_eq!(points(&d, 0), points(&reference, 0));
+    assert_eq!(d.pixels(), reference.pixels());
+    assert!(d.undo() && d.redo());
+    let copy = Drawing::decode(&d.encode().unwrap()).unwrap();
+    assert_eq!(points(&copy, 0), points(&reference, 0));
+    assert_eq!(copy.pixels(), reference.pixels());
+}
+
+#[test]
 fn pen_up_sample_is_subject_to_travel_and_point_budgets() {
     // 61 crossings of 8192 pixels leave 288 pixels of document travel.
     let mut d = Drawing::new(8192, 1).unwrap();
