@@ -157,6 +157,7 @@ const HANDLES: usize = 66;
 const VISIBILITY_COPY: usize = 67;
 const SMART_COPY: usize = 71;
 const SMART_PNG: usize = 72;
+const LINKED_COPY: usize = 73;
 const LASSO: usize = 60;
 const LASSO_COPY: usize = 61;
 const LASSO_CUT: usize = 62;
@@ -615,6 +616,12 @@ pub fn run() -> Result<(), String> {
             SMART_COPY,
             tr("Replace embedded PNG so&urces in copy…"),
         )?;
+        menu_text(
+            file,
+            MF_STRING,
+            LINKED_COPY,
+            tr("&Refresh linked PNGs in copy…"),
+        )?;
         for (id, _, label, _, _) in EXPORTS {
             menu_text(file, MF_STRING, id, tr(label))?;
         }
@@ -788,7 +795,14 @@ pub fn run() -> Result<(), String> {
 unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
     let save = !matches!(
         action,
-        OPEN | PLACE | LETTERING | MASK | HANDLES | VISIBILITY_COPY | SMART_COPY | SMART_PNG
+        OPEN | PLACE
+            | LETTERING
+            | MASK
+            | HANDLES
+            | VISIBILITY_COPY
+            | SMART_COPY
+            | LINKED_COPY
+            | SMART_PNG
     );
     // Only the description before each NUL is translated; the patterns after it
     // are what the dialog matches against.
@@ -812,6 +826,11 @@ unsafe fn choose(hwnd: HWND, action: usize) -> Result<Option<PathBuf>, String> {
             format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
             "crow",
             "Choose a drawing with embedded PNG sources",
+        ),
+        LINKED_COPY => (
+            format!("{}\0*.crow", tr("Crossdraw drawings (*.crow)")),
+            "crow",
+            "Choose a drawing with linked PNG sources",
         ),
         SMART_PNG => (
             format!("{}\0*.png", tr("PNG image (*.png)")),
@@ -1529,7 +1548,7 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
     if stop_preview(hwnd) && matches!(id, PLAY | CLEAR_FRAMES | PREVIOUS_FRAME..=DELETE_FRAME) {
         return Ok(());
     }
-    if matches!(id,LETTERING|MASK|HANDLES|VISIBILITY_COPY|SMART_COPY|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT|BLACK_WHITE)
+    if matches!(id,LETTERING|MASK|HANDLES|VISIBILITY_COPY|SMART_COPY|LINKED_COPY|PLACE|PASTE|LASSO..=LASSO_DESELECT|PLAY|CLEAR_FRAMES|CLEAR_EFFECTS|PREVIOUS_FRAME..=DELETE_FRAME|300..=303|400..=LAST_EFFECT|BLACK_WHITE)
         && with_editor(|e| e.in_contact())
     {
         return Ok(());
@@ -1585,6 +1604,11 @@ unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
                     return Err(tr("No editable text layers. Choose an uncompressed .crow v3 drawing with unlocked text.").into());
                 }
                 lettering::edit(hwnd, &source, &layers)?;
+            }
+        }
+        LINKED_COPY => {
+            if let Some(path) = choose(hwnd, LINKED_COPY)? {
+                smart::refresh_links(hwnd, &Editor::read_input(&path)?)?;
             }
         }
         SMART_COPY => {

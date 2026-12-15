@@ -45,6 +45,15 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Replace embedded PNG so&urces in copy…","Sustituir PNG incrustad&os en una copia…"),
     ("Choose a drawing with embedded PNG sources","Elige un dibujo con imágenes PNG incrustadas"),
     ("Choose a matching PNG source","Elige un PNG del mismo tamaño"),
+    ("&Refresh linked PNGs in copy…","Actualizar PNG del arc&hivo vinculado en una copia…"),
+    ("Choose a drawing with linked PNG sources","Elige un dibujo con imágenes PNG vinculadas"),
+    ("Linked PNG sources","Imágenes PNG vinculadas"),
+    ("No editable linked PNGs on unlocked static sRGB boards.","No hay imágenes PNG vinculadas editables en mesas estáticas sRGB desbloqueadas."),
+    ("Choose a PNG with the listed name and size. Ctrl+Z and Ctrl+Y follow changes across all links. Save Copy keeps the link and its refreshed pixels.","Elige un PNG con el nombre y el tamaño indicados. Ctrl+Z y Ctrl+Y recorren todos los enlaces. Guardar copia conserva el enlace y los píxeles actualizados."),
+    (" · Cached source already matches."," · La imagen guardada ya coincide."),
+    ("Select the named PNG source","Selecciona el archivo PNG con el nombre indicado"),
+    ("Refreshed image failed readback","Error al verificar la imagen actualizada"),
+    ("Choose a new .crow file for the linked PNG copy.","Elige un archivo .crow nuevo para la copia del PNG vinculado."),
     ("Embedded PNG sources","Imágenes PNG incrustadas"),
     ("&Images by board and layer","&Imágenes por mesa y capa"),
     ("Source before filters and transforms","Original sin filtros ni transformaciones"),
@@ -900,6 +909,7 @@ mod tests {
                 "Edit cubic &handles in copy…",
                 "Edit layer visibility, opacity and &blend in copy…",
                 "Replace embedded PNG so&urces in copy…",
+                "&Refresh linked PNGs in copy…",
             ]
             .into_iter()
             .chain(EXPORTS.map(|e| e.2))

@@ -1,6 +1,7 @@
 use super::lettering::{layer_row, modal, template, wide};
 use super::mask::{keys, REDO, UNDO};
 use super::*;
+use crate::linked::Linked;
 use crossdraw_engine::{list_smart_objects, SmartPng};
 use std::rc::Rc;
 use windows_sys::Win32::{
@@ -16,14 +17,39 @@ const IMAGE: i32 = 81;
 const STATUS: i32 = 82;
 const REPLACE: i32 = 83;
 const TITLE: &str = "Embedded PNG sources";
+const LINK_TITLE: &str = "Linked PNG sources";
+const LINK_HINT:&str="Choose a PNG with the listed name and size. Ctrl+Z and Ctrl+Y follow changes across all links. Save Copy keeps the link and its refreshed pixels.";
 const HEADING: &str = "&Images by board and layer";
 const PREVIEW_LABEL: &str = "Source before filters and transforms";
 const HINT: &str = "Choose an 8-bit sRGB PNG of the same size. Ctrl+Z and Ctrl+Y apply to the selected image. Save Copy keeps all replacements.";
 const UNLISTED: &str = "Windows could not list every editable layer.";
 const UNAVAILABLE: &str = "Layer editor unavailable.";
 
+enum Source {
+    Embedded(SmartPng),
+    Linked(Linked),
+}
+
+impl Source {
+    fn modified(&self) -> bool {
+        match self {
+            Self::Embedded(copy) => copy.is_modified(),
+            Self::Linked(copy) => copy.modified(),
+        }
+    }
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Embedded(copy) => copy.size(),
+            Self::Linked(copy) => {
+                let layer = &copy.layers[copy.selected].0;
+                (layer.width, layer.height)
+            }
+        }
+    }
+}
+
 struct Draft {
-    copy: SmartPng,
+    copy: Source,
     rows: Vec<Vec<u16>>,
     preview: Rc<Vec<u8>>,
 }
@@ -37,6 +63,28 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
         .enumerate()
         .map(|(i, l)| wide(&layer_row(i, &l.board_id, &l.board_name, &l.name)))
         .collect();
+    show(hwnd, Source::Embedded(copy), rows)
+}
+
+pub(super) unsafe fn refresh_links(hwnd: HWND, source: &[u8]) -> Result<(), String> {
+    let copy = Linked::open(source)?;
+    let rows = copy
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, (layer, name))| {
+            let label = layer_row(i, &layer.board_id, &layer.board_name, &layer.name);
+            wide(&format!("{} · {label}", super::lettering::clean(name, 96)))
+        })
+        .collect();
+    show(hwnd, Source::Linked(copy), rows)
+}
+
+unsafe fn show(hwnd: HWND, copy: Source, rows: Vec<Vec<u16>>) -> Result<(), String> {
+    let (title, hint) = match &copy {
+        Source::Embedded(_) => (TITLE, HINT),
+        Source::Linked(_) => (LINK_TITLE, LINK_HINT),
+    };
     let mut draft = Draft {
         copy,
         rows,
@@ -44,7 +92,7 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
     };
     let list = WS_TABSTOP | WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
     let controls = template(
-        tr(TITLE),
+        tr(title),
         [384, 260],
         &[
             ("Static", 0xffff, [8, 6, 368, 10], 0, tr(HEADING)),
@@ -58,7 +106,7 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
                 tr(PREVIEW_LABEL),
             ),
             ("Static", STATUS as u16, [8, 182, 368, 12], 0, ""),
-            ("Static", 0xffff, [8, 197, 368, 32], 0, tr(HINT)),
+            ("Static", 0xffff, [8, 197, 368, 32], 0, tr(hint)),
             (
                 "Button",
                 REPLACE as u16,
@@ -209,7 +257,13 @@ fn checker(pixels: &mut [u8], width: u32, height: u32) {
 unsafe fn sync(hwnd: HWND, identical: bool) -> Result<(), String> {
     let (status, undo, redo, modified) = with(hwnd, |d| {
         let (w, h) = d.copy.size();
-        let mut pixels = d.copy.rgba()?;
+        let (mut pixels, undo, redo) = match &d.copy {
+            Source::Embedded(copy) => (copy.rgba()?, copy.undo_len(), copy.redo_len()),
+            Source::Linked(copy) => {
+                let (undo, redo) = copy.history();
+                (copy.rgba()?, undo, redo)
+            }
+        };
         checker(&mut pixels, w, h);
         d.preview = Rc::new(pixels);
         let mut status = trf(
@@ -217,19 +271,17 @@ unsafe fn sync(hwnd: HWND, identical: bool) -> Result<(), String> {
             &[
                 &w.to_string(),
                 &h.to_string(),
-                &d.copy.undo_len().to_string(),
-                &d.copy.redo_len().to_string(),
+                &undo.to_string(),
+                &redo.to_string(),
             ],
         );
         if identical {
-            status.push_str(tr(" · Same pixels. No change."))
+            status.push_str(tr(match d.copy {
+                Source::Embedded(_) => " · Same pixels. No change.",
+                Source::Linked(_) => " · Cached source already matches.",
+            }))
         }
-        Ok((
-            wide(&status),
-            d.copy.can_undo(),
-            d.copy.can_redo(),
-            d.copy.is_modified(),
-        ))
+        Ok((wide(&status), undo != 0, redo != 0, d.copy.modified()))
     })?;
     if SetDlgItemTextW(hwnd, STATUS, status.as_ptr()) == 0 {
         return Err(last_error());
@@ -285,39 +337,63 @@ unsafe fn command(hwnd: HWND, id: i32, code: u32) -> Result<(), String> {
     match (id, code) {
         (LIST, LBN_SELCHANGE) => {
             let row = SendDlgItemMessageW(hwnd, LIST, LB_GETCURSEL, 0, 0);
-            with(hwnd, |d| d.copy.select(row as usize))?;
+            with(hwnd, |d| match &mut d.copy {
+                Source::Embedded(copy) => copy.select(row as usize),
+                Source::Linked(copy) => copy.select(row as usize),
+            })?;
         }
         (REPLACE, BN_CLICKED) | (LIST, LBN_DBLCLK) => {
             let Some(path) = choose(hwnd, SMART_PNG)? else {
                 return Ok(());
             };
-            let bytes = Editor::read_input(&path)?;
-            identical = !with(hwnd, |d| d.copy.replace_png(&bytes))?;
-        }
-        (UNDO | REDO, BN_CLICKED) => {
-            with(hwnd, |d| {
-                Ok(if id == UNDO {
-                    d.copy.undo()
-                } else {
-                    d.copy.redo()
-                })
+            identical = !with(hwnd, |d| match &mut d.copy {
+                Source::Embedded(copy) => copy.replace_png(&Editor::read_input(&path)?),
+                Source::Linked(copy) => copy.replace(&path),
             })?;
         }
+        (UNDO | REDO, BN_CLICKED) => {
+            let selected = with(hwnd, |d| {
+                Ok(match &mut d.copy {
+                    Source::Embedded(copy) => {
+                        if id == UNDO {
+                            copy.undo();
+                        } else {
+                            copy.redo();
+                        }
+                        None
+                    }
+                    Source::Linked(copy) => copy.step(id == REDO),
+                })
+            })?;
+            if let Some(i) = selected {
+                if SendDlgItemMessageW(hwnd, LIST, LB_SETCURSEL, i, 0) < 0 {
+                    return Err(tr(UNLISTED).into());
+                }
+            }
+        }
         (IDOK, _) => {
-            if with(hwnd, |d| Ok(d.copy.is_modified()))? {
+            if with(hwnd, |d| Ok(d.copy.modified()))? {
                 if let Some(path) = choose(hwnd, SAVE)? {
-                    with(hwnd, |d| Editor::smart_copy(&path, &d.copy))?;
+                    with(hwnd, |d| match &d.copy {
+                        Source::Embedded(copy) => Editor::smart_copy(&path, copy),
+                        Source::Linked(copy) => copy.save(&path),
+                    })?;
                     EndDialog(hwnd, IDOK as isize);
                 }
             }
             return Ok(());
         }
         (IDCANCEL, _) => {
-            if !with(hwnd, |d| Ok(d.copy.is_modified()))?
+            if !with(hwnd, |d| Ok(d.copy.modified()))?
                 || ask(
                     hwnd,
                     tr("Discard all PNG replacements in this copy?"),
-                    tr(TITLE),
+                    tr(with(hwnd, |d| {
+                        Ok(match d.copy {
+                            Source::Embedded(_) => TITLE,
+                            Source::Linked(_) => LINK_TITLE,
+                        })
+                    })?),
                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
                 ) == IDYES
             {

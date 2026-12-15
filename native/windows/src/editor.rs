@@ -1170,6 +1170,60 @@ mod tests {
     }
 
     #[test]
+    fn linked_refresh_needs_an_explicit_matching_file_and_keeps_undo_on_rejection(
+    ) -> Result<(), String> {
+        use crate::linked::Linked;
+        let dir = Sandbox::new();
+        let source = include_bytes!("../../fixtures/linked.crow");
+        let png = include_bytes!("../../fixtures/harbor.png");
+        let mut linked = Linked::open(source)?;
+        assert_eq!(linked.layers.len(), 1);
+        assert_eq!(linked.layers[0].1, "harbor.png");
+        assert!(!linked.modified());
+        assert!(linked.select(1).is_err());
+        linked.select(0)?;
+        let old = linked.rgba()?;
+        let path = dir.0.join("harbor.png");
+        let wrong = dir.0.join("Harbor.png");
+        assert_eq!(
+            linked.replace(&wrong).unwrap_err(),
+            "Select the named PNG source"
+        );
+        std::fs::write(&path, png).unwrap();
+        assert!(linked.replace(&path)?);
+        let current = linked.rgba()?;
+        assert_ne!(old, current);
+        assert!(!linked.replace(&path)?);
+        assert_eq!(linked.history(), (1, 0));
+        assert_eq!(linked.step(false), Some(0));
+        assert_eq!(linked.rgba()?, old);
+        std::fs::write(&path, Drawing::new(12, 64)?.png()?).unwrap();
+        assert!(linked.replace(&path).is_err());
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(linked.replace(&path).is_err());
+        assert_eq!(linked.history(), (0, 1));
+        assert!(!linked.modified());
+        assert_eq!(linked.step(true), Some(0));
+        // Saving uses the validated cache even if the external file is gone.
+        std::fs::remove_file(&path).unwrap();
+        let output = dir.0.join("refreshed.crow");
+        assert!(linked.save(&path).is_err());
+        linked.save(&output)?;
+        assert!(linked.save(&output).is_err());
+        let saved = Editor::read_input(&output)?;
+        assert_eq!(Linked::open(&saved)?.rgba()?, current);
+        let expected = crossdraw_engine::refresh_linked_png(
+            source,
+            &linked.layers[0].0.layer_id,
+            "harbor.png",
+            png,
+        )?;
+        assert_eq!(saved, expected);
+        assert!(Linked::open(include_bytes!("../../fixtures/embedded.crow")).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn split_copy_keeps_the_original_curve_editable_and_refuses_overwrite() -> Result<(), String> {
         use crossdraw_engine::{list_cubic_segments, CubicHandles, Handle};
         let dir = Sandbox::new();
