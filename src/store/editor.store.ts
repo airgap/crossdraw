@@ -1235,14 +1235,20 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       ...(selection ? { selection: selection.after } : {}),
     })
 
-    // Broadcast to collaborators if in a collab session
-    if (state.collabProvider) {
-      const ops = patchesToCollabOps(patches, state.collabProvider.clientId, nextDoc)
-      for (const op of ops) {
-        state.collabProvider.broadcastOperation(op)
-        // Also record in local CRDT for conflict tracking
-        if (state.crdtDocument) state.crdtDocument.applyLocal(op)
-      }
+    broadcastChanges(patches, state.document, nextDoc)
+  }
+
+  // An edit and its Undo can share a millisecond. A peer must receive a strictly later
+  // timestamp for the second value of the same property.
+  let lastBroadcast = 0
+  function broadcastChanges(patches: Patch[], before: DesignDocument, doc: DesignDocument) {
+    const { collabProvider, crdtDocument } = get()
+    if (!collabProvider || !crdtDocument) return
+    for (const op of patchesToCollabOps(patches, collabProvider.clientId, doc, before)) {
+      lastBroadcast = Math.max(lastBroadcast + 1, op.timestamp)
+      op.timestamp = lastBroadcast
+      collabProvider.broadcastOperation(op)
+      crdtDocument.applyLocal(structuredClone(op))
     }
   }
 
@@ -2429,6 +2435,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         isDirty: true,
         ...(entry.selectionBefore ? { selection: entry.selectionBefore } : {}),
       })
+      broadcastChanges(entry.inversePatches, document, nextDoc)
     },
 
     redo() {
@@ -2455,6 +2462,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
         isDirty: true,
         ...(entry.selectionAfter ? { selection: entry.selectionAfter } : {}),
       })
+      broadcastChanges(entry.patches, document, nextDoc)
     },
 
     canUndo() {
@@ -3134,31 +3142,37 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       // Callbacks from a session that has since ended are stale and ignored.
       const isActive = () => get().collabProvider === provider
 
+      provider.onAcknowledged((id) => {
+        if (isActive()) crdt.acknowledge(id)
+      })
+
       // Listen for remote operations
       provider.onRemoteOperation((op) => {
         if (!isActive()) return
+        // Some local edits have no wire representation. Keep those when a peer changes a layer.
+        crdt.setState(get().document)
         const applied = crdt.applyRemote(op)
         if (applied) {
           // Collaborators' edits exist only in this drawing until it is saved.
-          set({ document: crdt.getState(), isDirty: true })
+          // The CRDT mutates its state in place, including layers held by pending saves.
+          set({ document: structuredClone(crdt.getState()), isDirty: true })
         }
       })
 
       // Listen for remote raster updates
       provider.onRasterUpdate((chunkId, data) => {
         if (!isActive()) return
-        const bytes = new Uint8ClampedArray(data)
-        // Infer dimensions from data size (RGBA = 4 bytes per pixel)
-        // The actual dimensions are stored in the layer metadata
         const doc = get().document
-        for (const ab of doc.artboards) {
-          for (const layer of ab.layers) {
-            if (layer.type === 'raster' && layer.imageChunkId === chunkId) {
-              const imageData = new ImageData(bytes, layer.width, layer.height)
-              storeRasterData(chunkId, imageData)
-              break
-            }
-          }
+        const layers = doc.artboards.flatMap((board) => board.layers)
+        for (const layer of layers) {
+          if (layer.type === 'group') layers.push(...layer.children)
+          if (layer.type !== 'raster' || layer.imageChunkId !== chunkId) continue
+          const { width, height } = layer
+          if (data.byteLength !== width * height * 4) return
+          storeRasterData(chunkId, new ImageData(new Uint8ClampedArray(data), width, height))
+          // An earlier in-flight save compares the document identity before clearing dirty state.
+          set({ document: { ...doc }, isDirty: true })
+          return
         }
       })
 

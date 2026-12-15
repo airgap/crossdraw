@@ -453,6 +453,228 @@ describe('CRDTDocument', () => {
     })
   })
 
+  describe('per-property LWW', () => {
+    const layerPath = ['artboards', 'ab-1', 'layers', 'layer-1']
+
+    test('older rename survives a newer visibility change on the same layer', () => {
+      const crdt = new CRDTDocument(makeDoc())
+      const now = Date.now()
+
+      crdt.applyRemote(
+        makeOp({
+          id: 'op-vis',
+          clientId: 'client-B',
+          timestamp: now + 100,
+          path: layerPath,
+          value: { visible: false },
+        }),
+      )
+      const applied = crdt.applyRemote(
+        makeOp({ id: 'op-name', clientId: 'client-A', timestamp: now, path: layerPath, value: { name: 'Renamed' } }),
+      )
+
+      expect(applied).toBe(true)
+      const layer = crdt.getState().artboards[0]!.layers[0]!
+      expect(layer.name).toBe('Renamed')
+      expect(layer.visible).toBe(false)
+    })
+
+    test('older rename survives a newer local visibility change on the same layer', () => {
+      const crdt = new CRDTDocument(makeDoc())
+      const now = Date.now()
+
+      crdt.applyLocal(
+        makeOp({
+          id: 'op-vis',
+          clientId: 'client-A',
+          timestamp: now + 100,
+          path: layerPath,
+          value: { visible: false },
+        }),
+      )
+      const applied = crdt.applyRemote(
+        makeOp({ id: 'op-name', clientId: 'client-B', timestamp: now, path: layerPath, value: { name: 'Renamed' } }),
+      )
+
+      expect(applied).toBe(true)
+      const layer = crdt.getState().artboards[0]!.layers[0]!
+      expect(layer.name).toBe('Renamed')
+      expect(layer.visible).toBe(false)
+    })
+
+    test('mixed multi-field updates keep only winning fields and converge in both orders', () => {
+      const now = Date.now()
+      const newer = makeOp({
+        id: 'op-newer',
+        clientId: 'client-A',
+        timestamp: now + 100,
+        path: layerPath,
+        value: { name: 'Newer', opacity: 0.5 },
+      })
+      const older = makeOp({
+        id: 'op-older',
+        clientId: 'client-B',
+        timestamp: now,
+        path: layerPath,
+        value: { name: 'Older', visible: false, opacity: 0.2 },
+      })
+
+      const newerFirst = new CRDTDocument(makeDoc())
+      expect(newerFirst.applyRemote(newer)).toBe(true)
+      expect(newerFirst.applyRemote(older)).toBe(true)
+
+      const olderFirst = new CRDTDocument(makeDoc())
+      expect(olderFirst.applyRemote(older)).toBe(true)
+      expect(olderFirst.applyRemote(newer)).toBe(true)
+
+      for (const crdt of [newerFirst, olderFirst]) {
+        const layer = crdt.getState().artboards[0]!.layers[0]!
+        expect(layer.name).toBe('Newer')
+        expect(layer.opacity).toBe(0.5)
+        expect(layer.visible).toBe(false)
+      }
+      expect(newerFirst.getState()).toEqual(olderFirst.getState())
+    })
+
+    test('older update is rejected when every field it touches has a newer write', () => {
+      const crdt = new CRDTDocument(makeDoc())
+      const now = Date.now()
+
+      crdt.applyRemote(
+        makeOp({
+          clientId: 'client-A',
+          timestamp: now + 100,
+          path: layerPath,
+          value: { name: 'Newer', visible: false },
+        }),
+      )
+      crdt.applyRemote(makeOp({ clientId: 'client-A', timestamp: now + 200, path: layerPath, value: { opacity: 0.3 } }))
+      const applied = crdt.applyRemote(
+        makeOp({ clientId: 'client-B', timestamp: now, path: layerPath, value: { name: 'Older', opacity: 0.9 } }),
+      )
+
+      expect(applied).toBe(false)
+      const layer = crdt.getState().artboards[0]!.layers[0]!
+      expect(layer.name).toBe('Newer')
+      expect(layer.opacity).toBe(0.3)
+      expect(layer.visible).toBe(false)
+    })
+
+    test('same clock from different clients resolves each field by clientId in both orders', () => {
+      const now = Date.now()
+      const fromA = makeOp({
+        id: 'op-A',
+        clientId: 'client-A',
+        timestamp: now,
+        path: layerPath,
+        value: { name: 'From A', visible: false },
+      })
+      const fromB = makeOp({
+        id: 'op-B',
+        clientId: 'client-B',
+        timestamp: now,
+        path: layerPath,
+        value: { name: 'From B', opacity: 0.4 },
+      })
+
+      const aFirst = new CRDTDocument(makeDoc())
+      expect(aFirst.applyRemote(fromA)).toBe(true)
+      expect(aFirst.applyRemote(fromB)).toBe(true)
+
+      const bFirst = new CRDTDocument(makeDoc())
+      expect(bFirst.applyRemote(fromB)).toBe(true)
+      expect(bFirst.applyRemote(fromA)).toBe(true)
+
+      for (const crdt of [aFirst, bFirst]) {
+        const layer = crdt.getState().artboards[0]!.layers[0]!
+        expect(layer.name).toBe('From B')
+        expect(layer.visible).toBe(false)
+        expect(layer.opacity).toBe(0.4)
+      }
+      expect(aFirst.getState()).toEqual(bFirst.getState())
+    })
+
+    test('same property on different layers does not conflict', () => {
+      const crdt = new CRDTDocument(makeDoc())
+      const now = Date.now()
+
+      crdt.applyRemote(makeOp({ clientId: 'client-B', timestamp: now + 100, path: layerPath, value: { name: 'One' } }))
+      const applied = crdt.applyRemote(
+        makeOp({
+          clientId: 'client-A',
+          timestamp: now,
+          path: ['artboards', 'ab-1', 'layers', 'layer-2'],
+          value: { name: 'Two' },
+        }),
+      )
+
+      expect(applied).toBe(true)
+      expect(crdt.getState().artboards[0]!.layers[1]!.name).toBe('Two')
+    })
+
+    test('ids and property names containing separators do not share a clock', () => {
+      const crdt = new CRDTDocument(makeDoc())
+      const now = Date.now()
+      const joinedLayerA = makeLayer('x', 'X')
+      const joinedLayerB = makeLayer('x/a', 'X/A')
+      crdt.applyLocal(makeOp({ type: 'insert-layer', path: ['artboards', 'ab-1'], value: joinedLayerA }))
+      crdt.applyLocal(makeOp({ type: 'insert-layer', path: ['artboards', 'ab-1'], value: joinedLayerB }))
+
+      crdt.applyRemote(
+        makeOp({
+          clientId: 'client-B',
+          timestamp: now + 100,
+          path: ['artboards', 'ab-1', 'layers', 'x'],
+          value: { 'a/b': 1, 'a:b': 1 },
+        }),
+      )
+      const applied = crdt.applyRemote(
+        makeOp({
+          clientId: 'client-A',
+          timestamp: now,
+          path: ['artboards', 'ab-1', 'layers', 'x/a'],
+          value: { b: 2 },
+        }),
+      )
+      const appliedColon = crdt.applyRemote(
+        makeOp({
+          clientId: 'client-A',
+          timestamp: now,
+          path: ['artboards', 'ab-1', 'layers', 'x:a'],
+          value: { b: 2 },
+        }),
+      )
+
+      expect(applied).toBe(true)
+      expect(appliedColon).toBe(true)
+      const layer = crdt.getState().artboards[0]!.layers.find((l) => l.id === 'x/a')!
+      expect((layer as unknown as Record<string, unknown>).b).toBe(2)
+    })
+
+    test('conflict clocks survive setState refreshing the snapshot', () => {
+      const crdt = new CRDTDocument(makeDoc())
+      const now = Date.now()
+
+      crdt.applyRemote(
+        makeOp({ clientId: 'client-B', timestamp: now + 100, path: layerPath, value: { name: 'Newer' } }),
+      )
+      crdt.setState(structuredClone(crdt.getState()))
+
+      const stale = crdt.applyRemote(
+        makeOp({ clientId: 'client-A', timestamp: now, path: layerPath, value: { name: 'Stale' } }),
+      )
+      const mixed = crdt.applyRemote(
+        makeOp({ clientId: 'client-A', timestamp: now, path: layerPath, value: { name: 'Stale', locked: true } }),
+      )
+
+      expect(stale).toBe(false)
+      expect(mixed).toBe(true)
+      const layer = crdt.getState().artboards[0]!.layers[0]!
+      expect(layer.name).toBe('Newer')
+      expect(layer.locked).toBe(true)
+    })
+  })
+
   describe('operation queuing and acknowledgment', () => {
     test('local ops are pending until acknowledged', () => {
       const crdt = new CRDTDocument(makeDoc())

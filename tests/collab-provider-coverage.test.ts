@@ -331,6 +331,30 @@ describe('CollabProvider', () => {
     provider.disconnect()
   })
 
+  test('operation acknowledgments carry the exact ID and stop after unsubscribe', () => {
+    const received: string[] = []
+    const unsubscribe = provider.onAcknowledged((id) => received.push(id))
+    provider.connect()
+    const socket = lastWsInstance!
+    socket.onopen!(new Event('open'))
+    const ack = (payload: unknown) => {
+      socket.onmessage!(new MessageEvent('message', { data: JSON.stringify({ type: 'ack', payload }) }))
+    }
+
+    ack({ type: 'op' })
+    ack({ type: 'op', opId: 42 })
+    ack({ type: 'presence', opId: 'cursor' })
+    expect(received).toEqual([])
+
+    const ids = [crypto.randomUUID(), crypto.randomUUID()]
+    for (const opId of ids) ack({ type: 'op', opId })
+    expect(received).toEqual(ids)
+    unsubscribe()
+    ack({ type: 'op', opId: 'later' })
+    expect(received).toEqual(ids)
+    provider.disconnect()
+  })
+
   test('ack message is handled without error', () => {
     provider.connect()
     if (lastWsInstance && lastWsInstance.onopen) {

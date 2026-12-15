@@ -958,7 +958,7 @@ const leaveFrame = (user: SyntheticUser, clientId: string): CollabFrame => ({
   type: 'leave',
   payload: peerOf(user, clientId),
 })
-const opFrame = (label: string): CollabFrame => ({
+const opFrame = (label: string) => ({
   type: 'op',
   payload: { id: crypto.randomUUID(), label: unique(label) },
 })
@@ -966,7 +966,10 @@ const presenceFrame = (label: string): CollabFrame => ({
   type: 'presence',
   payload: { cursor: { x: 28, y: 2 }, tool: 'pen', label: unique(label) },
 })
-const OP_ACK: CollabFrame = { type: 'ack', payload: { type: 'op' } }
+const opAck = (op: ReturnType<typeof opFrame>): CollabFrame => ({
+  type: 'ack',
+  payload: { type: 'op', opId: op.payload.id },
+})
 
 /** Polls `probe` until it yields a value; throws after `timeoutMs`. */
 async function waitFor<T>(
@@ -1203,12 +1206,14 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         const op = opFrame('alice op')
         a.send(op)
         expect(await b.next('Alice op')).toEqual(op)
-        expect(await a.next('op ack')).toEqual(OP_ACK)
+        expect(await a.next('op ack')).toEqual(opAck(op))
 
         // Presence and sync requests relay in order; a malformed frame is dropped, not relayed or fatal.
         const presence = presenceFrame('bob cursor')
         const syncRequest: CollabFrame = { type: 'sync', payload: { request: unique('bob wants state') } }
         const op2 = opFrame('bob op')
+        // A peer must not be able to confirm another client's pending operation.
+        b.send(opAck(op))
         b.send(presence)
         b.send(syncRequest)
         b.send('{ not json')
@@ -1216,7 +1221,7 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         expect(await a.next('Bob presence')).toEqual(presence)
         expect(await a.next('Bob sync request')).toEqual(syncRequest)
         expect(await a.next('Bob op after the malformed frame')).toEqual(op2)
-        expect(await b.next('op ack, with no echo before it')).toEqual(OP_ACK)
+        expect(await b.next('op ack, with no echo before it')).toEqual(opAck(op2))
 
         // The other room received none of it: each Carol's first frame since joining is the other's.
         const carolPresence = presenceFrame('carol cursor')
@@ -1225,13 +1230,13 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         const carolOp = opFrame('carol op')
         c1.send(carolOp)
         expect(await c2.next('Carol op')).toEqual(carolOp)
-        expect(await c1.next('op ack')).toEqual(OP_ACK)
+        expect(await c1.next('op ack')).toEqual(opAck(carolOp))
 
         // ...and nothing from that room reached this one.
         const op3 = opFrame('alice op 3')
         a.send(op3)
         expect(await b.next('Alice op 3')).toEqual(op3)
-        expect(await a.next('op ack')).toEqual(OP_ACK)
+        expect(await a.next('op ack')).toEqual(opAck(op3))
       }),
     ROOM_TEST_TIMEOUT_MS,
   )
@@ -1254,7 +1259,7 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         const op = opFrame('alice before revoke')
         a.send(op)
         expect(await b.next('Alice op')).toEqual(op)
-        expect(await a.next('op ack')).toEqual(OP_ACK)
+        expect(await a.next('op ack')).toEqual(opAck(op))
 
         // The owner's delete closes every socket in that room with 4403 and nothing (no leave) first.
         expectDeleted(await api(alice, 'DELETE', `/api/shares/${share.slug}`))
@@ -1265,8 +1270,9 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         await expectWsStats(api, { rooms: 1, clients: 1 })
 
         // Another share's room is untouched; the revoked room refuses even a previous member.
-        c.send(opFrame('carol after revoke'))
-        expect(await c.next('op ack')).toEqual(OP_ACK)
+        const carolOp = opFrame('carol after revoke')
+        c.send(carolOp)
+        expect(await c.next('op ack')).toEqual(opAck(carolOp))
         await rooms.expectRefused(bobJoin, 404)
       }),
     ROOM_TEST_TIMEOUT_MS,
@@ -1286,7 +1292,7 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         const op = opFrame('before expiry')
         a.send(op)
         expect(await b.next('Alice op')).toEqual(op)
-        expect(await a.next('op ack')).toEqual(OP_ACK)
+        expect(await a.next('op ack')).toEqual(opAck(op))
         expect(Date.now()).toBeLessThan(expiry) // the room really was live before expiry
 
         // Nobody sends anything: the server's own expiry timer must close the room, not early.
@@ -1330,7 +1336,7 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         const op = opFrame('protected op')
         a.socket.send(op)
         expect(await b.socket.next('Alice op')).toEqual(op)
-        expect(await a.socket.next('op ack')).toEqual(OP_ACK)
+        expect(await a.socket.next('op ack')).toEqual(opAck(op))
       }),
     ROOM_TEST_TIMEOUT_MS,
   )
@@ -1361,7 +1367,7 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         const op = opFrame('after rejoin')
         back.socket.send(op)
         expect(await a.next('Bob op')).toEqual(op)
-        expect(await back.socket.next('op ack')).toEqual(OP_ACK)
+        expect(await back.socket.next('op ack')).toEqual(opAck(op))
 
         a.close()
         await a.closed()
@@ -1396,7 +1402,7 @@ describe('CROW-282 edit-share collaboration rooms — real WebSockets (isolated 
         const op = opFrame('to the new socket')
         a.send(op)
         expect(await second.socket.next('Alice op')).toEqual(op)
-        expect(await a.next('op ack')).toEqual(OP_ACK)
+        expect(await a.next('op ack')).toEqual(opAck(op))
         const presence = presenceFrame('new socket cursor')
         second.socket.send(presence)
         expect(await a.next('Bob presence, with no leave before it')).toEqual(presence)

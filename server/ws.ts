@@ -438,15 +438,17 @@ export const websocketHandlers = {
       const msg = JSON.parse(typeof message === 'string' ? message : new TextDecoder().decode(message)) as CollabMessage
 
       switch (msg.type) {
-        case 'op':
-          // Broadcast CRDT operations to all other clients
+        case 'op': {
           broadcastToRoom(room, clientId, msg)
-          // Send ack back to sender
-          try {
-            ws.send(JSON.stringify({ type: 'ack', payload: { type: 'op' } }))
-          } catch {
-            /* ignore */
+          const op = msg.payload
+          if (op && typeof op === 'object' && 'id' in op && typeof op.id === 'string') {
+            ws.send(JSON.stringify({ type: 'ack', payload: { type: 'op', opId: op.id } }))
           }
+          break
+        }
+
+        case 'ack':
+          // Only the server may acknowledge an operation. Never relay a peer's acknowledgment.
           break
 
         case 'presence':

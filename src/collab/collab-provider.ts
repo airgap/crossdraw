@@ -25,7 +25,7 @@ export type CollabMessageType = 'op' | 'presence' | 'ack' | 'sync'
 
 export interface CollabMessage {
   type: CollabMessageType
-  payload: CollabOperation | UserPresence | { opId: string } | { ops: CollabOperation[] }
+  payload: CollabOperation | UserPresence | { type: 'op'; opId: string } | { ops: CollabOperation[] }
 }
 
 // ── Connection State ──
@@ -118,6 +118,7 @@ export class CollabProvider {
 
   // ── Callbacks ──
   private onRemoteOpCallbacks: Array<(op: CollabOperation) => void> = []
+  private onAcknowledgedCallbacks: Array<(opId: string) => void> = []
   private onPresenceCallbacks: Array<(presences: UserPresence[]) => void> = []
   private onStateChangeCallbacks: Array<(state: ConnectionState) => void> = []
   private onRasterUpdateCallbacks: Array<(chunkId: string, data: ArrayBuffer) => void> = []
@@ -298,6 +299,14 @@ export class CollabProvider {
     }
   }
 
+  onAcknowledged(callback: (opId: string) => void): () => void {
+    this.onAcknowledgedCallbacks.push(callback)
+    return () => {
+      const idx = this.onAcknowledgedCallbacks.indexOf(callback)
+      if (idx !== -1) this.onAcknowledgedCallbacks.splice(idx, 1)
+    }
+  }
+
   onPresenceUpdate(callback: (presences: UserPresence[]) => void): () => void {
     this.onPresenceCallbacks.push(callback)
     return () => {
@@ -383,7 +392,10 @@ export class CollabProvider {
         break
       }
       case 'ack': {
-        // Acknowledgments can be used by the CRDT document
+        const ack = msg.payload
+        if ('opId' in ack && ack.type === 'op' && typeof ack.opId === 'string') {
+          for (const cb of [...this.onAcknowledgedCallbacks]) cb(ack.opId)
+        }
         break
       }
       case 'sync': {

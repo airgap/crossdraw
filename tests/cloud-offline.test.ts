@@ -12,6 +12,16 @@ import {
   listCloudFiles,
   setCloudConfig,
 } from '@/cloud/cloud-client'
+import {
+  createShare,
+  decodeShareDocument,
+  deleteShare,
+  fetchEditShareData,
+  listShares,
+  sameOriginCollabUrl,
+} from '@/cloud/share-client'
+import { CollabProvider } from '@/collab/collab-provider'
+import { getRasterData } from '@/store/raster-data'
 import { encodeDocument } from '@/io/file-format'
 import { openDesignBuffer } from '@/io/open-file'
 import { getActiveCloudFileId, useEditorStore } from '@/store/editor.store'
@@ -81,6 +91,142 @@ async function expectHidden(request: Promise<unknown>) {
     return error.message
   }
   throw new Error('A different account accessed a private drawing')
+}
+
+async function exerciseShare(url: string) {
+  // The child runs without a browser. Give the editor the same origin as the loopback service.
+  Object.assign(window.location, { protocol: 'http:', host: new URL(url).host, origin: url, href: url + '/' })
+  const bytes = await Bun.file(join(import.meta.dir, '../native/fixtures/paint.crow')).arrayBuffer()
+  await attemptOtp('alice@example.test', '000000', 'synthetic')
+  const view = await createShare(bytes, { permission: 'view' })
+  const password = crypto.randomUUID()
+  const edit = await createShare(bytes, { permission: 'edit', password })
+  logout()
+  const guest = await attemptOtp('bob@example.test', '000000', 'synthetic')
+  expect(await listShares()).toEqual([])
+  await expect(fetchEditShareData(view.slug)).rejects.toMatchObject({ status: 403 })
+  await expect(fetchEditShareData(edit.slug)).rejects.toMatchObject({ status: 403 })
+  await expect(deleteShare(edit.slug)).rejects.toThrow('404')
+  const data = await fetchEditShareData(edit.slug, undefined, password)
+  const shared = decodeShareDocument(data.documentData)
+  expect(new Uint8Array(shared)).toEqual(new Uint8Array(bytes))
+  expect(edit.roomId).toBe(data.roomId)
+  const ws = sameOriginCollabUrl(url)
+  const peer = new CollabProvider(data.roomId, ws, 'guest', guest.accessToken, 'Guest', password)
+  logout()
+  await attemptOtp('alice@example.test', '000000', 'synthetic')
+  openDesignBuffer(shared, 'paint.crow')
+  const layer = board().layers[0]!
+  if (layer.type !== 'raster') throw new Error('Expected a paint layer')
+  const id = layer.imageChunkId
+  const original = getRasterData(id)!.data.slice()
+  const changed = original.slice()
+  changed[0] = original[0]! ^ 255
+  const connected = (provider: CollabProvider) =>
+    new Promise<void>((resolve) => {
+      if (provider.state === 'connected') return resolve()
+      provider.onStateChange((state) => {
+        if (state === 'connected') resolve()
+      })
+    })
+  try {
+    store().startCollabSession(data.roomId, ws, password)
+    const owner = store().collabProvider!
+    peer.connect()
+    await Promise.all([connected(owner), connected(peer)])
+    expect(store().isDirty).toBe(false)
+    const prior = store().document
+    const sendPixels = async (pixels: ArrayBuffer) => {
+      const received = new Promise<string>((resolve) => {
+        const off = owner.onRasterUpdate((chunk) => {
+          off()
+          resolve(chunk)
+        })
+      })
+      peer.broadcastRasterUpdate(id, pixels)
+      expect(await received).toBe(id)
+    }
+    await sendPixels(changed.buffer.slice(4))
+    expect(getRasterData(id)!.data).toEqual(original)
+    expect(store().isDirty).toBe(false)
+    await sendPixels(changed.buffer)
+    expect(getRasterData(id)!.data).toEqual(changed)
+    expect(store().isDirty).toBe(true)
+    expect(store().document).not.toBe(prior)
+    const rename = async (name: string, timestamp: number) => {
+      const delivered = new Promise<void>((resolve) => {
+        const off = owner.onRemoteOperation(() => {
+          off()
+          resolve()
+        })
+      })
+      peer.broadcastOperation({
+        id: crypto.randomUUID(),
+        clientId: peer.clientId,
+        timestamp,
+        type: 'update-layer',
+        path: ['artboards', board().id, 'layers', layer.id],
+        value: { name },
+      })
+      await delivered
+      expect(board().layers[0]!.name).toBe(name)
+    }
+    const other = board().layers[1]!
+    const acknowledged = new Promise<void>((resolve) => {
+      let count = 0
+      const off = owner.onAcknowledged(() => {
+        if (++count === 3) {
+          off()
+          resolve()
+        }
+      })
+    })
+    const revisions: string[] = []
+    const replayed = new Promise<void>((resolve) => {
+      const off = peer.onRemoteOperation((op) => {
+        if (op.type !== 'update-layer' || op.path[3] !== other.id) return
+        revisions.push((op.value as { name: string }).name)
+        if (revisions.length === 3) {
+          off()
+          resolve()
+        }
+      })
+    })
+    store().updateLayer(board().id, other.id, { name: 'Local ink' })
+    store().undo()
+    expect(board().layers[1]!.name).toBe(other.name)
+    const now = Date.now()
+    await rename('First pass', now)
+    expect(board().layers[1]!.name).toBe(other.name)
+    store().redo()
+    expect(board().layers[1]!.name).toBe('Local ink')
+    const first = store().document
+    await rename('Second pass', now + 1)
+    expect(board().layers[1]!.name).toBe('Local ink')
+    await Promise.all([replayed, acknowledged])
+    expect(store().crdtDocument!.pendingCount).toBe(0)
+    expect(revisions).toEqual(['Local ink', other.name, 'Local ink'])
+    expect(first.artboards[0]!.layers[0]!.name).toBe('First pass')
+    const closed = [owner, peer].map((provider) => new Promise((resolve) => provider.onTerminated(resolve)))
+    await deleteShare(edit.slug)
+    expect(await Promise.all(closed)).toEqual(['revoked', 'revoked'])
+    expect(store().collabProvider).toBeNull()
+    await expect(fetchEditShareData(edit.slug, undefined, password)).rejects.toMatchObject({ status: 404 })
+    expect(store().isDirty).toBe(true)
+    const local = encodeDocument(store().document, getRasterData)
+    openDesignBuffer(bytes, 'original.crow')
+    expect(getRasterData(id)!.data).toEqual(original)
+    openDesignBuffer(local, 'local.crow')
+    expect(board().layers[0]!.name).toBe('Second pass')
+    expect(board().layers[1]!.name).toBe('Local ink')
+    expect(getRasterData(id)!.data).toEqual(changed)
+    await deleteShare(view.slug)
+    expect(await listShares()).toEqual([])
+  } finally {
+    peer.disconnect()
+    if (store().collabProvider) store().leaveCollabSession()
+    logout()
+  }
 }
 
 async function exerciseEditor(root: string, proc: Bun.Subprocess) {
@@ -206,12 +352,13 @@ async function runOffline(root: string) {
       throw new Error('Cloud test server failed to start (' + (proc.signalCode ?? status) + '): ' + errors)
     }
     setCloudConfig({ serverUrl: url, apiKey: '' })
+    await exerciseShare(url)
     await exerciseEditor(root, proc)
     return
   }
 }
 
-test('CROW-282 keeps local pressure edits and history through denied access, outage and logout', async () => {
+test('CROW-282 preserves shared paint and local ink through revocation, denied access, outage and logout', async () => {
   // Auth and editor state are process-wide. The child uses the normal browser test preload
   // while keeping every session, localStorage key and document in the parent untouched.
   if (process.env['CROSSDRAW_OFFLINE_CHILD'] === '1') {

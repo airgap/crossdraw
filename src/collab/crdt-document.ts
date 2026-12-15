@@ -19,6 +19,8 @@ export interface CollabOperation {
   path: string[]
   /** Payload value for the operation (layer data, property updates, etc.) */
   value?: unknown
+  /** JSON omits properties whose value is undefined. */
+  unset?: string[]
 }
 
 // ── Conflict Resolution ──
@@ -28,7 +30,7 @@ export interface CollabOperation {
  * Returns true if `incoming` wins over `existing`.
  * Ties broken by lexicographic clientId comparison (higher clientId wins).
  */
-function lwwWins(incoming: CollabOperation, existing: CollabOperation): boolean {
+function lwwWins(incoming: CollabOperation, existing: Pick<CollabOperation, 'timestamp' | 'clientId'>): boolean {
   if (incoming.timestamp > existing.timestamp) return true
   if (incoming.timestamp < existing.timestamp) return false
   // Tie-break: higher clientId wins
@@ -40,8 +42,8 @@ function lwwWins(incoming: CollabOperation, existing: CollabOperation): boolean 
 export class CRDTDocument {
   private state: DesignDocument
   private pendingOps: Map<string, CollabOperation> = new Map()
-  /** Track the latest operation per path key for LWW conflict resolution */
-  private appliedOps: Map<string, CollabOperation> = new Map()
+  /** Latest update-layer operation per layer property, used for LWW conflict resolution */
+  private propertyClocks = new Map<string, Pick<CollabOperation, 'timestamp' | 'clientId'>>()
 
   constructor(initialState: DesignDocument) {
     this.state = structuredClone(initialState)
@@ -55,18 +57,28 @@ export class CRDTDocument {
 
   /** Apply a remote operation with LWW conflict resolution. */
   applyRemote(operation: CollabOperation): boolean {
-    const pathKey = this.getPathKey(operation)
-
-    // Check for conflicts on the same path + property
-    const existing = this.appliedOps.get(pathKey)
-    if (existing && operation.type === 'update-layer' && existing.type === 'update-layer') {
-      if (!lwwWins(operation, existing)) {
-        // Remote op loses, don't apply
-        return false
-      }
+    if (!Array.isArray(operation.path) || !operation.path.every((id) => typeof id === 'string')) return false
+    const updates = operation.value
+    if (operation.type !== 'update-layer' || !updates || typeof updates !== 'object') {
+      this.applyOperation(operation)
+      return true
     }
 
-    this.applyOperation(operation)
+    // Each property is resolved on its own so a newer edit to one field never discards an older edit to another
+    const fields = new Map(Object.entries(updates))
+    if (Array.isArray(operation.unset)) {
+      for (const property of operation.unset) {
+        if (typeof property === 'string') fields.set(property, undefined)
+      }
+    }
+    const entries = Array.from(fields)
+    const winners = entries.filter(([property]) => {
+      const existing = this.propertyClocks.get(this.getPropertyKey(operation, property))
+      return !existing || lwwWins(operation, existing)
+    })
+    if (entries.length > 0 && winners.length === 0) return false
+
+    this.applyOperation({ ...operation, value: Object.fromEntries(winners) })
     return true
   }
 
@@ -85,7 +97,7 @@ export class CRDTDocument {
     return this.state
   }
 
-  /** Replace the full document state (for initial sync). */
+  /** Replace the full document state. Property clocks are kept so later stale remote edits still lose. */
   setState(doc: DesignDocument): void {
     this.state = structuredClone(doc)
   }
@@ -97,16 +109,13 @@ export class CRDTDocument {
 
   // ── Private ──
 
-  /** Derive a unique key for conflict resolution scoping. */
-  private getPathKey(op: CollabOperation): string {
-    return `${op.type}:${op.path.join('/')}`
+  /** JSON array encoding keeps keys distinct even when ids or property names contain separators. */
+  private getPropertyKey(op: CollabOperation, property: string): string {
+    return JSON.stringify([...op.path, property])
   }
 
   /** Apply an operation to the internal state. */
   private applyOperation(op: CollabOperation): void {
-    const pathKey = this.getPathKey(op)
-    this.appliedOps.set(pathKey, op)
-
     switch (op.type) {
       case 'insert-layer':
         this.applyInsertLayer(op)
@@ -185,6 +194,11 @@ export class CRDTDocument {
   private applyUpdateLayer(op: CollabOperation): void {
     // path: ['artboards', artboardId, 'layers', layerId]
     // value: Partial<Layer>
+    const updates = op.value as Record<string, unknown>
+    if (!updates || typeof updates !== 'object') return
+    // A clock must not retain an entire former layer after its edit is acknowledged.
+    const clock = { timestamp: op.timestamp, clientId: op.clientId }
+    for (const property of Object.keys(updates)) this.propertyClocks.set(this.getPropertyKey(op, property), clock)
     const artboardId = op.path[1]
     const layerId = op.path[3]
     if (!artboardId || !layerId) return
@@ -192,9 +206,12 @@ export class CRDTDocument {
     if (!artboard) return
     const layer = this.findLayerInList(artboard.layers, layerId)
     if (!layer) return
-    const updates = op.value as Record<string, unknown>
-    if (!updates || typeof updates !== 'object') return
-    Object.assign(layer, updates)
+    const fields = layer as unknown as Record<string, unknown>
+    for (const [key, value] of Object.entries(updates)) {
+      if (key === '__proto__') continue
+      if (value === undefined) delete fields[key]
+      else fields[key] = value
+    }
   }
 
   private applyMoveLayer(op: CollabOperation): void {
