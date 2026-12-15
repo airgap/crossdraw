@@ -140,6 +140,7 @@ final class InkEngine implements AutoCloseable {
     native void addAdjustment(int index, int kind, int value, int contrast) throws IOException;
     native void clearAdjustments(int index) throws IOException;
     native int frameCount();
+    native boolean frameLooping() throws IOException;
     native int currentFrame();
     native String activeCel();
     native boolean hasRaster();

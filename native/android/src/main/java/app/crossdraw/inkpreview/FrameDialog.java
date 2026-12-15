@@ -2,6 +2,7 @@ package app.crossdraw.inkpreview;
 
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.View;
@@ -26,7 +27,7 @@ final class FrameDialog {
         return button;
     }
 
-    static void show(MainActivity activity, InkEngine engine, Runnable changed) {
+    static AlertDialog show(MainActivity activity, InkEngine engine, Runnable changed) {
         int count = engine.frameCount();
         int current = engine.currentFrame();
         boolean raster = engine.hasRaster();
@@ -59,89 +60,6 @@ final class FrameDialog {
         Button refresh = action(timing, R.id.recapture_frame, R.string.recapture_frame);
         LinearLayout removal = new LinearLayout(activity);
         Button remove = action(removal, R.id.delete_frame, R.string.delete_frame);
-        if (count > 0) {
-            TextView position = new TextView(activity);
-            form.addView(position);
-            ImageView preview = new ImageView(activity);
-            preview.setId(R.id.frame_preview);
-            preview.setAdjustViewBounds(true);
-            preview.setMaxHeight(10 * margin);
-            form.addView(preview);
-            scrub.setId(R.id.scrub);
-            scrub.setContentDescription(activity.getString(R.string.preview_frame));
-            scrub.setMax(count - 1);
-            scrub.setEnabled(count > 1);
-            scrub.setProgress(current);
-            form.addView(scrub);
-            form.addView(actions);
-            form.addView(order);
-            form.addView(removal);
-            TextView selectedLabel = new TextView(activity);
-            selectedLabel.setText(R.string.frame_duration);
-            selectedLabel.setLabelFor(R.id.preview_duration);
-            form.addView(selectedLabel);
-            selected.setId(R.id.preview_duration);
-            selected.setInputType(InputType.TYPE_CLASS_NUMBER);
-            selected.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
-            selected.setSelectAllOnFocus(true);
-            form.addView(selected);
-            Bitmap bitmap = Bitmap.createBitmap(engine.width(), engine.height(), Bitmap.Config.ARGB_8888);
-            ByteBuffer pixels = ByteBuffer.allocateDirect(bitmap.getByteCount());
-            SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
-                private boolean dragging;
-
-                private void controls(int frame, boolean ready) {
-                    edit.setEnabled(ready && frame != current);
-                    copy.setEnabled(ready && !raster);
-                    set.setEnabled(ready);
-                    refresh.setEnabled(ready);
-                    earlier.setEnabled(ready && frame > 0);
-                    later.setEnabled(ready && frame + 1 < count);
-                    remove.setEnabled(ready && count > 1);
-                }
-
-                @Override public void onProgressChanged(SeekBar bar, int frame, boolean user) {
-                    controls(frame, false);
-                    try {
-                        position.setText(activity.getString(R.string.frame_position,
-                            frame + 1, count, engine.frameSource(frame) + 1));
-                        if (dragging) return;
-                        pixels.rewind();
-                        engine.framePixels(frame, pixels);
-                        bitmap.copyPixelsFromBuffer(pixels);
-                        preview.setImageBitmap(bitmap);
-                        preview.setContentDescription(position.getText());
-                        selected.setText(String.valueOf(Math.round(engine.frameDuration(frame))));
-                        selected.setError(null);
-                        controls(frame, true);
-                    } catch (IOException error) {
-                        preview.setImageDrawable(null);
-                        position.setText(error.getMessage());
-                    }
-                }
-                @Override public void onStartTrackingTouch(SeekBar bar) {
-                    // Rendering composites the full page. Avoid doing so on every drag sample.
-                    dragging = true;
-                    controls(bar.getProgress(), false);
-                    preview.setVisibility(View.INVISIBLE);
-                }
-                @Override public void onStopTrackingTouch(SeekBar bar) {
-                    dragging = false;
-                    onProgressChanged(bar, bar.getProgress(), true);
-                    preview.setVisibility(View.VISIBLE);
-                }
-            };
-            scrub.setOnSeekBarChangeListener(listener);
-            listener.onProgressChanged(scrub, current, false);
-        }
-        if (count > 0) {
-            form.addView(timing);
-            TextView explanation = new TextView(activity);
-            explanation.setText(R.string.frame_overrides);
-            form.addView(explanation);
-        }
-        form.addView(label);
-        form.addView(duration);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(form);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
@@ -164,7 +82,168 @@ final class FrameDialog {
                         }
                     }).show());
         }
-        AlertDialog dialog = builder.show();
+        AlertDialog dialog = builder.create();
+        if (count > 0) {
+            TextView position = new TextView(activity);
+            form.addView(position);
+            ImageView preview = new ImageView(activity);
+            preview.setId(R.id.frame_preview);
+            preview.setAdjustViewBounds(true);
+            preview.setMaxHeight(10 * margin);
+            form.addView(preview);
+            scrub.setId(R.id.scrub);
+            scrub.setContentDescription(activity.getString(R.string.preview_frame));
+            scrub.setMax(count - 1);
+            scrub.setEnabled(count > 1);
+            scrub.setProgress(current);
+            LinearLayout transport = new LinearLayout(activity);
+            transport.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            Button play = action(transport, R.id.play_frames, R.string.play_frames);
+            transport.addView(scrub, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2));
+            form.addView(transport);
+            form.addView(actions);
+            form.addView(order);
+            form.addView(removal);
+            TextView selectedLabel = new TextView(activity);
+            selectedLabel.setText(R.string.frame_duration);
+            selectedLabel.setLabelFor(R.id.preview_duration);
+            form.addView(selectedLabel);
+            selected.setId(R.id.preview_duration);
+            selected.setInputType(InputType.TYPE_CLASS_NUMBER);
+            selected.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
+            selected.setSelectAllOnFocus(true);
+            form.addView(selected);
+            Bitmap bitmap = Bitmap.createBitmap(engine.width(), engine.height(), Bitmap.Config.ARGB_8888);
+            ByteBuffer pixels = ByteBuffer.allocateDirect(bitmap.getByteCount());
+            class Preview implements SeekBar.OnSeekBarChangeListener, Runnable {
+                private boolean dragging;
+                private final double[] ends = new double[count];
+                private long start;
+                private double offset;
+                private boolean playing;
+                private boolean looping;
+
+                private void playback(boolean active) {
+                    playing = active;
+                    play.setText(active ? R.string.pause_frames : R.string.play_frames);
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!active);
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(!active);
+                    selected.setEnabled(!active);
+                    controls(scrub.getProgress(), true);
+                    if (!active) scrub.removeCallbacks(this);
+                }
+
+                void toggle() {
+                    if (playing) {
+                        playback(false);
+                        return;
+                    }
+                    try {
+                        looping = engine.frameLooping();
+                        double total = 0;
+                        for (int i = 0; i < count; i++) {
+                            total += engine.frameDuration(i);
+                            ends[i] = total;
+                        }
+                    } catch (IOException error) {
+                        position.setText(error.getMessage());
+                        return;
+                    }
+                    int frame = scrub.getProgress();
+                    if (!looping && frame == count - 1) frame = 0;
+                    offset = frame == 0 ? 0 : ends[frame - 1];
+                    start = SystemClock.uptimeMillis();
+                    playback(true);
+                    run();
+                }
+
+                @Override public void run() {
+                    if (!playing || !scrub.isAttachedToWindow()) return;
+                    // The timeline clock includes compositing time and retains fractional frame lengths.
+                    long now = SystemClock.uptimeMillis();
+                    double elapsed = now - start + offset;
+                    if (!looping && elapsed >= ends[count - 1]) {
+                        scrub.setProgress(count - 1);
+                        playback(false);
+                        return;
+                    }
+                    elapsed %= ends[count - 1];
+                    int frame = 0;
+                    while (frame + 1 < count && elapsed >= ends[frame]) frame++;
+                    scrub.setProgress(frame);
+                    if (playing) {
+                        long delay = (long) Math.ceil(ends[frame] - elapsed);
+                        scrub.postDelayed(this, Math.max(1, delay - (SystemClock.uptimeMillis() - now)));
+                    }
+                }
+
+                private void controls(int frame, boolean ready) {
+                    play.setEnabled(count > 1 && (playing || ready));
+                    ready &= !playing;
+                    edit.setEnabled(ready && frame != current);
+                    copy.setEnabled(ready && !raster);
+                    set.setEnabled(ready);
+                    refresh.setEnabled(ready);
+                    earlier.setEnabled(ready && frame > 0);
+                    later.setEnabled(ready && frame + 1 < count);
+                    remove.setEnabled(ready && count > 1);
+                }
+
+                @Override public void onProgressChanged(SeekBar bar, int frame, boolean user) {
+                    if (user && playing) playback(false);
+                    controls(frame, false);
+                    try {
+                        position.setText(activity.getString(R.string.frame_position,
+                            frame + 1, count, engine.frameSource(frame) + 1));
+                        if (dragging) return;
+                        pixels.rewind();
+                        engine.framePixels(frame, pixels);
+                        bitmap.copyPixelsFromBuffer(pixels);
+                        preview.setImageBitmap(bitmap);
+                        preview.setContentDescription(position.getText());
+                        selected.setText(String.valueOf(Math.round(engine.frameDuration(frame))));
+                        selected.setError(null);
+                        controls(frame, true);
+                    } catch (IOException error) {
+                        if (playing) playback(false);
+                        controls(frame, false);
+                        preview.setImageDrawable(null);
+                        position.setText(error.getMessage());
+                    }
+                }
+                @Override public void onStartTrackingTouch(SeekBar bar) {
+                    // Rendering composites the full page. Avoid doing so on every drag sample.
+                    if (playing) playback(false);
+                    dragging = true;
+                    controls(bar.getProgress(), false);
+                    preview.setVisibility(View.INVISIBLE);
+                }
+                @Override public void onStopTrackingTouch(SeekBar bar) {
+                    dragging = false;
+                    onProgressChanged(bar, bar.getProgress(), true);
+                    preview.setVisibility(View.VISIBLE);
+                }
+            }
+            Preview listener = new Preview();
+            play.setOnClickListener(view -> listener.toggle());
+            scrub.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View view) {}
+                @Override public void onViewDetachedFromWindow(View view) {
+                    if (listener.playing) listener.playback(false);
+                }
+            });
+            scrub.setOnSeekBarChangeListener(listener);
+            listener.onProgressChanged(scrub, current, false);
+        }
+        if (count > 0) {
+            form.addView(timing);
+            TextView explanation = new TextView(activity);
+            explanation.setText(R.string.frame_overrides);
+            form.addView(explanation);
+        }
+        form.addView(label);
+        form.addView(duration);
+        dialog.show();
         View.OnClickListener modify = view -> {
             int index = scrub.getProgress();
             long before = engine.revision();
@@ -230,5 +309,6 @@ final class FrameDialog {
         };
         set.setOnClickListener(timed);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(timed);
+        return dialog;
     }
 }

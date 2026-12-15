@@ -109,6 +109,7 @@ public class MainActivity extends Activity {
     private Session session;
     private InkEngine engine;
     private AlertDialog progress;
+    private AlertDialog framesDialog;
     private InkView surface;
     private int navigationKey = -1;
     private LayerPanel layers;
@@ -205,7 +206,11 @@ public class MainActivity extends Activity {
         button(toolbar, getString(R.string.save_copy), () -> pick(COPY)).setId(R.id.save_copy);
         button(toolbar, getString(R.string.export), this::exportDialog).setId(R.id.export);
         frames = button(toolbar, getString(R.string.frames), () -> {
-            if (!surface.hasInput()) FrameDialog.show(this, engine, this::changed);
+            if (surface.hasInput()) return;
+            framesDialog = FrameDialog.show(this, engine, this::changed);
+            framesDialog.setOnDismissListener(dialog -> {
+                if (dialog == framesDialog) framesDialog = null;
+            });
         });
         frames.setId(R.id.frames);
         frames.setSingleLine();
@@ -1374,6 +1379,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (framesDialog != null) framesDialog.dismiss();
         navigationKey = -1;
         surface.pause();
         // A new launch may start before the old Activity receives onDestroy.

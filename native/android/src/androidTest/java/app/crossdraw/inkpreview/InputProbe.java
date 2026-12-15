@@ -1529,6 +1529,53 @@ public final class InputProbe extends Instrumentation {
         report.putString("lightAndColor", "PASS Vibrance +50%, Exposure ±1 EV, Shadows +35%/Highlights +20%, Warming filter 25%, selected layer, focus, Undo/Redo, reopen and clear");
     }
 
+    private void playback(View root) throws Throwable {
+        long[] times = new long[3];
+        int[] shown = {-1, -1};
+        java.util.concurrent.CountDownLatch loop = new java.util.concurrent.CountDownLatch(2);
+        onUi(() -> {
+            View window = frameWindow();
+            SeekBar scrub = window.findViewById(R.id.scrub);
+            android.widget.EditText field = window.findViewById(R.id.preview_duration);
+            field.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void afterTextChanged(android.text.Editable s) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    if (loop.getCount() == 0) return;
+                    int index = 2 - (int) loop.getCount();
+                    times[index + 1] = SystemClock.uptimeMillis();
+                    shown[index] = scrub.getProgress();
+                    loop.countDown();
+                }
+            });
+            check("400".contentEquals(field.getText()), "Wrong initial playback duration");
+            times[0] = SystemClock.uptimeMillis();
+            control(window, R.id.play_frames).performClick();
+            check(!field.isEnabled() && !control(window, R.id.set_duration).isEnabled()
+                && !control(window, android.R.id.button1).isEnabled(), "Playback permits timeline edits");
+        });
+        check(loop.await(6, java.util.concurrent.TimeUnit.SECONDS), "Timeline did not loop");
+        check(shown[0] == 0 && shown[1] == 1 && times[1] - times[0] >= 400 && times[2] - times[0] >= 520,
+            "Playback ignored variable durations " + Arrays.toString(times));
+        int[] paused = new int[1];
+        onUi(() -> {
+            View window = frameWindow();
+            control(window, R.id.play_frames).performClick();
+            paused[0] = ((SeekBar) window.findViewById(R.id.scrub)).getProgress();
+            check(control(window, R.id.set_duration).isEnabled(), "Pause did not restore editing");
+        });
+        SystemClock.sleep(600);
+        onUi(() -> {
+            View window = frameWindow();
+            check(((SeekBar) window.findViewById(R.id.scrub)).getProgress() == paused[0], "Pause advanced preview");
+            control(window, R.id.play_frames).performClick();
+            control(window, android.R.id.button2).performClick();
+        });
+        onUi(() -> check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Playback edited the project"));
+        report.putString("playback", "PASS preview loop 400/120 ms, pause, dismiss and clean history "
+            + (times[1] - times[0]) + "/" + (times[2] - times[0]));
+    }
+
     private void animationTools() throws Throwable {
         View root = activity.findViewById(android.R.id.content);
         onUi(() -> {
@@ -1577,6 +1624,8 @@ public final class InputProbe extends Instrumentation {
             SeekBar scrub = dialog.findViewById(R.id.scrub);
             check(scrub != null && scrub.getMax() == 0, "First frame missing");
             check(!control(dialog, R.id.copy_frame).isEnabled(), "Raster cel copy enabled");
+            check(!control(dialog, R.id.play_frames).isEnabled(), "Single frame playback enabled");
+            ((android.widget.EditText) dialog.findViewById(R.id.duration)).setText("400");
             control(dialog, android.R.id.button1).performClick();
         });
         onUi(() -> {
@@ -1601,8 +1650,8 @@ public final class InputProbe extends Instrumentation {
             check(!hidden.sameAs(pixels), "Frame preview did not update visibility");
             scrub.setProgress(1);
             check(hidden.sameAs(pixels), "Preview did not restore second frame");
-            control(dialog, android.R.id.button2).performClick();
         });
+        playback(root);
         onUi(() -> {
             check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Preview mutated drawing");
             report.putString("frameTools", "PASS adjustment, capture, duration validation, Undo/Redo, save, reopen and frame preview");

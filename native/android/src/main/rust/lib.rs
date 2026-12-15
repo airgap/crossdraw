@@ -936,6 +936,16 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_frameCount(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_frameLooping(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_drawing(&env, owner, |d| {
+        Ok(d.animation().ok_or("No frames")?.looping().into())
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_captureFrame(
     env: JNIEnv,
     owner: JObject,
