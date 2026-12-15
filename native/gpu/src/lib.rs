@@ -768,6 +768,32 @@ mod tests {
     }
 
     #[test]
+    fn independent_cels_and_pending_ink_do_not_reuse_other_frames() {
+        let mut renderer = Renderer::new();
+        let mut d = Drawing::new(540, 268).unwrap();
+        ink(&mut d, 0x447faa, (54., 16.), (335., 254.));
+        d.capture_frame(100).unwrap();
+        let next = d.copy_frame(0).unwrap();
+        assert_matches_engine(&mut renderer, &d, "Copied cel");
+        let first = d.pixels().to_vec();
+        d.begin(45., 207., 0.5);
+        d.push(299., 34., 1.);
+        let preview = renderer.render(&d);
+        assert_eq!(preview.source, Source::CpuPreview);
+        assert_eq!(preview.rgba.as_ref(), d.pixels());
+        assert!(d.end());
+        let second = d.pixels().to_vec();
+        assert_ne!(first, second);
+        for index in [0, next, 0, next] {
+            d.select_frame(index).unwrap();
+            assert_eq!(d.pixels(), if index == 0 { &first } else { &second });
+            assert_matches_engine(&mut renderer, &d, "Switched cel");
+            assert_matches_engine(&mut renderer, &d, "Same cel");
+            assert_eq!(composited(&renderer), 0);
+        }
+    }
+
+    #[test]
     fn suspension_and_device_loss_drop_cached_tiles() {
         let mut renderer = Renderer::new();
         let mut d = Drawing::new(600, 520).unwrap();
