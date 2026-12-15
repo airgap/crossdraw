@@ -4,15 +4,78 @@ use super::{
 };
 use gravitas_ui::{
     element::{Element, IntoElement, Prop},
-    reactive::signal,
+    reactive::{Signal, signal},
+    time,
     widgets::{button, label, row},
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 #[derive(PartialEq)]
-pub(super) struct Preview {
+pub(super) struct Frame {
     pub index: usize,
     pub pixels: Vec<u8>,
+}
+
+pub(super) struct Preview {
+    pub frame: Signal<Rc<Frame>>,
+    started: Option<Duration>,
+}
+
+impl PartialEq for Preview {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Preview {
+    fn schedule(self: &Rc<Self>, editor: &Rc<Editor>, started: Duration, delay_ms: f64) {
+        let preview = Rc::downgrade(self);
+        let weak = Rc::downgrade(editor);
+        // The scope that owns the controls cancels outstanding timers on dismissal.
+        time::after(
+            Duration::from_secs_f64(delay_ms.max(1.) / 1000.),
+            move || {
+                let (Some(preview), Some(editor)) = (preview.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                if !matches!(editor.tools.peek(), Some(Mode::Frames(Some(ref active))) if Rc::ptr_eq(active,&preview))
+                {
+                    return;
+                }
+                if let Err(error) = preview.tick(&editor, started) {
+                    editor.tools.set(Some(Mode::Frames(None)));
+                    editor.notice(&error);
+                }
+            },
+        );
+    }
+
+    fn tick(self: &Rc<Self>, editor: &Rc<Editor>, started: Duration) -> Result<(), String> {
+        let drawing = editor.drawing.borrow();
+        let timeline = drawing.animation().ok_or(tr!("Capture a frame first"))?;
+        let elapsed = (time::now() - started).as_secs_f64() * 1000.;
+        let index = timeline.frame_at(elapsed)?;
+        if index != self.frame.peek().index {
+            let pixels = drawing.frame_pixels(index)?;
+            self.frame.set(Rc::new(Frame { index, pixels }));
+        }
+        let total = timeline.total_time();
+        if !timeline.looping() && elapsed >= total {
+            // A file chooser may be open. Finish the pass even while input is blocked.
+            editor.tools.set(Some(Mode::Frames(Some(Rc::new(Preview {
+                frame: self.frame.clone(),
+                started: None,
+            })))));
+            editor.focus_paper.set(true);
+            return Ok(());
+        }
+        // Use elapsed time so a delayed wake skips missed frames without slowing the loop.
+        let boundary: f64 = (0..=index)
+            .map(|i| timeline.duration(i).expect("playing frame"))
+            .sum();
+        self.schedule(editor, started, boundary - elapsed % total);
+        Ok(())
+    }
 }
 
 impl Editor {
@@ -72,13 +135,19 @@ impl Editor {
     }
 
     fn preview(&self, index: usize) {
+        self.show_frame(index, false);
+        self.focus_paper.set(true);
+    }
+
+    fn show_frame(&self, index: usize, playing: bool) {
         if self.busy.peek() || self.owner.get().is_some() {
             return;
         }
         match self.drawing.borrow().frame_pixels(index) {
-            Ok(pixels) => self
-                .tools
-                .set(Some(Mode::Frames(Some(Rc::new(Preview { index, pixels }))))),
+            Ok(pixels) => self.tools.set(Some(Mode::Frames(Some(Rc::new(Preview {
+                frame: signal(Rc::new(Frame { index, pixels })),
+                started: playing.then(time::now),
+            }))))),
             Err(error) => self.notice(&error),
         }
     }
@@ -95,11 +164,46 @@ pub(super) fn controls(
         let busy = editor.busy.clone();
         Prop::compute(move || unavailable || busy.get())
     };
+    if let Some(ref player) = preview
+        && let Some(started) = player.started
+    {
+        let duration = d
+            .animation()
+            .and_then(|t| t.duration(0))
+            .expect("playing timeline");
+        player.schedule(&editor, started, duration);
+        let status = player.frame.clone();
+        let current = player.frame.clone();
+        let stop = editor.clone();
+        let back = editor.clone();
+        return row((
+            button(tr!("Stop"))
+                .disabled(disabled(false))
+                .on_click(move || stop.preview(current.peek().index))
+                .into_element()
+                .focus_when(true),
+            label(Prop::compute(move || {
+                let index = status.get().index + 1;
+                translated!(
+                    "Playing {index} / {count}",
+                    "Reproduciendo {index} / {count}"
+                )
+            })),
+            button(tr!("Back to artwork"))
+                .disabled(disabled(false))
+                .on_click(move || {
+                    back.tools.set(Some(Mode::Frames(None)));
+                    back.focus_paper.set(true);
+                }),
+        ))
+        .style(toolbar_style)
+        .style(|s| s.flex_wrap = taffy::FlexWrap::Wrap);
+    }
     let has_paint = (0..d.layer_count()).any(|i| d.is_raster(i));
     let copy = editor.clone();
     let copy_index = preview
         .as_ref()
-        .map(|f| f.index)
+        .map(|f| f.frame.peek().index)
         .or_else(|| d.animation().map(|t| t.current()));
     let duplicate = button(tr!("Copy ink"))
         .disabled(disabled(copy_index.is_none() || has_paint))
@@ -147,7 +251,7 @@ pub(super) fn controls(
         .into_element()
         .tooltip(tr!("Export all frames on white paper"));
     let bar = if let Some(frame) = preview {
-        let i = frame.index;
+        let i = frame.frame.peek().index;
         let duration = d
             .animation()
             .and_then(|t| t.duration(i))
@@ -190,6 +294,7 @@ pub(super) fn controls(
         let other_art = d
             .animation()
             .is_some_and(|t| (0..count).any(|i| t.cel_id(i) != t.cel_id(t.current())));
+        let play = editor.clone();
         let preview = editor.clone();
         row((
             label(translated!("Frames  {count}", "Cuadros  {count}")),
@@ -214,6 +319,9 @@ pub(super) fn controls(
                 .tooltip(tr!(
                     "Append this visibility and opacity setting for each layer"
                 )),
+            button(tr!("Play"))
+                .disabled(disabled(count < 2))
+                .on_click(move || play.show_frame(0, true)),
             button(tr!("Preview"))
                 .disabled(disabled(count == 0))
                 .on_click(move || preview.preview(0)),

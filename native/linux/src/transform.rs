@@ -22,6 +22,7 @@ pub(super) enum Mode {
     Adjustments,
     Mixer,
     BrushTip,
+    WetMix,
     Frames(Option<Rc<super::frames::Preview>>),
     FrameSettings,
     RemoveFrames(Option<usize>),
@@ -142,6 +143,9 @@ pub(super) fn controls(editor: Rc<Editor>, choose: Rc<dyn Fn(super::FileAction)>
         }
         if mode == Mode::Lasso {
             return vec![super::lasso::controls(editor.clone())];
+        }
+        if mode == Mode::WetMix {
+            return vec![super::wet_mix::controls(editor.clone())];
         }
         if mode == Mode::BrushTip {
             return vec![super::brush_tip::controls(editor.clone())];

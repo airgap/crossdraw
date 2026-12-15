@@ -19,6 +19,7 @@ mod raster;
 mod tablet;
 mod transform;
 mod viewport;
+mod wet_mix;
 mod workspace;
 
 use std::{
@@ -279,7 +280,13 @@ impl Editor {
             self.paint.hover.set(None);
             let tool = self.paint.tool.peek();
             let custom = tool == Tool::Brush && self.paint.dynamics.peek().is_some();
-            if !erase && (custom || matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge)) {
+            if !erase
+                && (custom
+                    || matches!(
+                        tool,
+                        Tool::Fill | Tool::FillVisible | Tool::Smudge | Tool::Mixer
+                    ))
+            {
                 let d = self.drawing.borrow();
                 if !self.layers.index(&d).is_some_and(|i| d.is_raster(i)) {
                     self.notice(if custom {
@@ -360,6 +367,8 @@ impl Editor {
                 }
                 let result = if tool == Tool::Smudge && !erase {
                     d.begin_smudge(i, x, y, pressure, opts)
+                } else if tool == Tool::Mixer && !erase {
+                    d.begin_mixer(i, x, y, opts.alpha_lock, self.paint.mixer.peek())
                 } else if tool == Tool::Brush
                     && !erase
                     && let Some(dynamics) = self.paint.dynamics.peek()
@@ -637,6 +646,9 @@ impl Editor {
                     self.tools.set(None);
                     self.paint.tool.set(Tool::Brush);
                     self.paint.dynamics.set(None);
+                    self.paint
+                        .mixer
+                        .set(crossdraw_engine::MixerBrush::default());
                     self.drawing.replace(drawing);
                     self.layers.sync(&self.drawing.borrow(), None);
                     self.requested.set(None);
@@ -701,8 +713,12 @@ impl Widget for Paper {
         cx.fill_rect(Rect { x: 0., y: 0., w, h }, cx.skin().colors.background);
         if ph > 0. {
             let tool = self.0.tools.get();
+            let shown;
             let rgba = match tool {
-                Some(transform::Mode::Frames(Some(ref frame))) => &frame.pixels[..],
+                Some(transform::Mode::Frames(Some(ref frame))) => {
+                    shown = frame.frame.get();
+                    &shown.pixels[..]
+                }
                 _ => d.pixels(),
             };
             let pixels =
@@ -973,6 +989,7 @@ impl Widget for Shortcuts {
                     Some(
                         transform::Mode::Frames(Some(_))
                             | transform::Mode::Workspace
+                            | transform::Mode::WetMix
                             | transform::Mode::BrushTip
                             | transform::Mode::Hand
                     )
@@ -1030,6 +1047,7 @@ impl Widget for Shortcuts {
                 Key::Char('l' | 'L') if !e.repeat => self.editor.toggle_layers(),
                 Key::Char('p' | 'P') if !e.repeat => self.editor.set_paint_tool(Tool::Brush),
                 Key::Char('g' | 'G') if !e.repeat => self.editor.set_paint_tool(Tool::Fill),
+                Key::Char('w' | 'W') if !e.repeat => self.editor.set_paint_tool(Tool::Mixer),
                 Key::Char('m' | 'M') if !e.repeat => self.editor.set_paint_tool(Tool::Smudge),
                 Key::Char('v' | 'V') if !e.repeat => self.editor.set_paint_tool(Tool::Vector),
                 Key::Char('e' | 'E') => self.editor.eraser.set(true),
@@ -1247,6 +1265,7 @@ fn drawing_view(editor: Rc<Editor>, choose: Rc<dyn Fn(FileAction)>, quit: Rc<dyn
                         | transform::Mode::Lasso
                         | transform::Mode::Hand
                         | transform::Mode::Mixer
+                        | transform::Mode::WetMix
                         | transform::Mode::BrushTip
                 )
             )

@@ -353,6 +353,24 @@ macro_rules! es {
     ("Flip vertical") => {"Voltear vertical"};
     ("Flood fill") => {"Relleno"};
     ("Frame duration") => {"Duración del cuadro"};
+    ("Wetness (%)") => {"Humedad (%)"};
+    ("Paint load (%)") => {"Carga de pintura (%)"};
+    ("Mix ratio (%)") => {"Proporción de mezcla (%)"};
+    ("Paint flow (%)") => {"Flujo de pintura (%)"};
+    ("Brush hardness (%)") => {"Dureza del pincel (%)"};
+    ("Wet mix…") => {"Mezcla…"};
+    ("Mix settings…") => {"Ajustar mezcla…"};
+    ("Blend the selected ink with paint on this layer (W)") => {"Mezcla la tinta seleccionada con la pintura de la capa (W)"};
+    ("Wet %") => {"Humedad %"};
+    ("Load %") => {"Carga %"};
+    ("Mix %") => {"Mezcla %"};
+    ("Flow %") => {"Flujo %"};
+    ("Hardness %") => {"Dureza %"};
+    ("Apply mix") => {"Aplicar mezcla"};
+    ("Use 0–100% and spacing above 0 through 2") => {"Usa 0–100 % y espacio mayor que 0 y hasta 2"};
+    ("Wet brush active") => {"Pincel de mezcla activo"};
+    ("Play") => {"Reproducir"};
+    ("Stop") => {"Detener"};
     ("Frames") => {"Cuadros"};
     ("GIF · White background") => {"GIF · Fondo blanco"};
     ("Gap") => {"Cierre"};
@@ -658,6 +676,57 @@ mod tests {
             h.frame();
             assert_eq!(h.focused_name().as_deref(), Some("Dibujo"));
         }
+        e.paint.mixer.set(crossdraw_engine::MixerBrush {
+            wet: 100.,
+            load: 100.,
+            mix: 100.,
+            flow: 100.,
+            ..Default::default()
+        });
+        h.frame();
+        let mixer = h.find("Mezcla…");
+        h.click(Point {
+            x: mixer.x + mixer.w * 0.5,
+            y: mixer.y + mixer.h * 0.5,
+        });
+        h.frame();
+        assert_eq!(h.focused_name().as_deref(), Some("Humedad (%)"));
+        for text in [
+            "Humedad (%)",
+            "Carga de pintura (%)",
+            "Proporción de mezcla (%)",
+            "Flujo de pintura (%)",
+            "Dureza del pincel (%)",
+            "Espacio en diámetros del pincel",
+            "Aplicar mezcla",
+            "Cancelar",
+        ] {
+            let r = h.find(text);
+            assert!(
+                r.w > 20.
+                    && r.h > 12.
+                    && r.x >= 0.
+                    && r.y >= 0.
+                    && r.x + r.w <= MIN_WINDOW.w
+                    && r.y + r.h <= MIN_WINDOW.h,
+                "{text} {r:?}"
+            );
+        }
+        let apply = h.find("Aplicar mezcla");
+        h.click(Point {
+            x: apply.x + apply.w * 0.5,
+            y: apply.y + apply.h * 0.5,
+        });
+        h.frame();
+        assert_eq!(h.focused_name().as_deref(), Some("Dibujo"));
+        h.find("Ajustar mezcla…");
+        assert!(
+            e.paper.get().w > 40.,
+            "{:?} {:?} {:?}",
+            e.paper.get(),
+            h.find("Ajustar mezcla…"),
+            h.find("Dibujo")
+        );
         assert!(!e.dirty.get());
         SPANISH.set(false);
     }

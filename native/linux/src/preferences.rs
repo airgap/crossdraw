@@ -36,6 +36,8 @@ struct Preset {
     expand: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dynamics: Option<crossdraw_engine::Dynamics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mixer: Option<crossdraw_engine::MixerBrush>,
     eraser: bool,
 }
 
@@ -119,6 +121,14 @@ impl Settings {
                 || (p.fill || p.smudge) && !p.paint
                 || p.dynamics.is_some_and(|d| {
                     !p.paint || p.smudge || p.fill || p.eraser || d.validate().is_err()
+                })
+                || p.mixer.is_some_and(|m| {
+                    !p.paint
+                        || p.smudge
+                        || p.fill
+                        || p.eraser
+                        || p.dynamics.is_some()
+                        || m.validate().is_err()
                 })
                 || p.fill && p.smudge
                 || p.visible_fill && !p.fill
@@ -238,10 +248,12 @@ impl Editor {
                 .index(&drawing)
                 .is_some_and(|i| drawing.is_raster(i));
         if !paint
-            && (matches!(tool, Tool::Fill | Tool::FillVisible | Tool::Smudge)
-                || (tool == Tool::Brush
-                    && self.paint.dynamics.peek().is_some()
-                    && !self.eraser.peek()))
+            && (matches!(
+                tool,
+                Tool::Fill | Tool::FillVisible | Tool::Smudge | Tool::Mixer
+            ) || (tool == Tool::Brush
+                && self.paint.dynamics.peek().is_some()
+                && !self.eraser.peek()))
         {
             return Err(tr!("Select a paint layer to save this tool").into());
         }
@@ -264,6 +276,8 @@ impl Editor {
             gap: if fill { self.paint.gap.peek() } else { 0 },
             expand: if fill { self.paint.expand.peek() } else { 0 },
             smudge,
+            mixer: (paint && tool == Tool::Mixer && !self.eraser.peek())
+                .then(|| self.paint.mixer.peek()),
             dynamics: if paint && tool == Tool::Brush && !self.eraser.peek() {
                 self.paint.dynamics.peek()
             } else {
@@ -300,7 +314,10 @@ impl Editor {
             self.paint.gap.set(p.gap);
             self.paint.expand.set(p.expand);
         }
-        self.paint.tool.set(if p.smudge {
+        self.paint.tool.set(if let Some(m) = p.mixer {
+            self.paint.mixer.set(m);
+            Tool::Mixer
+        } else if p.smudge {
             Tool::Smudge
         } else if p.visible_fill {
             Tool::FillVisible

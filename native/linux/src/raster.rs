@@ -16,6 +16,7 @@ pub(super) enum Tool {
     Fill,
     FillVisible,
     Smudge,
+    Mixer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +28,7 @@ pub(super) struct Hover {
 
 pub(super) struct Paint {
     pub tool: Signal<Tool>,
+    pub mixer: Signal<crossdraw_engine::MixerBrush>,
     pub dynamics: Signal<Option<crossdraw_engine::Dynamics>>,
     pub hover: Signal<Option<Hover>>,
     pub(super) softness: Signal<f64>,
@@ -42,6 +44,7 @@ impl Paint {
         Self {
             tool: signal(Tool::Brush),
             dynamics: signal(None),
+            mixer: signal(crossdraw_engine::MixerBrush::default()),
             hover: signal(None),
             softness: signal(0.),
             opacity: signal(100.),
@@ -137,10 +140,10 @@ fn percent(name: &str, value: &Signal<f64>) -> Element {
             .step(1.)
             .value_text(|v| format!("{v:.0}%"))
             .into_element()
-            .style(|s| s.size.width = taffy::Dimension::length(102.)),
+            .style(|s| s.size.width = taffy::Dimension::length(80.)),
         label(Prop::compute(move || format!("{:.0}%", text.get())))
             .into_element()
-            .style(|s| s.size.width = taffy::Dimension::length(46.)),
+            .style(|s| s.size.width = taffy::Dimension::length(40.)),
     ))
 }
 
@@ -211,6 +214,8 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                 }))
                 .on_click(move || action.set_paint_tool(tool))
         };
+        let mixing = current == Tool::Mixer && !editor.eraser.get();
+        let setup = editor.clone();
         let smudge = current == Tool::Smudge && !editor.eraser.get();
         let fill = matches!(current, Tool::Fill | Tool::FillVisible) && !editor.eraser.get();
         vec![
@@ -232,7 +237,18 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                 select(tr!("Smudge"), Tool::Smudge)
                     .into_element()
                     .tooltip(tr!("Drag existing paint along the stroke (M)")),
-                if fill {
+                button(if mixing {tr!("Mix settings…")}else{tr!("Wet mix…")})
+                    .disabled(editor.busy.clone())
+                    .on_click(move||{
+                        if setup.owner.get().is_none() {
+                            setup.tools.set(Some(super::transform::Mode::WetMix));
+                        }
+                    })
+                    .into_element().tooltip(tr!("Blend the selected ink with paint on this layer (W)")),
+                if mixing {
+                    let m=editor.paint.mixer.get();
+                    row((label(translated!("Wet {:.0}%", "Humedad {:.0}%",m.wet)),))
+                } else if fill {
                     let visible = current == Tool::FillVisible;
                     row((
                         choice(
@@ -276,7 +292,9 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                         percent(tr!("Brush softness"), &editor.paint.softness),
                     ))
                 },
-                row((
+                if mixing {
+                    row((label(translated!("Load {:.0}%", "Carga {:.0}%",editor.paint.mixer.get().load)),))
+                } else {row((
                     label(if smudge { tr!("Strength") } else { tr!("Opacity") }),
                     percent(
                         if smudge {
@@ -286,7 +304,7 @@ pub(super) fn controls(editor: Rc<Editor>) -> Element {
                         },
                         &editor.paint.opacity,
                     ),
-                )),
+                ))},
                 row((
                     label(tr!("Lock alpha")),
                     toggle(tr!("Protect painted alpha"), editor.paint.alpha_lock.clone()),

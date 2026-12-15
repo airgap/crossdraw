@@ -3364,3 +3364,173 @@ fn custom_tip_requires_a_paint_layer_after_delete_and_resets_on_open() {
     assert!(e.paint.dynamics.peek().is_none());
     assert!(!e.dirty.get());
 }
+
+#[test]
+fn frame_playback_uses_elapsed_time_and_preserves_artwork_and_history() {
+    use std::time::Duration;
+    for looping in [true, false] {
+        let mut drawing = overlap();
+        drawing.capture_frame(100).unwrap();
+        drawing.toggle_layer(1).unwrap();
+        drawing.capture_frame(240).unwrap();
+        let mut timeline = drawing.animation().unwrap().clone();
+        timeline.set_looping(looping);
+        drawing.set_animation(Some(timeline)).unwrap();
+        let original = drawing.encode().unwrap();
+        let history = drawing.undo_len();
+        let revision = drawing.revision();
+        let (_dir, e) = test_editor(drawing);
+        let mut h = mount(&e);
+        let verify = |index| {
+            let Some(crate::transform::Mode::Frames(Some(ref view))) = e.tools.peek() else {
+                panic!("missing frame")
+            };
+            let shown = view.frame.peek();
+            assert_eq!(shown.index, index);
+            assert!(shown.pixels == e.drawing.borrow().frame_pixels(index).unwrap());
+        };
+        click(&mut h, "Frames");
+        click(&mut h, "Play");
+        verify(0);
+        assert_eq!(h.focused_name().as_deref(), Some("Stop"));
+        h.advance(Duration::from_millis(99));
+        verify(0);
+        h.advance(Duration::from_millis(1));
+        h.frame();
+        verify(1);
+        h.advance(Duration::from_millis(239));
+        verify(1);
+        e.busy.set(!looping);
+        h.advance(Duration::from_millis(1));
+        e.busy.set(false);
+        h.frame();
+        if looping {
+            verify(0);
+            h.advance(Duration::from_millis(1120));
+            verify(1);
+            click(&mut h, "Stop");
+        }
+        verify(1);
+        h.find("Previous frame");
+        click(&mut h, "Previous frame");
+        h.advance(Duration::from_millis(500));
+        verify(0);
+        click(&mut h, "Back to artwork");
+        click(&mut h, "Play");
+        h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        h.advance(Duration::from_millis(190));
+        h.frame();
+        assert!(e.tools.peek().is_none());
+        assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+        let d = e.drawing.borrow();
+        assert_eq!(d.revision(), revision);
+        assert_eq!(d.undo_len(), history);
+        assert!(Drawing::decode(&original).unwrap().matches_project(&d));
+        assert!(
+            Drawing::decode(&d.encode().unwrap())
+                .unwrap()
+                .matches_project(&d)
+        );
+        assert!(!e.dirty.get());
+    }
+}
+
+#[test]
+fn wet_mixer_settings_apply_as_one_pressure_independent_edit_and_survive_restart() {
+    use crossdraw_engine::MixerBrush;
+    let mut d = Drawing::new(128, 96).unwrap();
+    let mut pixels = [128, 32, 63, 171].repeat(128 * 96);
+    for strip in pixels.chunks_exact_mut(128 * 4) {
+        strip[64 * 4..].fill(0);
+    }
+    let i = d.add_raster("Paint".into(), pixels.clone()).unwrap();
+    let (dir, e) = test_editor(d);
+    let mut h = mount(&e);
+    let revision = e.drawing.borrow().revision();
+    click(&mut h, "Wet mix…");
+    assert_eq!(h.focused_name().as_deref(), Some("Wetness (%)"));
+    replace_field(&mut h, "Paint load (%)", "101");
+    click(&mut h, "Apply mix");
+    assert!(e.message.peek().contains("0–100%"));
+    assert_eq!(e.paint.mixer.peek(), MixerBrush::default());
+    h.key(Key::Named(NamedKey::Escape), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Drawing"));
+    assert_eq!(e.paint.tool.peek(), Tool::Brush);
+    click(&mut h, "Wet mix…");
+    for (name, value) in [
+        ("Wetness (%)", "33"),
+        ("Paint load (%)", "80"),
+        ("Mix ratio (%)", "27"),
+        ("Paint flow (%)", "70"),
+        ("Brush hardness (%)", "60"),
+        ("Spacing in brush diameters", "0,23"),
+    ] {
+        replace_field(&mut h, name, value);
+    }
+    click(&mut h, "Apply mix");
+    let settings = MixerBrush {
+        wet: 33.,
+        load: 80.,
+        mix: 27.,
+        flow: 70.,
+        hardness: 0.6,
+        spacing: 0.23,
+    };
+    assert_eq!(e.paint.tool.peek(), Tool::Mixer);
+    assert_eq!(e.paint.mixer.peek(), settings);
+    click(&mut h, "Protect painted alpha");
+    e.color.set("#1343e7".into());
+    e.diameter.set(30.);
+    tool(&mut h, 1);
+    replace_field(&mut h, "Preset name", "Gouache");
+    click(&mut h, "Save new");
+    assert!(e.message.peek().contains("Preset saved"));
+    click(&mut h, "Done");
+    assert_eq!(e.drawing.borrow().revision(), revision);
+    let paper = e.paper.get();
+    let point = |x: f32| Point {
+        x: paper.x + paper.w * x / 128.,
+        y: paper.y + paper.h * 0.5,
+    };
+    let mut changed = None;
+    for (pressure, cancel) in [(0.7, true), (0.15, false), (1., false)] {
+        e.sample(crate::Input::Pointer, point(43.), pressure, true);
+        e.sample(crate::Input::Pointer, point(81.), pressure, false);
+        e.finish(crate::Input::Pointer, cancel);
+        h.frame();
+        if !cancel {
+            let result = e.drawing.borrow().layer_pixels(i);
+            assert!(result != pixels);
+            assert!(
+                result
+                    .chunks_exact(4)
+                    .zip(pixels.chunks_exact(4))
+                    .all(|(a, b)| a[3] == b[3])
+            );
+            if let Some(other) = changed {
+                assert!(other == result);
+            }
+            changed = Some(result);
+            ctrl(&mut h, Key::Char('z'));
+        }
+        assert!(e.drawing.borrow().layer_pixels(i) == pixels);
+    }
+    ctrl(&mut h, Key::Char('y'));
+    let painted = changed.unwrap();
+    assert!(e.drawing.borrow().layer_pixels(i) == painted);
+    drop(h);
+    drop(e);
+    let e = Editor::launch(dir.path(), None).unwrap();
+    let mut h = mount(&e);
+    assert!(e.drawing.borrow().layer_pixels(i) == painted);
+    tool(&mut h, 1);
+    click(&mut h, "Gouache");
+    assert_eq!(e.paint.tool.peek(), Tool::Mixer);
+    assert_eq!(e.paint.mixer.peek(), settings);
+    assert_eq!(e.color.peek(), "#1343e7");
+    assert!(e.paint.alpha_lock.peek());
+    let path = dir.path().join("Mixed.crow");
+    e.chosen(FileAction::Write(Format::Crow), Ok(Some(path.clone())));
+    assert!(crate::open(&path).unwrap().layer_pixels(i) == painted);
+}
