@@ -625,14 +625,24 @@ impl Drawing {
         if options.erase || !(spacing > 0. && spacing <= 2.) {
             return Err("Web smudge requires positive spacing up to 2 and cannot erase".into());
         }
+        // The host stores percentages as f32. Restore the browser's division
+        // in double precision before rounding half-channel values at each dab.
+        let web_fraction = |value: f32| {
+            let percent = (value * 100.).round();
+            if percent / 100. == value {
+                f64::from(percent) / 100.
+            } else {
+                f64::from(value)
+            }
+        };
         self.start_reservoir(
             index,
             x,
             y,
             options,
             mixer_brush::Pigment::Smudge {
-                hardness: 1. - f64::from(options.softness),
-                strength: f64::from(options.opacity),
+                hardness: 1. - web_fraction(options.softness),
+                strength: web_fraction(options.opacity),
                 spacing,
             },
         )

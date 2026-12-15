@@ -64,6 +64,8 @@ for (const lock of [false, true]) {
     [22.5, 0.25, 0.5, 0.2],
     [64, 0.75, 0.125, 0.7],
     [7, 0, 0, 0.25],
+    [20, 0.5, 0.6, 0.25],
+    [14, 0.1, 0.9, 0.25],
   ]) {
     storeRasterData(raster.imageChunkId, new ImageData(new Uint8ClampedArray(seed), d.width, d.height))
     setSmudgeSettings({ hardness: 1 - softness, strength, size, spacing })

@@ -253,3 +253,21 @@ fn invalid_or_interrupted_web_smudge_preserves_redo_and_alpha() {
     assert!(d.redo());
     assert_eq!(d.layer_pixels(layer), edited);
 }
+
+#[test]
+fn web_strength_keeps_half_channel_rounding_after_pickup() {
+    let mut d = Drawing::new(3, 1).unwrap();
+    let pixels = [[250, 255, 250, 255], [255; 4], [255, 250, 255, 255]].concat();
+    let layer = d.add_raster("Grays".into(), pixels).unwrap();
+    d.set_brush(0, 1.).unwrap();
+    let options = PaintOptions {
+        opacity: 0.6,
+        ..Default::default()
+    };
+    d.begin_web_smudge(layer, 0.5, 0.5, options, 0.25).unwrap();
+    d.push(2.5, 0.5, 1.);
+    assert!(d.end());
+    // After pickup the red and blue channels carry 252.5. At 60%,
+    // 255 loses exactly 1.5 levels and the browser rounds 253.5 upward.
+    assert_eq!(&d.layer_pixels(layer)[8..], &[254, 253, 254, 255]);
+}
