@@ -1329,6 +1329,24 @@ fn partly_transparent_bases_clip_over_an_opaque_copy_or_refuse() -> Result<(), S
 }
 
 #[test]
+fn tone_opacity_keeps_the_same_work_limits_as_an_opaque_pattern() -> Result<(), String> {
+    let tile = gradient();
+    for opacity in [1., 0.55] {
+        let mut tone = tone_layer("tile", 1.);
+        tone["opacity"] = json!(opacity);
+        clip_pdf(vec![tone.clone(); 64], &[("tile", &tile)])?;
+        let error = clip_pdf(vec![tone.clone(); 65], &[("tile", &tile)]).unwrap_err();
+        assert!(error.contains("compositing limits"), "{error}");
+        let mut nested = tone;
+        for i in 0..4 {
+            nested = group(&format!("frame-{i}"), (0, 0), vec![nested]);
+        }
+        clip_pdf(vec![nested], &[("tile", &tile)])?;
+    }
+    Ok(())
+}
+
+#[test]
 fn clipping_runs_stay_within_depth_and_pass_limits() -> Result<(), String> {
     let nest = |levels: usize| {
         let mut layers = vec![panel(), tone()];

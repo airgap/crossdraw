@@ -301,16 +301,21 @@ impl Sheet<'_> {
         // Ghostscript can apply a translucent tiling pattern's alpha to both the cell
         // and the fill. Isolating it keeps the cell opaque and applies alpha only once.
         let isolate_tone = layer["type"] == "fill" && (opacity < 1. || blend.is_some());
-        if !group && mask.is_none() && run.is_empty() && !isolate_tone {
+        let isolated = group || mask.is_some() || !run.is_empty();
+        if !isolated && !isolate_tone {
             return self.leaf(book, canvas, layer, origin, opacity, blend);
         }
         // Isolated like the proof's offscreen buffer: children and clipping run composite
         // first, then the result takes the opacity, blend and mask once. A clipping run
         // isolates its base even when every clipped layer is hidden.
-        if depth == MAX_DEPTH {
-            return Err(COMPLEX.into());
+        // A PDF-only wrapper around a single pattern consumes no extra proof buffer.
+        // The pattern still pays for its own full-board pass.
+        if isolated {
+            if depth == MAX_DEPTH {
+                return Err(COMPLEX.into());
+            }
+            spend(&mut self.passes, 1)?;
         }
-        spend(&mut self.passes, 1)?;
         let mut inner = Canvas::new(false);
         let mut placement = origin;
         if group {
