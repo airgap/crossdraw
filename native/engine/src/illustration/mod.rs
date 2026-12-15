@@ -92,19 +92,7 @@ fn render_page(
         .as_array()
         .and_then(|boards| boards.get(index))
         .ok_or("Choose an existing artboard")?;
-    keys(
-        board,
-        &[
-            "id",
-            "name",
-            "x",
-            "y",
-            "width",
-            "height",
-            "backgroundColor",
-            "layers",
-        ],
-    )?;
+    artboard_fields(board)?;
     let side = |k: &str| {
         board[k]
             .as_u64()
@@ -941,6 +929,37 @@ fn fields(layer: &Value, extra: &[&str]) -> Result<(), String> {
         Some(k) => Err(format!("Unsupported layer field \"{k}\"")),
         None => Ok(()),
     }
+}
+
+fn artboard_fields(board: &Value) -> Result<(), String> {
+    keys(
+        board,
+        &[
+            "id",
+            "name",
+            "x",
+            "y",
+            "width",
+            "height",
+            "backgroundColor",
+            "layers",
+            "guides",
+        ],
+    )?;
+    // Guide positions affect snapping but never paint into a full-artboard export.
+    let guides = &board["guides"];
+    if !guides.is_null() {
+        keys(guides, &["vertical", "horizontal"])?;
+        for axis in ["vertical", "horizontal"] {
+            if !guides[axis]
+                .as_array()
+                .is_some_and(|v| v.iter().all(Value::is_number))
+            {
+                return Err("Invalid artboard guides".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn keys(value: &Value, allowed: &[&str]) -> Result<(), String> {

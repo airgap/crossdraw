@@ -155,19 +155,7 @@ fn page<'a>(
     bold: &'a [u8],
     scale: Option<f64>,
 ) -> Result<usize, String> {
-    keys(
-        board,
-        &[
-            "id",
-            "name",
-            "x",
-            "y",
-            "width",
-            "height",
-            "backgroundColor",
-            "layers",
-        ],
-    )?;
+    super::artboard_fields(board)?;
     let side = |k: &str| {
         board[k]
             .as_u64()

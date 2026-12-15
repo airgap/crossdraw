@@ -31,19 +31,7 @@ pub fn export_svg(bytes: &[u8], index: usize) -> Result<String, String> {
         .as_array()
         .and_then(|boards| boards.get(index))
         .ok_or("Choose an existing artboard")?;
-    keys(
-        board,
-        &[
-            "id",
-            "name",
-            "x",
-            "y",
-            "width",
-            "height",
-            "backgroundColor",
-            "layers",
-        ],
-    )?;
+    super::artboard_fields(board)?;
     let side = |k: &str| {
         board[k]
             .as_u64()

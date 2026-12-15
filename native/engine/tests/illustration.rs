@@ -84,6 +84,48 @@ fn document(layer: Value) -> Value {
 }
 
 #[test]
+fn guides_are_editor_only_and_do_not_change_proofs() -> Result<(), String> {
+    let mut doc = document(rectangle(7, 8, "#007f89"));
+    doc["metadata"]["colorspace"] = json!("srgb");
+    let plain = file(&doc);
+    doc["artboards"][0]["guides"] = json!({"vertical":[2.5],"horizontal":[1,4]});
+    let guided = file(&doc);
+    assert_eq!(export_svg(&guided, 0)?, export_svg(&plain, 0)?);
+    assert_eq!(render(&guided, 0, &[], &[])?, render(&plain, 0, &[], &[])?);
+    assert_eq!(
+        comic_pdf(&guided, &[0], &[], &[])?,
+        comic_pdf(&plain, &[0], &[], &[])?
+    );
+    for invalid in [
+        json!({"vertical":["x"],"horizontal":[]}),
+        json!({"horizontal":[]}),
+        json!({"vertical":[],"horizontal":[],"unexpected":1}),
+    ] {
+        doc["artboards"][0]["guides"] = invalid;
+        let bad = file(&doc);
+        assert!(export_svg(&bad, 0).is_err());
+        assert!(render(&bad, 0, &[], &[]).is_err());
+        assert!(comic_pdf(&bad, &[0], &[], &[]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_snap_fixture_exports_as_curves_and_pressure_outlines() -> Result<(), String> {
+    let input = include_bytes!("../../fixtures/curves.crow");
+    let svg = export_svg(input, 0)?;
+    assert!(svg.contains("M80 380 C200 100 540 100 660 380 C700 510 840 510 910 380"));
+    assert!(svg.contains("stroke-linecap=\"round\" stroke-linejoin=\"round\""));
+    assert!(!svg.contains("<image"));
+    assert!(!comic_pdf(input, &[0], &[], &[])?
+        .windows(6)
+        .any(|s| s == b"/Image"));
+    let png = Image::decode(&render(input, 0, &[], &[])?)?;
+    assert_eq!(png.sample(390, 190), Some(&[0, 127, 137, 255][..]));
+    Ok(())
+}
+
+#[test]
 fn translated_panel_mask_clips_the_group_before_opacity() -> Result<(), String> {
     let mut mask = rectangle(5, 3, "#ffffff");
     mask["id"] = json!("clip");
