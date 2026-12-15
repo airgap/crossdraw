@@ -6,15 +6,15 @@ import java.util.Arrays;
 
 final class FixtureProbe {
     private static void replay(InkEngine engine, boolean dot) {
-        engine.begin(128, 200, .1f);
+        engine.begin(128, 200, .1f, 0);
         engine.push(384.5f, 200, .5f);
         engine.push(900, 200, 1);
         if (!engine.end()) throw new AssertionError("Pressure line rejected");
         if (dot) {
-            engine.begin(256, 400, 1);
+            engine.begin(256, 400, 1, 0);
             if (!engine.end()) throw new AssertionError("Tap rejected");
         }
-        engine.begin(80.25f, 700, .15f);
+        engine.begin(80.25f, 700, .15f, 0);
         engine.push(384, 480, 1);
         engine.push(924, 655, .45f);
         if (!engine.end()) throw new AssertionError("Angled line rejected");

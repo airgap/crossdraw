@@ -71,6 +71,7 @@
     <item name="pen_curve" type="id" />
     <item name="spacing" type="id" />
     <item name="smoothing" type="id" />
+    <item name="ink_smoothing" type="id" />
     <item name="tilt_boost" type="id" />
     <item name="texture_scale" type="id" />
     <item name="texture_depth" type="id" />

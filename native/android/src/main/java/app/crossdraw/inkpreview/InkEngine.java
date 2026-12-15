@@ -155,6 +155,8 @@ final class InkEngine implements AutoCloseable {
     Smudge webSmudge = new Smudge(.6f, .5f, false);
     Smudge smudge() { return tool == Tool.WEB_SMUDGE ? webSmudge : pressureSmudge; }
     Fill fill = Fill.DEFAULT;
+    // Live vector ink smoothing lasts for this session only; it is never saved to presets or projects.
+    int inkSmoothing;
     boolean eraser;
     boolean modified;
     boolean loadFailed;
@@ -174,7 +176,8 @@ final class InkEngine implements AutoCloseable {
     native int brushColor();
     native float brushSize();
     native void setBrush(int rgb, float diameter) throws IOException;
-    native void begin(float x, float y, float pressure);
+    // Smoothing is 0 to 90 percent; 0 keeps the original unsmoothed ink.
+    native void begin(float x, float y, float pressure, int smoothing);
     native void beginErase(float x, float y);
     native long revision();
     native void push(float x, float y, float pressure);

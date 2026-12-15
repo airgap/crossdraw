@@ -28,11 +28,11 @@ final class LayerProbe {
             check(!ink.openRecovery(dir.toString()), "Unexpected layer draft");
             check(ink.layerCount() == 0, "Unexpected initial layers");
             ink.setBrush(0xc83122, 30);
-            ink.begin(200, 200, 1);
+            ink.begin(200, 200, 1, 0);
             ink.push(600, 200, 1);
             check(ink.end(), "Red ink failed");
             ink.setBrush(0x314bcc, 32);
-            ink.begin(400, 100, 1);
+            ink.begin(400, 100, 1, 0);
             ink.push(400, 300, 1);
             check(ink.end(), "Blue ink failed");
             both = ink.png();

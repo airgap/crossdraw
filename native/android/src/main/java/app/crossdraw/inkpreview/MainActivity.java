@@ -684,6 +684,14 @@ public class MainActivity extends Activity {
         SeekBar size = slider(panel, getString(R.string.diameter), 1, 64,
             saved == null ? Math.round(engine.brushSize()) : saved.diameter, R.string.brush_diameter);
         size.setId(R.id.preset_size);
+        // Session-only, so it is offered when applying a brush but never stored with a preset.
+        LinearLayout vector = new LinearLayout(this);
+        vector.setOrientation(LinearLayout.VERTICAL);
+        SeekBar inkSmoothing = slider(vector, getString(R.string.ink_smoothing), 0, 90, engine.inkSmoothing,
+            R.string.percentage);
+        inkSmoothing.setId(R.id.ink_smoothing);
+        inkSmoothing.setContentDescription(getString(R.string.ink_smoothing_description));
+        if (saved == null) panel.addView(vector);
         LinearLayout raster = new LinearLayout(this);
         raster.setOrientation(LinearLayout.VERTICAL);
         SeekBar strength = percentSlider(raster, getString(R.string.paint_opacity),
@@ -792,6 +800,7 @@ public class MainActivity extends Activity {
                 palette.setVisibility(smudge ? View.GONE : View.VISIBLE);
                 boolean mixer = kind == InkEngine.Tool.MIXER;
                 raster.setVisibility(smudge || mixer || kind == InkEngine.Tool.INK ? View.GONE : View.VISIBLE);
+                vector.setVisibility(kind == InkEngine.Tool.INK ? View.VISIBLE : View.GONE);
                 wetPaint.setVisibility(mixer ? View.VISIBLE : View.GONE);
                 pressure.group.setVisibility(kind == InkEngine.Tool.SMUDGE ? View.VISIBLE : View.GONE);
                 web.group.setVisibility(kind == InkEngine.Tool.WEB_SMUDGE ? View.VISIBLE : View.GONE);
@@ -852,6 +861,7 @@ public class MainActivity extends Activity {
             try {
                 if (saved == null && view == dialog.getButton(AlertDialog.BUTTON_POSITIVE)) {
                     if (!applyBrush(mode, rgb, size.getProgress(), edge, opacity, alphaLock, parameters, mixer, bucket)) return;
+                    if (mode == InkEngine.Tool.INK) engine.inkSmoothing = inkSmoothing.getProgress();
                 } else {
                     String title = name.getText().toString().trim();
                     if (!ToolSettings.validName(title)) {

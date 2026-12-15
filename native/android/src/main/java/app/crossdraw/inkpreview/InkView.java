@@ -423,7 +423,7 @@ final class InkView extends View {
                     return;
                 }
             } else if (erasing) engine.beginErase(x, y);
-            else engine.begin(x, y, pressure);
+            else engine.begin(x, y, pressure, engine.inkSmoothing);
             drawing = true;
         }
     }

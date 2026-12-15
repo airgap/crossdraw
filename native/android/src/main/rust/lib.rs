@@ -205,9 +205,19 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_begin(
     x: jfloat,
     y: jfloat,
     pressure: jfloat,
+    smoothing: jint,
 ) {
+    // The control offers 0 to 90 percent; anything else is a caller bug, not an engine failure.
+    let Some(smoothing) = u8::try_from(smoothing).ok().filter(|s| *s <= 90) else {
+        env.throw_new(
+            "java/lang/IllegalArgumentException",
+            "Ink smoothing must be 0 to 90 percent",
+        )
+        .expect("cannot report invalid ink smoothing to Android");
+        return;
+    };
     with_drawing(&env, owner, |d| {
-        d.begin(x, y, pressure);
+        d.begin_smoothed(x, y, pressure, smoothing);
         Ok(())
     });
 }

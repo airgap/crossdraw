@@ -19,7 +19,7 @@ final class CelProbe {
 
     private static void line(InkEngine engine, int color, int y) throws IOException {
         engine.setBrush(color, 24);
-        engine.begin(60, y, 1);
+        engine.begin(60, y, 1, 0);
         engine.push(220, y, 1);
         check(engine.end(), "Cel stroke rejected");
     }

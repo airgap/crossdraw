@@ -62,6 +62,8 @@
     <string name="pen_curve">Respuesta a la presión</string>
     <string name="spacing">Espaciado · diámetro del pincel</string>
     <string name="smoothing">Suavizado</string>
+    <string name="ink_smoothing">Suavizado de tinta</string>
+    <string name="ink_smoothing_description" formatted="false">Suavizado de tinta: estabiliza la tinta vectorial mientras dibujas. 0 % lo desactiva. Dura hasta cerrar la app.</string>
     <string name="tilt_boost">Aumento por inclinación</string>
     <string name="texture_scale">Escala de textura</string>
     <string name="texture_depth">Intensidad de textura</string>

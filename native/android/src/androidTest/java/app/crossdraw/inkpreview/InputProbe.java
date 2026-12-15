@@ -132,6 +132,8 @@ public final class InputProbe extends Instrumentation {
                 .equals("Rellenar visible · #112233\nTolerancia 64 · Cerrar huecos 1 px · Expandir 4 px"),
                 "Missing Spanish fill preset details");
             check(es.getString(R.string.texture_brush).equals("Textura"), "Missing Spanish texture");
+            check(es.getString(R.string.ink_smoothing).equals("Suavizado de tinta")
+                && es.getString(R.string.ink_smoothing_description).contains("0 %"), "Missing Spanish ink smoothing");
             check(es.getString(R.string.mixer_brush).equals("Pincel mezclador"), "Missing Spanish mixer label");
             check(es.getString(R.string.web_smudge).equals("Difuminado web"), "Missing Spanish Web smudge label");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
@@ -213,6 +215,7 @@ public final class InputProbe extends Instrumentation {
             }
             layers();
             if (android.os.Build.VERSION.SDK_INT >= 29) {
+                inkSmoothing();
                 celTools();
                 rasterTools();
                 paintCels();
@@ -591,7 +594,7 @@ public final class InputProbe extends Instrumentation {
                     p.x = 100 + i * 8;
                     p.y = 200 + i % 5 * 8;
                     p.pressure = i == 97 ? 0 : (1 + i % 8) / 8f;
-                    if (i == 0) expected.begin(p.x, p.y, p.pressure);
+                    if (i == 0) expected.begin(p.x, p.y, p.pressure, 0);
                     else if (p.pressure > 0) expected.push(p.x, p.y, p.pressure);
                     if (i == first) event = MotionEvent.obtain(start, start + i, action, 1,
                         new PointerProperties[]{stylus}, packet, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0);
@@ -611,6 +614,60 @@ public final class InputProbe extends Instrumentation {
             actual.redo();
             check(Arrays.equals(actual.svg(), svg) && Arrays.equals(actual.png(), png), "Burst Redo changed geometry");
             report.putString("burst", "PASS 95 historical samples, pressure and endpoint, exact reopened SVG/PNG and Undo/Redo");
+        } catch (IOException failed) {
+            throw new AssertionError(failed);
+        }
+    }
+
+    private void smoothedBurst() {
+        try (InkEngine actual = new InkEngine(); InkEngine expected = new InkEngine(); InkEngine plain = new InkEngine()) {
+            actual.inkSmoothing = 60;
+            InkView surface = new InkView(activity, actual, changed -> {}, () -> {});
+            surface.layout(0, 0, actual.width(), actual.height());
+            PointerProperties stylus = new PointerProperties();
+            stylus.id = 9;
+            stylus.toolType = MotionEvent.TOOL_TYPE_STYLUS;
+            PointerCoords p = new PointerCoords();
+            PointerCoords[] packet = {p};
+            long start = SystemClock.uptimeMillis();
+            for (int i = 0; i <= 25; i++) {
+                int action = i == 0 ? MotionEvent.ACTION_DOWN : i == 25 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+                p.x = 120 + Math.min(i, 24) * 30;
+                p.y = 380 + (Math.min(i, 24) % 2 == 0 ? -36 : 36);
+                p.pressure = i == 25 ? 0 : .8f;
+                if (i == 0) {
+                    expected.begin(p.x, p.y, p.pressure, 60);
+                    plain.begin(p.x, p.y, p.pressure, 0);
+                } else if (p.pressure > 0) {
+                    expected.push(p.x, p.y, p.pressure);
+                    plain.push(p.x, p.y, p.pressure);
+                }
+                MotionEvent event = MotionEvent.obtain(start, start + i, action, 1,
+                    new PointerProperties[]{stylus}, packet, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_STYLUS, 0);
+                try {
+                    check(surface.dispatchTouchEvent(event), "Smoothed ink event rejected");
+                } finally { event.recycle(); }
+            }
+            check(expected.end() && plain.end() && actual.layerCount() == 1, "Smoothed ink did not produce one path");
+            byte[] svg = expected.svg(), png = expected.png();
+            check(Arrays.equals(actual.svg(), svg) && Arrays.equals(actual.png(), png),
+                "Live vector ink did not use the session smoothing");
+            check(!Arrays.equals(plain.svg(), svg), "60% smoothing left the zigzag unchanged");
+            actual.undo();
+            check(actual.layerCount() == 0, "Smoothed ink Undo left a path");
+            actual.redo();
+            check(Arrays.equals(actual.svg(), svg), "Smoothed ink Redo changed geometry");
+            actual.decode(actual.encode());
+            check(Arrays.equals(actual.svg(), svg) && Arrays.equals(actual.png(), png), "Reopened smoothed ink changed");
+            for (int invalid : new int[]{-1, 91}) {
+                try {
+                    plain.begin(10, 10, 1, invalid);
+                    throw new AssertionError("Accepted ink smoothing " + invalid);
+                } catch (IllegalArgumentException expectedRejection) {
+                    check(!plain.end(), "Rejected smoothing started a stroke");
+                }
+            }
+            report.putString("smoothedBurst", "PASS live vector smoothing, unsmoothed difference, range guard, Undo/Redo and reopen");
         } catch (IOException failed) {
             throw new AssertionError(failed);
         }
@@ -782,6 +839,109 @@ public final class InputProbe extends Instrumentation {
                 && toggleLayers.hasFocus(), "Escape did not restore Layers focus");
             report.putString("layers", "PASS strokes, swatch, hover, tap selection, active pen protection, move, hide, delete, Undo/Redo, Save, Reopen and Escape");
         });
+    }
+
+    private void inkSmoothing() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        File file = new File(scratch, "preview.crow");
+        int[] chosen = new int[3];
+        onUi(() -> {
+            measureCanvas();
+            Button save = control(root, R.id.save);
+            if (save.isEnabled()) save.performClick();
+            control(root, R.id.brush).performClick();
+        });
+        byte[] before = Files.readAllBytes(file.toPath());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.ink_smoothing);
+            check(((Spinner) dialog.findViewById(R.id.preset_tool)).getSelectedItemPosition() == InkEngine.Tool.INK.ordinal(),
+                "Ink smoothing probe expected the Ink tool");
+            SeekBar slider = dialog.findViewById(R.id.ink_smoothing);
+            check(slider.isShown() && slider.getProgress() == 0 && slider.getMin() == 0 && slider.getMax() == 90,
+                "Ink smoothing must be shown for Ink and default to off");
+            check(activity.getString(R.string.ink_smoothing_description).contentEquals(slider.getContentDescription()),
+                "Ink smoothing lacks its explanatory name");
+            boolean scrolls = false;
+            for (View v = slider; v.getParent() instanceof View; v = (View) v.getParent()) {
+                scrolls |= v instanceof android.widget.ScrollView;
+            }
+            check(scrolls, "Ink smoothing is not reachable by scrolling in small windows");
+            check(slider.isFocusable() && slider.requestFocusFromTouch(), "Ink smoothing cannot take keyboard focus");
+            long now = SystemClock.uptimeMillis();
+            for (int i = 0; i < 12; i++) {
+                for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                    dialog.dispatchKeyEvent(new KeyEvent(now, now, action, KeyEvent.KEYCODE_DPAD_RIGHT, 0));
+                }
+            }
+            chosen[0] = slider.getProgress();
+            check(slider.hasFocus() && chosen[0] > 0 && chosen[0] <= 90, "Keyboard did not raise ink smoothing");
+            AccessibilityNodeInfo info = slider.createAccessibilityNodeInfo();
+            check(info.isFocusable() && info.getRangeInfo() != null && info.getRangeInfo().getMax() == 90
+                && info.getRangeInfo().getCurrent() == chosen[0], "Ink smoothing range missing from accessibility");
+            ((Spinner) dialog.findViewById(R.id.preset_tool)).setSelection(InkEngine.Tool.PAINT.ordinal());
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.ink_smoothing);
+            check(!dialog.findViewById(R.id.ink_smoothing).isShown(), "Ink smoothing shown for paint");
+            ((Spinner) dialog.findViewById(R.id.preset_tool)).setSelection(InkEngine.Tool.INK.ordinal());
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.ink_smoothing);
+            SeekBar slider = dialog.findViewById(R.id.ink_smoothing);
+            check(slider.isShown() && slider.getProgress() == chosen[0], "Ink smoothing lost its value");
+            chosen[1] = Integer.parseInt(((EditText) dialog.findViewById(R.id.preset_color)).getText().toString()
+                .trim().replace("#", ""), 16);
+            chosen[2] = ((SeekBar) dialog.findViewById(R.id.preset_size)).getProgress();
+            control(dialog, android.R.id.button1).performClick();
+        });
+        onUi(() -> {
+            blank = draw();
+            send(pen(MotionEvent.ACTION_DOWN, -300, 24, .8f, 0));
+            MotionEvent move = pen(MotionEvent.ACTION_MOVE, -270, -24, .8f, 0);
+            for (int i = 2; i <= 16; i++) {
+                move.addBatch(down + i, new PointerCoords[]{point(-300 + 30 * i, i % 2 == 0 ? 24 : -24, .8f)}, 0);
+            }
+            send(move);
+            send(pen(MotionEvent.ACTION_UP, 180, 24, 0, 0));
+            check(changed() > 0, "Smoothed ink made no marks");
+            control(root, R.id.save).performClick();
+        });
+        try (InkEngine saved = new InkEngine(); InkEngine expected = new InkEngine(); InkEngine plain = new InkEngine()) {
+            saved.decode(Files.readAllBytes(file.toPath()));
+            for (InkEngine replay : new InkEngine[]{expected, plain}) {
+                replay.decode(before);
+                replay.setBrush(chosen[1], chosen[2]);
+                replay.begin(212, 408, .8f, replay == expected ? chosen[0] : 0);
+                for (int i = 1; i <= 16; i++) replay.push(212 + 30 * i, i % 2 == 0 ? 408 : 360, .8f);
+                check(replay.end(), "Expected ink rejected");
+            }
+            check(Arrays.equals(expected.png(), saved.png()), "Applied ink smoothing did not reach the live stroke");
+            check(!Arrays.equals(plain.png(), saved.png()), "Applied ink smoothing drew unsmoothed ink");
+        }
+        onUi(() -> {
+            int[] drawn = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Smoothed ink Undo left pixels");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(drawn, draw()), "Smoothed ink Redo changed pixels");
+            ctrl(KeyEvent.KEYCODE_Z);
+            control(root, R.id.save).performClick();
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.ink_smoothing);
+            SeekBar slider = dialog.findViewById(R.id.ink_smoothing);
+            check(slider.getProgress() == chosen[0], "Ink smoothing did not last for the session");
+            slider.setProgress(0);
+            control(dialog, android.R.id.button1).performClick();
+        });
+        try (InkEngine prior = new InkEngine(); InkEngine restored = new InkEngine()) {
+            prior.decode(before);
+            restored.decode(Files.readAllBytes(file.toPath()));
+            check(prior.layerCount() == restored.layerCount() && Arrays.equals(prior.png(), restored.png()),
+                "Ink smoothing probe left its stroke in the saved drawing");
+        }
+        report.putString("inkSmoothing", "PASS default off, keyboard, accessibility, Ink-only, scrolling, live stroke, Undo/Redo and session reset");
     }
 
     private void celTools() throws Throwable {
@@ -3883,6 +4043,7 @@ public final class InputProbe extends Instrumentation {
         multiPointer();
         thirdFinger();
         burst();
+        smoothedBurst();
         interruptedCommands();
         accessoryNavigation();
         send(pen(MotionEvent.ACTION_HOVER_MOVE, 0, 0, 0, 0));

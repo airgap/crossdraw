@@ -25,13 +25,13 @@ public final class RecoveryProbe {
                 check(expected.getMessage().contains("lock"), "Unexpected second-writer error");
             }
             editor.setBrush(0xCB4253, 24);
-            editor.begin(20, 20, 1);
+            editor.begin(20, 20, 1, 0);
             editor.push(200, 20, 1);
             check(editor.end(), "First stroke failed");
             editor.render(first);
             editor.checkpoint();
             editor.setBrush(0x126EC8, 6);
-            editor.begin(10, 120, 1);
+            editor.begin(10, 120, 1, 0);
             editor.push(260, 120, 1);
             check(editor.end(), "Second stroke failed");
             editor.render(both);

@@ -336,6 +336,10 @@ enum Gesture {
         stroke: Stroke,
         remaining: usize,
         travel: f64,
+        // Pen stabilization percentage, 0 to MAX_SMOOTHING. Zero keeps raw samples.
+        smoothing: u8,
+        // The latest raw sample. Filtered points lag behind it until pen up.
+        tip: Option<Point>,
     },
     Erase {
         last: Point,
@@ -355,6 +359,19 @@ enum Gesture {
 const MAX_POINTS: usize = 32768;
 const MAX_STROKES: usize = 1024;
 const MAX_TRAVEL: f64 = 500_000.;
+const MAX_SMOOTHING: u8 = 90;
+
+// The web pencil's penStabilization filter: each sample moves toward the previous
+// kept point by `level` percent. Pressure stays with the raw sample.
+fn stabilize(raw: Point, prev: Point, level: u8) -> Point {
+    let s = f64::from(level) / 100.;
+    let lerp = |r: f32, p: f32| (f64::from(r) + (f64::from(p) - f64::from(r)) * s) as f32;
+    Point {
+        x: lerp(raw.x, prev.x),
+        y: lerp(raw.y, prev.y),
+        width: raw.width,
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Drawing {
@@ -516,6 +533,13 @@ impl Drawing {
     }
 
     pub fn begin(&mut self, x: f32, y: f32, pressure: f32) {
+        self.begin_smoothed(x, y, pressure, 0);
+    }
+
+    /// Vector ink with live pen stabilization, `smoothing` percent from 0 to 90.
+    /// Higher values clamp to 90. Each later sample is pulled toward the previous
+    /// kept point, and `end` finishes at the last real sample and its pressure.
+    pub fn begin_smoothed(&mut self, x: f32, y: f32, pressure: f32, smoothing: u8) {
         self.cancel();
         if !x.is_finite() || !y.is_finite() || !pressure.is_finite() {
             return;
@@ -548,6 +572,8 @@ impl Drawing {
             stroke,
             remaining,
             travel,
+            smoothing: smoothing.min(MAX_SMOOTHING),
+            tip: None,
         });
         self.push(x, y, pressure);
     }
@@ -856,15 +882,25 @@ impl Drawing {
             y: y.clamp(0., self.height as f32),
             width: 0.15 + 0.85 * pressure.clamp(0., 1.),
         };
-        let point = if let Some(Gesture::Raster {
-            tip: RasterTip::Preset(_, stamps),
-            brush,
-            ..
-        }) = &mut self.pending
-        {
-            stamps.sample(point, pressure, [tilt_x, tilt_y], brush.diameter)
-        } else {
-            point
+        let point = match &mut self.pending {
+            Some(Gesture::Raster {
+                tip: RasterTip::Preset(_, stamps),
+                brush,
+                ..
+            }) => stamps.sample(point, pressure, [tilt_x, tilt_y], brush.diameter),
+            Some(Gesture::Ink {
+                stroke,
+                smoothing,
+                tip,
+                ..
+            }) if *smoothing > 0 => match stroke.points.last() {
+                Some(&prev) => {
+                    *tip = Some(point);
+                    stabilize(point, prev, *smoothing)
+                }
+                None => point,
+            },
+            _ => point,
         };
         self.extend_gesture(point);
     }
@@ -876,6 +912,7 @@ impl Drawing {
                 stroke,
                 remaining,
                 travel,
+                ..
             }) => {
                 let last = stroke.points.last().copied().unwrap_or(point);
                 if !stroke.points.is_empty() && last.x == point.x && last.y == point.y {
@@ -1002,6 +1039,13 @@ impl Drawing {
         }) = &mut self.pending
         {
             if let Some(point) = stamps.finish() {
+                self.extend_gesture(point);
+            }
+        }
+        // Stabilized ink lags the pen. Land on the real final sample, subject to the
+        // same duplicate check and point, travel and layer budgets as any other sample.
+        if let Some(Gesture::Ink { tip, .. }) = &mut self.pending {
+            if let Some(point) = tip.take() {
                 self.extend_gesture(point);
             }
         }

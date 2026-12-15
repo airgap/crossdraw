@@ -119,12 +119,12 @@ final class ProviderProbe extends ContentProvider {
         HandlerThread io = new HandlerThread("quota-provider");
         io.start();
         try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
-            editor.begin(110, 112, .4f);
+            editor.begin(110, 112, .4f, 0);
             editor.push(126, 160, .91f);
             if (!editor.end()) throw new AssertionError("Cannot create source");
             byte[] prior = editor.encode();
             Files.write(original.toPath(), prior);
-            editor.begin(345, 111, .65f);
+            editor.begin(345, 111, .65f, 0);
             editor.push(400, 100, .4f);
             if (!editor.end()) throw new AssertionError("Cannot modify source");
             byte[] data = editor.encode();
@@ -375,7 +375,7 @@ final class ProviderProbe extends ContentProvider {
             provider.attachInfo(context, info);
             ContentResolver resolver = ContentResolver.wrap(provider);
             Uri uri = Uri.parse("content://" + info.authority + "/copy");
-            original.begin(10, 10, .25f);
+            original.begin(10, 10, .25f, 0);
             original.push(150, 75, .95f);
             if (!original.end()) throw new AssertionError("Invalid stroke");
             byte[] project = original.encode();
@@ -401,7 +401,7 @@ final class ProviderProbe extends ContentProvider {
                 if (!(rejected instanceof ProjectFiles.Problem problem) || problem.reason != R.string.incomplete) throw rejected;
             }
             original.setBrush(0xC54437, 20);
-            original.begin(35, 210, 1);
+            original.begin(35, 210, 1, 0);
             original.push(90, 210, 1);
             if (!original.end()) throw new AssertionError("Colored brush rejected");
             export(context, resolver, target, original, MainActivity.PNG);

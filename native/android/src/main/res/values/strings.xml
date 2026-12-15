@@ -62,6 +62,8 @@
     <string name="pen_curve">Pressure response</string>
     <string name="spacing">Stamp spacing · brush diameter</string>
     <string name="smoothing">Smoothing</string>
+    <string name="ink_smoothing">Ink smoothing</string>
+    <string name="ink_smoothing_description" formatted="false">Ink smoothing: steadies vector ink as you draw. 0% is off. Lasts until the app closes.</string>
     <string name="tilt_boost">Tilt boost</string>
     <string name="texture_scale">Texture scale</string>
     <string name="texture_depth">Texture depth</string>

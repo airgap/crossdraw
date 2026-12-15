@@ -447,3 +447,283 @@ fn repeated_pressure_samples_do_not_accumulate_edge_alpha() {
     invalid["artboards"][0]["layers"][0]["stroke"]["inkCoverage"] = json!("other");
     assert!(Drawing::decode(&file(&rmp_serde::to_vec_named(&invalid).unwrap())).is_err());
 }
+
+fn points(d: &Drawing, layer: usize) -> Vec<(f32, f32, f32)> {
+    (0..d.layer_point_count(layer))
+        .map(|i| d.layer_point(layer, i).unwrap())
+        .collect()
+}
+
+fn smoothed(d: &mut Drawing, samples: &[(f32, f32, f32)], level: u8) {
+    let (x, y, p) = samples[0];
+    d.begin_smoothed(x, y, p, level);
+    for &(x, y, p) in &samples[1..] {
+        d.push(x, y, p);
+    }
+}
+
+// Mirrors updatePencilStroke and endPencilStroke in src/tools/pencil.ts: each later
+// sample moves toward the previous kept point, then pen up appends the raw tip.
+// Repeated coordinates are skipped, as the native engine does for raw ink.
+fn web_pencil(samples: &[(f32, f32, f32)], level: u8) -> Vec<(f32, f32, f32)> {
+    let s = f64::from(level) / 100.;
+    let lerp = |r: f32, q: f32| (f64::from(r) + (f64::from(q) - f64::from(r)) * s) as f32;
+    let mut out = vec![samples[0]];
+    let mut tip = None;
+    for &(x, y, p) in &samples[1..] {
+        let &(px, py, _) = out.last().unwrap();
+        tip = Some((x, y, p));
+        let (fx, fy) = (lerp(x, px), lerp(y, py));
+        if (fx, fy) != (px, py) {
+            out.push((fx, fy, p));
+        }
+    }
+    if let Some((x, y, p)) = tip {
+        let &(px, py, _) = out.last().unwrap();
+        if (x, y) != (px, py) {
+            out.push((x, y, p));
+        }
+    }
+    out
+}
+
+const WIGGLE: [(f32, f32, f32); 9] = [
+    (12.25, 30., 0.1),
+    (40.5, 18.75, 0.35),
+    (71., 52.5, 0.8),
+    (71., 52.5, 0.9),
+    (96.125, 20., 0.55),
+    (130., 64.5, 1.),
+    (150.75, 101., 0.25),
+    (118., 110.5, 0.6),
+    (118.5, 110.5, 0.7),
+];
+
+#[test]
+fn smoothed_ink_lags_live_then_lands_on_the_real_final_sample() {
+    let mut d = Drawing::new(120, 80).unwrap();
+    d.begin_smoothed(10., 40., 0.2, 50);
+    d.push(90., 40., 0.6);
+    d.push(90., 40., 1.);
+    let dark = |d: &Drawing, x: usize| d.pixels()[4 * (120 * 40 + x)] < 128;
+    // Live ink has reached 50 and then 70, never the pen at 90.
+    assert!(dark(&d, 70) && !dark(&d, 85));
+    assert_eq!(d.layer_count(), 0);
+    assert!(d.end());
+    assert!(dark(&d, 85));
+    let got = points(&d, 0);
+    let want = [(10., 0.2), (50., 0.6), (70., 1.), (90., 1.)];
+    assert_eq!(got.len(), want.len());
+    for ((x, y, p), (wx, wp)) in got.into_iter().zip(want) {
+        assert_eq!((x, y), (wx, 40.));
+        assert!((p - wp).abs() < 1e-6, "{p} {wp}");
+    }
+}
+
+#[test]
+fn smoothed_ink_matches_the_web_formula_point_for_point() {
+    for level in [1, 20, 50, 90] {
+        let mut d = Drawing::new(160, 120).unwrap();
+        smoothed(&mut d, &WIGGLE, level);
+        assert!(d.end());
+        let expected = web_pencil(&WIGGLE, level);
+        let mut reference = Drawing::new(160, 120).unwrap();
+        reference.begin(expected[0].0, expected[0].1, expected[0].2);
+        for &(x, y, p) in &expected[1..] {
+            reference.push(x, y, p);
+        }
+        assert!(reference.end());
+        assert_eq!(points(&d, 0), points(&reference, 0), "level {level}");
+        assert_eq!(d.pixels(), reference.pixels(), "level {level}");
+        let last = d.layer_point(0, d.layer_point_count(0) - 1).unwrap();
+        assert_eq!((last.0, last.1), (118.5, 110.5));
+        assert!((last.2 - 0.7).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn zero_smoothing_is_plain_ink_and_high_values_clamp_to_ninety() {
+    let mut plain = Drawing::new(160, 120).unwrap();
+    plain.begin(WIGGLE[0].0, WIGGLE[0].1, WIGGLE[0].2);
+    for &(x, y, p) in &WIGGLE[1..] {
+        plain.push(x, y, p);
+    }
+    assert!(plain.end());
+    let mut zero = Drawing::new(160, 120).unwrap();
+    smoothed(&mut zero, &WIGGLE, 0);
+    assert!(zero.end());
+    assert_eq!(points(&zero, 0), points(&plain, 0));
+    assert_eq!(zero.pixels(), plain.pixels());
+
+    let mut ninety = Drawing::new(160, 120).unwrap();
+    smoothed(&mut ninety, &WIGGLE, 90);
+    assert!(ninety.end());
+    assert_ne!(points(&ninety, 0), points(&plain, 0));
+    for level in [91, 100, u8::MAX] {
+        let mut high = Drawing::new(160, 120).unwrap();
+        smoothed(&mut high, &WIGGLE, level);
+        assert!(high.end());
+        assert_eq!(points(&high, 0), points(&ninety, 0), "level {level}");
+        assert_eq!(high.pixels(), ninety.pixels(), "level {level}");
+    }
+}
+
+#[test]
+fn cancelled_smoothing_leaves_no_ink_history_or_pending_tip() {
+    let mut d = taper();
+    assert!(d.undo());
+    let pixels = d.pixels().to_vec();
+    let revision = d.revision();
+    d.begin_smoothed(10., 60., 0.5, 60);
+    d.push(100., 60., 1.);
+    assert_ne!(d.pixels(), pixels);
+    assert!(d.encode().is_err());
+    d.cancel();
+    assert_eq!(d.pixels(), pixels);
+    assert_eq!(d.revision(), revision);
+    assert!(d.can_redo() && !d.can_undo());
+    assert!(!d.end());
+    // A later gesture must not inherit the cancelled tip at (100, 60).
+    d.begin_smoothed(30., 10., 0.5, 60);
+    assert!(d.end());
+    assert_eq!(d.layer_point_count(0), 1);
+    assert!(!d.can_redo());
+    // Starting a new gesture also cancels a smoothed one in progress.
+    d.begin_smoothed(5., 5., 0.5, 60);
+    d.push(60., 5., 0.5);
+    d.begin(50., 70., 1.);
+    assert!(d.end());
+    assert_eq!(d.layer_count(), 2);
+    assert_eq!(d.layer_point_count(1), 1);
+    let dot = d.layer_point(1, 0).unwrap();
+    assert_eq!((dot.0, dot.1), (50., 70.));
+}
+
+#[test]
+fn stationary_and_converging_pens_never_save_duplicate_points() {
+    let mut d = Drawing::new(120, 80).unwrap();
+    d.begin_smoothed(40., 40., 0.5, 50);
+    for _ in 0..20 {
+        d.push(40., 40., 0.9);
+    }
+    assert!(d.end());
+    assert_eq!(d.layer_point_count(0), 1);
+    // At 90% the filter stalls a rounding step short of the pen, then pen up lands on it.
+    d.begin_smoothed(10., 20., 0.5, 90);
+    for _ in 0..400 {
+        d.push(41., 20., 0.5);
+    }
+    assert!(d.end());
+    let path = points(&d, 1);
+    assert!(path.len() > 2);
+    assert_eq!((path.last().unwrap().0, path.last().unwrap().1), (41., 20.));
+    for pair in path.windows(2) {
+        assert_ne!((pair[0].0, pair[0].1), (pair[1].0, pair[1].1));
+    }
+    // Decoding refuses zero-length steps, so a clean reopen proves there are none.
+    let copy = Drawing::decode(&d.encode().unwrap()).unwrap();
+    assert_eq!(points(&copy, 1), path);
+    assert_eq!(copy.pixels(), d.pixels());
+}
+
+#[test]
+fn pen_up_sample_is_subject_to_travel_and_point_budgets() {
+    // 61 crossings of 8192 pixels leave 288 pixels of document travel.
+    let mut d = Drawing::new(8192, 1).unwrap();
+    d.begin(0., 0., 0.1);
+    for i in 1..=61 {
+        d.push(if i % 2 == 0 { 0. } else { 8192. }, 0., 0.1);
+    }
+    assert!(d.end());
+    let pixels = d.pixels().to_vec();
+    let history = d.undo_len();
+    // The first stroke already covers the row, so draw over it in another color.
+    d.set_brush(0xff0000, 12.).unwrap();
+    d.begin_smoothed(0., 0., 1., 50);
+    d.push(400., 0., 1.);
+    // The filtered point at 200 fits, so it shows live.
+    assert_ne!(d.pixels(), pixels);
+    // The real final sample at 400 would exceed the budget, so the whole gesture is rejected.
+    assert!(!d.end());
+    assert_eq!(d.pixels(), pixels);
+    assert_eq!(d.undo_len(), history);
+    assert_eq!(d.layer_count(), 1);
+
+    // One stroke of 32766 points leaves room for exactly two more.
+    let mut d = Drawing::new(3, 3).unwrap();
+    d.begin(1., 1., 1.);
+    for i in 1..32766 {
+        d.push(if i % 2 == 0 { 1. } else { 2. }, 1., 1.);
+    }
+    assert!(d.end());
+    let pixels = d.pixels().to_vec();
+    d.begin_smoothed(1., 2., 1., 50);
+    d.push(2., 2., 1.);
+    assert!(!d.end());
+    assert_eq!(d.pixels(), pixels);
+    assert_eq!(d.layer_count(), 1);
+    // The same raw input fits as two points. Only the lagging tip needed a third.
+    d.begin(1., 2., 1.);
+    d.push(2., 2., 1.);
+    assert!(d.end());
+    assert_eq!(d.layer_count(), 2);
+}
+
+#[test]
+fn smoothed_ink_saves_reopens_undoes_and_stays_editable() {
+    let mut d = taper();
+    let before = d.pixels().to_vec();
+    smoothed(
+        &mut d,
+        &[(10., 50., 0.3), (60., 70., 0.6), (110., 55., 0.9)],
+        40,
+    );
+    assert!(d.end());
+    assert_eq!(d.undo_len(), 2);
+    let path = points(&d, 1);
+    let drawn = d.pixels().to_vec();
+    let saved = d.encode().unwrap();
+    let segments = layers(&d)[1]["paths"][0]["segments"].clone();
+    let kinds: Vec<_> = segments
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["type"].as_str().unwrap().to_owned())
+        .collect();
+    // Raw (10, 50), filtered (40, 62) and (82, 57.8), then the real tip (110, 55).
+    assert_eq!(kinds, ["move", "line", "line", "line"]);
+    assert_eq!(segments[1]["x"].as_f64(), Some(40.));
+    assert_eq!(segments[1]["y"].as_f64(), Some(62.));
+    assert_eq!(segments[2]["x"].as_f64(), Some(82.));
+    assert_eq!(segments[3]["x"].as_f64(), Some(110.));
+    assert_eq!(segments[3]["y"].as_f64(), Some(55.));
+
+    let mut copy = Drawing::decode(&saved).unwrap();
+    assert!(copy.matches_project(&d));
+    assert_eq!(points(&copy, 1), path);
+    assert!(copy.undo());
+    assert_eq!(copy.pixels(), before);
+    assert!(copy.redo());
+    assert_eq!(copy.pixels(), drawn);
+    assert!(d.undo());
+    assert_eq!(d.pixels(), before);
+    assert_eq!(d.layer_count(), 1);
+    assert!(d.redo());
+    assert_eq!(points(&d, 1), path);
+    assert_eq!(d.pixels(), drawn);
+
+    // The reopened stroke is ordinary vector ink whose points can be edited.
+    copy.move_point(1, 2, 80., 20., 0.4).unwrap();
+    let moved = copy.layer_point(1, 2).unwrap();
+    assert_eq!((moved.0, moved.1), (80., 20.));
+    assert!((moved.2 - 0.4).abs() < 1e-6);
+    assert_ne!(copy.pixels(), drawn);
+    copy.insert_point(1, 1, 30., 40., 0.5).unwrap();
+    assert_eq!(copy.layer_point_count(1), path.len() + 1);
+    let edited = Drawing::decode(&copy.encode().unwrap()).unwrap();
+    assert_eq!(points(&edited, 1), points(&copy, 1));
+    assert!(copy.undo());
+    assert!(copy.undo());
+    assert_eq!(points(&copy, 1), path);
+    assert_eq!(copy.pixels(), drawn);
+}
