@@ -270,6 +270,13 @@
     <string name="copy_blend_value">%1$s · %2$s</string>
     <string name="no_blend">Modo de fusión no disponible</string>
     <string name="no_opacity">Opacidad no disponible</string>
+    <string name="layer_position">Posición relativa al contenedor · X %1$s px · Y %2$s px</string>
+    <string name="layer_move_help">Cada flecha mueve 1 px en los ejes del contenedor. Con el foco en las flechas, pulsa Mayús + flecha para mover 10 px.</string>
+    <string name="move_unavailable">Esta capa no admite movimientos manuales.</string>
+    <string name="move_left_pixel">Reducir X en 1 px del contenedor</string>
+    <string name="move_up_pixel">Reducir Y en 1 px del contenedor</string>
+    <string name="move_down_pixel">Aumentar Y en 1 px del contenedor</string>
+    <string name="move_right_pixel">Aumentar X en 1 px del contenedor</string>
     <string name="layer_note">Los grupos ocultos ocultan su contenido. Guarda una nueva copia para conservar los cambios en todas las capas.</string>
     <string name="edit_image_copy">Reemplazar imágenes incrustadas en una copia…</string>
     <string name="image_copy">Copia de imágenes.crow</string>
@@ -282,7 +289,7 @@
     <string name="same_image">El PNG elegido tiene píxeles idénticos.</string>
     <string name="image_note">La vista previa muestra los píxeles originales sin efectos ni transformaciones. Elige un PNG sRGB estático de 8 bits del mismo tamaño sin perfil de color ni metadatos de orientación. Deshacer y Rehacer solo afectan a esta imagen. Guardar copia incluye los cambios de todas las imágenes.</string>
     <string name="image_choice">%1$d. %2$s · %3$s (%4$s × %5$s)</string>
-    <string name="edit_layer_copy">Editar visibilidad, opacidad y fusión en una copia…</string>
+    <string name="edit_layer_copy">Mover y ajustar capas en una copia…</string>
     <string name="layer_copy">Copia de capa.crow</string>
     <string name="layer_choose">Elige un grupo o una capa</string>
     <string name="layer_none">No hay capas editables. Elige un archivo .crow v3 sin comprimir con una capa desbloqueada en una mesa de trabajo estática.</string>
@@ -349,10 +356,10 @@
     <string name="curve_split_copy">Dividida.crow</string>
     <string name="curve_split_ready">Copia dividida guardada con los cambios. Sigue editando el segmento sin dividir.</string>
     <string name="curve_next">Punto siguiente</string>
-    <string name="curve_left">Mover 1 px a la izquierda</string>
-    <string name="curve_right">Mover 1 px a la derecha</string>
-    <string name="curve_up">Mover 1 px hacia arriba</string>
-    <string name="curve_down">Mover 1 px hacia abajo</string>
+    <string name="curve_left">Reducir X en 1 px del contenedor</string>
+    <string name="curve_right">Aumentar X en 1 px del contenedor</string>
+    <string name="curve_up">Reducir Y en 1 px del contenedor</string>
+    <string name="curve_down">Aumentar Y en 1 px del contenedor</string>
     <string name="edit_link_copy">Actualizar PNG vinculado en una copia…</string>
     <string name="link_copy">Copia vinculada.crow</string>
     <string name="link_choose">Elige un PNG vinculado</string>

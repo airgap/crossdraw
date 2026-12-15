@@ -60,6 +60,9 @@ final class InkEngine implements AutoCloseable {
         native void select(int row) throws IOException;
         native int step(boolean redo) throws IOException;
         native void setEnabled(boolean enabled) throws IOException;
+        native double[] position() throws IOException;
+        native boolean canTranslate() throws IOException;
+        native boolean translate(int dx, int dy) throws IOException;
         native int blendMode() throws IOException;
         native void setBlendMode(int mode) throws IOException;
         native double opacity() throws IOException;

@@ -270,6 +270,17 @@
     <string name="copy_blend_value">%1$s · %2$s</string>
     <string name="no_blend">Blend mode unavailable</string>
     <string name="no_opacity">Opacity unavailable</string>
+    <string name="layer_position">Position within parent · X %1$s px · Y %2$s px</string>
+    <string name="layer_move_help">Each arrow moves 1 px along the parent’s axes. With an arrow focused, use Shift + arrow keys for 10 px.</string>
+    <string name="move_unavailable">This layer cannot be moved manually.</string>
+    <string name="step_left" translatable="false">←</string>
+    <string name="move_left_pixel">Decrease X by 1 parent pixel</string>
+    <string name="step_up" translatable="false">↑</string>
+    <string name="move_up_pixel">Decrease Y by 1 parent pixel</string>
+    <string name="step_down" translatable="false">↓</string>
+    <string name="move_down_pixel">Increase Y by 1 parent pixel</string>
+    <string name="step_right" translatable="false">→</string>
+    <string name="move_right_pixel">Increase X by 1 parent pixel</string>
     <string name="layer_note">Hidden groups hide their children. Save a new copy to keep changes from all layers.</string>
     <string name="edit_image_copy">Replace embedded images in a copy…</string>
     <string name="image_copy">Image copy.crow</string>
@@ -282,7 +293,7 @@
     <string name="same_image">The selected PNG has identical pixels.</string>
     <string name="image_note">Preview shows source pixels before effects or transforms. Choose a static 8-bit sRGB PNG of the same dimensions without a color profile or orientation metadata. Undo and Redo apply to this image. Save Copy includes changes to all images.</string>
     <string name="image_choice">%1$d. %2$s · %3$s (%4$s × %5$s)</string>
-    <string name="edit_layer_copy">Edit visibility, opacity and blend in a copy…</string>
+    <string name="edit_layer_copy">Move and style layers in a copy…</string>
     <string name="layer_copy">Layer copy.crow</string>
     <string name="layer_choose">Choose a group or layer</string>
     <string name="layer_none">No editable layers. Choose an uncompressed v3 .crow file with an unlocked layer on a static artboard.</string>
@@ -349,10 +360,10 @@
     <string name="curve_split_copy">Split.crow</string>
     <string name="curve_split_ready">Split saved with your edits. Continue editing the unsplit segment.</string>
     <string name="curve_next">Next point</string>
-    <string name="curve_left">Move left 1 px</string>
-    <string name="curve_right">Move right 1 px</string>
-    <string name="curve_up">Move up 1 px</string>
-    <string name="curve_down">Move down 1 px</string>
+    <string name="curve_left">Decrease X by 1 parent pixel</string>
+    <string name="curve_right">Increase X by 1 parent pixel</string>
+    <string name="curve_up">Decrease Y by 1 parent pixel</string>
+    <string name="curve_down">Increase Y by 1 parent pixel</string>
     <string name="edit_link_copy">Refresh linked PNG in a copy…</string>
     <string name="link_copy">Linked copy.crow</string>
     <string name="link_choose">Choose a linked PNG</string>

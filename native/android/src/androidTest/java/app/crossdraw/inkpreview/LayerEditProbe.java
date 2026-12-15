@@ -41,6 +41,49 @@ final class LayerEditProbe {
         return copy;
     }
 
+    static void checkSteps(byte[] source) throws IOException {
+        try (InkEngine.LayerEdit edit = new InkEngine.LayerEdit(source, 0)) {
+            check(edit.canTranslate() && Arrays.equals(edit.position(), new double[]{0, 0}), "Group position");
+            check(!edit.translate(0, 0) && !edit.canUndo(), "Zero delta entered history");
+            check(edit.translate(4, -3) && edit.step(false) == 0, "Position Undo lost group");
+            try {
+                edit.translate(65537, 0);
+                throw new AssertionError("Out-of-range movement accepted");
+            } catch (IOException refused) {
+                check(edit.canRedo() && !edit.modified() && Arrays.equals(edit.save(), source),
+                    "Invalid position changed source or history");
+            }
+            check(edit.step(true) == 0 && Arrays.equals(edit.position(), new double[]{4, -3}), "Lost move Redo");
+            edit.select(1);
+            check(edit.translate(-2, 5) && Arrays.equals(edit.position(), new double[]{-2, 5}), "Nested position");
+            check(edit.step(false) == 1 && edit.step(false) == 0 && Arrays.equals(edit.save(), source),
+                "Mixed move history changed the source");
+        }
+        byte[] missing = source.clone();
+        int transform = field(missing, "transform", 1);
+        int x = field(missing, "x", 1, transform);
+        check(x < field(missing, "transform", 2), "Missing X in first transform");
+        check(source[x] == 0, "Expected integer origin");
+        byte[] fractional = ByteBuffer.allocate(source.length + 8)
+            .put(source, 0, x).put((byte) 0xcb).putDouble(.1)
+            .put(source, x + 1, source.length - x - 1).array();
+        ByteBuffer.wrap(fractional).order(ByteOrder.LITTLE_ENDIAN).putInt(12, fractional.length - 16);
+        try (InkEngine.LayerEdit edit = new InkEngine.LayerEdit(fractional, 0)) {
+            check(edit.translate(1, 0) && edit.translate(-1, 0) && !edit.modified()
+                && Arrays.equals(edit.save(), fractional), "Opposite steps changed a fractional position");
+        }
+        missing[x] = (byte) 0xc0;
+        try (InkEngine.LayerEdit edit = new InkEngine.LayerEdit(missing, 0)) {
+            check(!edit.canTranslate() && edit.position().length == 0, "Non-numeric position editable");
+            try {
+                edit.translate(1, 0);
+                throw new AssertionError("Moved a layer without a position");
+            } catch (IOException refused) {
+                check(!edit.canUndo() && Arrays.equals(edit.save(), missing), "Unavailable move changed bytes");
+            }
+        }
+    }
+
     static byte[] run(byte[] fixture) throws IOException {
         String[] fields = {"group", "top", "Cover", "Panel", "true", "layer", "nested", "Cover", "Ink 2", "true",
             "layer", "top", "Page", "Ink", "true"};
@@ -96,8 +139,12 @@ final class LayerEditProbe {
     }
 
     private static int field(byte[] bytes, String name, int occurrence) {
+        return field(bytes, name, occurrence, 1);
+    }
+
+    private static int field(byte[] bytes, String name, int occurrence, int start) {
         byte[] key = name.getBytes(StandardCharsets.US_ASCII);
-        for (int i = 1; i < bytes.length - key.length; i++) {
+        for (int i = start; i < bytes.length - key.length; i++) {
             if ((bytes[i - 1] & 255) == (0xa0 | key.length)
                 && Arrays.equals(key, Arrays.copyOfRange(bytes, i, i + key.length))
                 && --occurrence == 0) return i + key.length;

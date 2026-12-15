@@ -103,6 +103,27 @@
             <Button android:id="@+id/copy_blend" android:visibility="gone"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:minHeight="48dp" android:foreground="@drawable/command_feedback"/>
+            <TextView android:id="@+id/layer_position" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="8dp"
+                android:textColor="#FFFFFF" android:accessibilityLiveRegion="polite"/>
+            <LinearLayout android:id="@+id/layer_steps" android:visibility="gone" style="?android:attr/buttonBarStyle"
+                android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_left" android:text="@string/step_left"
+                    android:contentDescription="@string/move_left_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_up" android:text="@string/step_up"
+                    android:contentDescription="@string/move_up_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_down" android:text="@string/step_down"
+                    android:contentDescription="@string/move_down_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_right" android:text="@string/step_right"
+                    android:contentDescription="@string/move_right_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+            </LinearLayout>
+            <TextView android:id="@+id/layer_move_help" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:textColor="#FFFFFF" android:text="@string/layer_move_help"/>
             <TextView android:id="@+id/layer_note" android:text="@string/layer_note"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:padding="8dp" android:visibility="gone"/>

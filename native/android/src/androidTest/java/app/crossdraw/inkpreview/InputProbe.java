@@ -158,6 +158,8 @@ public final class InputProbe extends Instrumentation {
                 && es.getString(R.string.blend_screen).equals("Trama"), "Missing Spanish link or blend controls");
             check(es.getString(R.string.save_panel).equals("Guardar copia con viñeta…")
                 && es.getString(R.string.panel_note).contains("Editar texto"), "Missing Spanish panel action");
+            check(es.getString(R.string.move_left_pixel).equals("Reducir X en 1 px del contenedor")
+                && es.getString(R.string.layer_move_help).contains("Mayús"), "Missing Spanish move controls");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -238,6 +240,7 @@ public final class InputProbe extends Instrumentation {
                 editMask();
                 editLayers();
                 editPanel();
+                moveLayers();
                 editImages();
                 editCurves();
                 editLink();
@@ -3018,7 +3021,7 @@ public final class InputProbe extends Instrumentation {
             finally { event.recycle(); }
             if (action == MotionEvent.ACTION_MOVE && cancel) {
                 check(bar.getProgress() == 80, "Drag did not move");
-                for (int id : new int[]{R.id.save, R.id.undo, R.id.change_layer, R.id.mask_enabled}) {
+                for (int id : new int[]{R.id.save, R.id.undo, R.id.change_layer, R.id.mask_enabled, R.id.step_left}) {
                     check(!window.findViewById(id).isEnabled(), "Layer command available during drag");
                 }
                 ctrl(window, KeyEvent.KEYCODE_Z, 0);
@@ -3133,9 +3136,11 @@ public final class InputProbe extends Instrumentation {
         File normal = letters.target;
         letters.target = new File(scratch, "panel.crow");
         Files.createFile(letters.target.toPath());
-        sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
-        waitForIdleSync();
-        onUi(() -> check(current.findViewById(R.id.save_panel).hasFocus(), "Tab skipped Panel"));
+        for (int id : new int[]{R.id.step_left, R.id.step_up, R.id.step_down, R.id.step_right, R.id.save_panel}) {
+            sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+            waitForIdleSync();
+            onUi(() -> check(current.findViewById(id).hasFocus(), "Tab skipped " + id));
+        }
         sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         for (int i = 0; i < 120 && letters.target.length() == 0; i++) SystemClock.sleep(50);
         waitForIdleSync();
@@ -3166,6 +3171,86 @@ public final class InputProbe extends Instrumentation {
         }
         report.putString("blendCopy", "PASS all modes, unsupported mode preserved, nested Screen, keyboard, mixed Undo/Redo, exact reopen");
         report.putString("layerCopy", "PASS group, child, second board, fractional opacity, cancellation, keyboard, rotation, mixed Undo/Redo and exact copy");
+    }
+
+    private void moveLayers() throws Throwable {
+        letters.original = new File(scratch, "masks.crow");
+        letters.target = new File(scratch, "moved.crow");
+        Files.createFile(letters.target.toPath());
+        byte[] source = Files.readAllBytes(letters.original.toPath());
+        LayerEditProbe.checkSteps(source);
+        String group = activity.getString(R.string.layer_choice, 1, "Cover", activity.getString(R.string.group_copy), "Panel");
+        String child = activity.getString(R.string.layer_choice, 2, "Cover", activity.getString(R.string.nested_layer), "Ink 2");
+        onUi(() -> activity.findViewById(R.id.drawing_tool).performClick());
+        onUi(() -> choose(activity.getString(R.string.edit_layer_copy)));
+        chooseLayer(group);
+        Activity window = letters.current;
+        java.text.NumberFormat number = java.text.NumberFormat.getIntegerInstance(
+            window.getResources().getConfiguration().getLocales().get(0));
+        onUi(() -> {
+            Button right = window.findViewById(R.id.step_right);
+            check(right.isShown() && right.isEnabled() && right.requestFocusFromTouch(), "Missing movement buttons");
+            KeyEvent dpad = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN);
+            dpad.setSource(InputDevice.SOURCE_DPAD);
+            check(!right.dispatchKeyEvent(dpad), "D-pad navigation moved the layer");
+            right.performClick();
+            long now = SystemClock.uptimeMillis();
+            for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                check(window.dispatchKeyEvent(new KeyEvent(now, now, action, KeyEvent.KEYCODE_DPAD_UP, 0,
+                    KeyEvent.META_SHIFT_ON)), "Shift+Up ignored");
+            }
+            TextView position = window.findViewById(R.id.layer_position);
+            check(window.getString(R.string.layer_position, number.format(1), number.format(-10)).contentEquals(position.getText()),
+                "Wrong Shift step " + position.getText());
+            window.findViewById(R.id.change_layer).performClick();
+        });
+        chooseLayer(child);
+        onUi(() -> {
+            window.findViewById(R.id.step_left).performClick();
+            Button down = window.findViewById(R.id.step_down);
+            check(down.requestFocusFromTouch(), "Missing down arrow");
+            for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                check(window.dispatchKeyEvent(new KeyEvent(action, KeyEvent.KEYCODE_DPAD_DOWN)), "Down ignored");
+            }
+            window.findViewById(R.id.mask_enabled).performClick();
+            window.recreate();
+        });
+        for (int i = 0; i < 120 && letters.current == window; i++) SystemClock.sleep(50);
+        check(letters.current != window, "Move activity was not recreated");
+        waitForIdleSync();
+        Activity current = letters.current;
+        onUi(() -> {
+            TextView title = current.findViewById(R.id.lettering_title);
+            TextView position = current.findViewById(R.id.layer_position);
+            CheckBox visible = current.findViewById(R.id.mask_enabled);
+            check(child.contentEquals(title.getText()) && !visible.isChecked()
+                && current.getString(R.string.layer_position, number.format(-1), number.format(1)).contentEquals(position.getText()),
+                "Lost nested position after rotation");
+            for (String target : new String[]{child, child, child, group, group}) {
+                ctrl(current, KeyEvent.KEYCODE_Z, 0);
+                check(target.contentEquals(title.getText()), "Wrong Undo target for position");
+            }
+            check(!current.findViewById(R.id.save).isEnabled() && visible.isChecked(), "Position Undo left edits");
+            for (String target : new String[]{group, group, child, child, child}) {
+                ctrl(current, KeyEvent.KEYCODE_Y, 0);
+                check(target.contentEquals(title.getText()), "Wrong Redo target for position");
+            }
+            check(!visible.isChecked(), "Missing Redo visibility");
+            ctrl(current, KeyEvent.KEYCODE_Z, 0);
+            ctrl(current, KeyEvent.KEYCODE_S, 0);
+        });
+        for (int i = 0; i < 120 && !current.isDestroyed(); i++) SystemClock.sleep(50);
+        check(current.isDestroyed(), "Move Save Copy failed");
+        try (InkEngine.LayerEdit edit = new InkEngine.LayerEdit(Files.readAllBytes(letters.target.toPath()), 0)) {
+            check(Arrays.equals(edit.position(), new double[]{1, -10}), "Wrong reopened group");
+            edit.translate(-1, 10);
+            edit.select(1);
+            check(Arrays.equals(edit.position(), new double[]{-1, 1}), "Wrong reopened child");
+            edit.translate(1, -1);
+            check(Arrays.equals(edit.save(), source), "Position edits changed unrelated bytes");
+        }
+        check(Arrays.equals(Files.readAllBytes(letters.original.toPath()), source), "Move changed original");
+        report.putString("moveCopy", "PASS masked group and nested position, range checks, 1 and 10 px arrows, rotation, mixed Undo/Redo, Save Copy and exact reopened geometry");
     }
 
     private void editPanel() throws Throwable {

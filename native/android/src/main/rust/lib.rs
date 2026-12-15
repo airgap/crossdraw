@@ -2166,6 +2166,55 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_se
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_position(
+    env: JNIEnv,
+    owner: JObject,
+) -> jdoubleArray {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(doc, layers, index) = edit else {
+            return Err("Choose a layer first".into());
+        };
+        let target = &layers[*index];
+        match doc.position(&target.board_id, &target.path)? {
+            Some(position) => doubles(&env, &position),
+            None => doubles(&env, &[]),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_canTranslate(
+    env: JNIEnv,
+    owner: JObject,
+) -> jboolean {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(doc, layers, index) = edit else {
+            return Err("Choose a layer first".into());
+        };
+        let target = &layers[*index];
+        Ok(doc.can_translate(&target.board_id, &target.path)?.into())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_translate(
+    env: JNIEnv,
+    owner: JObject,
+    dx: jint,
+    dy: jint,
+) -> jboolean {
+    with_layer_edit(&env, owner, |edit| {
+        let LayerEdit::Layer(doc, layers, index) = edit else {
+            return Err("Choose a layer first".into());
+        };
+        let target = &layers[*index];
+        Ok(doc
+            .translate(&target.board_id, &target.path, f64::from(dx), f64::from(dy))?
+            .into())
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_00024LayerEdit_blendMode(
     env: JNIEnv,
     owner: JObject,

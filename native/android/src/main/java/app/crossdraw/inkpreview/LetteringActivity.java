@@ -13,6 +13,7 @@ import android.os.CancellationSignal;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextWatcher;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -55,6 +56,7 @@ public class LetteringActivity extends Activity {
 
     private static final int OPEN = 1, SAVE = 2, REPLACE = 3;
     static final int SPLIT = 4, PANEL = 5;
+    private static final int[] STEPS = {R.id.step_left, R.id.step_up, R.id.step_down, R.id.step_right};
     private static final int MAX_BYTES = 64 * 1024;
     private record Project(byte[] bytes, String[] layers) {}
 
@@ -509,6 +511,11 @@ public class LetteringActivity extends Activity {
                 blend = findViewById(R.id.copy_blend);
                 blend.setVisibility(View.VISIBLE);
                 blend.setOnClickListener(v -> chooseBlend());
+                findViewById(R.id.step_left).setOnClickListener(v -> move(-1, 0));
+                findViewById(R.id.step_up).setOnClickListener(v -> move(0, -1));
+                findViewById(R.id.step_down).setOnClickListener(v -> move(0, 1));
+                findViewById(R.id.step_right).setOnClickListener(v -> move(1, 0));
+                for (int id : STEPS) findViewById(id).setOnKeyListener(this::stepKey);
             }
             title.setLabelFor(R.id.mask_enabled);
             enabled.setOnCheckedChangeListener((v, checked) -> {
@@ -639,6 +646,48 @@ public class LetteringActivity extends Activity {
         update();
     }
 
+    private boolean stepKey(View view, int key, KeyEvent event) {
+        // D-pad users need directional focus traversal to leave the button row.
+        if (event.isFromSource(InputDevice.SOURCE_DPAD)
+            || (!event.hasNoModifiers() && !event.hasModifiers(KeyEvent.META_SHIFT_ON))) return false;
+        int dx = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
+        int dy = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
+        if (dx == 0 && dy == 0) return false;
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            int step = event.isShiftPressed() ? 10 : 1;
+            move(dx * step, dy * step);
+        }
+        return true;
+    }
+
+    private void move(int dx, int dy) {
+        if (dragging || session.transfer != null || session.request != 0) return;
+        try {
+            if (session.attributes.translate(dx, dy)) restoreControls();
+        } catch (IOException problem) {
+            error(problem.getMessage());
+        }
+    }
+
+    private void showPosition() throws IOException {
+        double[] xy = session.attributes.position();
+        boolean available = session.attributes.canTranslate();
+        TextView position = findViewById(R.id.layer_position);
+        TextView help = findViewById(R.id.layer_move_help);
+        View steps = findViewById(R.id.layer_steps);
+        if (!available && steps.hasFocus()) enabled.requestFocus();
+        steps.setVisibility(available ? View.VISIBLE : View.GONE);
+        help.setVisibility(View.VISIBLE);
+        help.setText(available ? R.string.layer_move_help : R.string.move_unavailable);
+        position.setVisibility(xy.length == 0 ? View.GONE : View.VISIBLE);
+        if (xy.length != 0) {
+            java.text.NumberFormat number = java.text.NumberFormat.getNumberInstance(
+                getResources().getConfiguration().getLocales().get(0));
+            number.setMaximumFractionDigits(6);
+            position.setText(getString(R.string.layer_position, number.format(xy[0]), number.format(xy[1])));
+        }
+    }
+
     private void chooseBlend() {
         int mode;
         try {
@@ -677,6 +726,7 @@ public class LetteringActivity extends Activity {
                 if (mode < 0 && blend.hasFocus()) enabled.requestFocus();
                 blend.setText(mode < 0 ? getString(R.string.no_blend)
                     : getString(R.string.copy_blend_value, getString(R.string.blend_mode), modes[mode]));
+                showPosition();
                 double value = session.attributes.opacity();
                 if (value < 0 && opacity.hasFocus()) enabled.requestFocus();
                 opacity.setVisibility(value < 0 ? View.GONE : View.VISIBLE);
@@ -714,6 +764,8 @@ public class LetteringActivity extends Activity {
                 enabled.setEnabled(!dragging);
                 findViewById(R.id.save_panel).setEnabled(!dragging);
                 blend.setEnabled(!dragging && session.attributes.blendMode() >= 0);
+                boolean movable = !dragging && findViewById(R.id.layer_steps).getVisibility() == View.VISIBLE;
+                for (int id : STEPS) findViewById(id).setEnabled(movable);
                 findViewById(R.id.change_layer).setEnabled(!dragging);
                 findViewById(R.id.close_lettering).setEnabled(!dragging);
             }
