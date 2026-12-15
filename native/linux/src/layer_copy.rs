@@ -178,11 +178,11 @@ impl Session {
                 "Auto-layout · X {x} · Y {y}",
                 "Diseño automático · X {x} · Y {y}"
             ),
-            Some([x, y]) => format!("Local X {x} · Y {y}"),
+            Some([x, y]) => translated!("Local X {x} · Y {y}", "X local {x} · Y {y}"),
         }
     }
 
-    pub(super) fn nudge(&self, key: NamedKey, shift: bool) {
+    fn nudge(&self, key: NamedKey, shift: bool) {
         if self.pending() || !self.movable() {
             return;
         }
@@ -273,6 +273,40 @@ impl Session {
         }
         drop(doc);
         self.selected(index);
+    }
+}
+
+struct Nudges {
+    session: Rc<Session>,
+    busy: Signal<bool>,
+}
+
+impl Widget for Nudges {
+    fn role(&self) -> accesskit::Role {
+        accesskit::Role::GenericContainer
+    }
+
+    fn key_capture(&mut self, e: &KeyEvent, focus: accesskit::Role) -> bool {
+        let m = e.modifiers;
+        if !e.pressed
+            || m.ctrl
+            || m.alt
+            || m.logo
+            || self.busy.peek()
+            || focus != accesskit::Role::Button
+        {
+            return false;
+        }
+        let Key::Named(key @ (NamedKey::Left | NamedKey::Right | NamedKey::Up | NamedKey::Down)) =
+            e.key
+        else {
+            return false;
+        };
+        // Each deliberate press gets a single Undo entry.
+        if !e.repeat {
+            self.session.nudge(key, m.shift);
+        }
+        true
     }
 }
 
@@ -482,7 +516,7 @@ pub(super) fn panel(
             let v=report.stored().map(|o|format!("{o}%")).unwrap_or_else(||tr!("Unavailable").into());
             translated!("Current opacity {v} · {mode}", "Opacidad actual {v} · {mode}")
         })).small().single_line(true).live(accesskit::Live::Polite)))).style(wrap),
-        row((
+        Element::new(Nudges { session: session.clone(), busy: editor.busy.clone() }).children((
             nudge(tr!("Nudge left"),NamedKey::Left),
             nudge(tr!("Nudge right"),NamedKey::Right),
             nudge(tr!("Nudge up"),NamedKey::Up),
@@ -511,4 +545,44 @@ pub(super) fn panel(
         s.min_size=taffy::Size::length(0.);
         s.flex_grow=1.;
     }).into_element()
+}
+
+#[test]
+fn one_arrow_press_on_a_decimal_layer_adds_just_one_undo_entry() {
+    let (dir, editor) = crate::test_editor(Drawing::new(1, 1).unwrap());
+    let input = dir.path().join("decimal.crow");
+    let mut source = LayerVisibility::open(include_bytes!("../../fixtures/masks.crow")).unwrap();
+    let l = &source.layers()[0];
+    source.translate(&l.board_id, &l.path, 0.1, 0.).unwrap();
+    let bytes = source.save().unwrap();
+    std::fs::write(&input, &bytes).unwrap();
+    editor.start_layers(&input).unwrap();
+    let mut buttons = Nudges {
+        session: editor.layer_copy.peek().unwrap(),
+        busy: editor.busy.clone(),
+    };
+    let mut event = KeyEvent {
+        key: Key::Named(NamedKey::Right),
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+        text: None,
+    };
+    let focus = accesskit::Role::Button;
+    assert!(buttons.key_capture(&event, focus));
+    event.repeat = true;
+    assert!(buttons.key_capture(&event, focus));
+    let s = buttons.session.clone();
+    assert_eq!(
+        s.copy.borrow().position(&l.board_id, &l.path).unwrap(),
+        Some([1.1, 0.])
+    );
+    s.history(false);
+    assert!(!s.copy.borrow().can_undo());
+    s.history(true);
+    event.repeat = false;
+    event.key = Key::Named(NamedKey::Left);
+    assert!(buttons.key_capture(&event, focus));
+    assert!(!s.can_save(FileAction::SaveLayers));
+    assert_eq!(s.copy.borrow().save().unwrap(), bytes);
 }

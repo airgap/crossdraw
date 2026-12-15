@@ -4478,12 +4478,22 @@ fn layer_nudges_keep_children_local_and_share_history_with_layer_settings() {
     click(&mut h, "Next layer");
     layer_position(&mut h, "0 · Y 0");
     click(&mut h, "Nudge left");
+    layer_position(&mut h, "-1 · Y 0");
+    click(&mut h, "Nudge up");
     h.key(Key::Named(NamedKey::Up), Modifiers::default());
     h.frame();
     layer_position(&mut h, "-1 · Y -1");
     click(&mut h, "Hide layer");
+    assert_eq!(h.focused_name().as_deref(), Some("Show layer"));
+    h.key(Key::Named(NamedKey::Right), Modifiers::default());
+    h.frame();
+    layer_position(&mut h, "-1 · Y -1");
     for xy in ["-1 · Y -1", "-1 · Y 0", "0 · Y 0", "0 · Y 1", "0 · Y 0"] {
         ctrl(&mut h, Key::Char('z'));
+        assert_eq!(h.focused_name().as_deref(), Some("Hide layer"));
+        h.key(Key::Named(NamedKey::Left), Modifiers::default());
+        h.frame();
+        assert!(!disabled(&mut h, "Redo"));
         layer_position(&mut h, xy);
     }
     assert!(disabled(&mut h, "Save copy & close…"));

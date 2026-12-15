@@ -977,9 +977,6 @@ impl Widget for Shortcuts {
             }
             match e.key {
                 Key::Named(NamedKey::Escape) if !e.repeat => self.editor.leave_layers(false),
-                Key::Named(
-                    key @ (NamedKey::Left | NamedKey::Right | NamedKey::Up | NamedKey::Down),
-                ) if !m.ctrl && focus == accesskit::Role::Button => session.nudge(key, m.shift),
                 Key::Char('z' | 'Z' | 'y' | 'Y')
                     if m.ctrl && focus != accesskit::Role::TextInput =>
                 {
