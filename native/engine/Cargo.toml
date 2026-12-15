@@ -45,3 +45,7 @@ required-features = ["illustration"]
 [[test]]
 name = "illustration"
 required-features = ["illustration"]
+
+[[example]]
+name = "proof_roundtrip"
+required-features = ["color"]

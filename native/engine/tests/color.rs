@@ -266,6 +266,18 @@ fn soft_proof_is_opaque_srgb_matches_the_print_and_sampler_without_mutation() ->
     let before = snapshot(&d);
 
     let proof = d.soft_proof(&printer)?;
+    let preview = d.proof_preview(&printer)?;
+    assert_eq!(preview.display().dimensions(), (4, 3));
+    assert_eq!(preview.display().profile().icc(), srgb.icc());
+    assert_eq!(preview.display().pixels(), proof);
+    assert!(preview.sample(4, 0).is_err());
+    assert!(preview.sample(0, 3).is_err());
+    assert!(preview.sample(u32::MAX, u32::MAX).is_err());
+    let reopened = Drawing::decode(&d.encode()?)?;
+    let saved_preview = reopened.proof_preview(&printer)?;
+    let png = Image::decode(&saved_preview.display().png()?)?;
+    assert_eq!(png.pixels(), proof);
+    assert_eq!(png.profile().icc(), srgb.icc());
     assert_eq!(proof.len(), d.pixels().len());
     assert!(proof.iter().skip(3).step_by(4).all(|&a| a == 255));
     assert_ne!(proof, d.pixels());
@@ -276,6 +288,8 @@ fn soft_proof_is_opaque_srgb_matches_the_print_and_sampler_without_mutation() ->
         for x in 0..4 {
             let at = (y * 4 + x) * 4;
             let [source, proofed] = d.proof_sample(&printer, x as u32, y as u32)?;
+            assert_eq!(preview.sample(x as u32, y as u32)?, [source, proofed]);
+            assert_eq!(saved_preview.sample(x as u32, y as u32)?, [source, proofed]);
             assert_eq!(source, d.pixels()[at..at + 4]);
             assert_eq!(proofed, proof[at..at + 4]);
         }
@@ -283,10 +297,12 @@ fn soft_proof_is_opaque_srgb_matches_the_print_and_sampler_without_mutation() ->
     assert!(d.proof_sample(&printer, 4, 0).is_err());
     assert!(d.proof_sample(&printer, 0, 3).is_err());
     for incompatible in [srgb, cmyk(b"scnr")] {
+        assert!(d.proof_preview(&incompatible).is_err());
         assert!(d.soft_proof(&incompatible).is_err());
         assert!(d.proof_sample(&incompatible, 0, 0).is_err());
     }
     d.begin(1., 1., 1.);
+    assert!(d.proof_preview(&printer).is_err());
     assert!(d.soft_proof(&printer).is_err());
     assert!(d.proof_sample(&printer, 0, 0).is_err());
     d.cancel();

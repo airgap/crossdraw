@@ -11,6 +11,30 @@ pub enum Container {
     Tiff,
 }
 
+/// A single display conversion for repeated pointer samples. Borrowing the composite
+/// prevents a painted change from invalidating the source while the proof is in use.
+pub struct ProofPreview<'a> {
+    source: &'a [u8],
+    display: Image,
+}
+
+impl ProofPreview<'_> {
+    /// Opaque sRGB display pixels. PNG export embeds the display profile.
+    pub fn display(&self) -> &Image {
+        &self.display
+    }
+
+    /// Original and proofed RGBA at a top-left pixel, without rebuilding either transform.
+    pub fn sample(&self, x: u32, y: u32) -> Result<[[u8; 4]; 2], String> {
+        let proof = self.display.sample(x, y).ok_or("Sample outside the page")?;
+        let at = (y as usize * self.display.dimensions().0 as usize + x as usize) * 4;
+        Ok([
+            self.source[at..at + 4].try_into().unwrap(),
+            proof.try_into().unwrap(),
+        ])
+    }
+}
+
 impl Drawing {
     /// Adds a paint layer at the page origin from an RGB PNG or RGB/CMYK TIFF with one embedded
     /// ICC profile, converted to sRGB. Alpha bypasses the conversion and stays straight.
@@ -61,8 +85,16 @@ impl Drawing {
     /// Opaque sRGB RGBA of the composite printed on `printer`, through the same separation as a
     /// CMYK `export_profiled`. Paper white is not simulated. The drawing is not modified.
     pub fn soft_proof(&self, printer: &Profile) -> Result<Vec<u8>, String> {
+        Ok(self.proof_preview(printer)?.display.into_pixels())
+    }
+
+    /// Prepare a display image for inspection and repeated source/proof comparisons.
+    pub fn proof_preview(&self, printer: &Profile) -> Result<ProofPreview<'_>, String> {
         let paper = self.paper(self.width, self.height, &self.pixels)?;
-        Ok(proof(paper, printer)?.into_pixels())
+        Ok(ProofPreview {
+            source: &self.pixels,
+            display: proof(paper, printer)?,
+        })
     }
 
     /// Source and proofed sRGB RGBA at one pixel, through the `soft_proof` pipeline.
