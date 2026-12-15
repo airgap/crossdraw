@@ -252,8 +252,8 @@ impl Proof<'_> {
         }
         let instance = layer["type"] == "symbol-instance";
         let group = instance || layer["type"] == "group";
-        if normal && !group && mask.is_none() && run.is_empty() {
-            return self.leaf(target, layer, origin, opacity);
+        if !group && mask.is_none() && run.is_empty() {
+            return self.leaf(target, layer, origin, opacity, blend_mode);
         }
         // Like the browser, groups, masked layers and clipping bases render alone, then
         // composite once with their opacity and mask. Painting children straight onto the target
@@ -308,7 +308,7 @@ impl Proof<'_> {
                 _ => return Err(UNSUPPORTED.into()),
             }
         } else {
-            self.leaf(&mut buffer, layer, origin, 1.)?;
+            self.leaf(&mut buffer, layer, origin, 1., BlendMode::SourceOver)?;
         }
         if !run.is_empty() {
             // Clipped layers sit in the base's parent, not inside a group base.
@@ -367,11 +367,14 @@ impl Proof<'_> {
         layer: &Value,
         origin: Origin,
         alpha: f32,
+        blend_mode: BlendMode,
     ) -> Result<(), String> {
         match layer["type"].as_str() {
-            Some("vector") => self.vector(target, layer, origin, alpha),
-            Some("fill") => self.pattern(target, layer, origin, alpha),
-            Some("raster" | "smart-object") => self.raster(target, layer, origin, alpha),
+            Some("vector") => self.vector(target, layer, origin, alpha, blend_mode),
+            Some("fill") => self.pattern(target, layer, origin, alpha, blend_mode),
+            Some("raster" | "smart-object") => {
+                self.raster(target, layer, origin, alpha, blend_mode)
+            }
             Some("text") => {
                 // Text on a path takes its placement from the guide layer instead.
                 if !layer["pathReference"].is_null() {
@@ -384,7 +387,15 @@ impl Proof<'_> {
                     &mut self.text_bytes,
                     layer["text"].as_str().ok_or(UNSUPPORTED)?.len(),
                 )?;
-                type_draw::paint(target, layer, x, y, alpha, self.regular, self.bold)?;
+                type_draw::paint(
+                    target,
+                    layer,
+                    (x, y),
+                    alpha,
+                    blend_mode,
+                    self.regular,
+                    self.bold,
+                )?;
                 Ok(())
             }
             _ => Err(UNSUPPORTED.into()),
@@ -397,11 +408,12 @@ impl Proof<'_> {
         layer: &Value,
         origin: Origin,
         alpha: f32,
+        blend_mode: BlendMode,
     ) -> Result<(), String> {
         fields(layer, &["paths", "fill", "stroke"])?;
         let (x, y) = offset(layer)?;
         let at = Transform::from_translate(origin.0 + x, origin.1 + y);
-        let fill = match &layer["fill"] {
+        let mut fill = match &layer["fill"] {
             Value::Null => None,
             f => {
                 keys(f, &["type", "color", "opacity"])?;
@@ -411,10 +423,17 @@ impl Proof<'_> {
                 Some(solid(rgb(&f["color"])?, alpha * unit(&f["opacity"])?))
             }
         };
-        let stroke = match &layer["stroke"] {
+        let mut stroke = match &layer["stroke"] {
             Value::Null => None,
             s => Some(stroke(s, alpha)?),
         };
+        // Browser canvas blends each fill and stroke against the pixels already on the page.
+        if let Some(paint) = &mut fill {
+            paint.blend_mode = blend_mode;
+        }
+        if let Some((paint, _)) = &mut stroke {
+            paint.blend_mode = blend_mode;
+        }
         for path in layer["paths"].as_array().ok_or(UNSUPPORTED)? {
             let Some((path, rule)) = self.path(path)? else {
                 continue;
@@ -441,6 +460,7 @@ impl Proof<'_> {
         layer: &Value,
         origin: Origin,
         alpha: f32,
+        blend_mode: BlendMode,
     ) -> Result<(), String> {
         fields(
             layer,
@@ -469,6 +489,7 @@ impl Proof<'_> {
             _ => return Err("Only pattern fill layers are supported".into()),
         };
         let paint = Paint {
+            blend_mode,
             shader: Pattern::new(
                 tile.as_ref(),
                 SpreadMode::Repeat,
@@ -496,6 +517,7 @@ impl Proof<'_> {
         layer: &Value,
         origin: Origin,
         alpha: f32,
+        blend_mode: BlendMode,
     ) -> Result<(), String> {
         let (x, y) = offset(layer)?;
         let (x, y) = (origin.0 + x, origin.1 + y);
@@ -534,6 +556,7 @@ impl Proof<'_> {
         // Shares the painted-area budget: one chunk may back many full-board layers.
         spend(&mut self.vector_area, (w * h) as usize)?;
         let paint = PixmapPaint {
+            blend_mode,
             opacity: alpha,
             ..PixmapPaint::default()
         };

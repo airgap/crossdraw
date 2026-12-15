@@ -185,6 +185,23 @@ fn hidden_transparent_and_missing_bases_hide_their_run() -> Result<(), String> {
 }
 
 #[test]
+fn direct_blending_uses_the_fill_as_the_stroke_backdrop() -> Result<(), String> {
+    let mut box_layer = rect("outline", (2, 2), (10, 6), "#0000ff");
+    box_layer["blendMode"] = json!("multiply");
+    box_layer["stroke"] = json!({"color":"#ff0000","width":4,"opacity":1,"position":"center","linecap":"butt","linejoin":"round"});
+    check(
+        &proof(vec![box_layer.clone()])?,
+        &[(1, 5, RED), (3, 5, BLACK), (6, 5, BLUE)],
+    );
+    let isolated = masked(box_layer, (0, 0), (16, 10));
+    check(
+        &proof(vec![isolated])?,
+        &[(1, 5, RED), (3, 5, RED), (6, 5, BLUE)],
+    );
+    Ok(())
+}
+
+#[test]
 fn blended_clips_and_groups_use_their_own_backdrop() -> Result<(), String> {
     for (mode, expected) in [
         ("multiply", BLACK),

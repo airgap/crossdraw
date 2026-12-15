@@ -2,7 +2,7 @@ use crossdraw_text::{shape, Font, Style, MAX_BYTES};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
-use tiny_skia::{Color, FillRule, Mask, Paint, Path, PathBuilder, Rect, Transform};
+use tiny_skia::{BlendMode, Color, FillRule, Mask, Paint, Path, PathBuilder, Rect, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
 const LIMIT: f32 = 1.0e6;
@@ -429,7 +429,7 @@ pub(super) trait OutlineSink {
     fn outlines(&mut self, run: PlacedOutlines<'_>) -> Result<(), String>;
 }
 
-struct PixmapOutlines<'p>(&'p mut tiny_skia::Pixmap);
+struct PixmapOutlines<'p>(&'p mut tiny_skia::Pixmap, BlendMode);
 
 impl OutlineSink for PixmapOutlines<'_> {
     fn outlines(&mut self, run: PlacedOutlines<'_>) -> Result<(), String> {
@@ -449,6 +449,7 @@ impl OutlineSink for PixmapOutlines<'_> {
         };
         let mut paint = Paint {
             anti_alias: true,
+            blend_mode: self.1,
             ..Paint::default()
         };
         let [r, g, b] = run.color;
@@ -469,14 +470,14 @@ impl OutlineSink for PixmapOutlines<'_> {
 pub(super) fn paint(
     pixmap: &mut tiny_skia::Pixmap,
     layer: &serde_json::Value,
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     opacity: f32,
+    blend_mode: BlendMode,
     regular: &[u8],
     bold: &[u8],
 ) -> Result<(), String> {
     let page = (pixmap.width(), pixmap.height());
-    let mut sink = PixmapOutlines(pixmap);
+    let mut sink = PixmapOutlines(pixmap, blend_mode);
     trace_outlines(page, layer, x, y, opacity, regular, bold, &mut sink)
 }
 
