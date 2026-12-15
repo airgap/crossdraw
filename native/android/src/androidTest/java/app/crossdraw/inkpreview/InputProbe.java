@@ -99,6 +99,7 @@ public final class InputProbe extends Instrumentation {
                 && es.getString(R.string.fill_gap).equals("Cerrar huecos (px) · esta sesión")
                 && es.getString(R.string.fill_expand).equals("Expandir relleno (px) · esta sesión"), "Missing Spanish selection or fill labels");
             check(es.getString(R.string.texture_brush).equals("Textura"), "Missing Spanish texture");
+            check(es.getString(R.string.mixer_brush).equals("Pincel mezclador"), "Missing Spanish mixer label");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
             check(es.getString(R.string.rotate_counterclockwise).equals("Girar región 90° a la izquierda")
                 && es.getString(R.string.copy_region).equals("Copiar región a una capa nueva"), "Missing Spanish region labels");
@@ -162,6 +163,7 @@ public final class InputProbe extends Instrumentation {
                 lassoTools();
                 smudgeTools();
                 canvasBrush();
+                mixerBrush();
                 lightAndColor();
                 animationTools();
                 brushPresets();
@@ -1467,6 +1469,88 @@ public final class InputProbe extends Instrumentation {
         onUi(() -> mode.performClick());
         onUi(() -> choose(activity.getString(R.string.paint_selected)));
         report.putString("texture", "PASS Canvas and custom crosshatch, pressure, historical tilt, cancellation, presets, PNG and reopened Undo/Redo");
+    }
+
+    private void mixerBrush() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        Button mode = control(root, R.id.drawing_tool);
+        File file = new File(scratch, "preview.crow");
+        onUi(() -> {
+            send(pen(MotionEvent.ACTION_DOWN, -192, 150, 1, 0));
+            send(pen(MotionEvent.ACTION_MOVE, -192, 222, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, -192, 222, 0, 0));
+            control(root, R.id.save).performClick();
+            check(mode.requestFocusFromTouch(), "Mixer tool menu cannot take focus");
+            mode.performClick();
+        });
+        byte[] before = Files.readAllBytes(file.toPath());
+        onUi(() -> choose(activity.getString(R.string.mixer_selected)));
+        onUi(() -> {
+            check(mode.hasFocus() && activity.getString(R.string.mixer_brush).contentEquals(mode.getText()),
+                "Mixer selection lost focus or label");
+            control(root, R.id.brush).performClick();
+        });
+        onUi(() -> {
+            View dialog = dialogWith(R.id.preset_name);
+            check(dialog.findViewById(R.id.mixer_wet).isShown() && !dialog.findViewById(R.id.preset_opacity).isShown()
+                && !dialog.findViewById(R.id.smudge_alpha).isShown(), "Wrong paint controls for mixer");
+            ((EditText) dialog.findViewById(R.id.preset_name)).setText("Acuarela");
+            ((EditText) dialog.findViewById(R.id.preset_color)).setText("#127aba");
+            ((SeekBar) dialog.findViewById(R.id.preset_size)).setProgress(27);
+            ((SeekBar) dialog.findViewById(R.id.mixer_wet)).setProgress(37);
+            ((SeekBar) dialog.findViewById(R.id.mixer_load)).setProgress(95);
+            ((SeekBar) dialog.findViewById(R.id.mixer_mix)).setProgress(43);
+            ((SeekBar) dialog.findViewById(R.id.mixer_flow)).setProgress(81);
+            ((SeekBar) dialog.findViewById(R.id.mixer_hardness)).setProgress(65);
+            ((SeekBar) dialog.findViewById(R.id.mixer_spacing)).setProgress(19);
+            control(dialog, android.R.id.button3).performClick();
+        });
+        InkEngine.Mixer custom = new InkEngine.Mixer(37, 95, 43, 81, 65, 19);
+        check(custom.equals(new ToolSettings(scratch).preset(0).mixer), "Mixer preset changed on disk");
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.paint_selected)));
+        selectBrush(root, "Acuarela");
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> {
+            blank = draw();
+            check(activity.getString(R.string.mixer_brush).contentEquals(mode.getText()), "Preset lost mixer tool");
+            send(pen(MotionEvent.ACTION_HOVER_MOVE, -210, 180, 0, 0));
+            check(changed() > 0, "Missing mixer hover");
+            send(pen(MotionEvent.ACTION_HOVER_EXIT, -210, 180, 0, 0));
+            send(pen(MotionEvent.ACTION_DOWN, -210, 180, .3f, 0));
+            check(changed() > 0, "Missing mixer preview");
+            send(pen(MotionEvent.ACTION_CANCEL, -210, 180, 0, 0));
+            check(changed() == 0, "Mixer cancellation left pixels");
+            send(pen(MotionEvent.ACTION_DOWN, -210, 180, .3f, 0));
+            MotionEvent move = pen(MotionEvent.ACTION_MOVE, -192, 204, .6f, 0);
+            move.addBatch(down + 2, new PointerCoords[]{point(-124, 152, 1)}, 0);
+            send(move);
+            send(pen(MotionEvent.ACTION_UP, -124, 152, 0, 0));
+            check(changed() > 0, "Mixer discarded stroke");
+            int[] mixed = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Mixer Undo changed underlying paint");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(draw(), mixed), "Mixer Redo changed pixels");
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(Arrays.equals(draw(), mixed), "Mixer reopen changed pixels");
+        });
+        try (InkEngine expected = new InkEngine(); InkEngine actual = new InkEngine()) {
+            expected.decode(before);
+            actual.decode(Files.readAllBytes(file.toPath()));
+            expected.setBrush(0x127aba, 27);
+            expected.beginMixer(expected.layerCount() - 1, 302, 564, false, custom.json());
+            expected.push(320, 588, 1);
+            expected.push(388, 536, .1f);
+            check(expected.end() && Arrays.equals(expected.png(), actual.png()), "Mixer followed pressure or lost samples");
+        }
+        selectBrush(root, "Acuarela");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button2).performClick());
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> mode.performClick());
+        onUi(() -> choose(activity.getString(R.string.paint_selected)));
+        report.putString("mixer", "PASS wet paint, cancellation, pressure-independent coalesced motion, named preset, Undo/Redo and exact reopened PNG");
     }
 
     private static View frameWindow() {

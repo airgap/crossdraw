@@ -50,6 +50,13 @@
     <string name="layer_style">Estilo de capa</string>
     <string name="vector_ink">Tinta vectorial</string>
     <string name="new_paint_layer">Añadir capa de pintura</string>
+    <string name="mixer_brush">Pincel mezclador</string>
+    <string name="mixer_selected">Mezclar pintura en la capa seleccionada</string>
+    <string name="mixer_wet">Humedad</string>
+    <string name="mixer_load">Carga de pintura</string>
+    <string name="mixer_mix">Mezcla</string>
+    <string name="mixer_flow">Flujo</string>
+    <string name="mixer_hardness">Dureza</string>
     <string name="texture_brush">Textura</string>
     <string name="texture_selected">Pintura texturizada con presión e inclinación</string>
     <string name="pen_curve">Respuesta a la presión</string>

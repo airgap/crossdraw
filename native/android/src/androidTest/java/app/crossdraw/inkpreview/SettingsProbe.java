@@ -29,8 +29,8 @@ final class SettingsProbe {
         check(state.setViewport(new ToolSettings.Viewport("drawing", true, 3, .25f, .75f)),
             "Initial viewport not persisted");
         state.setKeys("uUr");
-        state.put(-1, new ToolSettings.Preset("  Tinta 🖌  ", InkEngine.Tool.INK, 0xf46300, 32, 0, 100, false, null));
-        state.put(-1, new ToolSettings.Preset("塗料", InkEngine.Tool.PAINT, 0x461089, 22, 57, 42, true, null));
+        state.put(-1, new ToolSettings.Preset("  Tinta 🖌  ", InkEngine.Tool.INK, 0xf46300, 32, 0, 100, false, null, null));
+        state.put(-1, new ToolSettings.Preset("塗料", InkEngine.Tool.PAINT, 0x461089, 22, 57, 42, true, null, null));
         ToolSettings restored = new ToolSettings(dir);
         check(restored.size() == 2 && restored.keys().equals("uUr") && restored.preset(0).name.equals("Tinta 🖌"),
             "Settings restart mismatch");
@@ -44,7 +44,7 @@ final class SettingsProbe {
         Path file = dir.toPath().resolve("tools.bin");
         byte[] baseline = Files.readAllBytes(file);
         try {
-            restored.put(1, new ToolSettings.Preset("TINTA 🖌", InkEngine.Tool.FILL, 1, 1, 0, 0, false, null));
+            restored.put(1, new ToolSettings.Preset("TINTA 🖌", InkEngine.Tool.FILL, 1, 1, 0, 0, false, null, null));
             throw new AssertionError("Reused name accepted");
         } catch (IOException expected) {
             check(Arrays.equals(baseline, Files.readAllBytes(file)), "Duplicate changed storage");
@@ -58,14 +58,14 @@ final class SettingsProbe {
                 "Interrupted write changed file or visible settings");
         }
         Files.delete(staging);
-        restored.put(1, new ToolSettings.Preset("Fill", InkEngine.Tool.FILL, 123, 64, 87, 77, false, null));
+        restored.put(1, new ToolSettings.Preset("Fill", InkEngine.Tool.FILL, 123, 64, 87, 77, false, null, null));
         restored.delete(0);
         restored.setKeys(ToolSettings.DEFAULT_KEYS);
         ToolSettings reopened = new ToolSettings(dir);
         check(reopened.size() == 1 && reopened.keys().equals("zZy")
             && reopened.preset(0).name.equals("Fill") && reopened.preset(0).tool == InkEngine.Tool.FILL,
             "Edit, delete or reset failed");
-        reopened.put(-1, new ToolSettings.Preset("Mezclar", InkEngine.Tool.SMUDGE, 0x005c3a, 33, 30, 78, true, null));
+        reopened.put(-1, new ToolSettings.Preset("Mezclar", InkEngine.Tool.SMUDGE, 0x005c3a, 33, 30, 78, true, null, null));
         ToolSettings.Preset smudge = new ToolSettings(dir).preset(1);
         check(smudge.tool == InkEngine.Tool.SMUDGE && smudge.diameter == 33
             && smudge.softness == 30 && smudge.opacity == 78 && smudge.alphaLock,
@@ -73,11 +73,18 @@ final class SettingsProbe {
         byte[] ordinary = Files.readAllBytes(file);
         InkEngine.Dynamics grain = new InkEngine.Dynamics(InkEngine.Texture.CROSSHATCH, InkEngine.Calibration.HEAVY,
             200, 90, 100, 1000, 0);
-        reopened.put(-1, new ToolSettings.Preset("Grain", InkEngine.Tool.TEXTURE, 1, 64, 13, 71, true, grain));
+        reopened.put(-1, new ToolSettings.Preset("Grain", InkEngine.Tool.TEXTURE, 1, 64, 13, 71, true, grain, null));
         ToolSettings textured = new ToolSettings(dir);
         check(grain.equals(textured.preset(2).dynamics) && textured.preset(1).dynamics == null,
             "Texture settings changed or leaked to Smudge");
-        textured.delete(2);
+        InkEngine.Mixer mixer = new InkEngine.Mixer(0, 11, 24, 100, 83, 200);
+        textured.put(-1, new ToolSettings.Preset("Wet paint", InkEngine.Tool.MIXER, 0xff0000, 24, 0, 100,
+            true, null, mixer));
+        ToolSettings wet = new ToolSettings(dir);
+        check(mixer.equals(wet.preset(3).mixer) && wet.preset(3).alphaLock
+            && grain.equals(wet.preset(2).dynamics), "Mixer settings lost or changed another preset");
+        wet.delete(3);
+        wet.delete(2);
         check(Arrays.equals(Files.readAllBytes(file), ordinary), "Texture deletion changed existing presets");
         byte[] corrupt = Files.readAllBytes(file);
         corrupt[corrupt.length - 1] ^= 1;

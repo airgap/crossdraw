@@ -50,7 +50,7 @@ final class InkEngine implements AutoCloseable {
     // Owned by JNI and retained across Activity configuration changes.
     private long handle;
     private long recovery;
-    enum Tool { INK, PAINT, FILL, FILL_VISIBLE, SMUDGE, TEXTURE }
+    enum Tool { INK, PAINT, FILL, FILL_VISIBLE, SMUDGE, TEXTURE, MIXER }
     enum Texture { CANVAS, NOISE, BURLAP, BRICK, CROSSHATCH, NONE }
     enum Calibration { LINEAR, LIGHT, HEAVY }
 
@@ -73,6 +73,24 @@ final class InkEngine implements AutoCloseable {
         }
     }
 
+    record Mixer(int wet, int load, int mix, int flow, int hardness, int spacing) {
+        static final Mixer DEFAULT = new Mixer(50, 50, 50, 50, 50, 25);
+
+        Mixer {
+            if (wet < 0 || wet > 100 || load < 0 || load > 100 || mix < 0 || mix > 100
+                    || flow < 0 || flow > 100 || hardness < 0 || hardness > 100 || spacing < 1 || spacing > 200) {
+                throw new IllegalArgumentException("Invalid mixer brush settings");
+            }
+        }
+
+        String json() {
+            return "{\"wet\":" + wet + ",\"load\":" + load + ",\"mix\":" + mix + ",\"flow\":" + flow
+                + ",\"hardness\":" + hardness / 100.0 + ",\"spacing\":" + spacing / 100.0 + "}";
+        }
+    }
+
+    Mixer mixer = Mixer.DEFAULT;
+    boolean mixerAlphaLock;
     Dynamics dynamics = Dynamics.DEFAULT;
     enum Transform { FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE_CLOCKWISE, ROTATE_COUNTERCLOCKWISE }
     enum Shape { LINE, RECTANGLE, ELLIPSE }
@@ -166,6 +184,7 @@ final class InkEngine implements AutoCloseable {
     native void beginTexture(int index, float x, float y, float pressure, float tiltX, float tiltY,
                             float softness, float opacity, boolean alphaLock, String dynamics) throws IOException;
     native void pushPen(float x, float y, float pressure, float tiltX, float tiltY);
+    native void beginMixer(int index, float x, float y, boolean alphaLock, String settings) throws IOException;
     native void beginSmudge(int index, float x, float y, float pressure, float softness,
                             float strength, boolean alphaLock) throws IOException;
     native void fillRaster(int index, int x, int y, float opacity, boolean alphaLock) throws IOException;

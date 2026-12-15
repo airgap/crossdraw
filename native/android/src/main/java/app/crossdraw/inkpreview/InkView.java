@@ -394,6 +394,8 @@ final class InkView extends View {
                     if (textured) {
                         engine.beginTexture(engine.paintLayer, x, y, pressure, tiltX, tiltY, engine.softness,
                             engine.paintOpacity, engine.alphaLock, engine.dynamics.json());
+                    } else if (engine.tool == InkEngine.Tool.MIXER && !erasing) {
+                        engine.beginMixer(engine.paintLayer, x, y, engine.mixerAlphaLock, engine.mixer.json());
                     } else if (engine.tool == InkEngine.Tool.SMUDGE && !erasing) {
                         engine.beginSmudge(engine.paintLayer, x, y, pressure, engine.smudgeSoftness,
                             engine.smudgeStrength, engine.smudgeAlphaLock);

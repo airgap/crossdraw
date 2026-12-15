@@ -71,4 +71,11 @@
     <item name="tilt_boost" type="id" />
     <item name="texture_scale" type="id" />
     <item name="texture_depth" type="id" />
+    <item name="mixer_wet" type="id" />
+    <item name="mixer_load" type="id" />
+    <item name="mixer_mix" type="id" />
+    <item name="mixer_flow" type="id" />
+    <item name="mixer_hardness" type="id" />
+    <item name="mixer_spacing" type="id" />
+    <item name="mixer_alpha" type="id" />
 </resources>

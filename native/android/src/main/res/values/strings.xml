@@ -50,6 +50,13 @@
     <string name="layer_style">Layer style</string>
     <string name="vector_ink">Vector ink</string>
     <string name="new_paint_layer">Add paint layer</string>
+    <string name="mixer_brush">Mixer brush</string>
+    <string name="mixer_selected">Mix paint on selected layer</string>
+    <string name="mixer_wet">Wetness</string>
+    <string name="mixer_load">Paint load</string>
+    <string name="mixer_mix">Mix</string>
+    <string name="mixer_flow">Flow</string>
+    <string name="mixer_hardness">Hardness</string>
     <string name="texture_brush">Texture</string>
     <string name="texture_selected">Textured paint with pressure and tilt</string>
     <string name="pen_curve">Pressure response</string>

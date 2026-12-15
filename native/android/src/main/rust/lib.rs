@@ -1,7 +1,7 @@
 use crossdraw_engine::{
     list_mask_layers, list_text_layers, list_visibility_layers, Adjustment, Blend, Drawing,
-    Dynamics, FloodOptions, LayerVisibility, Lettering, MaskCopy, PaintOptions, Recovery,
-    SelectionTransform, VisibilityLayerInfo,
+    Dynamics, FloodOptions, LayerVisibility, Lettering, MaskCopy, MixerBrush, PaintOptions,
+    Recovery, SelectionTransform, VisibilityLayerInfo,
 };
 use jni::objects::{JByteBuffer, JClass, JObject, JString};
 use jni::sys::{
@@ -699,6 +699,29 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_pushPen(
 ) {
     with_drawing(&env, owner, |d| {
         d.push_pen(x, y, pressure, tilt_x, tilt_y);
+        Ok(())
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_beginMixer(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    x: jfloat,
+    y: jfloat,
+    alpha_lock: jboolean,
+    settings: JString,
+) {
+    with_drawing(&env, owner, |d| {
+        let parameters = String::from(env.get_string(settings)?);
+        d.begin_mixer(
+            index.try_into()?,
+            x,
+            y,
+            alpha_lock != 0,
+            MixerBrush::parse(&parameters)?,
+        )?;
         Ok(())
     });
 }
