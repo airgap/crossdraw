@@ -1,7 +1,8 @@
 """Build the unsigned per-user Crossdraw Ink Preview MSI.
 
 From an x64 Visual Studio developer prompt, build the database helper once
-with cl /W4 /O2 mkdb.c msi.lib. Package an already verified preview binary
+with cl /W4 /O2 mkdb.c msi.lib and cl /W4 /O2 /LD guard.c msi.lib.
+Keep guard.dll beside mkdb.exe. Package an already verified preview binary
 with Python 3.11 or later.
 
     python package.py --exe path/to/crossdraw-windows.exe --version 0.1.1 --previous-version 0.1.0 --builder mkdb.exe --output preview.msi
@@ -38,6 +39,7 @@ CABINET = "app.cab"
 PACKAGE = "package.msi"
 
 SCHEMA = {
+    "Binary": "*Name:s72 Data:v0",
     "Property": "*Property:s72 Value:l0",
     "Directory": "*Directory:s72 Directory_Parent:S72 DefaultDir:l255",
     "Feature": "*Feature:s38 Feature_Parent:S38 Title:L64 Description:L255 Display:I2 Level:i2 Directory_:S72 Attributes:i2",
@@ -77,6 +79,9 @@ COMMON_SEQUENCE = [
 
 EXECUTE_SEQUENCE = COMMON_SEQUENCE + [
     ("InstallValidate", None, 1400),
+    # InstallValidate resolves full removal. Refuse before the transaction
+    # starts and leave retirement during a major upgrade to the new version.
+    ("CheckCurrent", 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE', 1450),
     ("InstallInitialize", None, 1500),
     ("ProcessComponents", None, 1600),
     ("UnpublishFeatures", None, 1800),
@@ -122,7 +127,7 @@ def product_code(version: str) -> str:
     return guid(uuid.uuid5(uuid.UUID(UPGRADE_CODE), f"ProductCode:{version}"))
 
 
-def require_x64_pe(data: bytes) -> None:
+def require_x64_pe(data: bytes, *, dll: bool = False) -> None:
     offset = int.from_bytes(data[0x3C:0x40], "little")
     header = data[offset:offset + 94]
     if (
@@ -131,9 +136,11 @@ def require_x64_pe(data: bytes) -> None:
         or len(header) < 94
         or header[:6] != b"PE\0\0\x64\x86"
         or header[24:26] != b"\x0b\x02"
-        or header[92:94] != b"\x02\0"
-        or int.from_bytes(header[22:24], "little") & 0x2002 != 2
+        or (not dll and header[92:94] != b"\x02\0")
+        or int.from_bytes(header[22:24], "little") & 0x2002 != (0x2002 if dll else 2)
     ):
+        if dll:
+            raise PackageError("guard.dll must be an x64 (PE32+) Windows DLL")
         raise PackageError("--exe must be an x64 (PE32+) Windows GUI executable")
 
 
@@ -147,6 +154,8 @@ def tables(version: str, exe_size: int, previous: str | None = None) -> dict[str
     # new binary independently addressable by its shortcut and shell command.
     binary_guid = guid(uuid.uuid5(uuid.UUID(UPGRADE_CODE), f"Binary:{version}"))
     rows = {
+        "Binary": [("InkGuard", "InkGuard")],
+        "CustomAction": [("CheckCurrent", 1, "InkGuard", "CheckCurrent", None)],
         "Property": [
             ("ProductCode", product_code(version)),
             ("ProductName", PRODUCT_NAME),
@@ -218,7 +227,11 @@ def tables(version: str, exe_size: int, previous: str | None = None) -> dict[str
             rows[sequence] = [*rows[sequence], ("AppSearch", None, 50)]
         # Failed install rollback can also invoke RemoveFiles. Only resolve
         # the prior directory on an actual uninstall of this product.
-        rows["CustomAction"] = [("AllowRetiredRemoval", 51, "RetiredFolder", "[PriorDir]", None)]
+        rows["CustomAction"].append(("AllowRetiredRemoval", 51, "RetiredFolder", "[PriorDir]", None))
+        rows["CustomAction"].append(("CheckRetired", 1, "InkGuard", "CheckRetired", None))
+        rows["InstallExecuteSequence"].append((
+            "CheckRetired", f'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND RETIREDPRODUCT="{prior}"', 1460
+        ))
         rows["InstallExecuteSequence"].append(
             ("AllowRetiredRemoval", f'Installed AND REMOVE="ALL" AND RETIREDPRODUCT="{prior}"', 3400)
         )
@@ -304,6 +317,10 @@ def build(exe: Path, version: str, builder: Path, output: Path,
         write_cab(work / CABINET, FILE_ID, payload)
         check = work / "check"
         check.mkdir()
+        guard = Path(builder).resolve().with_name("guard.dll").read_bytes()
+        require_x64_pe(guard, dll=True)
+        (work / "Binary").mkdir()
+        (work / "Binary" / "InkGuard").write_bytes(guard)
         contents = tables(version, len(payload), previous)
         for table, rows in contents.items():
             (work / f"{table}.idt").write_text(render_idt(table, rows), encoding="ascii", newline="")
@@ -312,6 +329,8 @@ def build(exe: Path, version: str, builder: Path, output: Path,
         for table, rows in contents.items():
             exported = (check / f"{table}.idt").read_text(encoding="ascii")
             verify_table(table, render_idt(table, rows), exported)
+        if (check / "Binary" / "InkGuard").read_bytes() != guard:
+            raise PackageError("Uninstall check changed during readback")
         # Publish the completed file in one step. Only Windows rename refuses
         # an existing destination if another build won the race.
         if os.name == "nt":

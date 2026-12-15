@@ -48,7 +48,7 @@ class PreviewInstaller(unittest.TestCase):
         condition = next(row[4] for row in rows["Component"] if row[0] == component)
         prior = package.product_code(previous)
         self.assertEqual(condition, f'OLDERVERSIONBEINGUPGRADED = "{prior}" OR (Installed AND RETIREDPRODUCT = "{prior}")')
-        action, kind, target, value, _ = rows["CustomAction"][0]
+        action, kind, target, value, _ = next(row for row in rows["CustomAction"] if row[0] == "AllowRetiredRemoval")
         self.assertEqual((kind, target, value), (51, folder, "[PriorDir]"))
         guard = next(row[1] for row in rows["InstallExecuteSequence"] if row[0] == action)
         self.assertEqual(guard, f'Installed AND REMOVE="ALL" AND RETIREDPRODUCT="{prior}"')
@@ -57,6 +57,24 @@ class PreviewInstaller(unittest.TestCase):
         for invalid in ["0.1.1", "0.2.0", "../0"]:
             with self.subTest(invalid=invalid), self.assertRaises(package.PackageError):
                 package.tables("0.1.1", 200, invalid)
+
+    def test_manual_removal_checks_only_current_and_owned_previous_images(self):
+        prior = package.product_code("0.1.0")
+        manual = 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE'
+        for previous in (None, "0.1.0"):
+            with self.subTest(previous=previous):
+                rows = package.tables("0.1.1", 200, previous)
+                self.assertEqual(rows["Binary"], [("InkGuard", "InkGuard")])
+                expected = {"CheckCurrent": manual}
+                if previous:
+                    expected["CheckRetired"] = manual + f' AND RETIREDPRODUCT="{prior}"'
+                actions = {r[0]: r[1:] for r in rows["CustomAction"] if r[1] != 51}
+                self.assertEqual(actions, {a: (1, "InkGuard", a, None) for a in expected})
+                sequence = {a: (condition, order) for a, condition, order in rows["InstallExecuteSequence"]}
+                for action, condition in expected.items():
+                    self.assertEqual(sequence[action][0], condition)
+                    self.assertLess(sequence["InstallValidate"][1], sequence[action][1])
+                    self.assertLess(sequence[action][1], sequence["InstallInitialize"][1])
 
     def test_readback_requires_exact_table_schema_and_all_records(self):
         source = package.render_idt("Property", package.tables("0.1.2", 100)["Property"])

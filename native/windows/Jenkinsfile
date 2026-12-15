@@ -39,8 +39,9 @@ pipeline {
             steps {
                 dir("native/windows/target/ci-msi-${env.BUILD_NUMBER}") {
                     bat 'cl /nologo /std:c17 /W4 /WX /O2 ..\\..\\installer\\mkdb.c msi.lib'
+                    bat 'cl /nologo /std:c17 /W4 /WX /O2 /LD ..\\..\\installer\\guard.c msi.lib'
                     bat 'python -B ..\\..\\installer\\package.py --exe "%CARGO_TARGET_DIR%\\%CARGO_BUILD_TARGET%\\release\\crossdraw-windows.exe" --builder mkdb.exe --version 0.1.1 --previous-version 0.1.0 --output check.msi'
-                    bat 'del /q mkdb.obj mkdb.exe check.msi'
+                    bat 'del /q mkdb.obj mkdb.exe guard.obj guard.lib guard.exp guard.dll check.msi'
                 }
             }
         }
