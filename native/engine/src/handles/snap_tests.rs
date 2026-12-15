@@ -328,6 +328,8 @@ fn unsupported_placement_is_refused_and_leaves_the_original() {
             |d| layer(d)["transform"]["rotation"] = json!(15),
             TRANSFORMED,
         ),
+        (|d| layer(d)["transform"]["x"] = json!(1e17), TRANSFORMED),
+        (|d| d["artboards"][0]["x"] = json!(1e17), PLACEMENT),
         (|d| layer(d)["transform"]["scaleX"] = json!(2), TRANSFORMED),
         (|d| layer(d)["transform"]["scaleY"] = json!(-1), TRANSFORMED),
         (

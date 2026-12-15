@@ -1,4 +1,4 @@
-//! Only changed flags and opacity values are rewritten. Unknown fields, masks,
+//! Only changed flags, opacity values and blend modes are rewritten. Unknown fields, masks,
 //! raster assets and descendant properties keep their exact encodings.
 //!
 //! A layer is addressed by its board ID plus the layer IDs from the board's top-level
@@ -6,6 +6,8 @@
 use crate::checked;
 use crate::crow::payload;
 use crate::lettering::{board_name, count_ids, locate, steps, unique, Step, MALFORMED};
+use crate::Blend;
+use rmp::decode::read_str_from_slice;
 use rmp::Marker;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -19,6 +21,7 @@ const TIMELINE: &str = "Visibility editing supports static boards only";
 const UNSUPPORTED: &str = "Only layers that store visibility as true or false can be toggled";
 const UNTYPED: &str = "Layers without a type are not supported";
 const UNSAFE: &str = "Layer names must not contain control characters";
+const NO_BLEND: &str = "Layer has no blend mode that both the web and native editors support";
 const MAX_HISTORY: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +58,7 @@ pub struct LayerVisibility {
 enum Change {
     Visibility(usize),
     Opacity(usize, f64),
+    Blend(usize, Blend),
 }
 
 impl LayerVisibility {
@@ -124,23 +128,77 @@ impl LayerVisibility {
             )?;
             entry.opacity_at = Some(16 + span.start..16 + span.end);
         }
-        // Replacing an integer or float32 with float64 can grow a near-limit file.
-        let mut size = self.source.len();
-        for (i, item) in self.entries.iter().enumerate() {
-            let current = if i == index {
-                Some(value)
-            } else {
-                item.opacity
-            };
-            if current != item.original_opacity {
-                size += 9 - item.opacity_at.as_ref().ok_or(MALFORMED)?.len();
-            }
-        }
-        if size > crate::crow::MAX_BYTES {
+        if self.saved_size(index, Some(value), None)? > crate::crow::MAX_BYTES {
             return Err("Opacity edit would exceed the project size limit".into());
         }
         self.change(Change::Opacity(index, value));
         Ok(true)
+    }
+
+    /// The stored `blendMode`, or None when it is missing or not one of the modes that both
+    /// the web `BlendMode` union and native `Blend` support.
+    pub fn blend_mode(&self, board_id: &str, path: &[String]) -> Result<Option<Blend>, String> {
+        Ok(self.entries[self.find(board_id, path)?].blend)
+    }
+
+    /// Ok(false) when the layer already uses `mode`; history is then untouched. Layers whose
+    /// stored mode is missing or unsupported, such as "overlay", are refused unchanged.
+    pub fn set_blend_mode(
+        &mut self,
+        board_id: &str,
+        path: &[String],
+        mode: Blend,
+    ) -> Result<bool, String> {
+        let index = self.find(board_id, path)?;
+        let entry = &mut self.entries[index];
+        if entry.blend.ok_or(NO_BLEND)? == mode {
+            return Ok(false);
+        }
+        if entry.blend_at.is_none() {
+            let payload = payload(&self.source)?;
+            let span = locate(payload, &steps(entry.board, &entry.indices, "blendMode"))?;
+            // The byte walk must land on the string held by the validated tree.
+            let found = match read_str_from_slice(&payload[span.clone()]) {
+                Ok((name, [])) => serde_json::from_value::<Blend>(name.into()).ok(),
+                _ => None,
+            };
+            if found.is_none() || found != entry.original_blend {
+                return Err(MALFORMED.into());
+            }
+            entry.blend_at = Some(16 + span.start..16 + span.end);
+        }
+        if self.saved_size(index, None, Some(mode))? > crate::crow::MAX_BYTES {
+            return Err("Blend mode edit would exceed the project size limit".into());
+        }
+        self.change(Change::Blend(index, mode));
+        Ok(true)
+    }
+
+    // File size `save` would produce if entry `index` took `opacity` or `blend` as well.
+    fn saved_size(
+        &self,
+        index: usize,
+        opacity: Option<f64>,
+        blend: Option<Blend>,
+    ) -> Result<usize, String> {
+        let mut size = self.source.len();
+        for (i, item) in self.entries.iter().enumerate() {
+            let (opacity, blend) = if i == index {
+                (opacity.or(item.opacity), blend.or(item.blend))
+            } else {
+                (item.opacity, item.blend)
+            };
+            // Replacing an integer or float32 with float64 can grow a near-limit file.
+            if opacity != item.original_opacity {
+                size = size + 9 - item.opacity_at.as_ref().ok_or(MALFORMED)?.len();
+            }
+            // "multiply" is longer than "normal"; a str8-encoded original can also shrink.
+            if blend != item.original_blend {
+                let new = blend_bytes(blend.ok_or(MALFORMED)?)?.len();
+                size = size + new - item.blend_at.as_ref().ok_or(MALFORMED)?.len();
+            }
+        }
+        Ok(size)
     }
 
     fn change(&mut self, edit: Change) {
@@ -153,9 +211,11 @@ impl LayerVisibility {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.info.visible != e.original || e.opacity != e.original_opacity)
+        self.entries.iter().any(|e| {
+            e.info.visible != e.original
+                || e.opacity != e.original_opacity
+                || e.blend != e.original_blend
+        })
     }
 
     pub fn can_undo(&self) -> bool {
@@ -173,7 +233,8 @@ impl LayerVisibility {
         } else {
             self.undo.back()
         }?;
-        let (Change::Visibility(index) | Change::Opacity(index, _)) = *change;
+        let (Change::Visibility(index) | Change::Opacity(index, _) | Change::Blend(index, _)) =
+            *change;
         Some(&self.entries[index].info)
     }
 
@@ -219,7 +280,20 @@ impl LayerVisibility {
                 steps(entry.board, &entry.indices, "opacity"),
                 Value::from(value),
             ));
-            changes.push((entry.opacity_at.clone().ok_or(MALFORMED)?, value));
+            let mut encoded = Vec::with_capacity(9);
+            rmp::encode::write_f64(&mut encoded, value).map_err(|e| e.to_string())?;
+            changes.push((entry.opacity_at.clone().ok_or(MALFORMED)?, encoded));
+        }
+        for entry in self.entries.iter().filter(|e| e.blend != e.original_blend) {
+            let blend = entry.blend.ok_or(MALFORMED)?;
+            edits.push((
+                steps(entry.board, &entry.indices, "blendMode"),
+                serde_json::to_value(blend).map_err(|e| e.to_string())?,
+            ));
+            changes.push((
+                entry.blend_at.clone().ok_or(MALFORMED)?,
+                blend_bytes(blend)?,
+            ));
         }
         if !changes.is_empty() {
             // Copy each intervening chunk once even when hundreds of fields grow.
@@ -227,9 +301,9 @@ impl LayerVisibility {
             let original = out;
             out = Vec::with_capacity(original.len() + 8 * changes.len());
             let mut cursor = 0;
-            for (span, value) in changes {
+            for (span, encoded) in changes {
                 out.extend_from_slice(&original[cursor..span.start]);
-                rmp::encode::write_f64(&mut out, value).map_err(|e| e.to_string())?;
+                out.extend_from_slice(&encoded);
                 cursor = span.end;
             }
             out.extend_from_slice(&original[cursor..]);
@@ -292,12 +366,30 @@ impl LayerVisibility {
                     .expect("validated opacity");
                 Change::Opacity(index, old)
             }
+            Change::Blend(index, value) => {
+                let old = self.entries[index]
+                    .blend
+                    .replace(value)
+                    .expect("validated blend mode");
+                Change::Blend(index, old)
+            }
         }
     }
 }
 
 fn marker(value: bool) -> u8 {
     (if value { Marker::True } else { Marker::False }).to_u8()
+}
+
+// MessagePack string holding the mode's lowercase name, shared by native `Blend` serde and
+// the web `BlendMode` union.
+fn blend_bytes(blend: Blend) -> Result<Vec<u8>, String> {
+    let Value::String(name) = serde_json::to_value(blend).map_err(|e| e.to_string())? else {
+        return Err(MALFORMED.into());
+    };
+    let mut out = Vec::with_capacity(1 + name.len());
+    rmp::encode::write_str(&mut out, &name).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 // `out` must decode to the source tree with only the requested values at `edits` replaced.
@@ -339,6 +431,10 @@ struct Entry {
     original_opacity: Option<f64>,
     opacity: Option<f64>,
     opacity_at: Option<std::ops::Range<usize>>,
+    // None when `blendMode` is missing or outside the modes native `Blend` supports.
+    original_blend: Option<Blend>,
+    blend: Option<Blend>,
+    blend_at: Option<std::ops::Range<usize>>,
     // File offset of the `visible` boolean marker, once located.
     at: Option<usize>,
     refusal: Option<&'static str>,
@@ -411,6 +507,8 @@ impl<'v> Scan<'v> {
             let opacity = layer["opacity"]
                 .as_f64()
                 .filter(|n| (0.0..=1.0).contains(n));
+            // The same parse `Drawing` applies to web layers; web-only modes stay None.
+            let blend = serde_json::from_value::<Blend>(layer["blendMode"].clone()).ok();
             self.entries.push(Entry {
                 info,
                 board: self.board,
@@ -419,6 +517,9 @@ impl<'v> Scan<'v> {
                 original_opacity: opacity,
                 opacity,
                 opacity_at: None,
+                original_blend: blend,
+                blend,
+                blend_at: None,
                 at: None,
                 refusal,
             });
@@ -980,5 +1081,237 @@ mod tests {
         assert_eq!(edit.history_target(true).unwrap().path, p(&["panel"]));
         assert!(!edit.is_modified());
         assert_eq!(edit.save().unwrap(), bytes);
+    }
+
+    const SHARED: [(Blend, &str); 5] = [
+        (Blend::Normal, "normal"),
+        (Blend::Multiply, "multiply"),
+        (Blend::Screen, "screen"),
+        (Blend::Darken, "darken"),
+        (Blend::Lighten, "lighten"),
+    ];
+
+    // The group is normal, the nested vector multiplies at a quarter opacity, the raster uses
+    // a web-only mode and the hidden text layer stores none.
+    fn blended() -> Value {
+        let mut d = base();
+        panel(&mut d)["blendMode"] = json!("normal");
+        leaf(&mut d)["blendMode"] = json!("multiply");
+        leaf(&mut d)["opacity"] = json!(0.25);
+        panel(&mut d)["children"][1]["blendMode"] = json!("overlay");
+        d
+    }
+
+    #[test]
+    fn every_shared_mode_rewrites_only_its_own_string() {
+        for (from, from_name) in SHARED {
+            for (to, to_name) in SHARED {
+                let mut d = base();
+                leaf(&mut d)["blendMode"] = json!(from_name);
+                let bytes = file(d.clone());
+                let mut v = LayerVisibility::open(&bytes).unwrap();
+                assert_eq!(v.blend_mode("board", &p(LEAF)), Ok(Some(from)));
+                assert_eq!(v.set_blend_mode("board", &p(LEAF), to), Ok(from != to));
+                assert_eq!(v.is_modified(), from != to);
+                let out = v.save().unwrap();
+                leaf(&mut d)["blendMode"] = json!(to_name);
+                assert_eq!(document(&out), d, "{from_name} -> {to_name}");
+                assert_eq!(out.len() + from_name.len(), bytes.len() + to_name.len());
+                let reopened = LayerVisibility::open(&out).unwrap();
+                assert_eq!(reopened.blend_mode("board", &p(LEAF)), Ok(Some(to)));
+                assert_eq!(reopened.save().unwrap(), out);
+                if from == to {
+                    assert_eq!(out, bytes);
+                } else if from_name.len() == to_name.len() {
+                    let span = v.entries[v.find("board", &p(LEAF)).unwrap()]
+                        .blend_at
+                        .clone()
+                        .unwrap();
+                    let diff = changed(&bytes, &out);
+                    assert!(!diff.is_empty() && diff.iter().all(|i| span.contains(i)));
+                } else {
+                    // Bytes before the string are untouched; everything after only shifts.
+                    let span = v.entries[v.find("board", &p(LEAF)).unwrap()]
+                        .blend_at
+                        .clone()
+                        .unwrap();
+                    assert_eq!(out[16..span.start], bytes[16..span.start]);
+                    assert_eq!(out[span.start + 1 + to_name.len()..], bytes[span.end..]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_blend_opacity_and_visibility_history_restores_exact_bytes() {
+        let d = blended();
+        let bytes = file(d.clone());
+        let mut v = LayerVisibility::open(&bytes).unwrap();
+        let group = p(&["panel"]);
+        let paint = p(&["panel", "paint"]);
+        assert_eq!(v.blend_mode("board", &group), Ok(Some(Blend::Normal)));
+        assert_eq!(v.blend_mode("board", &p(LEAF)), Ok(Some(Blend::Multiply)));
+        assert_eq!(v.blend_mode("board", &paint), Ok(None));
+        assert_eq!(v.blend_mode("board", &p(HIDDEN)), Ok(None));
+        assert_eq!(v.set_blend_mode("board", &group, Blend::Normal), Ok(false));
+        assert!(!v.can_undo() && !v.is_modified());
+
+        assert_eq!(v.set_blend_mode("board", &group, Blend::Screen), Ok(true));
+        assert_eq!(v.set_visible("board", &p(HIDDEN), true), Ok(true));
+        assert_eq!(v.set_opacity("board", &p(LEAF), 0.5), Ok(true));
+        assert_eq!(
+            v.set_blend_mode("board", &p(LEAF), Blend::Lighten),
+            Ok(true)
+        );
+        let saved = v.save().unwrap();
+        let mut expected = d.clone();
+        panel(&mut expected)["blendMode"] = json!("screen");
+        inner(&mut expected)["children"][1]["visible"] = json!(true);
+        leaf(&mut expected)["opacity"] = json!(0.5);
+        leaf(&mut expected)["blendMode"] = json!("lighten");
+        assert_eq!(document(&saved), expected);
+        // "multiply" to "lighten" is one byte shorter; the rest keep their lengths.
+        assert_eq!(saved.len() + 1, bytes.len());
+        let project = checked::read(&saved[16..]).unwrap();
+        assert_eq!(project.chunks["chunk"].data, &RGBA[..]);
+        let cold = LayerVisibility::open(&saved).unwrap();
+        assert_eq!(cold.blend_mode("board", &group), Ok(Some(Blend::Screen)));
+        assert_eq!(cold.blend_mode("board", &paint), Ok(None));
+        assert_eq!(cold.save().unwrap(), saved);
+
+        // Undo steps back through blend, opacity, visibility and blend in turn.
+        assert_eq!(v.history_target(false).unwrap().path, p(LEAF));
+        assert!(v.undo());
+        assert_eq!(v.history_target(true).unwrap().path, p(LEAF));
+        assert_eq!(v.blend_mode("board", &p(LEAF)), Ok(Some(Blend::Multiply)));
+        assert_eq!(v.opacity("board", &p(LEAF)), Ok(Some(0.5)));
+        assert!(v.undo() && v.undo());
+        assert_eq!(v.visible("board", &p(HIDDEN)), Ok(false));
+        assert_eq!(v.history_target(false).unwrap().path, group);
+        let mut only = d.clone();
+        panel(&mut only)["blendMode"] = json!("screen");
+        assert_eq!(document(&v.save().unwrap()), only);
+        assert!(v.undo() && !v.undo() && !v.is_modified());
+        assert_eq!(v.save().unwrap(), bytes);
+        assert!(v.redo() && v.redo() && v.redo() && v.redo() && !v.redo());
+        assert_eq!(v.save().unwrap(), saved);
+
+        // Editing every value back, rather than undoing, also returns the source bytes.
+        assert_eq!(v.set_blend_mode("board", &group, Blend::Normal), Ok(true));
+        assert_eq!(
+            v.set_blend_mode("board", &p(LEAF), Blend::Multiply),
+            Ok(true)
+        );
+        assert_eq!(v.set_opacity("board", &p(LEAF), 0.25), Ok(true));
+        assert_eq!(v.set_visible("board", &p(HIDDEN), false), Ok(true));
+        assert!(!v.is_modified() && v.can_undo());
+        assert_eq!(v.save().unwrap(), bytes);
+    }
+
+    #[test]
+    fn missing_or_unshared_blend_modes_are_refused_without_touching_history() {
+        type Mutate = fn(&mut Value);
+        let cases: &[Mutate] = &[
+            |d| {
+                leaf(d).as_object_mut().unwrap().remove("blendMode");
+            },
+            |d| leaf(d)["blendMode"] = json!("overlay"),
+            |d| leaf(d)["blendMode"] = json!("pass-through"),
+            |d| leaf(d)["blendMode"] = json!("Multiply"),
+            |d| leaf(d)["blendMode"] = json!(""),
+            |d| leaf(d)["blendMode"] = json!(1),
+            |d| leaf(d)["blendMode"] = json!(true),
+            |d| leaf(d)["blendMode"] = json!(["multiply"]),
+            |d| leaf(d)["blendMode"] = json!({"mode":"multiply"}),
+        ];
+        for mutate in cases {
+            let mut d = blended();
+            mutate(&mut d);
+            let bytes = file(d.clone());
+            let mut v = LayerVisibility::open(&bytes).unwrap();
+            assert_eq!(v.blend_mode("board", &p(LEAF)), Ok(None));
+            // A pending redo survives a refused blend edit.
+            assert_eq!(v.set_visible("board", &p(LEAF), false), Ok(true));
+            assert!(v.undo() && v.can_redo());
+            for (mode, _) in SHARED {
+                assert_eq!(
+                    v.set_blend_mode("board", &p(LEAF), mode).err().as_deref(),
+                    Some(NO_BLEND)
+                );
+            }
+            assert!(!v.can_undo() && v.can_redo() && !v.is_modified());
+            assert_eq!(v.save().unwrap(), bytes);
+            // Opacity and visibility stay editable and the unsupported value is kept as is.
+            assert!(v.redo());
+            assert_eq!(v.set_opacity("board", &p(LEAF), 0.75), Ok(true));
+            let out = v.save().unwrap();
+            leaf(&mut d)["opacity"] = json!(0.75);
+            leaf(&mut d)["visible"] = json!(false);
+            assert_eq!(document(&out), d);
+        }
+
+        let bytes = file(blended());
+        let mut v = LayerVisibility::open(&bytes).unwrap();
+        let cases: &[(&str, &[&str], &str)] = &[
+            ("board", &[], NO_TARGET),
+            ("", &["panel"], NO_TARGET),
+            ("board", &["missing"], NOT_FOUND),
+            ("second", &["panel"], NOT_FOUND),
+            ("board", &["bg"], LOCKED),
+        ];
+        for &(board, path, reason) in cases {
+            assert_eq!(v.blend_mode(board, &p(path)).err().as_deref(), Some(reason));
+            assert_eq!(
+                v.set_blend_mode(board, &p(path), Blend::Screen)
+                    .err()
+                    .as_deref(),
+                Some(reason)
+            );
+        }
+        assert!(!v.can_undo() && !v.is_modified());
+        assert_eq!(v.save().unwrap(), bytes);
+    }
+
+    #[test]
+    fn locked_or_animated_layers_refuse_blend_edits() {
+        type Case = (fn(&mut Value), &'static [&'static str], &'static str);
+        let cases: &[Case] = &[
+            (|d| inner(d)["locked"] = true.into(), LEAF, LOCKED),
+            (|d| leaf(d)["locked"] = true.into(), LEAF, LOCKED),
+            (
+                |d| d["artboards"][0]["animation"] = json!({"frames":[]}),
+                &["panel"],
+                TIMELINE,
+            ),
+            (|d| d["id"] = "v".into(), LEAF, AMBIGUOUS),
+        ];
+        for &(mutate, path, reason) in cases {
+            let mut d = blended();
+            mutate(&mut d);
+            let bytes = file(d);
+            let mut v = LayerVisibility::open(&bytes).unwrap();
+            assert_eq!(
+                v.blend_mode("board", &p(path)).err().as_deref(),
+                Some(reason)
+            );
+            assert_eq!(
+                v.set_blend_mode("board", &p(path), Blend::Darken)
+                    .err()
+                    .as_deref(),
+                Some(reason)
+            );
+            assert!(!v.can_undo() && !v.is_modified());
+            assert_eq!(v.save().unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn shared_modes_match_native_serde_names() {
+        // `SHARED` lists the web `BlendMode` names (src/types/document.ts) of every native mode.
+        for (mode, name) in SHARED {
+            assert_eq!(serde_json::to_value(mode).unwrap(), json!(name));
+            assert_eq!(serde_json::from_value::<Blend>(json!(name)).unwrap(), mode);
+            assert_eq!(blend_bytes(mode).unwrap()[1..], *name.as_bytes());
+        }
     }
 }

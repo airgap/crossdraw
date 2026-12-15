@@ -536,10 +536,16 @@ fn js_round(value: f64) -> f64 {
 }
 
 fn frame(doc: &Value, board: usize, layer: &[usize]) -> Result<Frame, &'static str> {
+    // Frame coordinates can exceed the local editing range. Keep enough precision
+    // to represent subpixel offsets when adding a handle to the document origin.
+    const FRAME_LIMIT: f64 = (1_u32 << 24) as f64;
     let board = &doc["artboards"][board];
     let mut rect = [0.; 4];
     for (slot, key) in rect.iter_mut().zip(["x", "y", "width", "height"]) {
-        *slot = board[key].as_f64().ok_or(PLACEMENT)?;
+        *slot = board[key]
+            .as_f64()
+            .filter(|v| v.abs() <= FRAME_LIMIT)
+            .ok_or(PLACEMENT)?;
     }
     let (mut layers, mut origin) = (&board["layers"], [rect[0], rect[1]]);
     for (depth, &index) in layer.iter().enumerate() {
@@ -547,6 +553,9 @@ fn frame(doc: &Value, board: usize, layer: &[usize]) -> Result<Frame, &'static s
         let [x, y] = translation(&item["transform"])?;
         if depth + 1 == layer.len() {
             origin = [origin[0] + x, origin[1] + y];
+            if !origin.into_iter().all(|v| v.abs() <= FRAME_LIMIT) {
+                return Err(TRANSFORMED);
+            }
         } else {
             // The renderer offsets children by a group's translation; the web node tool
             // does not, so the two would disagree on where the point is.

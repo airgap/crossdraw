@@ -3,6 +3,7 @@
 
 use crossdraw_color::Image;
 use crossdraw_engine::illustration::render;
+use crossdraw_text::{shape, Flow, Font, Style};
 use serde_json::{json, Map, Value};
 
 fn file(doc: &Value) -> Vec<u8> {
@@ -30,15 +31,15 @@ fn block(height: i32) -> Vec<u8> {
         0, 1000, 0, -1000, 0, 0, height, 0])
 }
 
-// Under the DFLT script, the `smcp` feature swaps "H" (glyph 2) for glyph 3 through one
-// format 1 single substitution with a glyph delta of one.
-fn gsub() -> Vec<u8> {
+// Under the DFLT script, `feature` swaps "H" (glyph 2) for glyph 3 through one format 1
+// single substitution with a glyph delta of one.
+fn gsub(feature: &[u8; 4]) -> Vec<u8> {
     // Header with script, feature and lookup list offsets, then the script count.
     let mut table = words(&[1, 0, 10, 30, 44, 1]);
     table.extend(b"DFLT");
     // Script offset; default LangSys with no required feature and feature 0; one feature.
     table.extend(words(&[8, 4, 0, 0, 0xffff, 1, 0, 1]));
-    table.extend(b"smcp");
+    table.extend(feature);
     #[rustfmt::skip]
     let lookups = words(&[
         8, 0, 1, 0, // Feature: no parameters, lookup 0.
@@ -75,9 +76,9 @@ fn gvar() -> Vec<u8> {
 }
 
 // A TrueType face with a 1000-unit em, ascender 800, descender -200 and a 1000-unit
-// advance for every glyph. Space maps to the empty glyph 1 and "H" to a block of `height`
-// units; glyph 3 is a 400-unit block reached only through `smcp`. A variable face adds the
-// wght axis above, from 100 through the default 400 to 900.
+// advance for every glyph. Space maps to the empty glyph 1 and "H", "★", "ー" and "中" to a
+// block of `height` units; glyph 3 is a 400-unit block reached only through `smcp`. A
+// variable face adds the wght axis above, from 100 through the default 400 to 900.
 fn font(height: i32, variable: bool) -> Vec<u8> {
     build(height, variable.then_some((100, 400)), false)
 }
@@ -85,16 +86,22 @@ fn font(height: i32, variable: bool) -> Vec<u8> {
 // `font`, with the wght axis running from `axis.0` through the default `axis.1` to 900,
 // and with `notdef` giving .notdef a 400-unit box outline as most real fonts do.
 fn build(height: i32, axis: Option<(i32, i32)>, notdef: bool) -> Vec<u8> {
+    assemble(height, axis, notdef, b"smcp")
+}
+
+// `build`, with `feature` instead of `smcp` reaching glyph 3.
+fn assemble(height: i32, axis: Option<(i32, i32)>, notdef: bool, feature: &[u8; 4]) -> Vec<u8> {
     let mut glyf = if notdef { block(400) } else { Vec::new() };
     let start = glyf.len() as i32;
     glyf.extend(block(height));
     glyf.extend(block(400));
     #[rustfmt::skip]
     let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
-        (*b"GSUB", gsub()),
-        (*b"cmap", words(&[0, 1, 3, 10, 0, 12, 12, 0, 0, 64, 0, 0, 0, 4,
+        (*b"GSUB", gsub(feature)),
+        (*b"cmap", words(&[0, 1, 3, 10, 0, 12, 12, 0, 0, 76, 0, 0, 0, 5,
             0, 0x20, 0, 0x20, 0, 1, 0, 0x48, 0, 0x48, 0, 2,
-            0, 0x2605, 0, 0x2605, 0, 2, 0, 0x4e2d, 0, 0x4e2d, 0, 2])),
+            0, 0x2605, 0, 0x2605, 0, 2, 0, 0x30fc, 0, 0x30fc, 0, 2,
+            0, 0x4e2d, 0, 0x4e2d, 0, 2])),
         (*b"glyf", glyf),
         (*b"head", words(&[1, 0, 1, 0, 0, 0, 0x5f0f, 0x3cf5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 1000, 800, 0, 8, 2, 1, 0])),
@@ -664,4 +671,41 @@ fn the_same_glyph_can_be_rotated_and_upright_in_one_column() -> Result<(), Strin
             (8, 30, true),
         ],
     )
+}
+
+#[test]
+fn vertical_shaping_rotates_transformed_characters_without_a_vertical_form() -> Result<(), String> {
+    // "中" is upright. "ー" (U+30FC) is Tr in UAX #50: it stands upright only through a
+    // vertical form and otherwise falls back to the rotated horizontal glyph.
+    let shaped = |bytes: &[u8], features: &[([u8; 4], u32)]| -> Result<Vec<_>, String> {
+        let style = Style {
+            size_px: 10.,
+            line_height_px: 10.,
+            vertical: true,
+            language: None,
+            features,
+        };
+        let fonts = [Font::new(bytes, 0, &[])?];
+        let lines = shape("中ー", &fonts, &style)?;
+        Ok(lines[0]
+            .runs
+            .iter()
+            .map(|r| {
+                let ids: Vec<u32> = r.glyphs.iter().map(|g| g.id).collect();
+                (r.source.clone(), r.flow, ids)
+            })
+            .collect())
+    };
+    let rotated = [
+        (0..3, Flow::Upright, vec![2]),
+        (3..6, Flow::Clockwise, vec![2]),
+    ];
+    // Without `vert`, an upright "ー" would read as a horizontal stroke across the column.
+    assert_eq!(shaped(&font(800, false), &[])?, rotated);
+    // `vert` gives both characters glyph 3, so both stay upright in one run.
+    let vertical = assemble(800, None, false, b"vert");
+    assert_eq!(shaped(&vertical, &[])?, [(0..6, Flow::Upright, vec![3, 3])]);
+    // Turning `vert` off removes the vertical form, so "ー" rotates again.
+    assert_eq!(shaped(&vertical, &[(*b"vert", 0)])?, rotated);
+    Ok(())
 }

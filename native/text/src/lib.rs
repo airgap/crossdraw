@@ -43,6 +43,30 @@ impl<'a> Font<'a> {
         };
         cluster.chars().all(covered) || cluster.nfc().all(covered) || cluster.nfd().all(covered)
     }
+
+    /// Whether vertical shaping gives `cluster` other glyphs than horizontal shaping, through
+    /// a `vert` substitution or a vertical presentation form, under the same settings.
+    fn has_vertical_form(
+        &self,
+        cluster: &str,
+        script: Script,
+        language: Option<&rustybuzz::Language>,
+        features: &[Feature],
+    ) -> Result<bool, String> {
+        let glyphs = |direction: Direction| -> Result<Vec<u32>, String> {
+            let mut buffer = UnicodeBuffer::new();
+            buffer.push_str(cluster);
+            buffer.set_flags(BufferFlags::REMOVE_DEFAULT_IGNORABLES);
+            buffer.set_direction(direction);
+            buffer.set_script(script.short_name().parse()?);
+            if let Some(lang) = language {
+                buffer.set_language(lang.clone());
+            }
+            let shaped = rustybuzz::shape(&self.0, features, buffer);
+            Ok(shaped.glyph_infos().iter().map(|i| i.glyph_id).collect())
+        };
+        Ok(glyphs(Direction::TopToBottom)? != glyphs(Direction::LeftToRight)?)
+    }
 }
 
 pub struct Style<'a> {
@@ -127,6 +151,8 @@ fn segments(
     range: Range<usize>,
     fonts: &[Font],
     vertical: bool,
+    features: &[Feature],
+    language: Option<&rustybuzz::Language>,
 ) -> Result<Vec<Segment>, String> {
     let part = &text[range.clone()];
     let mut script = strong_script(part).unwrap_or(Script::Common);
@@ -136,15 +162,21 @@ fn segments(
         if let Some(strong) = strong_script(cluster) {
             script = strong;
         }
+        let font_index = preferred_font(fonts, cluster)
+            .ok_or_else(|| format!("No supplied font covers the grapheme at byte {start}"))?;
+        let orientation = char_orientation(cluster.chars().next().unwrap());
+        // UAX #50: Tr characters such as U+30FC and U+300C fall back to the rotated code
+        // chart glyph when the font has no vertical form, instead of standing upright.
         let flow = if !vertical {
             Flow::Horizontal
-        } else if char_orientation(cluster.chars().next().unwrap()) == Orientation::Rotated {
+        } else if orientation == Orientation::Rotated
+            || (orientation == Orientation::TransformedOrRotated
+                && !fonts[font_index].has_vertical_form(cluster, script, language, features)?)
+        {
             Flow::Clockwise
         } else {
             Flow::Upright
         };
-        let font_index = preferred_font(fonts, cluster)
-            .ok_or_else(|| format!("No supplied font covers the grapheme at byte {start}"))?;
         let end = start + cluster.len();
         if let Some(prev) = segments.last_mut() {
             if prev.script == script && prev.flow == flow && prev.font_index == font_index {
@@ -311,7 +343,14 @@ pub fn shape(text: &str, fonts: &[Font], style: &Style) -> Result<Vec<Line>, Str
         };
 
         for (range, rtl) in visual_ranges(&bidi, source) {
-            let mut parts = segments(text, range, fonts, style.vertical)?;
+            let mut parts = segments(
+                text,
+                range,
+                fonts,
+                style.vertical,
+                &features,
+                language.as_ref(),
+            )?;
             // Rustybuzz reorders glyphs within each directional segment.
             if rtl {
                 parts.reverse();
