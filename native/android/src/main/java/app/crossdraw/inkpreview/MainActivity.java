@@ -368,7 +368,7 @@ public class MainActivity extends Activity {
         ArrayList<String> options = new ArrayList<>(java.util.Arrays.asList(tools));
         int lassoChoice = engine.paintLayer >= 0 && engine.layerVisible(engine.paintLayer) ? options.size() : -1;
         if (lassoChoice >= 0) options.add(getString(R.string.lasso));
-        if (engine.hasLasso() && engine.activeCel().isEmpty()) options.add(getString(R.string.paste_lasso));
+        if (engine.hasLasso()) options.add(getString(R.string.paste_lasso));
         new AlertDialog.Builder(this).setTitle(R.string.drawing_tool).setItems(options.toArray(new String[0]), (dialog, choice) -> {
             if (choice == lassoChoice) {
                 session.lassoLayers = layers.isOpen();
@@ -412,10 +412,6 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, LetteringActivity.class)
                     .putExtra(LetteringActivity.EXTRA_KEYS, historyKeys())
                     .putExtra(LetteringActivity.EXTRA_KIND, kind.name()));
-                return;
-            }
-            if ((choice == 1 || choice == tools.length - 4) && !engine.activeCel().isEmpty()) {
-                Toast.makeText(this, R.string.cel_ink_only, Toast.LENGTH_LONG).show();
                 return;
             }
             if (choice == tools.length - 4) {

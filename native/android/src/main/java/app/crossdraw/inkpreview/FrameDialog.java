@@ -181,7 +181,7 @@ final class FrameDialog {
                     play.setEnabled(count > 1 && (playing || ready));
                     ready &= !playing;
                     edit.setEnabled(ready && frame != current);
-                    copy.setEnabled(ready && !raster);
+                    copy.setEnabled(ready);
                     set.setEnabled(ready);
                     refresh.setEnabled(ready);
                     earlier.setEnabled(ready && frame > 0);

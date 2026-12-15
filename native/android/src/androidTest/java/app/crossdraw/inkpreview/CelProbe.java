@@ -24,6 +24,76 @@ final class CelProbe {
         check(engine.end(), "Cel stroke rejected");
     }
 
+    static void rasterCels(Path scratch, byte[] browser) throws IOException {
+        Path draft = Files.createTempDirectory(scratch, "paint-cels-");
+        byte[] first, second;
+        try (InkEngine editor = new InkEngine()) {
+            check(!editor.openRecovery(draft.toString()), "Unexpected raster cel draft");
+            int index = editor.newRaster();
+            editor.setBrush(0x18344a, 8);
+            editor.fillRaster(index, 0, 0, 1, false);
+            first = editor.png();
+            String id = editor.layerId(index);
+            editor.captureFrame(120);
+            check(editor.copyFrame(0) == 1 && editor.layerId(index).equals(id), "Copied paint lost layer identity");
+            editor.setBrush(0xf39232, 16);
+            editor.beginRaster(index, 32, 32, 1, false, 0, 1, false);
+            editor.push(180, 32, 1);
+            check(editor.end(), "Copied cel rejected paint");
+            second = editor.png();
+            check(!Arrays.equals(first, second) && sample(editor, 0, 96, 32) == 0x18344aff
+                && sample(editor, 1, 96, 32) == 0xf39232ff, "Copied paint changed its source");
+            long revision = editor.revision();
+            // Each default 1024 × 768 canvas consumes 3 MiB, including inactive drawings.
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try {
+                    if (attempt == 0) editor.copyFrame(0);
+                    else if (attempt == 1) editor.newRaster();
+                    else editor.duplicateLayer(index);
+                    throw new AssertionError("Exceeded 8 MiB document budget");
+                } catch (IOException expected) {
+                    check(editor.revision() == revision && editor.frameCount() == 2 && editor.currentFrame() == 1
+                        && editor.layerCount() == 1 && Arrays.equals(second, editor.png()), "Budget refusal changed cel");
+                }
+            }
+            editor.checkpoint();
+        }
+        try (java.io.DataInputStream input = new java.io.DataInputStream(Files.newInputStream(draft.resolve("draft-b")))) {
+            byte[] version = new byte[8];
+            input.readFully(version);
+            check(Arrays.equals(version, "CROWDR08".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),
+                "Raster cel draft would be read by incompatible previews");
+        }
+        try (InkEngine restored = new InkEngine(); InkEngine copy = new InkEngine()) {
+            check(restored.openRecovery(draft.toString()) && Arrays.equals(second, restored.png()), "Lost raster cel draft");
+            restored.undo();
+            check(Arrays.equals(first, restored.png()) && restored.frameCount() == 2, "Recovered paint Undo failed");
+            restored.undo();
+            check(restored.frameCount() == 1 && Arrays.equals(first, restored.png()), "Recovered copy Undo failed");
+            restored.redo();
+            restored.redo();
+            copy.decode(restored.encode());
+            check(copy.currentFrame() == 1 && Arrays.equals(second, copy.png()), "Copied paint lost after reopen");
+            copy.selectFrame(0);
+            check(Arrays.equals(first, copy.png()), "Original paint lost after reopen");
+            restored.clearRecovery();
+        }
+        try (InkEngine editor = new InkEngine(); InkEngine copy = new InkEngine()) {
+            editor.decode(browser);
+            check(editor.currentFrame() == 1 && editor.frameDuration(0) == 120 && editor.frameDuration(1) == 240
+                && sample(editor, 0, 0, 0) == 0x18344aff && sample(editor, 1, 0, 0) == 0xf39232ff,
+                "Raster fixture lost timing or pixels");
+            editor.selectFrame(0);
+            editor.setBrush(0x2948b9, 2);
+            editor.fillRaster(0, 0, 0, 1, false);
+            byte[] edited = editor.encode();
+            copy.decode(edited);
+            check(sample(copy, 0, 0, 0) == 0x2948b9ff && sample(copy, 1, 0, 0) == 0xf39232ff,
+                "Fixture round trip mixed the paintings");
+            Files.write(scratch.resolve("edited-raster-cels.crow"), edited);
+        }
+    }
+
     static byte[] run(Path scratch, byte[] browser) throws IOException {
         Path draft = Files.createTempDirectory(scratch, "cels-");
         byte[] first, second;
@@ -49,12 +119,11 @@ final class CelProbe {
             editor.redo();
             check(copiedCel.equals(editor.activeCel()) && editor.layerId(0).equals(id)
                 && Arrays.equals(first, editor.png()), "Copy Redo lost source layers");
-            try {
-                editor.newRaster();
-                throw new AssertionError("Added a raster to an ink-only animation");
-            } catch (IOException expected) {
-                check(!editor.hasRaster() && editor.layerCount() == 1, "Failed raster add changed cel");
-            }
+            int paint = editor.newRaster();
+            check(paint == 1 && editor.hasRaster() && editor.layerCount() == 2, "Cannot add paint to an ink cel");
+            editor.undo();
+            check(!editor.hasRaster() && editor.layerCount() == 1 && Arrays.equals(editor.png(), first),
+                "Undo left a paint layer on the ink cel");
 
             editor.toggleLayer(0);
             check(sample(editor, 1, 120, 90) == 0x2144ccff, "Lost captured visibility before refresh");
@@ -192,13 +261,10 @@ final class CelProbe {
             } catch (IOException expected) {
                 check(editor.frameCount() == 1 && editor.revision() == before, "Rejected deletion changed frame");
             }
-            try {
-                editor.copyFrame(0);
-                throw new AssertionError("Raster converted to ink cel");
-            } catch (IOException expected) {
-                check(editor.hasRaster() && editor.frameCount() == 1 && editor.activeCel().isEmpty()
-                    && editor.revision() == before, "Rejected conversion changed raster animation");
-            }
+            check(editor.copyFrame(0) == 1 && editor.isRaster(0), "Raster cel was not copied");
+            editor.undo();
+            check(editor.hasRaster() && editor.frameCount() == 1 && editor.activeCel().isEmpty(),
+                "Undo of independent copy changed raster animation");
         }
         try (InkEngine editor = new InkEngine(); InkEngine reopened = new InkEngine()) {
             editor.decode(browser);

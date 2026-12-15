@@ -194,7 +194,6 @@ final class LayerPanel {
         String cel = engine.activeCel();
         if (activeCel != null && !cel.equals(activeCel)) resetSelection();
         activeCel = cel;
-        addPaint.setEnabled(cel.isEmpty());
         int count = engine.layerCount();
         heading.setText(count == 0 ? activity.getString(R.string.no_layers) : panel.getResources().getString(R.string.layer_count, count));
         ((BaseAdapter) list.getAdapter()).notifyDataSetChanged();

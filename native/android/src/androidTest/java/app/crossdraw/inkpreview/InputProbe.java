@@ -161,7 +161,10 @@ public final class InputProbe extends Instrumentation {
             try (InputStream input = getContext().getAssets().open("web-cels.crow")) {
                 CelProbe.run(scratch.toPath(), ProjectFiles.read(input));
             }
-            report.putString("cels", "PASS browser and native cels, shared overrides, selection, independent edits, raster rejection, draft and reopen");
+            try (InputStream input = getContext().getAssets().open("raster-cels.crow")) {
+                CelProbe.rasterCels(scratch.toPath(), ProjectFiles.read(input));
+            }
+            report.putString("cels", "PASS browser and native cels, shared overrides, independent ink and paint, 8 MiB rejection, versioned draft history and reopen");
             report.putString("frames", "PASS nine adjustments, mid-gray shadow/highlight, stack order, PNG insertion, visibility, opacity, animated GIF, undo, redo, draft and reopen");
             report.putString("raster", "PASS independent PSD, alpha lock, soft brush, fill, pixel erase, blend, draft, layered PSD");
             try (InputStream input = getContext().getAssets().open("layers.crow")) {
@@ -199,6 +202,7 @@ public final class InputProbe extends Instrumentation {
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 celTools();
                 rasterTools();
+                paintCels();
                 fillTolerance();
                 lassoTools();
                 smudgeTools();
@@ -787,14 +791,14 @@ public final class InputProbe extends Instrumentation {
         onUi(() -> {
             ListView layers = find(root, ListView.class);
             check(layers.getCount() == 2 && layers.getCheckedItemPosition() == 0
-                && !control(root, R.id.add_paint).isEnabled() && changed() == 0,
+                && control(root, R.id.add_paint).isEnabled() && changed() == 0,
                 "Cel copy leaked a layer selection or changed ink");
             ctrl(KeyEvent.KEYCODE_Z);
             check(control(root, R.id.add_paint).isEnabled()
                 && activity.getString(R.string.frame_label, 1).contentEquals(control(root, R.id.frames).getText()),
                 "Cel copy was not a single Undo");
             ctrl(KeyEvent.KEYCODE_Y);
-            check(!control(root, R.id.add_paint).isEnabled()
+            check(control(root, R.id.add_paint).isEnabled()
                 && activity.getString(R.string.frame_label, 2).contentEquals(control(root, R.id.frames).getText()),
                 "Cel copy Redo did not select its drawing");
             send(pen(MotionEvent.ACTION_DOWN, -200, 240, .65f, 0));
@@ -848,13 +852,17 @@ public final class InputProbe extends Instrumentation {
         frameEdits(root);
         onUi(() -> control(frameWindow(), android.R.id.button3).performClick());
         onUi(() -> {
-            check(!control(root, R.id.add_paint).isEnabled(), "Clear removed cels before confirmation");
+            check(activity.getString(R.string.frame_label, 1).contentEquals(control(root, R.id.frames).getText()),
+                "Clear removed cels before confirmation");
             control(dialogWith(android.R.id.button1), android.R.id.button1).performClick();
         });
         onUi(() -> {
-            check(changed() == 0 && control(root, R.id.add_paint).isEnabled(), "Clear removed active drawing");
+            check(changed() == 0 && control(root, R.id.add_paint).isEnabled()
+                && activity.getString(R.string.frames).contentEquals(control(root, R.id.frames).getText()),
+                "Clear removed active drawing or left frames");
             ctrl(KeyEvent.KEYCODE_Z);
-            check(!control(root, R.id.add_paint).isEnabled(), "Undo lost independent drawing");
+            check(activity.getString(R.string.frame_label, 1).contentEquals(control(root, R.id.frames).getText()),
+                "Undo lost independent drawing");
             ctrl(KeyEvent.KEYCODE_Y);
             control(root, R.id.layers).performClick();
         });
@@ -1031,6 +1039,49 @@ public final class InputProbe extends Instrumentation {
             check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Raster reopen lost edits");
             report.putString("rasterTools", "PASS real layer tools, hover, pressured paint, pixel erase, style, fill, cancellation, Undo/Redo, Save and Reopen");
         });
+    }
+
+    private void paintCels() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        onUi(() -> {
+            blank = draw();
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> control(frameWindow(), android.R.id.button1).performClick());
+        onUi(() -> control(root, R.id.frames).performClick());
+        onUi(() -> control(frameWindow(), R.id.copy_frame).performClick());
+        int[][] edited = new int[1][];
+        onUi(() -> {
+            check(activity.getString(R.string.frame_label, 2).contentEquals(control(root, R.id.frames).getText())
+                && activity.getString(R.string.paint).contentEquals(control(root, R.id.drawing_tool).getText())
+                && changed() == 0, "Copied painting missing or not selected");
+            send(pen(MotionEvent.ACTION_DOWN, -120, -120, .7f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, 120, -120, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, 120, -120, 0, 0));
+            check(changed() > 0, "Pen did not paint copied cel");
+            edited[0] = draw();
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Paint Undo did not restore copy");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(draw(), edited[0]), "Paint Redo changed copied cel");
+            control(root, R.id.frames).performClick();
+        });
+        onUi(() -> {
+            View dialog = frameWindow();
+            ((SeekBar) dialog.findViewById(R.id.scrub)).setProgress(0);
+            control(dialog, R.id.edit_frame).performClick();
+        });
+        onUi(() -> {
+            check(changed() == 0, "Painting on copy leaked onto source");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(Arrays.equals(draw(), edited[0]), "Selection Undo lost paint");
+            ctrl(KeyEvent.KEYCODE_Z);
+            ctrl(KeyEvent.KEYCODE_Z);
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0 && activity.getString(R.string.frames).contentEquals(control(root, R.id.frames).getText()),
+                "Painting, copy and capture did not undo individually");
+        });
+        report.putString("paintCels", "PASS raster capture, independent copy, pen edit, Undo, Redo, frame selection and unchanged original");
     }
 
     private void fillTolerance() throws Throwable {
@@ -1930,7 +1981,7 @@ public final class InputProbe extends Instrumentation {
             View dialog = frameWindow();
             SeekBar scrub = dialog.findViewById(R.id.scrub);
             check(scrub != null && scrub.getMax() == 0, "First frame missing");
-            check(!control(dialog, R.id.copy_frame).isEnabled(), "Raster cel copy enabled");
+            check(control(dialog, R.id.copy_frame).isEnabled(), "Raster cel copy unavailable");
             check(!control(dialog, R.id.play_frames).isEnabled(), "Single frame playback enabled");
             ((android.widget.EditText) dialog.findViewById(R.id.duration)).setText("400");
             control(dialog, android.R.id.button1).performClick();
