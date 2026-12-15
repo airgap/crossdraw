@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { createCanvas, loadImage, ImageData } from '@napi-rs/canvas'
+import { applyEffects } from '../../src/effects/render-effects.ts'
+import { Canvas, createCanvas, loadImage, ImageData } from '@napi-rs/canvas'
 import { applyFilterLayerToCanvas } from '../../src/effects/filter-layer.ts'
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -142,6 +143,36 @@ console.log('Vector mask changes one byte, reopens in browser format and restore
     out.drawImage(bitmap, 0, 0)
     return out.getImageData(0, 0, width, height).data
   }
+  globalThis.OffscreenCanvas = Canvas
+  const effects = [
+    { kind: 'color-adjust', adjustType: 'invert' },
+    { kind: 'color-adjust', adjustType: 'desaturate' },
+    { kind: 'color-adjust', adjustType: 'threshold', thresholdValue: 105 },
+    { kind: 'color-adjust', adjustType: 'posterize', levels: 5 },
+    { kind: 'color-adjust', adjustType: 'vibrance', vibranceAmount: 0, vibranceSaturation: 43 },
+    { kind: 'color-adjust', adjustType: 'channel-mixer', channelGray: [0.5, 0.25, 0.1] },
+    { kind: 'brightness-contrast', brightness: 12, contrast: -5 },
+    { kind: 'exposure', exposure: 0.35, offset: -0.13, gamma: 1.2 },
+    { kind: 'shadow-highlight', shadows: 47, highlights: -34 },
+    { kind: 'photo-filter', color: '#ff0000', density: 50, preserveLuminosity: false },
+    { kind: 'black-white', reds: 0, yellows: 0, greens: 0, cyans: 0, blues: 100, magentas: 0 },
+  ].map((params, i) => ({
+    id: 'd6b585a1-71b6-4827-bf13-' + String(i).padStart(12, '0'),
+    type: params.kind, params, enabled: true, opacity: 1,
+  }))
+  const stacks = effects.map((item) => [item])
+  stacks.push([effects[0], { ...effects[1], enabled: false }, effects[7], effects[3]])
+  for (const stack of stacks) {
+    ctx.putImageData(rgba, 0, 0)
+    const web = applyEffects(ctx.canvas, stack)
+    const expected = web.getContext('2d').getImageData(0, 0, width, height).data
+    base.effects = stack
+    const actual = await pixels(copy([]))
+    const mismatch = actual.findIndex((v, i) => v !== expected[i])
+    assert.equal(mismatch, -1, JSON.stringify([stack, mismatch, actual[mismatch], expected[mismatch]]))
+  }
+  base.effects = []
+  console.log('Raster effect stacks match the browser on 2048 opaque swatches each')
   const checkFilters = async (stack) => {
     const file = copy(stack)
     ctx.putImageData(rgba, 0, 0)

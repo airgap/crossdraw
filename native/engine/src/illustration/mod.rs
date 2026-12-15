@@ -10,6 +10,7 @@ pub use ink::sketch;
 pub use svg::export_svg;
 
 use crate::checked::Chunk;
+use crate::effects::Effect;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crossdraw_color::{Image, Profile};
 use serde_json::Value;
@@ -229,7 +230,8 @@ impl Proof<'_> {
             _ => return Err("Unsupported blend mode".into()),
         };
         let normal = blend_mode == BlendMode::SourceOver;
-        if !empty(&layer["effects"]) {
+        // Only raster layers take effects here, and `raster` accepts only color adjustments.
+        if !empty(&layer["effects"]) && layer["type"] != "raster" {
             return Err("Unsupported layer effects".into());
         }
         // maskDefault grays the uncovered area; alpha masks composite the mask as a layer.
@@ -544,6 +546,7 @@ impl Proof<'_> {
             }
             tile
         };
+        let effects = adjustments(&layer["effects"])?;
         let (x, y) = (x as i64, y as i64);
         let visible = |at: i64, len: u32, side: u32| {
             (at + i64::from(len)).clamp(0, side.into()) - at.clamp(0, side.into())
@@ -555,6 +558,18 @@ impl Proof<'_> {
         }
         // Shares the painted-area budget: one chunk may back many full-board layers.
         spend(&mut self.vector_area, (w * h) as usize)?;
+        // Per-pixel effects precede the mask, opacity and blend. Several layers can
+        // reuse a chunk, so count every enabled pass even for a partially visible tile.
+        let adjusted;
+        let tile = if effects.is_empty() {
+            tile
+        } else {
+            spend(&mut self.passes, effects.len())?;
+            let area = tile.width() as usize * tile.height() as usize;
+            spend(&mut self.vector_area, area * effects.len())?;
+            adjusted = adjust(tile, &effects);
+            &adjusted
+        };
         let paint = PixmapPaint {
             blend_mode,
             opacity: alpha,
@@ -837,6 +852,46 @@ fn tile(chunk: &Chunk) -> Result<Pixmap, String> {
         })
         .collect();
     Pixmap::from_vec(data, size).ok_or_else(|| INVALID.into())
+}
+
+// A layer's web `effects`, refused unless every entry is a color adjustment that
+// effects::Effect reproduces exactly. Blurs, shadows and other effects fail to parse.
+fn adjustments(value: &Value) -> Result<Vec<Effect>, String> {
+    if empty(value) {
+        return Ok(Vec::new());
+    }
+    let mut stack = Vec::new();
+    for entry in value.as_array().ok_or("Unsupported layer effects")? {
+        if entry["enabled"] == false {
+            continue;
+        }
+        stack.push(
+            serde_json::from_value(entry.clone())
+                .map_err(|e| format!("Unsupported layer effects: {e}"))?,
+        );
+    }
+    crate::effects::validate(&stack)?;
+    Ok(stack)
+}
+
+// Like applyEffects, each enabled adjustment reads straight RGBA like getImageData, changes
+// only RGB and writes back premultiplied like putImageData. Disabled ones are skipped.
+// Transparent pixels stay transparent black, as putImageData stores them.
+fn adjust(tile: &Pixmap, effects: &[Effect]) -> Pixmap {
+    let mut out = tile.clone();
+    for pixel in out.pixels_mut() {
+        if pixel.alpha() == 0 {
+            continue;
+        }
+        for effect in effects {
+            let c = pixel.demultiply();
+            let [_, r, g, b] = effect
+                .apply(u32::from_be_bytes([0, c.red(), c.green(), c.blue()]))
+                .to_be_bytes();
+            *pixel = ColorU8::from_rgba(r, g, b, c.alpha()).premultiply();
+        }
+    }
+    out
 }
 
 fn solid([r, g, b]: [u8; 3], alpha: f32) -> Paint<'static> {
