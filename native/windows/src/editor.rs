@@ -1035,13 +1035,17 @@ impl Editor {
         Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
     }
 
-    #[cfg(windows)]
     pub fn handles_copy(
         path: &Path,
         handles: &crossdraw_engine::CubicHandles,
+        split: bool,
     ) -> Result<(), String> {
         Self::crow_path(path, "curve")?;
-        let data = handles.save()?;
+        let data = if split {
+            handles.subdivide()?
+        } else {
+            handles.save()?
+        };
         Self::write_new(path, &data, |file| Self::read_back(file, &data).map(drop))
     }
 
@@ -1172,6 +1176,40 @@ mod tests {
     }
     fn editor() -> Editor {
         Editor::new(Drawing::new(64, 32).unwrap())
+    }
+
+    #[test]
+    fn split_copy_keeps_the_original_curve_editable_and_refuses_overwrite() -> Result<(), String> {
+        use crossdraw_engine::{list_cubic_segments, CubicHandles, Handle};
+        let dir = Sandbox::new();
+        let source = include_bytes!("../../fixtures/curves.crow");
+        let original = dir.0.join("original.crow");
+        let regular = dir.0.join("regular.crow");
+        let split = dir.0.join("split.crow");
+        std::fs::write(&original, source).unwrap();
+        let segments = list_cubic_segments(source)?;
+        let s = &segments[0];
+        let mut handles =
+            CubicHandles::open(source, &s.board_id, &s.layer_id, &s.path_id, s.segment)?;
+        handles.set(Handle::Control1, 240., 160.)?;
+        assert!(Editor::handles_copy(&original, &handles, true).is_err());
+        assert!(Editor::handles_copy(&split.with_extension("txt"), &handles, true).is_err());
+        Editor::handles_copy(&split, &handles, true)?;
+        assert!(handles.undo());
+        assert_eq!(handles.save()?, source);
+        assert!(handles.redo());
+        Editor::handles_copy(&regular, &handles, false)?;
+        assert_eq!(Editor::read_input(&original)?, source);
+        assert_eq!(Editor::read_input(&regular)?, handles.save()?);
+        let parts = list_cubic_segments(&Editor::read_input(&split)?)?;
+        assert_eq!(parts.len(), segments.len() + 1);
+        let [a, b, c] = [handles.point(Handle::Control1), s.points[1], s.points[2]];
+        let start = handles.start()?;
+        let half = std::array::from_fn(|i| (start[i] + 3. * a[i] + 3. * b[i] + c[i]) / 8.);
+        assert_eq!(parts[0].points[2], half);
+        assert_eq!(parts[1].points[2], c);
+        assert_eq!(parts[2].points, segments[1].points);
+        Ok(())
     }
 
     #[test]

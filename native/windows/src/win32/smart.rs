@@ -119,7 +119,7 @@ unsafe fn with<R>(
 
 // Classic Windows buttons and list boxes can lack a visible hot state.
 // The outer pixel leaves their native press, selection and focus cues intact.
-unsafe extern "system" fn hover(
+pub(super) unsafe extern "system" fn hover(
     hwnd: HWND,
     msg: u32,
     w: WPARAM,

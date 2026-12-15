@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(any(test, windows))]
+mod curve;
+#[cfg(any(test, windows))]
 mod editor;
 #[cfg(any(test, windows))]
 mod lasso;

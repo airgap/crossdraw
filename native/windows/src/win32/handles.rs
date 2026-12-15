@@ -1,10 +1,14 @@
+mod preview;
 use super::dialog::prompt;
 use super::lettering::{layer_row, modal, pick, template, wide};
 use super::mask::{keys, REDO, UNDO};
 use super::*;
 use crossdraw_engine::{CubicHandles, CubicSegmentInfo, Handle, SnapOptions};
-use windows_sys::Win32::UI::Controls::{IsDlgButtonChecked, BST_CHECKED};
 use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+use windows_sys::Win32::{
+    System::SystemServices::{SS_NOTIFY, SS_OWNERDRAW},
+    UI::Controls::{IsDlgButtonChecked, BST_CHECKED, DRAWITEMSTRUCT},
+};
 
 const SEGMENT: i32 = 60;
 const CONTROL1: i32 = 61;
@@ -14,6 +18,8 @@ const ARTBOARD: i32 = 65;
 const GRID: i32 = 66;
 const PIXEL: i32 = 67;
 const STATUS: i32 = 68;
+const CURVE: i32 = 69;
+const SPLIT: i32 = 70;
 const UNAVAILABLE: &str = "Handle editor unavailable.";
 const NUMBERS: &str = "Type two numbers, x then y, separated by a space.";
 const POINTS: [(i32, Handle, &str, &str); 3] = [
@@ -34,6 +40,7 @@ const POINTS: [(i32, Handle, &str, &str); 3] = [
 
 struct Draft {
     handles: CubicHandles,
+    canvas: preview::Canvas,
     row: String,
 }
 
@@ -72,15 +79,20 @@ pub(super) unsafe fn edit(
     let mut draft = Draft {
         handles: CubicHandles::open(source, &s.board_id, &s.layer_id, &s.path_id, s.segment)?,
         row: rows[index].clone(),
+        canvas: preview::Canvas::default(),
     };
     let check = WS_TABSTOP | BS_AUTOCHECKBOX as u32;
-    let mut items = vec![("Static", SEGMENT as u16, [8, 6, 284, 22], 0, "")];
+    let mut items = vec![
+        ("Static", SEGMENT as u16, [8, 6, 404, 16], 0, ""),
+        ("Static", CURVE as u16, [8, 25, 226, 147], SS_OWNERDRAW | SS_NOTIFY, tr("Curve in layer coordinates")),
+        ("Static", 0xffff, [8, 177, 226, 24], 0, tr("Drag 1, 2 or A. Press Esc to cancel a drag. Use the point buttons to enter coordinates.")),
+    ];
     for (i, &(id, ..)) in POINTS.iter().enumerate() {
         items.push((
             "Button",
             id as u16,
-            [8, 32 + 18 * i as u16, 284, 14],
-            WS_TABSTOP,
+            [242, 25 + 23 * i as u16, 170, 20],
+            WS_TABSTOP | BS_NOTIFY as u32,
             "",
         ));
     }
@@ -88,76 +100,83 @@ pub(super) unsafe fn edit(
         (
             "Static",
             0xffff,
-            [8, 88, 284, 18],
+            [242, 96, 170, 24],
             0,
-            tr("Layer coordinates. Snap within 4 document units or round to whole pixels."),
+            tr("Drag snaps within 6 screen pixels. Typed coordinates snap within 4 document units."),
         ),
         (
             "Button",
             GUIDES as u16,
-            [8, 110, 138, 12],
+            [242, 123, 170, 12],
             check,
             tr("Snap to &guides"),
         ),
         (
             "Button",
             ARTBOARD as u16,
-            [150, 110, 142, 12],
+            [242, 137, 170, 12],
             check,
             tr("Snap to art&board"),
         ),
         (
             "Button",
             GRID as u16,
-            [8, 124, 138, 12],
+            [242, 151, 170, 12],
             check,
             tr("Snap to 8 px gri&d"),
         ),
         (
             "Button",
             PIXEL as u16,
-            [150, 124, 142, 12],
+            [242, 165, 170, 12],
             check,
             tr("Snap to whole &pixels"),
         ),
-        ("Static", STATUS as u16, [8, 140, 284, 22], 0, ""),
+        ("Static", STATUS as u16, [8, 203, 404, 17], 0, ""),
         (
             "Static",
             0xffff,
-            [8, 166, 284, 10],
+            [242, 181, 170, 20],
             0,
-            tr("Ctrl+Z to undo, Ctrl+Y to redo"),
+            tr("Arrows move the focused point by 1. Ctrl+Z undoes, Ctrl+Y redoes."),
         ),
         (
             "Button",
             UNDO as u16,
-            [8, 182, 50, 14],
+            [8, 223, 62, 16],
             WS_TABSTOP,
             tr("&Undo"),
         ),
         (
             "Button",
             REDO as u16,
-            [62, 182, 50, 14],
+            [74, 223, 62, 16],
             WS_TABSTOP,
             tr("&Redo"),
         ),
         (
             "Button",
+            SPLIT as u16,
+            [140,223,116,16],
+            WS_TABSTOP,
+            tr("Save &split copy…"),
+        ),
+        (
+            "Button",
             IDOK as u16,
-            [176, 182, 64, 14],
+            [260, 223, 88, 16],
             WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
             tr("Save &Copy…"),
         ),
         (
             "Button",
             IDCANCEL as u16,
-            [244, 182, 48, 14],
+            [352, 223, 60, 16],
             WS_TABSTOP,
             tr("Cancel"),
         ),
     ]);
-    let editor_template = template(tr("Edit cubic handles"), [300, 204], &items);
+    let editor_template = template(tr("Edit cubic handles"), [420, 247], &items);
     modal(
         hwnd,
         &editor_template,
@@ -189,10 +208,10 @@ fn parse(text: &str) -> Option<(f64, f64)> {
 
 // Each borrow ends inside the closure, so none spans a Windows call that can
 // pump messages back into the dialog.
-unsafe fn with<R>(hwnd: HWND, f: impl FnOnce(&mut CubicHandles) -> R) -> Option<R> {
+unsafe fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Draft) -> R) -> Option<R> {
     (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Draft)
         .as_mut()
-        .map(|draft| f(&mut draft.handles))
+        .map(f)
 }
 
 unsafe fn set_text(hwnd: HWND, id: i32, text: &str) -> Result<(), String> {
@@ -219,23 +238,38 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
         return Err(last_error());
     }
     let ids = POINTS.map(|(id, ..)| id);
-    for id in ids
-        .into_iter()
-        .chain([GUIDES, ARTBOARD, GRID, PIXEL, UNDO, REDO, IDOK, IDCANCEL])
-    {
-        if SetWindowSubclass(GetDlgItem(hwnd, id), Some(keys), 0, hwnd as usize) == 0 {
+    for id in ids.into_iter().chain([
+        GUIDES, ARTBOARD, GRID, PIXEL, UNDO, REDO, SPLIT, IDOK, IDCANCEL,
+    ]) {
+        let child = GetDlgItem(hwnd, id);
+        if SetWindowSubclass(child, Some(keys), 0, hwnd as usize) == 0
+            || SetWindowSubclass(child, Some(super::smart::hover), 0, 0) == 0
+            || ((CONTROL1..=ANCHOR).contains(&id)
+                && SetWindowSubclass(child, Some(preview::arrows), id as usize, hwnd as usize) == 0)
+        {
             return Err(tr("Windows could not initialize the handle editor shortcuts.").into());
         }
+    }
+    if SetWindowSubclass(
+        GetDlgItem(hwnd, CURVE),
+        Some(preview::pointer),
+        0,
+        hwnd as usize,
+    ) == 0
+    {
+        return Err(tr(UNAVAILABLE).into());
     }
     sync(hwnd)
 }
 
 unsafe fn sync(hwnd: HWND) -> Result<(), String> {
-    let Some((points, undo, redo)) = with(hwnd, |h| {
+    let Some((points, undo, redo, modified)) = with(hwnd, |d| {
+        let h = &mut d.handles;
         (
             POINTS.map(|(_, k, ..)| h.point(k)),
             h.can_undo(),
             h.can_redo(),
+            h.is_modified(),
         )
     }) else {
         return Err(tr(UNAVAILABLE).into());
@@ -243,17 +277,22 @@ unsafe fn sync(hwnd: HWND) -> Result<(), String> {
     for (&(id, _, _, caption), [x, y]) in POINTS.iter().zip(points) {
         set_text(hwnd, id, &trf(caption, &[&num(x), &num(y)]))?;
     }
-    for (id, enabled) in [(UNDO, undo), (REDO, redo)] {
-        EnableWindow(GetDlgItem(hwnd, id), enabled.into());
+    InvalidateRect(GetDlgItem(hwnd, CURVE), null(), 0);
+    for (id, enabled) in [(UNDO, undo), (REDO, redo), (IDOK, modified)] {
+        let button = GetDlgItem(hwnd, id);
+        if !enabled && button == GetFocus() {
+            SendMessageW(hwnd, WM_NEXTDLGCTL, GetDlgItem(hwnd, CONTROL1) as WPARAM, 1);
+        }
+        EnableWindow(button, enabled.into());
     }
     Ok(())
 }
 
-unsafe fn options(hwnd: HWND) -> Option<SnapOptions> {
+unsafe fn options(hwnd: HWND) -> SnapOptions {
     let on = |id| IsDlgButtonChecked(hwnd, id) == BST_CHECKED;
     let (guides, artboard, grid, pixel) = (on(GUIDES), on(ARTBOARD), on(GRID), on(PIXEL));
-    (guides || artboard || grid || pixel).then_some(SnapOptions {
-        enabled: true,
+    SnapOptions {
+        enabled: guides || artboard || grid || pixel,
         guides,
         grid,
         show_grid: grid,
@@ -262,12 +301,12 @@ unsafe fn options(hwnd: HWND) -> Option<SnapOptions> {
         grid_size: 8.,
         threshold: 4.,
         zoom: 1.,
-    })
+    }
 }
 
 unsafe fn place(hwnd: HWND, index: usize) -> Result<(), String> {
     let (_, handle, title, _) = POINTS[index];
-    let [x, y] = with(hwnd, |h| h.point(handle)).ok_or(tr(UNAVAILABLE))?;
+    let [x, y] = with(hwnd, |d| d.handles.point(handle)).ok_or(tr(UNAVAILABLE))?;
     let (x, y) = (num(x), num(y));
     let label = trf(
         "Type x then y in layer coordinates, separated by a space. Now x {0}, y {1}.",
@@ -280,12 +319,14 @@ unsafe fn place(hwnd: HWND, index: usize) -> Result<(), String> {
             report(hwnd, tr(NUMBERS));
             continue;
         };
-        let options = options(hwnd);
-        let result = with(hwnd, |h| match &options {
-            Some(o) => h
+        let settings = options(hwnd);
+        let options = settings.enabled.then_some(settings);
+        let result = with(hwnd, |d| match &options {
+            Some(o) => d
+                .handles
                 .snap(handle, x, y, o)
                 .map(|s| (s.moved, s.vertical, s.horizontal)),
-            None => h.set(handle, x, y).map(|moved| (moved, None, None)),
+            None => d.handles.set(handle, x, y).map(|moved| (moved, None, None)),
         })
         .ok_or(tr(UNAVAILABLE))?;
         // A snap refusal can require changing the targets in the parent dialog.
@@ -314,7 +355,8 @@ unsafe fn place(hwnd: HWND, index: usize) -> Result<(), String> {
 }
 
 unsafe fn step(hwnd: HWND, id: i32) -> Result<(), String> {
-    let Some((changed, at, more)) = with(hwnd, |h| {
+    let Some((changed, at, more)) = with(hwnd, |d| {
+        let h = &mut d.handles;
         let before = POINTS.map(|(_, k, ..)| h.point(k));
         let changed = if id == UNDO { h.undo() } else { h.redo() };
         let at = POINTS
@@ -342,16 +384,23 @@ unsafe fn step(hwnd: HWND, id: i32) -> Result<(), String> {
     sync(hwnd)
 }
 
-unsafe fn save(hwnd: HWND) -> Result<bool, String> {
+unsafe fn save(hwnd: HWND, split: bool) -> Result<bool, String> {
     let Some(path) = choose(hwnd, SAVE)? else {
         return Ok(false);
     };
-    with(hwnd, |copy| Editor::handles_copy(&path, copy)).ok_or(tr(UNAVAILABLE))??;
-    Ok(true)
+    with(hwnd, |d| Editor::handles_copy(&path, &d.handles, split)).ok_or(tr(UNAVAILABLE))??;
+    if split {
+        set_text(
+            hwnd,
+            STATUS,
+            tr("Saved a midpoint split in a new file. The current segment remains editable."),
+        )?;
+    }
+    Ok(!split)
 }
 
 unsafe fn cancel(hwnd: HWND) {
-    if with(hwnd, |h| h.is_modified()) == Some(false)
+    if with(hwnd, |d| d.handles.is_modified()) == Some(false)
         || ask(
             hwnd,
             tr("Discard the changes to these handles?"),
@@ -372,13 +421,33 @@ unsafe extern "system" fn editor(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             1
         }
+        WM_DRAWITEM if w == CURVE as usize => {
+            preview::draw(hwnd, &*(l as *const DRAWITEMSTRUCT));
+            1
+        }
+        WM_CANCELMODE | WM_ACTIVATE if msg == WM_CANCELMODE || w as u16 == WA_INACTIVE as u16 => {
+            preview::cancel(hwnd);
+            0
+        }
         WM_CLOSE => {
-            cancel(hwnd);
+            if !preview::cancel(hwnd) {
+                cancel(hwnd);
+            }
             1
         }
         WM_COMMAND => {
             let id = w as u16 as i32;
+            if preview::cancel(hwnd) {
+                return 1;
+            }
             match (id, (w >> 16) as u16 as u32) {
+                (CONTROL1..=ANCHOR, BN_SETFOCUS) => {
+                    with(hwnd, |d| d.canvas.selected = (id - CONTROL1) as usize);
+                    InvalidateRect(GetDlgItem(hwnd, CURVE), null(), 0);
+                }
+                (GRID, BN_CLICKED) => {
+                    InvalidateRect(GetDlgItem(hwnd, CURVE), null(), 0);
+                }
                 (CONTROL1..=ANCHOR, BN_CLICKED) => {
                     if let Err(error) = place(hwnd, (id - CONTROL1) as usize) {
                         report(hwnd, &error);
@@ -389,13 +458,17 @@ unsafe extern "system" fn editor(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                         report(hwnd, &error);
                     }
                 }
-                (IDOK, _) => match save(hwnd) {
-                    Ok(true) => {
-                        EndDialog(hwnd, IDOK as isize);
+                (IDOK | SPLIT, BN_CLICKED)
+                    if id == SPLIT || with(hwnd, |d| d.handles.is_modified()) == Some(true) =>
+                {
+                    match save(hwnd, id == SPLIT) {
+                        Ok(true) => {
+                            EndDialog(hwnd, IDOK as isize);
+                        }
+                        Ok(false) => {}
+                        Err(error) => report(hwnd, &error),
                     }
-                    Ok(false) => {}
-                    Err(error) => report(hwnd, &error),
-                },
+                }
                 (IDCANCEL, _) => cancel(hwnd),
                 _ => return 0,
             }
