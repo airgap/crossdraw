@@ -4422,3 +4422,137 @@ fn layer_panel_copy_on_selected_board_preserves_existing_edits_and_redo() {
     assert_eq!(result[0].text, "Across the bay");
     assert_eq!(std::fs::read(output).unwrap(), bytes);
 }
+
+fn layer_position(h: &mut Harness, xy: &str) {
+    let label = format!("Local X {xy}");
+    let tree = h.access_tree();
+    let item = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(label.as_str()))
+        .expect(&label);
+    assert_eq!(item.1.live(), Some(accesskit::Live::Polite));
+    assert_eq!(item.1.value(), Some(label.as_str()));
+}
+
+#[test]
+fn layer_nudges_keep_children_local_and_share_history_with_layer_settings() {
+    let (dir, e) = test_editor(overlap());
+    let (mut h, request) = file_view(&e);
+    let src = dir.path().join("input.crow");
+    std::fs::write(&src, MASKS).unwrap();
+    e.chosen(FileAction::OpenLayers, Ok(Some(src.clone())));
+    h.frame();
+    layer_position(&mut h, "0 · Y 0");
+    click(&mut h, "Normal");
+    h.key(Key::Named(NamedKey::Down), Modifiers::default());
+    h.frame();
+    esc(&mut h);
+    assert!(disabled(&mut h, "Undo"));
+    replace_field(&mut h, "Layer opacity (%)", "80");
+    assert!(disabled(&mut h, "Nudge down"));
+    h.key(Key::Named(NamedKey::Right), Modifiers::default());
+    h.frame();
+    esc(&mut h);
+    assert!(disabled(&mut h, "Undo"));
+    for _ in 0..12 {
+        if h.focused_name().as_deref() == Some("Nudge down") {
+            break;
+        }
+        h.key(Key::Named(NamedKey::Tab), Modifiers::default());
+        h.frame();
+    }
+    assert_eq!(h.focused_name().as_deref(), Some("Nudge down"));
+    h.key(Key::Named(NamedKey::Enter), Modifiers::default());
+    h.frame();
+    assert_eq!(h.focused_name().as_deref(), Some("Nudge down"));
+    h.key(
+        Key::Named(NamedKey::Right),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    h.frame();
+    layer_position(&mut h, "10 · Y 1");
+    click(&mut h, "Next layer");
+    layer_position(&mut h, "0 · Y 0");
+    click(&mut h, "Nudge left");
+    h.key(Key::Named(NamedKey::Up), Modifiers::default());
+    h.frame();
+    layer_position(&mut h, "-1 · Y -1");
+    click(&mut h, "Hide layer");
+    for xy in ["-1 · Y -1", "-1 · Y 0", "0 · Y 0", "0 · Y 1", "0 · Y 0"] {
+        ctrl(&mut h, Key::Char('z'));
+        layer_position(&mut h, xy);
+    }
+    assert!(disabled(&mut h, "Save copy & close…"));
+    assert!(disabled(&mut h, "Undo"));
+    for _ in 0..5 {
+        ctrl(&mut h, Key::Char('y'));
+    }
+    assert!(disabled(&mut h, "Redo"));
+    layer_position(&mut h, "-1 · Y -1");
+    assert!(shown(&mut h, "Show layer"));
+    ctrl(&mut h, Key::Char('s'));
+    assert!(request.take() == Some(FileAction::SaveLayers));
+    assert!(disabled(&mut h, "Nudge left"));
+    e.chosen(FileAction::SaveLayers, Ok(None));
+    h.frame();
+    layer_position(&mut h, "-1 · Y -1");
+    let out = dir.path().join("moved.crow");
+    click(&mut h, "Save copy & close…");
+    assert!(request.take() == Some(FileAction::SaveLayers));
+    e.chosen(FileAction::SaveLayers, Ok(Some(out.clone())));
+    h.frame();
+    e.chosen(FileAction::OpenLayers, Ok(Some(out)));
+    h.frame();
+    layer_position(&mut h, "10 · Y 1");
+    click(&mut h, "Next layer");
+    layer_position(&mut h, "-1 · Y -1");
+    assert!(shown(&mut h, "Show layer"));
+    assert!(disabled(&mut h, "Undo"));
+    assert_eq!(std::fs::read(src).unwrap(), MASKS);
+}
+
+#[test]
+fn layer_nudge_preserves_fractional_offsets_and_refuses_invalid_targets() {
+    let (dir, e) = test_editor(overlap());
+    let (mut h, _) = file_view(&e);
+    let src = dir.path().join("input.crow");
+    let mut doc =
+        crossdraw_engine::LayerVisibility::open(include_bytes!("../../../fixtures/paint.crow"))
+            .unwrap();
+    let l = &doc.layers()[0];
+    assert_eq!(l.kind, "raster");
+    assert!(doc.translate(&l.board_id, &l.path, 65536., -0.25).unwrap());
+    let bytes = doc.save().unwrap();
+    std::fs::write(&src, &bytes).unwrap();
+    e.chosen(FileAction::OpenLayers, Ok(Some(src.clone())));
+    h.frame();
+    click(&mut h, "Nudge right");
+    assert!(e.message.peek().contains("65536"));
+    assert!(disabled(&mut h, "Undo"));
+    layer_position(&mut h, "65536 · Y -0.25");
+    click(&mut h, "Nudge down");
+    layer_position(&mut h, "65536 · Y 0.75");
+    click(&mut h, "Nudge up");
+    layer_position(&mut h, "65536 · Y -0.25");
+    assert!(disabled(&mut h, "Save copy & close…"));
+    click(&mut h, "Nudge left");
+    esc(&mut h);
+    click(&mut h, "Discard & Return");
+    assert_eq!(std::fs::read(&src).unwrap(), bytes);
+    let mut missing = MASKS.to_vec();
+    let key = missing.windows(9).position(|v| v == b"transform").unwrap();
+    missing[key] = b'X';
+    std::fs::write(&src, missing).unwrap();
+    e.chosen(FileAction::OpenLayers, Ok(Some(src)));
+    h.frame();
+    assert!(disabled(&mut h, "Nudge up"));
+    h.key(Key::Named(NamedKey::Up), Modifiers::default());
+    h.frame();
+    assert!(disabled(&mut h, "Undo"));
+    click(&mut h, "Next layer");
+    assert!(!disabled(&mut h, "Nudge up"));
+}

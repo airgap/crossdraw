@@ -109,6 +109,10 @@ impl Session {
         self.index.set(i);
         self.jump.set((i + 1).to_string());
         self.reset_input();
+        self.report();
+    }
+
+    fn report(&self) {
         self.revision.update(|r| r + 1);
         self.message.set(if self.copy.borrow().is_modified() {
             tr!("Unsaved layer changes").into()
@@ -150,6 +154,60 @@ impl Session {
             .borrow_mut()
             .set_visible(&l.board_id, &l.path, show);
         self.edit(result);
+    }
+
+    fn movable(&self) -> bool {
+        let l = &self.layers[self.index.get()];
+        self.copy
+            .borrow()
+            .can_translate(&l.board_id, &l.path)
+            .expect("listed layer")
+    }
+
+    fn position(&self) -> String {
+        self.revision.get();
+        let l = self.layer();
+        let xy = self
+            .copy
+            .borrow()
+            .position(&l.board_id, &l.path)
+            .expect("listed layer");
+        match xy {
+            None => tr!("Position unavailable").into(),
+            Some([x, y]) if !self.movable() => translated!(
+                "Auto-layout · X {x} · Y {y}",
+                "Diseño automático · X {x} · Y {y}"
+            ),
+            Some([x, y]) => format!("Local X {x} · Y {y}"),
+        }
+    }
+
+    pub(super) fn nudge(&self, key: NamedKey, shift: bool) {
+        if self.pending() || !self.movable() {
+            return;
+        }
+        let step = if shift { 10. } else { 1. };
+        let (dx, dy) = match key {
+            NamedKey::Left => (-step, 0.),
+            NamedKey::Right => (step, 0.),
+            NamedKey::Up => (0., -step),
+            NamedKey::Down => (0., step),
+            _ => unreachable!("directional nudge"),
+        };
+        let l = self.layer();
+        let result = self
+            .copy
+            .borrow_mut()
+            .translate(&l.board_id, &l.path, dx, dy);
+        match result {
+            Err(error) => self.message.set(locale::edit_error(&error).into()),
+            Ok(false) => (),
+            Ok(true) => {
+                // Keep keyboard focus on the nudge control for repeated steps.
+                self.confirm.set(false);
+                self.report();
+            }
+        }
     }
 
     fn blend(&self) -> Option<Blend> {
@@ -371,6 +429,17 @@ pub(super) fn panel(
             .into_element(),
         ]
     });
+    let pos = session.clone();
+    let nudge = |name: &'static str, key: NamedKey| {
+        let s = session.clone();
+        button(name)
+            .disabled(blocked(|s| !s.movable()))
+            .on_click(move || s.nudge(key, false))
+            .into_element()
+            .tooltip(tr!(
+                "Move in parent coordinates. Arrows move 1 unit, Shift+arrows move 10."
+            ))
+    };
     let blend = session.clone();
     let report = session.clone();
     let popup = signal(false);
@@ -414,6 +483,13 @@ pub(super) fn panel(
             translated!("Current opacity {v} · {mode}", "Opacidad actual {v} · {mode}")
         })).small().single_line(true).live(accesskit::Live::Polite)))).style(wrap),
         row((
+            nudge(tr!("Nudge left"),NamedKey::Left),
+            nudge(tr!("Nudge right"),NamedKey::Right),
+            nudge(tr!("Nudge up"),NamedKey::Up),
+            nudge(tr!("Nudge down"),NamedKey::Down),
+            Spoken(label(Prop::compute(move||pos.position())).small().single_line(true).live(accesskit::Live::Polite)),
+        )).style(wrap),
+        row((
             button(tr!("Undo")).disabled(blocked(|s| !s.copy.borrow().can_undo())).on_click(move || undo.history(false)),
             button(tr!("Redo")).disabled(blocked(|s| !s.copy.borrow().can_redo())).on_click(move || redo.history(true)),
             button(tr!("Save panel copy…")).disabled(blocked(|_|false)).on_click(move||{
@@ -431,7 +507,7 @@ pub(super) fn panel(
         Spoken(label(Prop::compute(move || message.get())).small().single_line(true).live(accesskit::Live::Polite)),
     )).style(|s| {
         s.padding=taffy::Rect::length(12.);
-        s.gap=taffy::Size::length(6.);
+        s.gap=taffy::Size::length(3.);
         s.min_size=taffy::Size::length(0.);
         s.flex_grow=1.;
     }).into_element()

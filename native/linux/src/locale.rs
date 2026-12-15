@@ -52,6 +52,12 @@ pub(super) fn edit_error(message: &str) -> &str {
         return message;
     }
     match message {
+        "Moves must be finite and keep the layer within ±65536" => {
+            "El movimiento debe mantener la capa entre −65536 y 65536"
+        }
+        "Move would exceed the project size limit" => {
+            "El movimiento superaría el tamaño máximo del proyecto"
+        }
         "Coordinates must be finite numbers within ±65536" => {
             "Los valores deben ser números finitos entre −65536 y 65536"
         }
@@ -256,6 +262,12 @@ macro_rules! es {
     ("Redo image") => {"Rehacer imagen"};
     ("Embedded PNG preview") => {"Vista previa del PNG incrustado"};
     ("Source pixels before filters and warps. Image edits have no crash recovery.") => {"Píxeles sin filtros ni deformaciones. Los cambios no se recuperan tras un cierre inesperado."};
+    ("Nudge left") => {"A la izquierda"};
+    ("Nudge right") => {"A la derecha"};
+    ("Nudge up") => {"Hacia arriba"};
+    ("Nudge down") => {"Hacia abajo"};
+    ("Move in parent coordinates. Arrows move 1 unit, Shift+arrows move 10.") => {"Mover en las coordenadas del contenedor. Las flechas mueven 1 unidad y Mayús+flechas mueven 10."};
+    ("Position unavailable") => {"Posición no disponible"};
     ("Open layers") => {"Abrir capas"};
     ("Save panel") => {"Guardar viñeta"};
     ("Save panel copy…") => {"Copia con viñeta…"};
@@ -1115,6 +1127,10 @@ mod tests {
             "Número de capa",
             "Opacidad de capa (%)",
             "Aplicar opacidad",
+            "A la izquierda",
+            "A la derecha",
+            "Hacia arriba",
+            "Hacia abajo",
             "Copia con viñeta…",
             "Volver al dibujo",
         ] {
