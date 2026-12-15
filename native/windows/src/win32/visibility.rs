@@ -11,6 +11,8 @@ const LIST: i32 = 70;
 const VISIBLE: i32 = 71;
 const OPACITY: i32 = 72;
 const BLEND: i32 = 73;
+const NEW_PANEL: i32 = 74;
+const PANEL_INFO: i32 = 75;
 const TITLE: &str = "Layer visibility, opacity and blend";
 const UNAVAILABLE: &str = "Layer editor unavailable.";
 const UNLISTED: &str = "Windows could not list every editable layer.";
@@ -51,7 +53,7 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
     let heading = tr("&Layers by board, bottom to top. Indented layers are inside groups.");
     let controls = template(
         tr(TITLE),
-        [372, 196],
+        [372, 222],
         &[
             ("Static", 0xffff, [8, 6, 356, 10], 0, heading),
             ("ListBox", LIST as u16, [8, 18, 356, 100], list, heading),
@@ -67,35 +69,37 @@ pub(super) unsafe fn edit(hwnd: HWND, source: &[u8]) -> Result<(), String> {
             (
                 "Static",
                 0xffff,
-                [8, 146, 356, 20],
+                [8, 146, 356, 15],
                 0,
                 tr("Hidden groups hide their children. Ctrl+Z to undo, Ctrl+Y to redo."),
             ),
+            ("Static",PANEL_INFO as u16,[8,165,356,30],0,tr("Save panel copy adds a comic panel to the selected layer’s board in a new file. It includes all current edits and keeps this history open.")),
             (
                 "Button",
                 UNDO as u16,
-                [8, 174, 50, 14],
+                [8, 200, 50, 14],
                 WS_TABSTOP,
                 tr("&Undo"),
             ),
             (
                 "Button",
                 REDO as u16,
-                [62, 174, 50, 14],
+                [62, 200, 50, 14],
                 WS_TABSTOP,
                 tr("&Redo"),
             ),
+            ("Button",NEW_PANEL as u16,[118,200,124,14],WS_TABSTOP,tr("Save &panel copy…")),
             (
                 "Button",
                 IDOK as u16,
-                [248, 174, 64, 14],
+                [248, 200, 64, 14],
                 WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
                 tr("Save &Copy…"),
             ),
             (
                 "Button",
                 IDCANCEL as u16,
-                [316, 174, 48, 14],
+                [316, 200, 48, 14],
                 WS_TABSTOP,
                 tr("Cancel"),
             ),
@@ -143,7 +147,9 @@ unsafe fn init(hwnd: HWND, l: LPARAM) -> Result<(), String> {
             return Err(tr(UNLISTED).into());
         }
     }
-    for id in [LIST, VISIBLE, OPACITY, BLEND, UNDO, REDO, IDOK, IDCANCEL] {
+    for id in [
+        LIST, VISIBLE, OPACITY, BLEND, UNDO, REDO, NEW_PANEL, IDOK, IDCANCEL,
+    ] {
         let child = GetDlgItem(hwnd, id);
         if SetWindowSubclass(child, Some(keys), 0, hwnd as usize) == 0
             || SetWindowSubclass(child, Some(super::smart::hover), 0, 0) == 0
@@ -326,6 +332,17 @@ unsafe fn command(hwnd: HWND, id: i32, notification: u32) -> Result<(), String> 
                 select(hwnd, i)?;
                 if GetFocus() != GetDlgItem(hwnd, id) {
                     SendMessageW(hwnd, WM_NEXTDLGCTL, GetDlgItem(hwnd, LIST) as WPARAM, 1);
+                }
+            }
+        }
+        (NEW_PANEL, BN_CLICKED) => {
+            let target = selected(hwnd)?;
+            let bytes = with(hwnd, |d| d.copy.panel_copy(&target.board_id))?;
+            if let Some(path) = choose(hwnd, SAVE)? {
+                Editor::project_copy(&path, "comic panel", &bytes)?;
+                let text=wide(tr("Panel copy saved. Use File → Edit lettering in copy and choose the new file to add text. Further layer edits here affect the original draft."));
+                if SetDlgItemTextW(hwnd, PANEL_INFO, text.as_ptr()) == 0 {
+                    return Err(last_error());
                 }
             }
         }

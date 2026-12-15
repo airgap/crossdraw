@@ -4695,6 +4695,50 @@ mod tests {
     }
 
     #[test]
+    fn panel_copy_retains_nested_edits_and_redo_then_reopens_in_lettering() -> Result<(), String> {
+        let dir = Sandbox::new();
+        let original = include_bytes!("../../fixtures/masks.crow");
+        let mut copy = crossdraw_engine::LayerVisibility::open(original)?;
+        let layers = copy.layers();
+        let selected = &layers[1];
+        assert_eq!(selected.path.len(), 2);
+        let (board, path) = (&selected.board_id, &selected.path);
+        copy.set_blend_mode(board, path, Blend::Screen)?;
+        copy.set_opacity(board, path, 0.375)?;
+        copy.set_visible(board, path, false)?;
+        assert!(copy.undo());
+        let before = copy.save()?;
+        let output = dir.0.join("Panel.crow");
+        let data = copy.panel_copy(board)?;
+        Editor::project_copy(&output, "comic panel", &data)?;
+        assert!(Editor::project_copy(&output, "comic panel", &data).is_err());
+        assert_eq!(copy.save()?, before);
+        assert!(copy.redo());
+        assert!(!copy.visible(board, path)?);
+        assert!(copy.undo() && copy.undo() && copy.undo());
+        assert_eq!(copy.save()?, original);
+        let saved = Editor::read_input(&output)?;
+        assert_eq!(saved, data);
+        let cold = crossdraw_engine::LayerVisibility::open(&saved)?;
+        assert_eq!(cold.blend_mode(board, path)?, Some(Blend::Screen));
+        assert_eq!(cold.opacity(board, path)?, Some(0.375));
+        assert!(cold.visible(board, path)?);
+        let text = crossdraw_engine::list_text_layers(&saved)?;
+        assert_eq!(text.len(), 1);
+        assert_eq!(&text[0].board_id, board);
+        assert!(text[0].text.is_empty());
+        let caption = dir.0.join("Lettered.crow");
+        Editor::lettering_copy(&caption, &saved, &text[0], "¡Marea alta!")?;
+        let reopen = Editor::read_input(&caption)?;
+        assert_eq!(
+            crossdraw_engine::list_text_layers(&reopen)?[0].text,
+            "¡Marea alta!"
+        );
+        assert_eq!(Editor::read_input(&output)?, saved);
+        Ok(())
+    }
+
+    #[test]
     fn layer_copy_is_exclusive_and_reopens_with_nested_opacity_and_blend() -> Result<(), String> {
         let dir = Sandbox::new();
         let source = include_bytes!("../../fixtures/masks.crow");
