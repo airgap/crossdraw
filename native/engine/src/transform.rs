@@ -54,6 +54,24 @@ impl Drawing {
         self.commit(index, stroke)
     }
 
+    // Imported width stops can lose a bit when converted to pressure and back.
+    pub fn move_point_xy(
+        &mut self,
+        index: usize,
+        point: usize,
+        x: f32,
+        y: f32,
+    ) -> Result<(), String> {
+        let mut stroke = self.vector(index)?;
+        let sample = stroke
+            .points
+            .get_mut(point)
+            .ok_or("Select an existing ink point")?;
+        sample.x = x;
+        sample.y = y;
+        self.commit(index, stroke)
+    }
+
     pub fn move_point(
         &mut self,
         index: usize,
@@ -269,6 +287,38 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn moving_a_point_preserves_imported_width_and_history_exactly() {
+        let mut source = Drawing::new(64, 64).unwrap();
+        ink(&mut source, &[(1., 2.), (15., 7.), (33., 50.)]);
+        source.strokes[0].points[1].width = 0.363;
+        let mut d = Drawing::decode(&source.encode().unwrap()).unwrap();
+        let before = d.strokes[0].clone();
+        let pixels = d.pixels().to_vec();
+        let revision = d.revision();
+        d.move_point_xy(0, 1, 15., 7.).unwrap();
+        assert_eq!(d.revision(), revision);
+        d.move_point_xy(0, 1, 28.5, 3.).unwrap();
+        let mut expected = before.points.clone();
+        expected[1].x = 28.5;
+        expected[1].y = 3.;
+        assert!(d.strokes[0].points == expected);
+        assert_ne!(d.pixels(), pixels);
+        let copy = Drawing::decode(&d.encode().unwrap()).unwrap();
+        assert!(copy.strokes[0].points == expected);
+        assert_eq!(copy.layer_id(0), d.layer_id(0));
+        assert_eq!(copy.svg().unwrap(), d.svg().unwrap());
+        assert!(d.undo());
+        assert!(d.strokes[0] == before);
+        assert_eq!(d.pixels(), pixels);
+        assert!(d.move_point_xy(0, 1, 1., 2.).is_err());
+        assert!(d.move_point_xy(0, 1, -1., 3.).is_err());
+        assert!(d.move_point_xy(0, 3, 8., 3.).is_err());
+        assert!(d.redo());
+        assert!(d.strokes[0].points == expected);
+        assert_eq!(d.pixels(), copy.pixels());
     }
 
     #[test]
