@@ -145,6 +145,8 @@ public final class InputProbe extends Instrumentation {
                 "Missing Spanish light controls");
             check(es.getString(R.string.edit_points).equals("Editar puntos de tinta")
                 && es.getString(R.string.point_number, 2, 3).equals("Punto 2 de 3"), "Missing Spanish point labels");
+            check(es.getString(R.string.drag_points).equals("Arrastrar puntos de tinta")
+                && es.getString(R.string.drag_points_done).equals("Listo"), "Missing Spanish drag labels");
             report.putString("spanish", "PASS isolated Spanish labels and placeholders");
             byte[] prior = savedProject();
             scratch = Files.createTempDirectory(getTargetContext().getCacheDir().toPath(), "ink-").toFile();
@@ -211,6 +213,7 @@ public final class InputProbe extends Instrumentation {
                 shapeTools();
                 offPageShape();
                 pointTools();
+                pointDrags();
                 navigation();
                 viewportRestart();
                 shortWindowLayers();
@@ -2405,6 +2408,158 @@ public final class InputProbe extends Instrumentation {
             check(changed() == 0, "Delete Redo changed the remaining points");
         });
         report.putString("points", "PASS coalesced ink, hover, touch and keyboard, bounds and cancellation, pressure and XY, insert and delete, Undo/Redo, Save Copy provider, reopened samples, PNG and SVG");
+    }
+
+    private void pointDrags() throws Throwable {
+        View root = activity.findViewById(android.R.id.content);
+        Button mode = control(root, R.id.drawing_tool);
+        onUi(() -> {
+            control(root, R.id.save).performClick();
+            blank = draw();
+            control(root, R.id.more).performClick();
+        });
+        onUi(() -> choose(activity.getString(R.string.drag_points)));
+        onUi(() -> {
+            layoutLayers(root);
+            measureCanvas();
+            check(mode.getText().toString().equals(activity.getString(R.string.drag_points_done))
+                && !control(root, R.id.eraser).isEnabled() && !control(root, R.id.brush).isEnabled(),
+                "Point editing left paint tools active");
+            check(changed() > 0, "No handle overlay on selected vector");
+            blank = draw();
+            float x = 500.25f - 512, y = 110.5f - 384;
+            send(pen(MotionEvent.ACTION_HOVER_MOVE, x, y, 0, 0));
+            check(changed() > 0, "No point hover");
+            send(pen(MotionEvent.ACTION_HOVER_EXIT, x, y, 0, 0));
+            check(changed() == 0, "Stale hover");
+            for (int action : new int[]{MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                send(tool(action, x, y, 1, 0, MotionEvent.TOOL_TYPE_ERASER, 0));
+                check(changed() == 0, "Eraser activated point editing");
+            }
+            send(pen(MotionEvent.ACTION_DOWN, 0, 200, .7f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, x, y, .9f, 0));
+            send(pen(MotionEvent.ACTION_UP, x, y, 0, 0));
+            check(changed() == 0, "A miss grabbed a point or painted");
+            view.setViewport(2, 500.25f / 1024, (110.5f + (cy + 3) / (2 * scale)) / 768);
+            send(pen(MotionEvent.ACTION_DOWN, 0, (1 - cy) / scale, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, 0, 0, 0, 0));
+            view.fitPage();
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Grabbed an off-screen point");
+            send(pen(MotionEvent.ACTION_DOWN, x, y, 1, 0));
+            send(pen(MotionEvent.ACTION_UP, x + .1f, y, 0, 0));
+            check(changed() == 0 && !control(root, R.id.save).isEnabled(), "Pen jitter created a point edit");
+            for (int i = 0; i < 7; i++) {
+                send(pen(MotionEvent.ACTION_DOWN, x, y, .1f, 0));
+                send(pen(MotionEvent.ACTION_MOVE, x + 30, y + 80, 1, 0));
+                check(changed() > 0 && view.hasInput(), "Point drag had no live preview");
+                switch (i) {
+                    case 0 -> send(pen(MotionEvent.ACTION_CANCEL, x, y, 0, 0));
+                    case 1 -> {
+                        view.onWindowFocusChanged(false);
+                        view.onWindowFocusChanged(true);
+                    }
+                    case 2 -> {
+                        for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                            check(activity.dispatchKeyEvent(new KeyEvent(action, KeyEvent.KEYCODE_ESCAPE)), "Escape missed drag");
+                        }
+                    }
+                    case 3 -> ctrl(KeyEvent.KEYCODE_Z);
+                    case 4 -> send(pen(MotionEvent.ACTION_UP, x + 30, y + 80, 0, MotionEvent.FLAG_CANCELED));
+                    case 5 -> {
+                        int right = view.getRight();
+                        view.layout(view.getLeft(), view.getTop(), right - 8, view.getBottom());
+                        view.layout(view.getLeft(), view.getTop(), right, view.getBottom());
+                    }
+                    case 6 -> send(pen(MotionEvent.ACTION_UP, x, -cy / scale - 10, 0, 0));
+                }
+                send(pen(MotionEvent.ACTION_UP, x + 30, y + 80, 0, 0));
+                check(!view.hasInput() && changed() == 0 && !control(root, R.id.save).isEnabled(),
+                    "Canceled drag changed drawing or editor " + i);
+            }
+            send(tool(MotionEvent.ACTION_DOWN, x, y, 1, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+            send(tool(MotionEvent.ACTION_MOVE, x - 100, y + 60, 1, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+            send(tool(MotionEvent.ACTION_UP, x - 120, y + 80, 0, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+            check(changed() > 0, "Touch did not move an ink point");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Undo failed to restore the pre-drag overlay");
+            send(tool(MotionEvent.ACTION_DOWN, x, y, 1, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+            send(pinch(MotionEvent.ACTION_POINTER_DOWN | 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT, x, 100));
+            check(view.pinching(), "Two fingers could not take over a point edit");
+            send(pinch(MotionEvent.ACTION_MOVE, x - 40, 145));
+            send(pinch(MotionEvent.ACTION_POINTER_UP | 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT, x - 40, 145));
+            send(tool(MotionEvent.ACTION_UP, x, y, 0, 0, MotionEvent.TOOL_TYPE_FINGER, 0));
+            check(view.zoom > 1 && !view.hasInput(), "Point mode lost pinch navigation");
+            ctrl(KeyEvent.KEYCODE_0);
+            check(changed() == 0 && control(root, R.id.redo).isEnabled(), "Pan or zoom polluted point history");
+            ctrl(KeyEvent.KEYCODE_PLUS);
+            ctrl(KeyEvent.KEYCODE_PLUS);
+            ctrl(KeyEvent.KEYCODE_DPAD_UP);
+            check(view.zoom > 1 && view.centerY < .5f, "Cannot zoom or pan in point mode");
+            scale *= view.zoom;
+            float w = 1024 * scale, h = 768 * scale;
+            cx = (w <= view.getWidth() ? 0 : Math.max(cx - w / 2, Math.min(w / 2 - cx, (.5f - view.centerX) * w))) + cx;
+            cy = (h <= view.getHeight() ? 0 : Math.max(cy - h / 2, Math.min(h / 2 - cy, (.5f - view.centerY) * h))) + cy;
+            blank = draw();
+            send(pen(MotionEvent.ACTION_DOWN, x + 2, y + 1, .4f, 0));
+            send(pen(MotionEvent.ACTION_MOVE, x + 55, y + 30, 1, 0));
+            send(pen(MotionEvent.ACTION_MOVE, x + 65, y + 95, .3f, 0));
+            check(changed() > 0, "Zoomed live drag missing");
+            send(pen(MotionEvent.ACTION_UP, x + 82, y + 101, 0, 0));
+            int[] edited = draw();
+            check(changed() > 0 && !view.hasInput(), "Zoomed release did not commit");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Zoomed drag required more than one Undo");
+            ctrl(KeyEvent.KEYCODE_Y);
+            check(Arrays.equals(edited, draw()), "Drag Redo lost the edited point");
+            ctrl(KeyEvent.KEYCODE_0);
+            mode.performClick();
+            check(control(root, R.id.eraser).isEnabled() && control(root, R.id.brush).isEnabled(),
+                "Done left tools disabled");
+            measureCanvas();
+            blank = draw();
+        });
+        File copy = new File(scratch, "dragged-points.crow");
+        check(copy.createNewFile(), "Drag output already exists");
+        onUi(() -> {
+            pointTarget = copy;
+            ctrl(KeyEvent.KEYCODE_S, KeyEvent.META_SHIFT_ON);
+        });
+        for (int i = 0; i < 100; i++) {
+            waitForIdleSync();
+            if (copy.length() > 0 && android.view.inspector.WindowInspector.getGlobalWindowViews().size() == 1) break;
+            SystemClock.sleep(50);
+        }
+        try (InkEngine before = new InkEngine(); InkEngine after = new InkEngine()) {
+            before.decode(Files.readAllBytes(new File(scratch, "edited-points.crow").toPath()));
+            after.decode(Files.readAllBytes(copy.toPath()));
+            int layer = before.layerCount() - 1;
+            check(before.layerCount() == after.layerCount() && before.layerId(layer).equals(after.layerId(layer)),
+                "Drag lost layer or added paint");
+            float[] expected = before.layerPoints(layer);
+            float[] actual = after.layerPoints(layer);
+            check(Math.abs(actual[3] - 580.25f) < .001f && Math.abs(actual[4] - 210.5f) < .001f,
+                "Drag at zoom ignored tap offset or endpoint " + Arrays.toString(actual));
+            expected[3] = actual[3];
+            expected[4] = actual[4];
+            check(Arrays.equals(actual, expected), "Position edit changed pressure or neighbors");
+            before.movePointXY(layer, 1, actual[3], actual[4]);
+            check(Arrays.equals(before.png(), after.png()) && Arrays.equals(before.svg(), after.svg()),
+                "Reopened drag lost ink or pressure");
+        }
+        onUi(() -> {
+            control(root, R.id.save).performClick();
+            control(root, R.id.reopen).performClick();
+            check(changed() == 0, "Private reopen lost the dragged stroke or included handles");
+            control(root, R.id.more).performClick();
+        });
+        onUi(() -> choose(activity.getString(R.string.drag_points)));
+        onUi(() -> {
+            control(root, R.id.visibility).performClick();
+            check(view.points == null && control(root, R.id.eraser).isEnabled(), "Hidden layer retained handles");
+            ctrl(KeyEvent.KEYCODE_Z);
+            check(changed() == 0, "Undo of visibility lost the stroke");
+        });
+        report.putString("pointDrag", "PASS overlay, hover, eraser, miss, jitter, touch, pen at zoom, pan and pinch, Escape, cancel, resize, off-screen, focus, pressure, atomic Undo/Redo, provider copy, exact private reopen and hidden layer");
     }
 
     private void shapeRecreate() throws Throwable {

@@ -316,4 +316,7 @@
     <string name="point_range">Escribe un número entre 0 y %1$d.</string>
     <string name="point_coincident">Los puntos contiguos deben tener coordenadas distintas.</string>
     <string name="point_select">Elige un punto antes de editar. Al cambiar de punto se restablecen los campos.</string>
+    <string name="drag_points">Arrastrar puntos de tinta</string>
+    <string name="drag_points_done">Listo</string>
+    <string name="drag_points_help">Arrastra un punto azul para moverlo. Pellizca para ampliar. Pulsa Listo para volver a la tinta.</string>
 </resources>

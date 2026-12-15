@@ -166,6 +166,7 @@ final class LayerPanel {
     void resetSelection() {
         selected = null;
         index = -1;
+        surface.points = null;
         engine.tool = InkEngine.Tool.INK;
     }
 
@@ -208,7 +209,9 @@ final class LayerPanel {
         boolean active = index >= 0;
         selected = active ? engine.layerId(index) : null;
         engine.paintLayer = active && engine.isRaster(index) ? index : -1;
-        if (activate || engine.paintLayer < 0) {
+        if (surface.points != null && surface.points.targets(engine, index, selected)) {
+            activity.dragPoints(index);
+        } else if (activate || engine.paintLayer < 0 || surface.points != null) {
             activity.setTool(engine.paintLayer >= 0 ? InkEngine.Tool.PAINT : InkEngine.Tool.INK);
         }
         style.setEnabled(active);
@@ -334,8 +337,11 @@ final class LayerPanel {
     private void layerActions() {
         Region[] regions = engine.paintLayer >= 0 && engine.layerVisible(index) ? Region.values() : new Region[0];
         boolean ink = !engine.isRaster(index) && engine.layerVisible(index);
-        String[] choices = new String[2 + regions.length + (ink ? 1 : 0)];
-        if (ink) choices[2] = activity.getString(R.string.edit_points);
+        String[] choices = new String[2 + regions.length + (ink ? 2 : 0)];
+        if (ink) {
+            choices[2] = activity.getString(R.string.edit_points);
+            choices[3] = activity.getString(R.string.drag_points);
+        }
         choices[0] = activity.getString(R.string.rename);
         choices[1] = activity.getString(R.string.duplicate);
         for (int i = 0; i < regions.length; i++) choices[i + 2] = activity.getString(regions[i].title);
@@ -352,6 +358,8 @@ final class LayerPanel {
                     } catch (IOException error) {
                         Toast.makeText(activity, error.getMessage(), Toast.LENGTH_LONG).show();
                     }
+                } else if (ink && action == 3) {
+                    activity.dragPoints(index);
                 } else if (ink) {
                     try {
                         PointDialog.show(activity, engine, index, changed);

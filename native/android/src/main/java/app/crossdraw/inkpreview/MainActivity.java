@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
         boolean recoveryReady;
         ToolSettings.Viewport view;
         String selectedLayer;
+        PointDrag points;
         ArrayList<android.graphics.PointF> lasso;
         boolean lassoLayers;
         int request;
@@ -186,7 +187,6 @@ public class MainActivity extends Activity {
         brush = button(toolbar, getString(R.string.brush), () -> brushDialog(-1));
         brush.setId(R.id.brush);
         brush.setContentDescription(getString(R.string.brush_properties));
-        showTool();
         Button toggleLayers = button(toolbar, getString(R.string.layers), () -> {
             if (surface.hasInput()) return;
             if (!layers.close()) layers.open(layers.selectedId());
@@ -218,6 +218,9 @@ public class MainActivity extends Activity {
             if (addedInk) layers.resetSelection();
             changed();
         }, this::saveViewport);
+        surface.points = session.points;
+        session.points = null;
+        showTool();
         LinearLayout workspace = new LinearLayout(this);
         boolean stacked = layout.stacked();
         workspace.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
@@ -308,7 +311,27 @@ public class MainActivity extends Activity {
         };
     }
 
+    void dragPoints(int index) {
+        try {
+            boolean starting = surface.points == null;
+            surface.points = new PointDrag(engine, index);
+            eraser.setChecked(false);
+            engine.shape = null;
+            showTool();
+            surface.invalidate();
+            if (starting) Toast.makeText(this, R.string.drag_points_help, Toast.LENGTH_LONG).show();
+        } catch (IOException error) {
+            setTool(InkEngine.Tool.INK);
+            showError(error.getMessage());
+        }
+    }
+
     void setTool(InkEngine.Tool tool) {
+        if (surface.points != null) {
+            surface.cancelInput();
+            surface.points = null;
+            surface.invalidate();
+        }
         boolean wasSmudge = engine.tool.isSmudge();
         engine.tool = tool;
         if (wasSmudge || tool.isSmudge()) showBrush();
@@ -317,6 +340,13 @@ public class MainActivity extends Activity {
     }
 
     private void showTool() {
+        eraser.setEnabled(surface.points == null);
+        brush.setEnabled(surface.points == null);
+        if (surface.points != null) {
+            mode.setText(R.string.drag_points_done);
+            mode.setContentDescription(getString(R.string.drag_points_help));
+            return;
+        }
         int label = engine.shape == null ? toolLabel(engine.tool) : switch (engine.shape) {
             case LINE -> R.string.line;
             case RECTANGLE -> R.string.rectangle;
@@ -328,6 +358,10 @@ public class MainActivity extends Activity {
     }
 
     private void toolDialog() {
+        if (surface.points != null) {
+            setTool(InkEngine.Tool.INK);
+            return;
+        }
         if (surface.hasInput() || session.request != 0) return;
         String[] tools = engine.paintLayer < 0 ? new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)}
             : new String[]{getString(R.string.vector_ink), getString(R.string.new_paint_layer), getString(R.string.paint_selected), getString(R.string.texture_selected), getString(R.string.fill_selected), getString(R.string.fill_visible_selected), getString(R.string.smudge_selected), getString(R.string.web_smudge_selected), getString(R.string.mixer_selected), getString(R.string.edit_lettering), getString(R.string.edit_mask), getString(R.string.edit_layer_copy), getString(R.string.insert_png), getString(R.string.shapes), getString(R.string.fit_page), getString(R.string.shortcuts)};
@@ -1325,6 +1359,10 @@ public class MainActivity extends Activity {
     }
 
     private void leave() {
+        if (surface.points != null) {
+            setTool(InkEngine.Tool.INK);
+            return;
+        }
         if (surface.hasInput()) return;
         if (surface.lasso != null) {
             surface.lasso.cancel();
@@ -1371,6 +1409,13 @@ public class MainActivity extends Activity {
         }
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && surface.panning()) {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) surface.cancelInput();
+            return true;
+        }
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && surface.points != null) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                if (surface.hasInput()) surface.cancelInput();
+                else setTool(InkEngine.Tool.INK);
+            }
             return true;
         }
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && surface.lasso != null) {
@@ -1445,6 +1490,7 @@ public class MainActivity extends Activity {
 
     @Override public Object onRetainNonConfigurationInstance() {
         session.selectedLayer = layers.selectedId();
+        session.points = surface.points;
         return session;
     }
 

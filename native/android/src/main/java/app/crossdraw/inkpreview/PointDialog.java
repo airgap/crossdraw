@@ -193,9 +193,8 @@ final class PointDialog {
                         return;
                     }
                     if (insert.isChecked()) engine.insertPoint(layer, n + 1, sample[0], sample[1], sample[2]);
-                    else if (!matches(path, n, sample) || path[n * 3 + 2] != sample[2]) {
-                        engine.movePoint(layer, n, sample[0], sample[1], sample[2]);
-                    }
+                    else if (path[n * 3 + 2] != sample[2]) engine.movePoint(layer, n, sample[0], sample[1], sample[2]);
+                    else if (!matches(path, n, sample)) engine.movePointXY(layer, n, sample[0], sample[1]);
                 }
                 if (engine.revision() != revision) changed.run();
                 dialog.dismiss();

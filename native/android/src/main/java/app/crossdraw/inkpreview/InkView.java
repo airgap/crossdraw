@@ -37,6 +37,7 @@ final class InkView extends View {
     private boolean erasing;
     private boolean pendingFill;
     LassoBar lasso;
+    PointDrag points;
     private InkEngine.Shape dragging;
     private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float x0, y0, x1, y1;
@@ -228,7 +229,9 @@ final class InkView extends View {
             canvas.restore();
         }
         if (lasso != null) lasso.drawPolygon(canvas, paper);
-        if (hovering) {
+        if (points != null) {
+            points.draw(this, canvas, paper, cursor.getStrokeWidth(), hovering, hoverX, hoverY);
+        } else if (hovering) {
             float unit = cursor.getStrokeWidth();
             if (lasso != null || ((engine.tool == InkEngine.Tool.FILL || engine.tool == InkEngine.Tool.FILL_VISIBLE) && !erasing)) {
                 canvas.drawLine(hoverX - 8 * unit, hoverY, hoverX + 8 * unit, hoverY, cursor);
@@ -265,7 +268,7 @@ final class InkView extends View {
     }
 
     boolean finishInput() {
-        if (pinching() || panning) return false;
+        if (pinching() || panning || (points != null && hasInput())) return false;
         pendingFill = false;
         pointer = MotionEvent.INVALID_POINTER_ID;
         if (dragging != null) {
@@ -295,6 +298,10 @@ final class InkView extends View {
     }
 
     void cancelInput() {
+        if (points != null) {
+            points.cancel();
+            invalidate();
+        }
         if (panning) {
             panning = false;
             setViewport(zoom, priorCenterX, priorCenterY);
@@ -335,7 +342,8 @@ final class InkView extends View {
         tilt = event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE ? 0 : event.getAxisValue(MotionEvent.AXIS_TILT);
         orientation = event.getOrientation();
         hovering = event.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT
-            && pointer == MotionEvent.INVALID_POINTER_ID && paper.contains(hoverX, hoverY);
+            && pointer == MotionEvent.INVALID_POINTER_ID
+            && (points == null ? paper.contains(hoverX, hoverY) : !erasing);
         invalidate();
         return true;
     }
@@ -463,7 +471,7 @@ final class InkView extends View {
             if (pointer != MotionEvent.INVALID_POINTER_ID && (stylus(contactTool) || !stylus(tool))) return true;
             // A pen landing in the gutter still identifies the pending finger as a palm.
             cancelInput();
-            if (!paper.contains(event.getX(index), event.getY(index))) return true;
+            if (points == null && !paper.contains(event.getX(index), event.getY(index))) return true;
             contactTool = tool;
             leftPaper = false;
             // Releasing a barrel button mid-stroke must not switch back to ink.
@@ -485,6 +493,33 @@ final class InkView extends View {
                 return true;
             }
         } else {
+            return true;
+        }
+
+        if (points != null) {
+            float px = event.getX(index), py = event.getY(index);
+            if (px < 0 || py < 0 || px > getWidth() || py > getHeight()
+                    || event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER
+                    || event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY)) {
+                cancelInput();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                boolean finger = contactTool == MotionEvent.TOOL_TYPE_FINGER;
+                float unit = cursor.getStrokeWidth();
+                if (!erasing) points.begin(this, paper, px, py, (finger ? 24 : 12) * unit, (finger ? 6 : 1) * unit);
+            } else {
+                points.move(paper, px, py);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+                    pointer = MotionEvent.INVALID_POINTER_ID;
+                    try {
+                        if (points.commit(engine)) historyChanged.accept(false);
+                    } catch (IOException error) {
+                        Toast.makeText(getContext(), error.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                }
+            }
+            invalidate();
             return true;
         }
 

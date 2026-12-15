@@ -316,4 +316,7 @@
     <string name="point_range">Enter a number from 0 to %1$d.</string>
     <string name="point_coincident">Adjacent points must have different coordinates.</string>
     <string name="point_select">Choose a point before editing. Changing points resets the fields.</string>
+    <string name="drag_points">Drag ink points</string>
+    <string name="drag_points_done">Done</string>
+    <string name="drag_points_help">Drag a blue point to move it. Pinch to zoom. Choose Done to return to ink.</string>
 </resources>

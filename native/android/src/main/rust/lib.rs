@@ -470,6 +470,21 @@ pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_layerPoints(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_movePointXY(
+    env: JNIEnv,
+    owner: JObject,
+    index: jint,
+    point: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    with_drawing(&env, owner, |d| {
+        d.move_point_xy(visible_ink(d, index)?, point.try_into()?, x, y)?;
+        Ok(())
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_crossdraw_inkpreview_InkEngine_movePoint(
     env: JNIEnv,
     owner: JObject,
