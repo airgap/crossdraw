@@ -32,11 +32,10 @@ const TILE: u32 = 256;
 const STRIDE: u32 = 4;
 const REACH: f32 = 40.;
 const EVENTS: usize = 24;
-const RENDERS: usize = 3;
 const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const BUDGET_KIB: u64 = 1536 * 1024;
 const HEADER: &str = "width,height,status,class,source,strokes,cross_tile,events,points,\
-inked_tiles,tiles,alloc_ms,ink_ms,render_first_ms,render_best_ms,gpu_match,encode_ms,\
+inked_tiles,tiles,alloc_ms,ink_ms,render_first_ms,render_unchanged_ms,render_hide_ms,render_undo_ms,gpu_match,encode_ms,\
 crow_bytes,cpu_replay_ms,replay_match,peak_rss_mib";
 
 struct Rng(u64);
@@ -252,11 +251,18 @@ fn probe(
     }
 
     let (mut class, mut source, mut gpu_match) = (Class::Hardware, String::new(), "exact");
-    let mut render_ms = Vec::with_capacity(RENDERS);
-    for pass in 0..RENDERS {
+    let mut render_ms = [0.; 4];
+    for (pass, time) in render_ms.iter_mut().enumerate() {
+        // Separate a cold composition, a cache hit, an invalidation and its inverse.
+        if pass == 2 {
+            d.toggle_layer(0)?;
+        }
+        if pass == 3 && !d.undo() {
+            return Err(format!("{name}: failed to undo layer visibility"));
+        }
         let start = Instant::now();
         let frame = r.render(&d);
-        render_ms.push(ms(start));
+        *time = ms(start);
         let this = classify(&frame);
         class = class.min(this);
         source = format!("{:?}", frame.source);
@@ -294,16 +300,15 @@ fn probe(
     drop((replayed, bytes));
     budget(&name, "replay")?;
 
-    let best = render_ms.iter().copied().fold(f64::INFINITY, f64::min);
+    let [cold, warm, hide, undo] = render_ms;
     let peak = peak_kib().map_or("n/a".into(), |k| format!("{:.1}", k as f64 / 1024.));
     let status = if fail.len() == failed { "ok" } else { "fail" };
     Ok(format!(
         "{width},{height},{status},{class:?},\"{}\",{},{crossing},{events},{points},{inked},{tiles},\
-         {alloc_ms:.2},{ink_ms:.2},{:.2},{best:.2},{gpu_match},{encode_ms:.2},{crow_bytes},\
+         {alloc_ms:.2},{ink_ms:.2},{cold:.2},{warm:.2},{hide:.2},{undo:.2},{gpu_match},{encode_ms:.2},{crow_bytes},\
          {replay_ms:.2},{replay_match},{peak}",
         source.replace('"', "\"\""),
         paths.len(),
-        render_ms[0],
     ))
 }
 
