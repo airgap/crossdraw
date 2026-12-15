@@ -168,7 +168,11 @@ fn unknown_draft_version_in_either_slot_blocks_open_and_changes_nothing() {
         let original = fs::read(path.join(slot)).unwrap();
         let kept = fs::read(path.join(other)).unwrap();
         let mut future = original.clone();
-        future[7] = b'7';
+        let version: u8 = std::str::from_utf8(&original[6..8])
+            .unwrap()
+            .parse()
+            .unwrap();
+        future[6..8].copy_from_slice(format!("{:02}", version + 1).as_bytes());
         let future = reseal(&future, 9);
         fs::write(path.join(slot), &future).unwrap();
         assert!(Recovery::open(&path).is_err());
@@ -265,7 +269,7 @@ fn oversized_slot_is_ignored_even_with_a_valid_checksum() {
     let kept = fs::read(path.join("draft-b")).unwrap();
     // One byte over the bound is still read whole and its checksum holds, so only the
     // size check keeps it from being set aside as an unreadable newer draft.
-    let mut huge = b"CROWDR06".to_vec();
+    let mut huge = kept[..8].to_vec();
     huge.extend(99u64.to_le_bytes());
     huge.resize(LIMIT + 1 - 4, 0);
     huge.extend(crc32fast::hash(&huge).to_le_bytes());
