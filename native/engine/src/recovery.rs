@@ -6,12 +6,14 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"CROWDR07";
+const RASTER_CELS: &[u8; 8] = b"CROWDR08";
 
 const LIMIT: u64 = 36 * 1024 * 1024;
 const CORRUPT: &str = "Invalid draft. Keep the recovery directory for inspection.";
 
 fn supported(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC)
+    bytes.starts_with(RASTER_CELS)
+        || bytes.starts_with(MAGIC)
         || bytes.starts_with(b"CROWDR06")
         || bytes.starts_with(b"CROWDR05")
         || bytes.starts_with(b"CROWDR04")
@@ -250,7 +252,22 @@ impl Recovery {
 }
 
 fn draft(drawing: &Drawing, generation: u64) -> Result<Vec<u8>, String> {
-    let mut bytes = MAGIC.to_vec();
+    // Old readers quarantine a checksummed 07 draft they cannot replay and may
+    // resume an older slot. An unknown version stops them before either slot moves.
+    let history = || drawing.undo.iter().chain(&drawing.redo);
+    let has_cels = drawing.animation().and_then(|t| t.cel_id(0)).is_some()
+        || history().any(|edit| match edit {
+            Edit::Animation(Some(t)) | Edit::Cels(Some(t), _) => t.cel_id(0).is_some(),
+            _ => false,
+        });
+    let magic = if has_cels
+        && (drawing.raster_bytes() != 0 || history().any(|edit| edit.raster_bytes() != 0))
+    {
+        RASTER_CELS
+    } else {
+        MAGIC
+    };
+    let mut bytes = magic.to_vec();
     bytes.extend(generation.to_le_bytes());
     // Named fields: positional arrays cannot tell which of a frame's optional
     // opacity table and cel ID was omitted. Earlier array drafts still decode.
@@ -562,12 +579,17 @@ mod tests {
         let sunset = d.frame_pixels(1).unwrap();
         assert_ne!(original, sunset);
         assert_eq!(original, d.frame_pixels(0).unwrap());
-        let mut r = reopen(&draft(&d, 1).unwrap()).unwrap();
+        let bytes = draft(&d, 1).unwrap();
+        assert!(bytes.starts_with(RASTER_CELS));
+        let mut r = reopen(&bytes).unwrap();
         assert!(r.matches_project(&d));
         assert!(r.undo());
         assert_eq!(r.frame_pixels(1).unwrap(), original);
         assert!(r.undo());
         assert_eq!(r.frame_count(), 1);
+        let redo_only = draft(&r, 2).unwrap();
+        assert!(redo_only.starts_with(RASTER_CELS));
+        r = reopen(&redo_only).unwrap();
         assert_eq!(r.frame_pixels(0).unwrap(), original);
         assert!(r.redo() && r.redo());
         assert!(r.matches_project(&d));
