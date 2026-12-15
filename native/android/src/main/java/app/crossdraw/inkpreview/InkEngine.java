@@ -50,7 +50,11 @@ final class InkEngine implements AutoCloseable {
     // Owned by JNI and retained across Activity configuration changes.
     private long handle;
     private long recovery;
-    enum Tool { INK, PAINT, FILL, FILL_VISIBLE, SMUDGE, TEXTURE, MIXER }
+    enum Tool {
+        INK, PAINT, FILL, FILL_VISIBLE, SMUDGE, TEXTURE, MIXER;
+
+        boolean isFill() { return this == FILL || this == FILL_VISIBLE; }
+    }
     enum Texture { CANVAS, NOISE, BURLAP, BRICK, CROSSHATCH, NONE }
     enum Calibration { LINEAR, LIGHT, HEAVY }
 
@@ -70,6 +74,20 @@ final class InkEngine implements AutoCloseable {
             return "{\"texture\":" + pattern + ",\"calibration\":\"" + calibration.name().toLowerCase(java.util.Locale.ROOT)
                 + "\",\"spacing\":" + spacing / 100f + ",\"smoothing\":" + smoothing + ",\"tiltBoost\":" + tilt
                 + ",\"textureScale\":" + scale + ",\"textureDepth\":" + depth + "}";
+        }
+    }
+
+    record Fill(int tolerance, int gap, int expand) {
+        static final int[] LEVELS = {0, 24, 64};
+        static final int[] PIXELS = {0, 1, 2, 4};
+        static final Fill DEFAULT = new Fill(0, 0, 0);
+
+        Fill {
+            if (java.util.Arrays.binarySearch(LEVELS, tolerance) < 0
+                    || java.util.Arrays.binarySearch(PIXELS, gap) < 0
+                    || java.util.Arrays.binarySearch(PIXELS, expand) < 0) {
+                throw new IllegalArgumentException("Invalid fill settings");
+            }
         }
     }
 
@@ -103,9 +121,7 @@ final class InkEngine implements AutoCloseable {
     float smudgeStrength = 1;
     float smudgeSoftness;
     boolean smudgeAlphaLock;
-    int fillTolerance;
-    int fillGap;
-    int fillExpand;
+    Fill fill = Fill.DEFAULT;
     boolean eraser;
     boolean modified;
     boolean loadFailed;

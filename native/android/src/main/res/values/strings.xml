@@ -249,10 +249,11 @@
     <string name="smudge_selected">Smudge selected raster</string>
     <string name="smudge_strength">Strength %1$d%%</string>
     <string name="fill_visible">Fill visible</string>
-    <string name="fill_tolerance">Fill tolerance · this session</string>
+    <string name="fill_preset_summary">%1$s · %2$s\nTolerance %3$d · Close gaps %4$d px · Expand %5$d px</string>
+    <string name="fill_tolerance">Fill tolerance</string>
     <string name="fill_exact">0 · Exact match</string>
-    <string name="fill_gap">Close gaps (px) · this session</string>
-    <string name="fill_expand">Expand fill (px) · this session</string>
+    <string name="fill_gap">Close gaps (px)</string>
+    <string name="fill_expand">Expand fill (px)</string>
     <string name="fill_off">0 · Off</string>
     <string name="fill_visible_selected">Fill selected raster using boundaries from visible layers</string>
     <string name="smudge_power">Smudge strength</string>

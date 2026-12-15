@@ -249,10 +249,11 @@
     <string name="smudge_selected">Difuminar en la capa de píxeles seleccionada</string>
     <string name="smudge_strength">Intensidad %1$d%%</string>
     <string name="fill_visible">Rellenar visible</string>
-    <string name="fill_tolerance">Tolerancia de relleno · esta sesión</string>
+    <string name="fill_preset_summary">%1$s · %2$s\nTolerancia %3$d · Cerrar huecos %4$d px · Expandir %5$d px</string>
+    <string name="fill_tolerance">Tolerancia de relleno</string>
     <string name="fill_exact">0 · Coincidencia exacta</string>
-    <string name="fill_gap">Cerrar huecos (px) · esta sesión</string>
-    <string name="fill_expand">Expandir relleno (px) · esta sesión</string>
+    <string name="fill_gap">Cerrar huecos (px)</string>
+    <string name="fill_expand">Expandir relleno (px)</string>
     <string name="fill_off">0 · Desactivado</string>
     <string name="fill_visible_selected">Rellenar la capa seleccionada con los límites de las capas visibles</string>
     <string name="smudge_power">Intensidad del difuminado</string>

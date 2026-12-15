@@ -665,13 +665,14 @@ public class MainActivity extends Activity {
         panel.addView(raster);
         LinearLayout flood = new LinearLayout(this);
         flood.setOrientation(LinearLayout.VERTICAL);
-        int[] levels = {0, 24, 64};
-        int[] pixels = {0, 1, 2, 4};
+        InkEngine.Fill fill = saved != null && saved.tool.isFill() ? saved.fill : engine.fill;
+        int[] levels = InkEngine.Fill.LEVELS;
+        int[] pixels = InkEngine.Fill.PIXELS;
         Spinner tolerance = levelSpinner(flood, R.string.fill_tolerance, R.id.fill_tolerance, levels,
-            R.string.fill_exact, engine.fillTolerance);
-        Spinner gap = levelSpinner(flood, R.string.fill_gap, R.id.fill_gap, pixels, R.string.fill_off, engine.fillGap);
+            R.string.fill_exact, fill.tolerance());
+        Spinner gap = levelSpinner(flood, R.string.fill_gap, R.id.fill_gap, pixels, R.string.fill_off, fill.gap());
         Spinner expand = levelSpinner(flood, R.string.fill_expand, R.id.fill_expand, pixels, R.string.fill_off,
-            engine.fillExpand);
+            fill.expand());
         raster.addView(flood);
         LinearLayout dynamics = new LinearLayout(this);
         dynamics.setOrientation(LinearLayout.VERTICAL);
@@ -748,8 +749,7 @@ public class MainActivity extends Activity {
                 wetPaint.setVisibility(mixer ? View.VISIBLE : View.GONE);
                 mix.setVisibility(smudge ? View.VISIBLE : View.GONE);
                 dynamics.setVisibility(kind == InkEngine.Tool.TEXTURE ? View.VISIBLE : View.GONE);
-                boolean fill = kind == InkEngine.Tool.FILL || kind == InkEngine.Tool.FILL_VISIBLE;
-                flood.setVisibility(saved == null && fill ? View.VISIBLE : View.GONE);
+                flood.setVisibility(kind.isFill() ? View.VISIBLE : View.GONE);
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         };
@@ -783,6 +783,10 @@ public class MainActivity extends Activity {
                 ? new InkEngine.Mixer(wet.getProgress(), load.getProgress(), mixing.getProgress(), flow.getProgress(),
                     hardness.getProgress(), step.getProgress())
                 : null;
+            InkEngine.Fill bucket = mode.isFill()
+                ? new InkEngine.Fill(levels[tolerance.getSelectedItemPosition()], pixels[gap.getSelectedItemPosition()],
+                    pixels[expand.getSelectedItemPosition()])
+                : null;
             boolean smudge = mode == InkEngine.Tool.SMUDGE;
             int opacity = (smudge ? mixStrength : strength).getProgress();
             int edge = (smudge ? mixSoftness : softness).getProgress();
@@ -799,12 +803,7 @@ public class MainActivity extends Activity {
             }
             try {
                 if (saved == null && view == dialog.getButton(AlertDialog.BUTTON_POSITIVE)) {
-                    if (!applyBrush(mode, rgb, size.getProgress(), edge, opacity, alphaLock, parameters, mixer)) return;
-                    if (mode == InkEngine.Tool.FILL || mode == InkEngine.Tool.FILL_VISIBLE) {
-                        engine.fillTolerance = levels[tolerance.getSelectedItemPosition()];
-                        engine.fillGap = pixels[gap.getSelectedItemPosition()];
-                        engine.fillExpand = pixels[expand.getSelectedItemPosition()];
-                    }
+                    if (!applyBrush(mode, rgb, size.getProgress(), edge, opacity, alphaLock, parameters, mixer, bucket)) return;
                 } else {
                     String title = name.getText().toString().trim();
                     if (!ToolSettings.validName(title)) {
@@ -822,7 +821,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     settings.put(index, new ToolSettings.Preset(title, mode, rgb, size.getProgress(),
-                        edge, opacity, alphaLock, parameters, mixer));
+                        edge, opacity, alphaLock, parameters, mixer, bucket));
                     syncDirectory(getNoBackupFilesDir());
                     Toast.makeText(this, R.string.preset_saved, Toast.LENGTH_SHORT).show();
                 }
@@ -836,7 +835,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean applyBrush(InkEngine.Tool mode, int rgb, int diameter, int softness,
-                               int opacity, boolean lock, InkEngine.Dynamics dynamics, InkEngine.Mixer mixer) throws IOException {
+                               int opacity, boolean lock, InkEngine.Dynamics dynamics, InkEngine.Mixer mixer,
+                               InkEngine.Fill fill) throws IOException {
         if (mode != InkEngine.Tool.INK && engine.paintLayer < 0) {
             Toast.makeText(this, R.string.need_paint, Toast.LENGTH_LONG).show();
             return false;
@@ -854,6 +854,7 @@ public class MainActivity extends Activity {
             engine.softness = softness / 100f;
             engine.alphaLock = lock;
         }
+        if (mode.isFill()) engine.fill = fill;
         if (mode == InkEngine.Tool.TEXTURE) engine.dynamics = dynamics;
         setTool(mode);
         eraser.setChecked(false);
@@ -867,15 +868,19 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(R.string.presets)
             .setItems(labels, (dialog, index) -> {
                 ToolSettings.Preset preset = settings.preset(index);
+                String label = getString(toolLabel(preset.tool));
+                String color = String.format(Locale.ROOT, "#%06X", preset.rgb);
+                String summary = preset.tool.isFill()
+                    ? getString(R.string.fill_preset_summary, label, color, preset.fill.tolerance(),
+                        preset.fill.gap(), preset.fill.expand())
+                    : getString(R.string.preset_summary, label, preset.diameter, preset.tool == InkEngine.Tool.SMUDGE
+                        ? getString(R.string.smudge_strength, preset.opacity) : color);
                 new AlertDialog.Builder(this).setTitle(preset.name)
-                    .setMessage(getString(R.string.preset_summary, getString(toolLabel(preset.tool)), preset.diameter,
-                        preset.tool == InkEngine.Tool.SMUDGE
-                            ? getString(R.string.smudge_strength, preset.opacity)
-                            : String.format(Locale.ROOT, "#%06X", preset.rgb)))
+                    .setMessage(summary)
                     .setPositiveButton(R.string.apply, (prompt, which) -> {
                         try {
                             applyBrush(preset.tool, preset.rgb, preset.diameter, preset.softness, preset.opacity,
-                                preset.alphaLock, preset.dynamics, preset.mixer);
+                                preset.alphaLock, preset.dynamics, preset.mixer, preset.fill);
                         } catch (IOException error) {
                             showError(detail(error));
                         }

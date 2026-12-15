@@ -93,11 +93,14 @@ public final class InputProbe extends Instrumentation {
                 .getStringExtra(Intent.EXTRA_TITLE).equals("Cuadros.pdf"), "Wrong Spanish timeline PDF filename");
             check(MainActivity.documentIntent(es, MainActivity.PNG + MainActivity.Output.APNG.ordinal())
                 .getStringExtra(Intent.EXTRA_TITLE).equals("Animación.apng"), "Wrong Spanish APNG filename");
-            check(es.getString(R.string.fill_tolerance).equals("Tolerancia de relleno · esta sesión")
+            check(es.getString(R.string.fill_tolerance).equals("Tolerancia de relleno")
                 && es.getString(R.string.fill_exact).equals("0 · Coincidencia exacta"), "Missing Spanish fill labels");
             check(es.getString(R.string.lasso).equals("Lazo poligonal")
-                && es.getString(R.string.fill_gap).equals("Cerrar huecos (px) · esta sesión")
-                && es.getString(R.string.fill_expand).equals("Expandir relleno (px) · esta sesión"), "Missing Spanish selection or fill labels");
+                && es.getString(R.string.fill_gap).equals("Cerrar huecos (px)")
+                && es.getString(R.string.fill_expand).equals("Expandir relleno (px)"), "Missing Spanish selection or fill labels");
+            check(es.getString(R.string.fill_preset_summary, es.getString(R.string.fill_visible), "#112233", 64, 1, 4)
+                .equals("Rellenar visible · #112233\nTolerancia 64 · Cerrar huecos 1 px · Expandir 4 px"),
+                "Missing Spanish fill preset details");
             check(es.getString(R.string.texture_brush).equals("Textura"), "Missing Spanish texture");
             check(es.getString(R.string.mixer_brush).equals("Pincel mezclador"), "Missing Spanish mixer label");
             check(es.getString(R.string.smudge).equals("Difuminar"), "Missing Spanish smudge label");
@@ -1001,7 +1004,7 @@ public final class InputProbe extends Instrumentation {
                     InkView canvas = new InkView(activity, editor, ink -> changes[0]++, () -> {});
                     canvas.layout(0, 0, 64, 48);
                     for (int tolerance : new int[]{0, 24, 64}) {
-                        editor.fillTolerance = tolerance;
+                        editor.fill = new InkEngine.Fill(tolerance, 0, 0);
                         long time = SystemClock.uptimeMillis();
                         for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
                             MotionEvent tap = MotionEvent.obtain(time, time, action, 2, 3, 0);
@@ -1088,8 +1091,7 @@ public final class InputProbe extends Instrumentation {
                 editor.paintLayer = visible ? editor.newRaster() : 0;
                 editor.tool = visible ? InkEngine.Tool.FILL_VISIBLE : InkEngine.Tool.FILL;
                 editor.setBrush(0xff0000, 8);
-                editor.fillGap = 2;
-                editor.fillExpand = 1;
+                editor.fill = new InkEngine.Fill(0, 2, 1);
                 onUi(() -> {
                     InkView canvas = new InkView(activity, editor, ink -> {}, () -> {});
                     canvas.layout(0, 0, 64, 48);
@@ -1103,8 +1105,72 @@ public final class InputProbe extends Instrumentation {
                 });
             }
         }
+        fillPresets(root);
         report.putString("gap", "PASS default, cancel, gap closing, growth, both tools, tap pixels and reset");
         report.putString("tolerance", "PASS default, cancel, fill and visible tap, shared 24/64, Undo/Redo and reset");
+    }
+
+    private void fillPresets(View root) throws Throwable {
+        onUi(() -> control(root, R.id.brush).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.fill_tolerance);
+            ((EditText) dialog.findViewById(R.id.preset_name)).setText("Bucket");
+            ((Spinner) dialog.findViewById(R.id.fill_tolerance)).setSelection(1);
+            ((Spinner) dialog.findViewById(R.id.fill_gap)).setSelection(3);
+            ((Spinner) dialog.findViewById(R.id.fill_expand)).setSelection(2);
+            control(dialog, android.R.id.button3).performClick();
+        });
+        ToolSettings.Preset visible = new ToolSettings(scratch).preset(0);
+        check(visible.tool == InkEngine.Tool.FILL_VISIBLE && visible.fill.equals(new InkEngine.Fill(24, 4, 2)),
+            "Fill Visible settings missing on disk");
+        onUi(() -> control(root, R.id.brush).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.fill_tolerance);
+            check(((Spinner) dialog.findViewById(R.id.fill_tolerance)).getSelectedItemPosition() == 0
+                && ((Spinner) dialog.findViewById(R.id.fill_gap)).getSelectedItemPosition() == 0
+                && ((Spinner) dialog.findViewById(R.id.fill_expand)).getSelectedItemPosition() == 0,
+                "Saving a fill changed the active tool");
+            control(dialog, android.R.id.button2).performClick();
+        });
+        selectBrush(root, "Bucket");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button3).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.fill_tolerance);
+            Spinner tolerance = dialog.findViewById(R.id.fill_tolerance);
+            Spinner gap = dialog.findViewById(R.id.fill_gap);
+            Spinner expand = dialog.findViewById(R.id.fill_expand);
+            check(tolerance.isShown() && gap.isShown() && expand.isShown()
+                && tolerance.getSelectedItemPosition() == 1 && gap.getSelectedItemPosition() == 3
+                && expand.getSelectedItemPosition() == 2, "Preset editor used active fill values");
+            ((Spinner) dialog.findViewById(R.id.preset_tool)).setSelection(InkEngine.Tool.FILL.ordinal());
+            tolerance.setSelection(2);
+            gap.setSelection(2);
+            expand.setSelection(1);
+            control(dialog, android.R.id.button1).performClick();
+        });
+        ToolSettings.Preset layer = new ToolSettings(scratch).preset(0);
+        check(layer.tool == InkEngine.Tool.FILL && layer.fill.equals(new InkEngine.Fill(64, 2, 1)),
+            "Edited layer Fill settings lost");
+        selectBrush(root, "Bucket");
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        onUi(() -> control(root, R.id.brush).performClick());
+        onUi(() -> {
+            View dialog = dialogWith(R.id.fill_tolerance);
+            check(((Spinner) dialog.findViewById(R.id.preset_tool)).getSelectedItemPosition() == InkEngine.Tool.FILL.ordinal()
+                && ((Spinner) dialog.findViewById(R.id.fill_tolerance)).getSelectedItemPosition() == 2
+                && ((Spinner) dialog.findViewById(R.id.fill_gap)).getSelectedItemPosition() == 2
+                && ((Spinner) dialog.findViewById(R.id.fill_expand)).getSelectedItemPosition() == 1,
+                "Apply did not restore layer fill settings");
+            for (int id : new int[]{R.id.fill_tolerance, R.id.fill_gap, R.id.fill_expand}) {
+                ((Spinner) dialog.findViewById(id)).setSelection(0);
+            }
+            control(dialog, android.R.id.button1).performClick();
+        });
+        selectBrush(root, "Bucket");
+        onUi(() -> control(dialogWith(android.R.id.button3), android.R.id.button2).performClick());
+        onUi(() -> control(dialogWith(android.R.id.button1), android.R.id.button1).performClick());
+        check(new ToolSettings(scratch).size() == 0, "Fill preset deletion failed");
+        report.putString("fillPresets", "PASS Fill Visible saved, edited as Fill, settings restored and deleted");
     }
 
     private void lassoTools() throws Throwable {

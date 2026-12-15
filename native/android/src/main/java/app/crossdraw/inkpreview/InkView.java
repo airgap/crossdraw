@@ -503,9 +503,9 @@ final class InkView extends View {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             if (pendingFill && paper.contains(event.getX(index), event.getY(index))) {
                 try {
-                    if (engine.fillTolerance != 0 || engine.fillGap != 0 || engine.fillExpand != 0) {
-                        engine.fillWithin(engine.paintLayer, seedX, seedY, engine.fillTolerance, engine.fillGap,
-                            engine.fillExpand, engine.tool == InkEngine.Tool.FILL_VISIBLE, engine.paintOpacity,
+                    if (!engine.fill.equals(InkEngine.Fill.DEFAULT)) {
+                        engine.fillWithin(engine.paintLayer, seedX, seedY, engine.fill.tolerance(), engine.fill.gap(),
+                            engine.fill.expand(), engine.tool == InkEngine.Tool.FILL_VISIBLE, engine.paintOpacity,
                             engine.alphaLock);
                     } else if (engine.tool == InkEngine.Tool.FILL_VISIBLE) {
                         engine.fillVisible(engine.paintLayer, seedX, seedY, engine.paintOpacity, engine.alphaLock);

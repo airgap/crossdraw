@@ -17,7 +17,8 @@ final class ToolSettings {
     static final String DEFAULT_KEYS = "zZy";
     static final int MAX_NAME = 48;
     static final int MAX_PRESETS = 64;
-    private static final int VERSION = 2;
+    private static final int ORIGINAL_VERSION = 2;
+    private static final int FILL_VERSION = 3;
     private final File file;
     private ArrayList<Preset> brushes = new ArrayList<>();
     private String keys = DEFAULT_KEYS;
@@ -48,9 +49,11 @@ final class ToolSettings {
         final boolean alphaLock;
         final InkEngine.Dynamics dynamics;
         final InkEngine.Mixer mixer;
+        final InkEngine.Fill fill;
 
         Preset(String name, InkEngine.Tool tool, int rgb, int diameter, int softness, int opacity,
-               boolean alphaLock, InkEngine.Dynamics dynamics, InkEngine.Mixer mixer) throws IOException {
+               boolean alphaLock, InkEngine.Dynamics dynamics, InkEngine.Mixer mixer,
+               InkEngine.Fill fill) throws IOException {
             this.name = name.trim();
             if (!validName(this.name) || rgb < 0 || rgb > 0xffffff || diameter < 1 || diameter > 64
                     || softness < 0 || softness > 100 || opacity < 0 || opacity > 100) {
@@ -66,6 +69,8 @@ final class ToolSettings {
             if ((tool == InkEngine.Tool.MIXER) != (mixer != null)) throw new IOException("Invalid mixer brush");
             this.dynamics = dynamics;
             this.mixer = mixer;
+            if (tool.isFill() != (fill != null)) throw new IOException("Invalid fill preset");
+            this.fill = fill;
         }
     }
 
@@ -85,6 +90,15 @@ final class ToolSettings {
                 input.readUnsignedByte(), input.readUnsignedByte(), input.readUnsignedByte());
         } catch (IllegalArgumentException error) {
             throw new IOException("Invalid mixer brush", error);
+        }
+    }
+
+    private static InkEngine.Fill readFill(DataInputStream input, int version) throws IOException {
+        if (version == ORIGINAL_VERSION) return InkEngine.Fill.DEFAULT;
+        try {
+            return new InkEngine.Fill(input.readUnsignedByte(), input.readUnsignedByte(), input.readUnsignedByte());
+        } catch (IllegalArgumentException error) {
+            throw new IOException("Invalid fill settings", error);
         }
     }
 
@@ -113,7 +127,8 @@ final class ToolSettings {
         CRC32 crc = new CRC32();
         crc.update(bytes, 0, bytes.length - 4);
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            if (input.readInt() != VERSION) throw new IOException("Unsupported tool settings");
+            int version = input.readInt();
+            if (version != ORIGINAL_VERSION && version != FILL_VERSION) throw new IOException("Unsupported tool settings");
             viewport = new Viewport(input.readUTF(), input.readBoolean(), input.readFloat(),
                 input.readFloat(), input.readFloat());
             if (!viewport.valid()) throw new IOException("Invalid saved viewport");
@@ -132,7 +147,8 @@ final class ToolSettings {
                 Preset brush = new Preset(name, tool, input.readInt(), input.readUnsignedByte(),
                     input.readUnsignedByte(), input.readUnsignedByte(), input.readBoolean(),
                     tool == InkEngine.Tool.TEXTURE ? readDynamics(input) : null,
-                    tool == InkEngine.Tool.MIXER ? readMixer(input) : null);
+                    tool == InkEngine.Tool.MIXER ? readMixer(input) : null,
+                    tool.isFill() ? readFill(input, version) : null);
                 if (duplicate(brush.name, -1)) throw new IOException("Duplicate brush");
                 brushes.add(brush);
             }
@@ -194,7 +210,9 @@ final class ToolSettings {
     private void save(ArrayList<Preset> next, String shortcuts, Viewport view) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(VERSION);
+            // Keep prior readers working whenever every fill can be represented exactly by version 2.
+            boolean extended = next.stream().anyMatch(p -> p.fill != null && !p.fill.equals(InkEngine.Fill.DEFAULT));
+            out.writeInt(extended ? FILL_VERSION : ORIGINAL_VERSION);
             out.writeUTF(view.document);
             out.writeBoolean(view.layers);
             out.writeFloat(view.zoom);
@@ -228,6 +246,10 @@ final class ToolSettings {
                     out.writeByte(m.flow());
                     out.writeByte(m.hardness());
                     out.writeByte(m.spacing());
+                } else if (extended && brush.fill != null) {
+                    out.writeByte(brush.fill.tolerance());
+                    out.writeByte(brush.fill.gap());
+                    out.writeByte(brush.fill.expand());
                 }
             }
             CRC32 crc = new CRC32();
