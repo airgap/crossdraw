@@ -17,11 +17,23 @@ pub struct Preset {
     pub opacity: f32,
     pub softness: f32,
     pub alpha_lock: bool,
+    // Older previews reject unknown fields. Keep exact fills and unrelated presets compatible.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tolerance: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gap: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expand: u8,
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 impl Preset {
     pub fn capture(name: String, editor: &Editor) -> Self {
         let (rgb, diameter) = editor.drawing.brush();
+        let fill = matches!(editor.tool, Tool::Fill | Tool::FillVisible);
         Self {
             name,
             tool: editor.tool,
@@ -30,6 +42,9 @@ impl Preset {
             opacity: editor.options.opacity,
             softness: editor.options.softness,
             alpha_lock: editor.options.alpha_lock,
+            tolerance: if fill { editor.tolerance } else { 0 },
+            gap: if fill { editor.gap } else { 0 },
+            expand: if fill { editor.expand } else { 0 },
         }
     }
 
@@ -42,6 +57,14 @@ impl Preset {
             dynamics.validate()?;
         } else if let Tool::Mixer(settings) = self.tool {
             settings.validate()?;
+        }
+        if (self.tolerance, self.gap, self.expand) != (0, 0, 0)
+            && (!matches!(self.tool, Tool::Fill | Tool::FillVisible)
+                || !matches!(self.tolerance, 0 | 24 | 64)
+                || !matches!(self.gap, 0 | 1 | 3)
+                || !matches!(self.expand, 0..=2))
+        {
+            return Err("Invalid fill tolerance, gap or expansion in saved preset.".into());
         }
         if self.rgb > 0xffffff
             || !(1.0..=64.0).contains(&self.diameter)
@@ -91,6 +114,11 @@ impl Preset {
         if !matches!(self.tool, Tool::Mixer(_)) {
             editor.options.opacity = self.opacity;
             editor.options.softness = self.softness;
+        }
+        if matches!(self.tool, Tool::Fill | Tool::FillVisible) {
+            editor.set_tolerance(self.tolerance);
+            editor.set_gap(self.gap);
+            editor.set_expand(self.expand);
         }
         editor.options.alpha_lock = self.alpha_lock;
         Ok(())

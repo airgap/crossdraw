@@ -636,8 +636,11 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ),
     ("Smudge · {0} px", "Difuminado · {0} px"),
     ("Fill visible · #{0}", "Relleno visible · #{0}"),
-    // Preset tools other than Smudge and FillVisible arrive as their `Debug`
-    // names; Brush, Paint and Fill share the tool panel captions below.
+    ("Fill · #{0}", "Relleno · #{0}"),
+    (
+        "Opacity {0}% · tolerance {1} · gap {2} px · expand {3} px{4}",
+        "Opacidad {0}% · tolerancia {1} · huecos {2} px · expansión {3} px{4}",
+    ),
     ("StrokeEraser", "Borrador de trazos"),
     ("PixelEraser", "Borrador de píxeles"),
     (

@@ -109,16 +109,38 @@ pub(super) unsafe fn menu(menu: HMENU) -> Result<(), String> {
                 ),
             )?;
             menu_text(sub, MF_GRAYED, 0, &wet::status(d, lock))?;
+        } else if matches!(preset.tool, Tool::Fill | Tool::FillVisible) {
+            let name = if preset.tool == Tool::FillVisible {
+                "Fill visible · #{0}"
+            } else {
+                "Fill · #{0}"
+            };
+            menu_text(
+                sub,
+                MF_GRAYED,
+                0,
+                &trf(name, &[&format!("{:06X}", preset.rgb)]),
+            )?;
+            menu_text(
+                sub,
+                MF_GRAYED,
+                0,
+                &trf(
+                    "Opacity {0}% · tolerance {1} · gap {2} px · expand {3} px{4}",
+                    &[
+                        &format!("{:.0}", preset.opacity * 100.),
+                        &preset.tolerance.to_string(),
+                        &preset.gap.to_string(),
+                        &preset.expand.to_string(),
+                        lock,
+                    ],
+                ),
+            )?;
         } else {
             let (label, amount) = if preset.tool == Tool::Smudge {
                 (
                     trf("Smudge · {0} px", &[&diameter]),
                     "Strength {0}% · softness {1}%{2}",
-                )
-            } else if preset.tool == Tool::FillVisible {
-                (
-                    trf("Fill visible · #{0}", &[&format!("{:06X}", preset.rgb)]),
-                    "Opacity {0}% · softness {1}%{2}",
                 )
             } else {
                 // Other tools are named by `Debug`, which doubles as the table key.

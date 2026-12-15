@@ -1920,6 +1920,157 @@ mod tests {
     }
 
     #[test]
+    fn fill_presets_restore_boundaries_independently_and_keep_legacy_defaults() -> Result<(), String>
+    {
+        use crate::preferences::{Preferences, Preset};
+        let dir = Sandbox::new();
+        let path = dir.0.join("preferences.json");
+        let mut s = dir.session();
+        let e = &mut s.editor;
+        let page = e.page(64, 64);
+        let old = br#"{"presets":[{"name":"Exact","tool":"FillVisible","rgb":65280,"diameter":12.0,"opacity":1.0,"softness":0.0,"alpha_lock":false}],"undo":null,"redo":null}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut prefs = Preferences::load(&path)?;
+        prefs.save(&path)?;
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+
+        let ink: Vec<_> = (0..64 * 32)
+            .flat_map(|i| match (i % 64, i / 64) {
+                (20 | 21, y) if y != 10 => [0, 0, 0, 255],
+                _ => [0; 4],
+            })
+            .collect();
+        e.drawing.add_raster("Ink".into(), ink.clone())?;
+        e.new_raster()?;
+        let blank = e.drawing.layer_pixels(1);
+        e.brush(0x00ff00, 12.)?;
+        for (tool, tolerance, gap, expand) in [
+            (Tool::Fill, 24, 1, 1),
+            (Tool::FillVisible, 64, 3, 2),
+            (Tool::Paint, 64, 3, 2),
+        ] {
+            e.tool = tool;
+            e.set_tolerance(tolerance);
+            e.set_gap(gap);
+            e.set_expand(expand);
+            prefs.presets.push(Preset::capture(format!("{tool:?}"), e));
+        }
+        prefs.save(&path)?;
+        let saved = Preferences::load(&path)?;
+        assert_eq!(prefs, saved);
+        let paint = &saved.presets[3];
+        assert_eq!((paint.tolerance, paint.gap, paint.expand), (0, 0, 0));
+        for (id, tool, settings, end) in [
+            (1, Tool::Fill, (24, 1, 1), 21),
+            (2, Tool::FillVisible, (64, 3, 2), 22),
+            (0, Tool::FillVisible, (0, 0, 0), 64),
+        ] {
+            let layer = usize::from(tool == Tool::FillVisible);
+            e.layer(LayerAction::Pick(layer))?;
+            let before = e.drawing.revision();
+            let apply = |editor: &mut Editor| saved.presets[id].apply(editor);
+            apply(e)?;
+            assert_eq!(e.tool, tool);
+            assert_eq!((e.tolerance, e.gap, e.expand), settings);
+            paint.apply(e)?;
+            assert_eq!((e.tolerance, e.gap, e.expand), settings);
+            apply(e)?;
+            assert_eq!(e.drawing.revision(), before);
+            e.pointer(1, true, true, &page, &[sample(8, 1024)])?;
+            let pristine = [&ink, &blank];
+            // With no expansion the exact fill leaks through the gap but leaves the wall untouched.
+            let filled = if settings == (0, 0, 0) {
+                ink.chunks_exact(4)
+                    .flat_map(|p| if p[3] == 0 { [0, 255, 0, 255] } else { [0; 4] })
+                    .collect()
+            } else {
+                green_left_of(end, pristine[layer])
+            };
+            assert_eq!(e.drawing.layer_pixels(layer), filled);
+            assert_eq!(&e.drawing.layer_pixels(1 - layer), pristine[1 - layer]);
+            e.history(false);
+            assert_eq!(&e.drawing.layer_pixels(layer), pristine[layer]);
+            e.history(true);
+            assert_eq!(e.drawing.layer_pixels(layer), filled);
+            e.history(false);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn each_fill_boundary_round_trips_without_the_others() -> Result<(), String> {
+        use crate::preferences::{Preferences, Preset};
+        let dir = Sandbox::new();
+        let path = dir.0.join("preferences.json");
+        let mut e = editor();
+        e.new_raster()?;
+        for tool in [Tool::Fill, Tool::FillVisible] {
+            e.tool = tool;
+            for (tolerance, gap, expand) in [(24, 0, 0), (0, 3, 0), (0, 0, 1)] {
+                e.set_tolerance(tolerance);
+                e.set_gap(gap);
+                e.set_expand(expand);
+                let mut prefs = Preferences::default();
+                prefs.presets.push(Preset::capture("Bucket".into(), &e));
+                prefs.save(&path)?;
+                e.set_tolerance(64);
+                e.set_gap(1);
+                e.set_expand(2);
+                Preferences::load(&path)?.presets[0].apply(&mut e)?;
+                assert_eq!((e.tolerance, e.gap, e.expand), (tolerance, gap, expand));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_fill_presets_cannot_change_tools_or_replace_preferences() -> Result<(), String> {
+        use crate::preferences::{Preferences, Preset};
+        let dir = Sandbox::new();
+        let path = dir.0.join("preferences.json");
+        let mut e = editor();
+        e.new_raster()?;
+        e.tool = Tool::Fill;
+        let valid = Preset::capture("Exact".into(), &e);
+        e.tool = Tool::Paint;
+        e.brush(0xf03271, 13.)?;
+        e.set_gap(1);
+        let current = Preset::capture("Paint".into(), &e);
+        let mut prefs = Preferences::default();
+        prefs.presets.push(valid.clone());
+        for (tool, tolerance, gap, expand) in [
+            (Tool::Fill, 1, 0, 0),
+            (Tool::FillVisible, 0, 2, 0),
+            (Tool::Fill, 0, 0, 3),
+            (Tool::Paint, 24, 0, 0),
+            (Tool::Brush, 0, 1, 0),
+            (Tool::Smudge, 0, 0, 1),
+        ] {
+            prefs.presets[0] = valid.clone();
+            prefs.save(&path)?;
+            let previous = std::fs::read(&path).unwrap();
+            let invalid = Preset {
+                tool,
+                tolerance,
+                gap,
+                expand,
+                ..valid.clone()
+            };
+            assert!(invalid.apply(&mut e).is_err());
+            assert_eq!(Preset::capture("Paint".into(), &e), current);
+            assert_eq!((e.tolerance, e.gap, e.expand), (0, 1, 0));
+            prefs.presets[0] = invalid;
+            assert!(prefs.save(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), previous);
+            let malformed = serde_json::to_vec(&prefs).unwrap();
+            std::fs::write(&path, &malformed).unwrap();
+            assert!(Preferences::load(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), malformed);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn preferences_fail_closed_on_invalid_values_and_failed_replacement() -> Result<(), String> {
         use crate::preferences::{Preferences, Preset, MAX_PRESETS};
         let dir = Sandbox::new();
