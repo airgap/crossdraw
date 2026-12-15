@@ -26,6 +26,8 @@ mod mask_edit;
 pub use mask_edit::{list_mask_layers, MaskCopy, MaskLayerInfo};
 mod migrate;
 pub use migrate::upgrade_project;
+mod panel;
+pub use panel::comic_panel;
 mod pages;
 pub use pages::Pages;
 mod mixer_brush;

@@ -1,3 +1,4 @@
+use crossdraw_engine::comic_panel;
 use crossdraw_engine::illustration::{
     export_svg, pdf::comic_pdf, render, render_transparent, sketch,
 };
@@ -13,6 +14,7 @@ const USAGE: &str = "Usage: illustration PROJECT.crow PAGE REGULAR.ttf BOLD.ttf 
     | illustration pdf|print-pdf PROJECT.crow PAGE[,PAGE...] REGULAR.ttf BOLD.ttf NEW.pdf \
     | illustration sketch PROJECT.crow PAGE RRGGBB DIAMETER SAMPLES.json NEW.crow \
     | illustration svg PROJECT.crow PAGE NEW.svg \
+    | illustration panel|bare-panel PROJECT.crow PAGE NEW.crow \
     | illustration upgrade PROJECT.crow NEW.crow \
     | illustration links PROJECT.crow | illustration refresh PROJECT.crow NUMBER SOURCE.png NEW.crow \
     | illustration curves PROJECT.crow | illustration subdivide PROJECT.crow NUMBER NEW.crow \
@@ -170,6 +172,16 @@ fn main() -> Result<(), String> {
         [cmd, input, page, out] if cmd == "svg" => {
             let svg = export_svg(&read(input.as_ref())?, one_based(page, "Page")?)?;
             write_new(out.as_ref(), svg.as_bytes())
+        }
+        // `panel` adds the browser's empty lettering layer too. `bare-panel` leaves it out, so
+        // the page still exports as SVG, and as PNG or PDF without fonts.
+        [cmd, input, page, out] if cmd == "panel" || cmd == "bare-panel" => {
+            let copy = comic_panel(
+                &read(input.as_ref())?,
+                one_based(page, "Page")?,
+                cmd == "panel",
+            )?;
+            write_new(out.as_ref(), &copy)
         }
         [cmd, input, out] if cmd == "upgrade" => {
             let copy = crossdraw_engine::upgrade_project(&read(input.as_ref())?)?;

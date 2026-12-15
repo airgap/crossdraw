@@ -82,6 +82,16 @@ impl LayerVisibility {
             .collect()
     }
 
+    /// Branch from all current layer edits while keeping both history stacks intact.
+    pub fn panel_copy(&self, board_id: &str) -> Result<Vec<u8>, String> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.refusal.is_none() && e.info.board_id == board_id)
+            .ok_or("Choose an editable layer on the destination artboard")?;
+        crate::comic_panel(&self.save()?, entry.board, true)
+    }
+
     pub fn visible(&self, board_id: &str, path: &[String]) -> Result<bool, String> {
         Ok(self.entries[self.find(board_id, path)?].info.visible)
     }

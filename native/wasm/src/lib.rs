@@ -1419,6 +1419,15 @@ pub fn sketch(
 }
 
 #[wasm_bindgen]
+pub fn comic_panel(
+    file: &[u8],
+    index: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "boolean")] lettering: &JsValue,
+) -> Result<Vec<u8>, String> {
+    crossdraw_engine::comic_panel(file, board_index(index)?, flag(lettering, "lettering")?)
+}
+
+#[wasm_bindgen]
 pub fn proof_artboard(
     file: &[u8],
     index: &JsValue,
