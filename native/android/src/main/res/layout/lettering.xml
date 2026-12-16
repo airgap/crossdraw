@@ -1,0 +1,143 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:fitsSystemWindows="true">
+    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:fadeScrollbars="false">
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:foreground="@drawable/command_feedback"
+                android:id="@+id/close_lettering" android:text="@string/cancel"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:foreground="@drawable/command_feedback"
+                android:id="@id/undo" android:text="@string/undo"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:foreground="@drawable/command_feedback"
+                android:id="@id/redo" android:text="@string/redo"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <Button style="?android:attr/buttonBarButtonStyle" android:minHeight="48dp"
+                android:foreground="@drawable/command_feedback"
+                android:id="@id/save" android:text="@string/save_copy"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+        </LinearLayout>
+    </HorizontalScrollView>
+    <TextView android:id="@+id/lettering_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:padding="8dp" android:textColor="#FFFFFF"
+        android:maxLines="2" android:ellipsize="end" android:labelFor="@id/lettering"
+        android:text="@string/lettering_text"/>
+    <LinearLayout android:id="@+id/curve_panel" android:visibility="gone"
+        android:orientation="vertical" android:layout_width="match_parent"
+        android:layout_height="match_parent">
+        <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:fadeScrollbars="false">
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal">
+                <Button android:id="@+id/curve_select" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:minHeight="48dp"
+                    android:foreground="@drawable/command_feedback"/>
+                <TextView android:text="@string/curve_snap" android:padding="8dp"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+                <CheckBox android:id="@+id/curve_guides" android:text="@string/curve_guides"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:minHeight="48dp" android:saveEnabled="false"
+                    android:foreground="@drawable/command_feedback"/>
+                <CheckBox android:id="@+id/curve_board" android:text="@string/curve_board"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:minHeight="48dp" android:saveEnabled="false"
+                    android:foreground="@drawable/command_feedback"/>
+                <CheckBox android:id="@+id/curve_grid" android:text="@string/curve_grid"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:minHeight="48dp" android:saveEnabled="false"
+                    android:foreground="@drawable/command_feedback"/>
+                <CheckBox android:id="@+id/curve_pixels" android:text="@string/curve_pixels"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:minHeight="48dp" android:saveEnabled="false"
+                    android:foreground="@drawable/command_feedback"/>
+                <Button android:id="@+id/curve_split" android:text="@string/curve_split"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:minHeight="48dp" android:foreground="@drawable/command_feedback"/>
+            </LinearLayout>
+        </HorizontalScrollView>
+        <app.crossdraw.inkpreview.CurveView android:id="@+id/curve_plot"
+            android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+            android:focusable="true" android:focusableInTouchMode="true" android:background="#172333"/>
+        <TextView android:id="@+id/curve_position" android:accessibilityLiveRegion="polite" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:paddingHorizontal="8dp" android:textColor="#FFFFFF"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:paddingHorizontal="8dp" android:paddingBottom="4dp" android:maxLines="2"
+            android:ellipsize="end" android:text="@string/curve_help"/>
+    </LinearLayout>
+    <ScrollView android:id="@+id/attributes" android:visibility="gone"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <Button android:id="@+id/change_layer" android:text="@string/change_layer"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:visibility="gone"
+                android:foreground="@drawable/command_feedback"/>
+            <Button android:id="@+id/replace_png" android:text="@string/replace_png"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:visibility="gone"
+                android:foreground="@drawable/command_feedback"/>
+            <ImageView android:id="@+id/image_preview" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:adjustViewBounds="true" android:maxHeight="360dp" android:scaleType="fitCenter"
+                android:background="#545454" android:contentDescription="@string/image_choose"/>
+            <TextView android:id="@+id/image_note" android:text="@string/image_note"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:visibility="gone"/>
+            <CheckBox android:id="@+id/mask_enabled" android:text="@string/mask_enabled"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:saveEnabled="false"
+                android:background="@drawable/layer_control" android:foreground="@drawable/command_feedback"
+                android:focusable="true"/>
+            <TextView android:id="@+id/copy_percent" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:text="@string/layer_opacity" android:labelFor="@+id/copy_opacity" android:textColor="#FFFFFF"/>
+            <SeekBar android:id="@id/copy_opacity" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:max="100" android:saveEnabled="false"
+                android:foreground="@drawable/command_feedback"/>
+            <Button android:id="@+id/copy_blend" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:foreground="@drawable/command_feedback"/>
+            <TextView android:id="@+id/layer_position" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="8dp"
+                android:textColor="#FFFFFF" android:accessibilityLiveRegion="polite"/>
+            <LinearLayout android:id="@+id/layer_steps" android:visibility="gone" style="?android:attr/buttonBarStyle"
+                android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_left" android:text="@string/step_left"
+                    android:contentDescription="@string/move_left_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_up" android:text="@string/step_up"
+                    android:contentDescription="@string/move_up_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_down" android:text="@string/step_down"
+                    android:contentDescription="@string/move_down_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+                <Button style="?android:attr/buttonBarButtonStyle" android:id="@+id/step_right" android:text="@string/step_right"
+                    android:contentDescription="@string/move_right_pixel" android:foreground="@drawable/command_feedback"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"/>
+            </LinearLayout>
+            <TextView android:id="@+id/layer_move_help" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:textColor="#FFFFFF" android:text="@string/layer_move_help"/>
+            <TextView android:id="@+id/layer_note" android:text="@string/layer_note"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:visibility="gone"/>
+            <Button android:id="@+id/save_panel" android:text="@string/save_panel" android:visibility="gone"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:foreground="@drawable/command_feedback"/>
+            <TextView android:id="@+id/panel_note" android:text="@string/panel_note"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:visibility="gone"/>
+        </LinearLayout>
+    </ScrollView>
+    <EditText android:id="@+id/lettering" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:gravity="top"
+        android:imeOptions="flagNoExtractUi|flagNoPersonalizedLearning"
+        android:inputType="textMultiLine|textNoSuggestions" android:importantForAutofill="no"
+        android:allowUndo="false" android:saveEnabled="false"/>
+</LinearLayout>

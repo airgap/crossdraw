@@ -1,0 +1,13 @@
+[package]
+name = "crossdraw-text"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rustybuzz = "=0.20.1"
+unicode-bidi = "=0.3.18"
+unicode-normalization = "=0.1.26"
+unicode-script = "=0.5.9"
+unicode-segmentation = "=1.13.3"
+unicode-vo = "=0.1.0"

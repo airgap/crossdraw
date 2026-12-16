@@ -1,0 +1,51 @@
+[package]
+name = "crossdraw-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+crossdraw-text = { path = "../text" }
+crossdraw-color = { path = "../color", optional = true }
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std"], optional = true }
+ttf-parser = { version = "=0.25.1", optional = true }
+rmp-serde = "1.3.1"
+rmp = "0.8.15"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10.9"
+crc32fast = "1.5"
+png = "0.18.1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_bytes = "0.11.19"
+base64 = "0.22.1"
+flate2 = "1.1"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "webp", "gif", "tiff"] }
+tiff = "=0.11.3"
+time = { version = "=0.3.49", features = ["formatting"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.6", features = ["fs"] }
+
+[features]
+color = ["dep:crossdraw-color"]
+illustration = ["color", "dep:tiny-skia", "dep:ttf-parser"]
+
+[[test]]
+name = "color"
+required-features = ["color"]
+
+[[example]]
+name = "illustration"
+required-features = ["illustration"]
+
+[[test]]
+name = "illustration"
+required-features = ["illustration"]
+
+[[example]]
+name = "proof_roundtrip"
+required-features = ["color"]
